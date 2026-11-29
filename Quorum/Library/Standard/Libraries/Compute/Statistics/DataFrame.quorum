@@ -2274,10 +2274,33 @@ class DataFrame
         The CompareCounts object returned gives information back in several formats, 
         including text formatted in the American Psychological Association (APA) style.
 
-        This action runs a test based on how many columns are selected:
-            1   Chi-Squared Goodness Of Fit vs uniform expected counts
-            2   Chi-Squared Test Of Independence
-            3+  Pairwise Chi-Squared Test Of Independence
+        Each selected column is treated as a separate sample of one categorical
+        variable: the rows of different columns are not paired. The test depends
+        on how many columns are selected:
+            1   Pearson's chi-squared goodness-of-fit test against equal expected
+                counts for each of the column's k categories (df = k - 1).
+            2+  Pearson's chi-squared test of homogeneity: whether the columns are
+                samples from the same categorical distribution. The columns are
+                stacked into long form (as TransformLonger does): a factor, Groups,
+                holds the name of the column each value came from, and Values holds
+                the value. The test is Pearson's chi-squared test of independence on
+                the c x k table of Groups by Values, where c is the number of columns
+                and k the number of distinct categories across all of them, so
+                df = (c - 1)(k - 1). Each value counts once, so a row of the frame
+                contributes once for each selected column. The result's formal test
+                name is "Pearson's Chi-Squared Test of Independence", of Groups and
+                Values. With 3 or more columns, pairwise tests of homogeneity between
+                each pair of columns follow when the overall test is significant, or
+                always after TestPairwise.
+
+        Two selected columns are not a test of association between two variables
+        measured on the same rows (such as R's chisq.test(x, y)): the test compares
+        the distributions of the columns' values, ignoring which values share a row,
+        and when the columns have no categories in common the statistic is its
+        maximum, n (min(c, k) - 1), with n the number of values counted. For a test
+        of independence of two variables, use an ExperimentalDesign with one as a
+        between-subjects factor and the other as the dependent variable
+        (CompareCounts(ExperimentalDesign)).
 
         Attribute: Returns an object representing the comparison
     
@@ -2342,7 +2365,12 @@ class DataFrame
 
     /*
         This action uses an experimental design to pick and conduct the appropriate 
-        CompareCounts test.
+        CompareCounts test. With one between-subjects factor and one dependent
+        variable, it is Pearson's chi-squared test of independence of the two,
+        counting each row once in the cell for its pair of values (the r x c table
+        of the factor's levels by the dependent variable's categories,
+        df = (r - 1)(c - 1)), as R's chisq.test(factor, dependent, correct = FALSE)
+        gives. Rows with a missing value are left out.
     
         Attribute: Example
         use Libraries.Compute.Statistics.DataFrame
@@ -4974,10 +5002,12 @@ class DataFrame
             end
         else
             integer rowIndex = 0
-            boolean rowIsDefined = true
+            boolean moreRows = true
 
-            repeat while rowIsDefined
+            repeat while moreRows
                 text groupText = ""
+                // a row with a missing factor value is left out; the rows after it are still read
+                boolean rowIsDefined = true
                 j = 0
                 repeat while j < GetSelectedFactorSize()
                     DataFrameColumn factor = GetColumn(GetSelection():GetFactor(j))
@@ -4992,6 +5022,7 @@ class DataFrame
                             rowIsDefined = false
                         end
                     else
+                        moreRows = false
                         rowIsDefined = false
                     end
                     j = j + 1

@@ -236,6 +236,14 @@ class CompareMeans is StatisticalTest
         end
     end
 
+    // A factor's name added to a list of names, separated by " and ".
+    private action AddFactorName(text names, text name) returns text
+        if names = ""
+            return name
+        end
+        return names + " and " + name
+    end
+
     private action RunTest(DataFrame frame)
         needToProcessData = false
         parametric = (assumeNormalDistribution or defaultDistributionAssumption) and not ranked
@@ -243,6 +251,23 @@ class CompareMeans is StatisticalTest
 
         if numberOfSamples < 1
             alert("A CompareMeans calculation must include at least one sample.")
+        end
+        // One sample is a one-sample test only without factors: a factor with one level has nothing to compare
+        if numberOfSamples = 1 and design not= undefined
+            text factorNames = ""
+            integer f = 0
+            repeat while f < design:GetBetweenSubjectsFactors():GetSize()
+                factorNames = AddFactorName(factorNames, design:GetBetweenSubjectsFactors():Get(f))
+                f = f + 1
+            end
+            f = 0
+            repeat while f < design:GetWithinSubjectsFactors():GetSize()
+                factorNames = AddFactorName(factorNames, design:GetWithinSubjectsFactors():Get(f))
+                f = f + 1
+            end
+            if factorNames not= ""
+                alert("Comparing means across " + factorNames + " needs two or more groups, but the data have one (" + groups:CopyToKeyArray():Get(0) + ").")
+            end
         end
 
         if parametric
