@@ -201,6 +201,8 @@ class RangeRatioDistribution is NumberDistribution
         // low) / 2 y + (high + low) / 2, du = 2 L s ds and ds = (high -
         // low) / 2 dy, so the weight is density(u) 2 L s (high - low) / 2
         number total = 0
+        // the density's own mass, the most any part can be, since H^r <= 1
+        number massTotal = 0
         number low = 0
         number high = FIRST_PIECE
         repeat while low < 1
@@ -208,7 +210,9 @@ class RangeRatioDistribution is NumberDistribution
             repeat while i < outerRule:GetSize()
                 number s = (high - low) / 2 * outerRule:GetNode(i) + (high + low) / 2
                 number u = length * s * s
-                total = total + outerRule:GetWeight(i) * Power(RangeDistribution(q * math:SquareRoot(u))) * Density(u) * length * s * (high - low)
+                number weight = outerRule:GetWeight(i) * Density(u) * length * s * (high - low)
+                total = total + weight * Power(RangeDistribution(q * math:SquareRoot(u)))
+                massTotal = massTotal + weight
                 i = i + 1
             end
             low = high
@@ -217,21 +221,32 @@ class RangeRatioDistribution is NumberDistribution
 
         // the paper's intervals [aL, aL + L], with u = (L y + 2aL + L) / 2 and du = L / 2 dy
         number previous = 0
+        number previousMass = 0
         integer interval = 1
         boolean adding = true
         repeat while adding
             number part = 0
+            number mass = 0
             integer i = 0
             repeat while i < outerRule:GetSize()
                 number v = (length * outerRule:GetNode(i) + 2 * interval * length + length) / 2
-                part = part + outerRule:GetWeight(i) * Power(RangeDistribution(q * math:SquareRoot(v))) * Density(v) * length / 2
+                number weight = outerRule:GetWeight(i) * Density(v) * length / 2
+                part = part + weight * Power(RangeDistribution(q * math:SquareRoot(v)))
+                mass = mass + weight
                 i = i + 1
             end
             total = total + part
+            massTotal = massTotal + mass
             if part < STOPPING_FRACTION * total and part < previous
+                adding = false
+            elseif total = 0 and mass < STOPPING_FRACTION * massTotal and mass < previousMass
+                // The probability underflowed (many means and a q near 0): every
+                // part is at most its interval's mass, and the mass left is
+                // negligible, so the probability is 0 to double precision.
                 adding = false
             end
             previous = part
+            previousMass = mass
             interval = interval + 1
             if interval > MAXIMUM_INTERVALS
                 alert("The studentized range distribution's integral didn't converge in " + MAXIMUM_INTERVALS + " intervals.")

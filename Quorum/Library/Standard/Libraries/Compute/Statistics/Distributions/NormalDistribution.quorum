@@ -21,6 +21,11 @@ class NormalDistribution is NumberDistribution
     number solverAbsoluteAccuracy = DEFAULT_INVERSE_ABSOLUTE_ACCURACY
     number mean = 0
     number standardDeviation = 1.0
+    // Kept for every call: making a Gamma fills its 15 Lanczos coefficients
+    // into a new array, and the studentized range calls this class's
+    // CumulativeDistribution tens of thousands of times for each p-value
+    Gamma gamma
+    Math math
 
     action GetLowerBound returns number
         return mean:GetNegativeInfinityValue()
@@ -55,7 +60,6 @@ class NormalDistribution is NumberDistribution
     */
     action CumulativeDistribution(number x) returns number
         number dev = x - mean
-        Math math
 
         //Basically, 40 standard deviations is extreme, so just return 1 or 0 at that point
         if math:AbsoluteValue(dev) > 40 * standardDeviation
@@ -67,7 +71,6 @@ class NormalDistribution is NumberDistribution
         end
 
         number gammaX = -dev / (standardDeviation * math:squareRoot2)
-        Gamma gamma
         number ret = gamma:RegularizedGammaQ(0.5, gammaX * gammaX, gamma:DEFAULT_EPSILON, 10000)
         // ret is the probability of being at least |dev| from the mean, on
         // either side; below the mean, P(X <= x) is half of it. Returning
@@ -87,7 +90,6 @@ class NormalDistribution is NumberDistribution
     */
     action Survival(number x) returns number
         number dev = x - mean
-        Math math
         if math:AbsoluteValue(dev) > 40 * standardDeviation
             if dev > 0
                 return 0
@@ -96,7 +98,6 @@ class NormalDistribution is NumberDistribution
             end
         end
         number gammaX = -dev / (standardDeviation * math:squareRoot2)
-        Gamma gamma
         number ret = gamma:RegularizedGammaQ(0.5, gammaX * gammaX, gamma:DEFAULT_EPSILON, 10000)
         if dev > 0
             return 0.5 * ret
@@ -123,7 +124,6 @@ class NormalDistribution is NumberDistribution
             alert("Cannot have a probability greater than 1 or less than 0")
         end
 
-        Math math
         ErrorAction act
         number qnorm = math:squareRoot2 * act:InverseError(2 * p - 1)
         return mean + standardDeviation * qnorm

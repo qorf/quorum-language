@@ -754,7 +754,7 @@ class CompareMeans is StatisticalTest
                 // compute statistics
                 DataFrame newFrame = designFrame:Copy()
     
-                // Within Subjects ANOVA
+                // The within-subjects design, for Mauchly's test
                 ExperimentalDesign wDesign
                 if design:GetSubjectIdentifier() not= "" // Add Subject Factor
                     wDesign:AddSubjectIdentifier(design:GetSubjectIdentifier())
@@ -769,13 +769,6 @@ class CompareMeans is StatisticalTest
                     wDesign:AddDependentVariable(design:GetDependentVariables():Get(i))
                     i = i + 1
                 end
-                CompareMeans within
-                within:SetExperimentalDesign(wDesign)
-                within:TestVarianceAssumption(false)
-                within:TestPairwise(false)
-                within:CompareSeveralRelatedMeans(newFrame) // force n-sample test even if only 2 measurements
-                CompareMeansResult withinResult = within:GetResult()
-
                 // Mauchly's Test
                 CompareVariancesResult vResult
 
@@ -830,26 +823,34 @@ class CompareMeans is StatisticalTest
                 HashTable<text, number> dfErrors
                 HashTable<text, text> factorToError // Links each factor to the error term to be used in statistic computation
                 
-                Array<text> withinSources = withinResult:GetSources()
                 Array<text> betweenSources = betweenResult:GetSources()
 
-                // Get initial error terms using within anova
-                i = 0 
-                repeat while i < withinSources:GetSize()
-                    text source = withinSources:Get(i)
-                    HashTable<text, number> info = withinResult:GetInformation():GetValue(source)
-                    if info:HasKey("error ss")
-                        ssErrors:Add(source, info:GetValue("error ss")+info:GetValue("ss"))
-                        dfErrors:Add(source, info:GetValue("error df")+info:GetValue("df"))            
-                    end
-                    if source = design:GetSubjectIdentifier()
-                        ssErrors:Add(source, info:GetValue("ss"))
-                        dfErrors:Add(source, info:GetValue("df")) 
+                // The error terms, from the residual cross products Mauchly's test
+                // computes after the between-subjects model (as car and afex do):
+                // the subjects' term, for the between-subjects effects, and each
+                // within-subjects effect's. The effects' sums of squares come from
+                // the between-subjects ANOVA above, which has every factor.
+                Array<text> withinSources
+                withinSources:Add(design:GetSubjectIdentifier())
+                Array<text> sphericitySources = vResult:GetSources()
+                i = 0
+                repeat while i < sphericitySources:GetSize()
+                    text sphericitySource = sphericitySources:Get(i)
+                    if vResult:GetInformation():GetValue(sphericitySource):HasKey("error ss")
+                        withinSources:Add(sphericitySource)
                     end
                     i = i + 1
                 end
+                i = 0
+                repeat while i < withinSources:GetSize()
+                    text source = withinSources:Get(i)
+                    HashTable<text, number> errorInfo = vResult:GetInformation():GetValue(source)
+                    ssErrors:Add(source, errorInfo:GetValue("error ss"))
+                    dfErrors:Add(source, errorInfo:GetValue("error df"))
+                    i = i + 1
+                end
                    
-                // Update error terms using between anova and add to total
+                // Link each effect to its error term and add it to the total
                 number ssTotal = 0
                 number dfTotal = 0 
                 i = 0 
@@ -862,7 +863,7 @@ class CompareMeans is StatisticalTest
                             number df = info:GetValue("df")
                             ssTotal = ssTotal + ss
                             dfTotal = dfTotal + df
-                            factorToError:Add(source, UpdateAndGetErrorTerm(ssErrors, dfErrors, source, ss,  df)) 
+                            factorToError:Add(source, GetErrorTerm(source))
                         end       
                     end
                     i = i + 1
@@ -894,8 +895,8 @@ class CompareMeans is StatisticalTest
                 i = 0 
                 repeat while i < withinSources:GetSize()
                     text source = withinSources:Get(i)
-                    HashTable<text, number> info = withinResult:GetInformation():GetValue(source)
-                    if info:HasKey("error ss") and not dfFactors:HasKey(source)
+                    if source not= design:GetSubjectIdentifier() and betweenResult:GetInformation():HasKey(source) and not dfFactors:HasKey(source)
+                        HashTable<text, number> info = betweenResult:GetInformation():GetValue(source)
                         number ssFactor = info:GetValue("ss")
                         number dfFactor = info:GetValue("df")
                         ssResiduals = ssErrors:GetValue(source)
@@ -972,7 +973,7 @@ class CompareMeans is StatisticalTest
                 i = 0 
                 repeat while i < betweenSources:GetSize()
                     text source = betweenSources:Get(i)
-                    if not withinResult:GetInformation():HasKey(source)
+                    if not ssErrors:HasKey(source)
                         HashTable<text, number> info = betweenResult:GetInformation():GetValue(source)
                         if info:HasKey("error ss") and not dfFactors:HasKey(source) and factorToError:HasKey(source)
                             number ssFactor = info:GetValue("ss")
@@ -1078,7 +1079,7 @@ class CompareMeans is StatisticalTest
                     result:SetDistributionTest(betweenResult:GetDistributionTest())
                     result:SetDistributionResults(betweenResult:GetDistributionResults())
                 end
-                if userRequestedPairwise or significantBetween or significantWithin and not skipPairwiseComparisons
+                if (userRequestedPairwise or significantBetween or significantWithin) and not skipPairwiseComparisons
                     // Pairwise tests are only necessary if the anova is significant
                     CompareMeansPairwise compare
                     compare:SetSignificanceLevel(GetSignificanceLevel())
@@ -1249,7 +1250,7 @@ class CompareMeans is StatisticalTest
             result:SetInformation(source, "error df", denominatorDegreesOfFreedom)
             result:SetInformation(source, "omega-squared", omega_squared)
             
-            if userRequestedPairwise or p <= GetSignificanceLevel() and not skipPairwiseComparisons
+            if (userRequestedPairwise or p <= GetSignificanceLevel()) and not skipPairwiseComparisons
                 // Pairwise tests are only necessary if the anova is significant
                 CompareMeansPairwise compare
                 compare:SetSignificanceLevel(GetSignificanceLevel())
@@ -1835,7 +1836,7 @@ class CompareMeans is StatisticalTest
                     end
                 end
             end
-            if userRequestedPairwise or significant and not skipPairwiseComparisons
+            if (userRequestedPairwise or significant) and not skipPairwiseComparisons
                 if userRequestedPairwise and multivariate
                     alert("Pairwise post hoc testing for multivariate designs is not supported yet")
                 end
@@ -2450,7 +2451,7 @@ class CompareMeans is StatisticalTest
             result:SetColumns(columnHeaders)
             result:SetSources(sources)
             result:SetExperimentalDesign(design)
-            if userRequestedPairwise or p <= GetSignificanceLevel() and not skipPairwiseComparisons
+            if (userRequestedPairwise or p <= GetSignificanceLevel()) and not skipPairwiseComparisons
                 // Pairwise tests are only necessary if the test is significant
                 CompareMeansPairwise compare
                 compare:SetSignificanceLevel(GetSignificanceLevel())
@@ -2612,7 +2613,7 @@ class CompareMeans is StatisticalTest
             result:SetColumns(columnHeaders)
             result:SetSources(sources)
             result:SetExperimentalDesign(design)
-            if userRequestedPairwise or p <= GetSignificanceLevel() and not skipPairwiseComparisons
+            if (userRequestedPairwise or p <= GetSignificanceLevel()) and not skipPairwiseComparisons
                 // Pairwise tests are only necessary if the test is significant
                 CompareMeansPairwise compare
                 compare:SetSignificanceLevel(GetSignificanceLevel())
@@ -2757,7 +2758,7 @@ class CompareMeans is StatisticalTest
     action TestPairwise(boolean test)
         userRequestedPairwise = test
         if not test
-            skipPairwiseComparison = true
+            skipPairwiseComparisons = true
         end
     end
 
@@ -3716,8 +3717,13 @@ class CompareMeans is StatisticalTest
         return newMatrix:GetSubMatrix(0, 0, designMatrix:GetRows(), colIndex)
     end
 
-    /* This is used to update the correct residual ss and df values for mixed design anovas */
-    private action UpdateAndGetErrorTerm(HashTable<text, number> ssErrors, HashTable<text, number> dfErrors, text interactionFactor, number ssInteraction, number dfInteraction) returns text
+    /*
+        Returns the error term an effect of a mixed design is tested
+        against: its within-subjects factors, such as phase:hour for
+        treatment:phase:hour, or the subject identifier for a
+        between-subjects effect.
+    */
+    private action GetErrorTerm(text interactionFactor) returns text
         Array<text> factors = interactionFactor:Split(":")
         Array<text> withinFactors = design:GetWithinSubjectsFactors()
         text errorFactor = ""
@@ -3736,19 +3742,10 @@ class CompareMeans is StatisticalTest
             end
             i = i + 1
         end
-        if ssErrors:HasKey(errorFactor)
-            ssErrors:Set(errorFactor, ssErrors:GetValue(errorFactor) - ssInteraction)
-            dfErrors:Set(errorFactor, dfErrors:GetValue(errorFactor) - dfInteraction)
-            return errorFactor
-        else
-            if ssErrors:HasKey(design:GetSubjectIdentifier())
-                ssErrors:Set(design:GetSubjectIdentifier(), ssErrors:GetValue(design:GetSubjectIdentifier()) - ssInteraction)
-            end
-            if dfErrors:HasKey(design:GetSubjectIdentifier())
-                dfErrors:Set(design:GetSubjectIdentifier(), dfErrors:GetValue(design:GetSubjectIdentifier()) - dfInteraction)
-            end
+        if errorFactor = ""
             return design:GetSubjectIdentifier()
         end
+        return errorFactor
     end
 
     /* Reporting helper actions */

@@ -554,11 +554,23 @@ class CompareVariances is StatisticalTest
             
             Matrix transformationMatrix = experimentalDesign:GetContrastMatrix(source)
 
+            // Solve the matrices against the identity matrix AX = B
+            Matrix A = transformationMatrix:Transpose():Multiply(identity):Multiply(transformationMatrix)
+            Matrix B = transformationMatrix:Transpose():Multiply(sscpResiduals):Multiply(transformationMatrix)
+            Matrix X = A:Inverse():Multiply(B)
+
+            // Degrees of freedom between subjects (different than n-1 for mixed designs)
+            number dfSubjects = numberOfSubjects - designMatrix:GetColumns()
+
+            // The effect's error term in the repeated measures ANOVA: X's trace is
+            // the residual sum of squares projected onto the effect's contrasts
+            // (it doesn't depend on how the contrasts are coded), on dfSubjects
+            // times the number of contrasts degrees of freedom. CompareMeans uses
+            // these for mixed designs.
+            result:SetInformation(source, "error ss", X:GetTrace())
+            result:SetInformation(source, "error df", dfSubjects * X:GetRows())
+
             if transformationMatrix:GetColumns() > 1    
-                // Solve the matrices against the identity matrix AX = B
-                Matrix A = transformationMatrix:Transpose():Multiply(identity):Multiply(transformationMatrix)
-                Matrix B = transformationMatrix:Transpose():Multiply(sscpResiduals):Multiply(transformationMatrix)
-                Matrix X = A:Inverse():Multiply(B)
     
                 // X is not a symmetric matrix
                 // Get eigenvalues of X matrix
@@ -580,9 +592,6 @@ class CompareVariances is StatisticalTest
                     i = i + 1 
                 end 
     
-                // Degrees of freedom between subjects (different than n-1 for mixed designs)
-                number dfSubjects = numberOfSubjects - designMatrix:GetColumns()
-        
                 // Degrees of freedom for effect or interaction
                 number dfFactor = X:GetRows()
     
@@ -621,8 +630,13 @@ class CompareVariances is StatisticalTest
                 // Greenhouse-Geisser epsilon
                 number ggCorrectionEpsilon = sumOfEvals * sumOfEvals / (sumOfSquaredEvals * dfFactor)
     
-                // Huynh-Feldt epsilon
+                // Huynh-Feldt epsilon, in Lecoutre's (1991) form on the error degrees
+                // of freedom. Box's epsilon is at most 1, so an estimate above 1 is
+                // set to 1 (Huynh and Feldt 1976, p. 75: "whenever [it] exceeds this
+                // upper bound the estimator is equated to 1.0"), as R's car, SPSS,
+                // SAS and Stata do for the corrected p-value.
                 number hfCorrectionEpsilon = ((dfSubjects + 1) * dfFactor * ggCorrectionEpsilon - 2.0) / (dfFactor * (dfSubjects - dfFactor * ggCorrectionEpsilon))
+                hfCorrectionEpsilon = math:MinimumOf(hfCorrectionEpsilon, 1.0)
 
                 // Mauchly's W Test Statistic (default)
                 result:SetTestStatistic(source, "W", mauchlys_w)
@@ -668,6 +682,24 @@ class CompareVariances is StatisticalTest
             // https://zief0002.github.io/matrix-algebra/statistical-application-sscp-variancecovariance-and-correlation-matrices.html#sscp-matrix
             // https://www.originlab.com/doc/en/UserGuide/UserGuide/Algorithms_(Repeated_Measures_ANOVA).html
             s = s + 1
+        end
+
+        // The subjects' error term, for the between-subjects effects: the
+        // residual sum of squares of each subject's total, divided by the
+        // number of measurements (the projection onto the vector of ones).
+        number subjectsErrorSS = 0
+        i = 0
+        repeat while i < sscpResiduals:GetRows()
+            integer j = 0
+            repeat while j < sscpResiduals:GetColumns()
+                subjectsErrorSS = subjectsErrorSS + sscpResiduals:Get(i, j)
+                j = j + 1
+            end
+            i = i + 1
+        end
+        if experimentalDesign:GetSubjectIdentifier() not= ""
+            result:SetInformation(experimentalDesign:GetSubjectIdentifier(), "error ss", subjectsErrorSS / sscpResiduals:GetRows())
+            result:SetInformation(experimentalDesign:GetSubjectIdentifier(), "error df", numberOfSubjects - designMatrix:GetColumns())
         end
         result:SetSignificanceLevel(GetSignificanceLevel())
         result:SetFormat(GetStatisticalFormatting())

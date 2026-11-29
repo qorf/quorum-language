@@ -118,7 +118,10 @@ class TridiagonalDecomposition
                 Matrix p = id:SubtractElements(change)
                 //holder starts as the identity, so this is right for i = 0 too
                 holder = holder:Multiply(p)
-                tridiagonal = p:Transpose():Multiply(tridiagonal):Multiply(p):Round(12)
+                // not rounded: rounding to 12 decimal places lost digits for a
+                // matrix of small numbers (scaled by 1e-9, eigenvalues were
+                // off in the fourth significant digit)
+                tridiagonal = p:Transpose():Multiply(tridiagonal):Multiply(p)
             end
             i = i + 1
         end
