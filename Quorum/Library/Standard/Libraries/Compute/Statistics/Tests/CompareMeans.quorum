@@ -1907,20 +1907,17 @@ class CompareMeans is StatisticalTest
                 NumberColumn absoluteDifference
                 absoluteDifference:SetHeader("absoluteDifference")
                 boolean zeroRankWarning = false
-                i = 0
-                repeat while i < column:GetSize()
-                    number value = column:GetAsNumber(i)
-                    if value not= 0 // Drop any zero difference from test
-                        if value < 0
-                            absoluteDifference:Add(math:AbsoluteValue(value))
-                        else
-                            absoluteDifference:Add(value)
-                        end
-                        noZerosDifference:Add(value)
+                // Each value's difference from the proposed median; a value equal to it is dropped
+                integer row = 0
+                repeat while row < column:GetSize()
+                    number difference = column:GetAsNumber(row) - userMedian
+                    if difference not= 0
+                        absoluteDifference:Add(math:AbsoluteValue(difference))
+                        noZerosDifference:Add(difference)
                     else
                         zeroRankWarning = true
                     end
-                    i = i + 1
+                    row = row + 1
                 end
 
                 // Sort the data for the difference into ascending order by absolute difference.
@@ -1938,19 +1935,19 @@ class CompareMeans is StatisticalTest
                 HashTable<text, number> sums
                 sums:Add("positive", 0)
                 sums:Add("negative", 0)
-                DataFrameColumn values = sorted:GetColumn(0)
+                DataFrameColumn differences = sorted:GetColumn(0)
                 DataFrameColumn ranksSigned = ranked:GetColumn(0):Copy()
-                i = 0
-                repeat while i < ranksSigned:GetSize()
-                    number value = values:GetAsNumber(i)
-                    number rank = ranksSigned:GetAsNumber(i)
-                    if value < userMedian
-                        ranksSigned:SetAsNumber(i, -1.0 * rank)
+                integer k = 0
+                repeat while k < ranksSigned:GetSize()
+                    number signedDifference = differences:GetAsNumber(k)
+                    number rank = ranksSigned:GetAsNumber(k)
+                    if signedDifference < 0
+                        ranksSigned:SetAsNumber(k, -1.0 * rank)
                         sums:Set("negative", sums:GetValue("negative") + rank)
                     else
                         sums:Set("positive", sums:GetValue("positive") + rank)
                     end
-                    i = i + 1
+                    k = k + 1
                 end
 
                 // Calculate the W Statistic, the smaller of the two sums

@@ -672,15 +672,15 @@ class CompareMeansPairwise is CompareMeans
                             error = math:SquareRoot(((numberOfSubjects * (numberOfSubjects + 1)) / 12.0) * (1.0 / sizeL + 1.0 / sizeR))
                             difference = (meanRankL-meanRankR)
                             t = difference / error
+                            // The tie correction divides the chi-squared by C = 1 - T / (N^3 - N), so z by its square root
+                            // (Sachs 1997; PMCMRplus's kwAllPairsNemenyiTest with dist = "Chisquare")
                             number tieCorrection = 1 - (tieCorrectionSum / (numberOfSubjects * numberOfSubjects * numberOfSubjects - numberOfSubjects))
-                            t = t / tieCorrection
+                            t = t / math:SquareRoot(tieCorrection)
                             number x2 = math:AbsoluteValue(t*t)
                             df = numberOfGroups - 1.0
                             x2Distribution:Setup(df)
                             p = x2Distribution:Survival(x2) 
                             pair:SetFormalTestName("Nemenyi Multiple Comparisons Test with tie correction")
-                            //  alert("Only accurate to about the second or third decimal when comparing to R.")  
-                            //  alert("NEEDS WORK.") 
                         else
                             // Nemenyi (Tukey-Kramer Approximation)
                             error = math:SquareRoot(((numberOfSubjects * (numberOfSubjects + 1)) / 12.0) * (1.0 / sizeL + 1.0 / sizeR))
