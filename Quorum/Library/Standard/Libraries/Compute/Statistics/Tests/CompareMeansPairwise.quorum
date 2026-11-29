@@ -532,7 +532,7 @@ class CompareMeansPairwise is CompareMeans
                         t = difference / error
                         q = math:SquareRoot(2) * math:AbsoluteValue(t)
                         qDistribution:Setup(numberOfGroups, degreesOfFreedom)
-                        p = (1 - qDistribution:CumulativeDistribution(q))
+                        p = (qDistribution:Survival(q))
                         pair:SetFormalTestName("Games-Howell Multiple Comparisons Test with Welch Correction") 
                     else
                         if sizeL = sizeR
@@ -549,7 +549,7 @@ class CompareMeansPairwise is CompareMeans
                             q = math:SquareRoot(2) * math:AbsoluteValue(t)
                         end
                         qDistribution:Setup(numberOfGroups, degreesOfFreedom)
-                        p = (1 - qDistribution:CumulativeDistribution(q))
+                        p = (qDistribution:Survival(q))
                         pair:SetFormalTestName("Tukey HSD Multiple Comparisons Test" + dfCorrectionName)   
                     end
                 else
@@ -663,7 +663,7 @@ class CompareMeansPairwise is CompareMeans
                         number q = math:AbsoluteValue(t) * math:SquareRoot(2)
                         df = numberOfGroups
                         qDistribution:Setup(df, q:GetPositiveInfinityValue())
-                        p = 1 - qDistribution:CumulativeDistribution(q)
+                        p = qDistribution:Survival(q)
                         pair:SetFormalTestName("Nemenyi-Tukey Multiple Comparisons Test")
                     else 
                         // If ties are present, use chi squared distribution.
@@ -677,7 +677,7 @@ class CompareMeansPairwise is CompareMeans
                             number x2 = math:AbsoluteValue(t*t)
                             df = numberOfGroups - 1.0
                             x2Distribution:Setup(df)
-                            p = 1 - x2Distribution:CumulativeDistribution(x2) 
+                            p = x2Distribution:Survival(x2) 
                             pair:SetFormalTestName("Nemenyi Multiple Comparisons Test with tie correction")
                             //  alert("Only accurate to about the second or third decimal when comparing to R.")  
                             //  alert("NEEDS WORK.") 
@@ -689,7 +689,7 @@ class CompareMeansPairwise is CompareMeans
                             number q = math:AbsoluteValue(t) * math:SquareRoot(2)
                             df = numberOfGroups
                             qDistribution:Setup(df, q:GetPositiveInfinityValue())
-                            p = 1 - qDistribution:CumulativeDistribution(q)
+                            p = qDistribution:Survival(q)
                             pair:SetFormalTestName("Nemenyi-Tukey-Kramer Multiple Comparisons Test")
                         end
                        
@@ -744,7 +744,7 @@ class CompareMeansPairwise is CompareMeans
                             difference = (meanRankL-meanRankR)
                             t = difference / error
                             number z = math:AbsoluteValue(t)
-                            p = 2.0 * (1.0 - zDistribution:CumulativeDistribution(z))
+                            p = 2.0 * (zDistribution:Survival(z))
         
                             if UsingStrictCorrection()
                                 // Adjust p-value using Bonferroni correction
@@ -807,7 +807,7 @@ class CompareMeansPairwise is CompareMeans
                             difference = (meanRankL-meanRankR)
                             t = difference / error
                             number z = math:AbsoluteValue(t)
-                            p = 2.0 * (1.0 - zDistribution:CumulativeDistribution(z))
+                            p = 2.0 * (zDistribution:Survival(z))
         
                             if UsingStrictCorrection()
                                 // Adjust p-value using Bonferroni correction

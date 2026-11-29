@@ -69,8 +69,37 @@ class NormalDistribution is NumberDistribution
         number gammaX = -dev / (standardDeviation * math:squareRoot2)
         Gamma gamma
         number ret = gamma:RegularizedGammaQ(0.5, gammaX * gammaX, gamma:DEFAULT_EPSILON, 10000)
-        if x < 0
-            ret = 2 - ret
+        // ret is the probability of being at least |dev| from the mean, on
+        // either side; below the mean, P(X <= x) is half of it. Returning
+        // it directly keeps small left-tail probabilities' digits.
+        if dev < 0
+            return 0.5 * ret
+        end
+        return 1 - (0.5 * ret)
+    end
+
+    /*
+        Returns P(X > x), computed from the upper tail directly, so very small
+        probabilities keep their digits (R: pnorm(x, mean, sd, lower.tail = FALSE)).
+
+        Attribute: Parameter x the value
+        Attribute: Returns the probability that a value is greater than x
+    */
+    action Survival(number x) returns number
+        number dev = x - mean
+        Math math
+        if math:AbsoluteValue(dev) > 40 * standardDeviation
+            if dev > 0
+                return 0
+            else
+                return 1
+            end
+        end
+        number gammaX = -dev / (standardDeviation * math:squareRoot2)
+        Gamma gamma
+        number ret = gamma:RegularizedGammaQ(0.5, gammaX * gammaX, gamma:DEFAULT_EPSILON, 10000)
+        if dev > 0
+            return 0.5 * ret
         end
         return 1 - (0.5 * ret)
     end

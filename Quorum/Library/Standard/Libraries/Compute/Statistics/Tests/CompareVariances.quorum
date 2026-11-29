@@ -440,11 +440,11 @@ class CompareVariances is StatisticalTest
 
         // Chi-Squared Approximation (for large sample sizes)
         x2distribution:Setup(df1)
-        number pX2 = 1.0 - x2distribution:CumulativeDistribution(x2)
+        number pX2 = x2distribution:Survival(x2)
 
         // F-Test Approximation (for small sample sizes)
         fdistribution:Setup(df1, df2)
-        number pF = 1.0 - fdistribution:CumulativeDistribution(f)
+        number pF = fdistribution:Survival(f)
 
         CompareVariancesResult result
         Array<text> sources
@@ -594,20 +594,22 @@ class CompareVariances is StatisticalTest
                 number mauchlys_w = productOfEvals / math:RaiseToPower(sumOfEvals / dfFactor, dfFactor)
                 number rho = 1.0 - (2.0 * dfFactor * dfFactor + dfFactor + 2.0)/(6.0 * dfFactor * dfSubjects)
                 number approx_chi_w = -1.0 * rho * dfSubjects * math:NaturalLogarithm(mauchlys_w)
+                // the upper tails of chi-squared on df and df + 4 degrees of freedom
                 x2distribution:Setup(df)
-                number p1 = x2distribution:CumulativeDistribution(approx_chi_w)
+                number p1 = x2distribution:Survival(approx_chi_w)
                 x2distribution:Setup(df+4)
-                number p2 = x2distribution:CumulativeDistribution(approx_chi_w)
+                number p2 = x2distribution:Survival(approx_chi_w)
                 number w2 = ((dfFactor + 2.0) * (dfFactor - 1.0) * (dfFactor - 2.0) * (2.0 * dfFactor * dfFactor * dfFactor + 6 * dfFactor * dfFactor + 3 * dfFactor + 2))
                 w2 = w2 / (288 * dfFactor * dfFactor * dfSubjects * dfSubjects * rho * rho)
-                number p_w = 1.0 - p1 - w2 * (p2 - p1)
+                // the same as 1 - P1 - w2 (P2 - P1) with the lower tails P, written in upper tails
+                number p_w = p1 + w2 * (p2 - p1)
     
                 // See: https://real-statistics.com/anova-repeated-measures/sphericity/additional-information-sphericity/    
                 // Test Statistics: JNS' V
                 number jns_v = sumOfEvals * sumOfEvals / sumOfSquaredEvals
                 number approx_chi_v = 0.5 * numberOfSubjects * dfFactor * dfFactor * (jns_v - 1.0/(dfFactor))
                 x2distribution:Setup(df)
-                number p_v = 1.0 - x2distribution:CumulativeDistribution(approx_chi_v)
+                number p_v = x2distribution:Survival(approx_chi_v)
 
                 // The equations can be found here:
                 // https://pingouin-stats.org/generated/pingouin.epsilon.html
@@ -1003,15 +1005,10 @@ class CompareVariances is StatisticalTest
             if useMeanAsCenter
                 center = group:Mean()
             elseif useMedianAsCenter 
-                // median in dataframe calculation different from levene's requirement, manually calculate
-                Vector v = group:GetColumn(0):ConvertToVector()
-                v:Sort()
-                size = v:GetSize()
-                if size mod 2 = 1
-                    center = v:Get(size / 2)
-                else
-                    center = 0.5 * (v:Get((size / 2) - 1) + v:Get(size / 2))
-                end
+                // Brown-Forsythe: each group's median, from the Median calculation
+                Median medianCalculation
+                group:GetColumn(0):Calculate(medianCalculation)
+                center = medianCalculation:GetMedian()
             elseif useTrimmedMeanAsCenter
                 alert("Trimmed mean not yet implemented") 
             end

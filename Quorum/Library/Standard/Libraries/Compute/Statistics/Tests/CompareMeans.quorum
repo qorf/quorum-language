@@ -905,7 +905,7 @@ class CompareMeans is StatisticalTest
                         number meanSSResiduals = ssResiduals / dfResiduals
                         fDistribution:Setup(dfFactor, dfResiduals)
                         number f = meanSSFactor / meanSSResiduals
-                        number p = 1.0 - fDistribution:CumulativeDistribution(f)
+                        number p = fDistribution:Survival(f)
                         if p <= GetSignificanceLevel()
                             significantWithin = true
                         end
@@ -949,13 +949,13 @@ class CompareMeans is StatisticalTest
         
                             number ggcorrection = vResult:GetInformation():GetValue(source):GetValue("gg")
                             fDistribution:Setup(ggcorrection*dfn, ggcorrection*dfd)
-                            number ggp = 1.0 - fDistribution:CumulativeDistribution(result:GetInformation():GetValue(source):GetValue("F"))
+                            number ggp = fDistribution:Survival(result:GetInformation():GetValue(source):GetValue("F"))
                             result:SetInformation(source,"gg", ggcorrection)
                             result:SetInformation(source,"gg p", ggp)
         
                             number hfcorrection = vResult:GetInformation():GetValue(source):GetValue("hf")
                             fDistribution:Setup(hfcorrection*dfn, hfcorrection*dfd)
-                            number hfp = 1.0 - fDistribution:CumulativeDistribution(result:GetInformation():GetValue(source):GetValue("F"))
+                            number hfp = fDistribution:Survival(result:GetInformation():GetValue(source):GetValue("F"))
                             result:SetInformation(source,"hf", hfcorrection)
                             result:SetInformation(source,"hf p", hfp)
                         end
@@ -984,7 +984,7 @@ class CompareMeans is StatisticalTest
                             number meanSSResiduals = ssResiduals / dfResiduals
                             fDistribution:Setup(dfFactor, dfResiduals)
                             number f = meanSSFactor / meanSSResiduals
-                            number p = 1.0 - fDistribution:CumulativeDistribution(f)
+                            number p = fDistribution:Survival(f)
                             if p <= GetSignificanceLevel()
                                 significantBetween = true
                             end
@@ -1029,13 +1029,13 @@ class CompareMeans is StatisticalTest
             
                                 number ggcorrection = vResult:GetInformation():GetValue(errorSource):GetValue("gg")
                                 fDistribution:Setup(ggcorrection*dfn, ggcorrection*dfd)
-                                number ggp = 1.0 - fDistribution:CumulativeDistribution(result:GetInformation():GetValue(source):GetValue("F"))
+                                number ggp = fDistribution:Survival(result:GetInformation():GetValue(source):GetValue("F"))
                                 result:SetInformation(source,"gg", ggcorrection)
                                 result:SetInformation(source,"gg p", ggp)
             
                                 number hfcorrection = vResult:GetInformation():GetValue(errorSource):GetValue("hf")
                                 fDistribution:Setup(hfcorrection*dfn, hfcorrection*dfd)
-                                number hfp = 1.0 - fDistribution:CumulativeDistribution(result:GetInformation():GetValue(source):GetValue("F"))
+                                number hfp = fDistribution:Survival(result:GetInformation():GetValue(source):GetValue("F"))
                                 result:SetInformation(source,"hf", hfcorrection)
                                 result:SetInformation(source,"hf p", hfp)
                             end
@@ -1219,7 +1219,7 @@ class CompareMeans is StatisticalTest
 
             number f = numerator / denominator
             fDistribution:Setup(numeratorDegreesOfFreedom, denominatorDegreesOfFreedom)
-            number p = 1.0 - fDistribution:CumulativeDistribution(f)
+            number p = fDistribution:Survival(f)
             number omega_squared = (numeratorDegreesOfFreedom * (f - 1.0)) / (numeratorDegreesOfFreedom * (f - 1.0) + groupSizes:GetTotal())
 
             Array<text> sources
@@ -1487,7 +1487,7 @@ class CompareMeans is StatisticalTest
                         end
                         number f = ((1.0 - math:RaiseToPower(wilksLambda, 1.0/t)) / math:RaiseToPower(wilksLambda, 1.0/t)) * (df2 / df1)
                         fDistribution:Setup(df1, df2)
-                        number pvalue = 1.0 - fDistribution:CumulativeDistribution(f)
+                        number pvalue = fDistribution:Survival(f)
                         text statSource = source+"Wilks Lambda"
                         result:SetTestStatistic(source, "Wilks Lambda", wilksLambda)
                         result:SetTestStatistic(statSource, "F", f)
@@ -1517,7 +1517,7 @@ class CompareMeans is StatisticalTest
                         df2 = 2.0 * (s * n + 1.0) 
                         f = (hotellingTrace / s) * (df2 / df1)
                         fDistribution:Setup(df1, df2)
-                        pvalue = 1.0 - fDistribution:CumulativeDistribution(f)
+                        pvalue = fDistribution:Survival(f)
                         statSource = source+"Hotelling Trace"
                         result:SetTestStatistic(source, "Hotelling Trace", hotellingTrace)
                         result:SetTestStatistic(statSource, "F", f)
@@ -1544,7 +1544,7 @@ class CompareMeans is StatisticalTest
                         df2 = s * (2.0 * n + s + 1.0) 
                         f = (pillaiTrace / (s - pillaiTrace)) * (df2 / df1)
                         fDistribution:Setup(df1, df2)
-                        pvalue = 1.0 - fDistribution:CumulativeDistribution(f)
+                        pvalue = fDistribution:Survival(f)
                         statSource = source+"Pillai Trace"
                         result:SetTestStatistic(source, "Pillai Trace", pillaiTrace)
                         result:SetTestStatistic(statSource, "F", f)
@@ -1600,7 +1600,7 @@ class CompareMeans is StatisticalTest
                         number factorVariation = (ssFactor - dfFactor * meanSSResiduals)
                         fDistribution:Setup(dfFactor, dfResiduals)
                         number f = meanSSFactor / meanSSResiduals
-                        number p = 1.0 - fDistribution:CumulativeDistribution(f)
+                        number p = fDistribution:Survival(f)
                         
                         // The generalization calculations assume all factors to be manipulated by default
                         HashTable<text, text> measuredFactors
@@ -1798,13 +1798,13 @@ class CompareMeans is StatisticalTest
     
                                 number ggcorrection = mauchlyResult:GetInformation():GetValue(source):GetValue("gg")
                                 fDistribution:Setup(ggcorrection*dfn, ggcorrection*dfd)
-                                number ggp = 1.0 - fDistribution:CumulativeDistribution(result:GetInformation():GetValue(source):GetValue("F"))
+                                number ggp = fDistribution:Survival(result:GetInformation():GetValue(source):GetValue("F"))
                                 result:SetInformation(source,"gg", ggcorrection)
                                 result:SetInformation(source,"gg p", ggp)
     
                                 number hfcorrection = mauchlyResult:GetInformation():GetValue(source):GetValue("hf")
                                 fDistribution:Setup(hfcorrection*dfn, hfcorrection*dfd)
-                                number hfp = 1.0 - fDistribution:CumulativeDistribution(result:GetInformation():GetValue(source):GetValue("F"))
+                                number hfp = fDistribution:Survival(result:GetInformation():GetValue(source):GetValue("F"))
                                 result:SetInformation(source,"hf", hfcorrection)
                                 result:SetInformation(source,"hf p", hfp)
                             end
@@ -1973,7 +1973,7 @@ class CompareMeans is StatisticalTest
                 number z = (math:AbsoluteValue(W - meanW) - correction) / sdW
         
                 // Calculate two-tailed probability value from normal distribution
-                number p = 2.0 * (1.0 - zdistribution:CumulativeDistribution(z))
+                number p = 2.0 * (zdistribution:Survival(z))
         
                 // Calculate effect size
                 number r = math:AbsoluteValue(z) / math:SquareRoot(n)
@@ -2236,9 +2236,9 @@ class CompareMeans is StatisticalTest
             if correction = 0.5
                 p = 2.0 * zdistribution:CumulativeDistribution(z)
             elseif correction = -0.5
-                p = 2.0 * (1.0 - zdistribution:CumulativeDistribution(z))
+                p = 2.0 * (zdistribution:Survival(z))
             else
-                p = 2.0 * (1.0 - zdistribution:CumulativeDistribution(z))
+                p = 2.0 * (zdistribution:Survival(z))
             end
     
             // Calculate effect size
@@ -2413,7 +2413,7 @@ class CompareMeans is StatisticalTest
             // Calculate probability value from chi-squared distribution
             number df = k-1
             x2distribution:Setup(df)
-            number p = 1.0 - x2distribution:CumulativeDistribution(q)
+            number p = x2distribution:Survival(q)
     
             // Calculate effect size
             number kendalls_w = q / (n * (k -1))
@@ -2574,7 +2574,7 @@ class CompareMeans is StatisticalTest
             // Calculate probability value from chi-squared distribution
             number df = k-1
             x2distribution:Setup(df)
-            number p = 1.0 - x2distribution:CumulativeDistribution(h)
+            number p = x2distribution:Survival(h)
     
             // Calculate effect size
             number eta_sqr = (h - k + 1) / (n - k)
