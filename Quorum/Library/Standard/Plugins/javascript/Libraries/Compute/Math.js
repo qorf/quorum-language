@@ -105,6 +105,11 @@ function plugins_quorum_Libraries_Compute_Math_() {
         return Math.pow(value, power);
     };
 
+    // e to a power, with exp rather than pow(e, power), as on Java
+    this.RaiseNaturalNumberToPower$quorum_number = function (power) {
+        return Math.exp(power);
+    };
+
     this.DegreesToRadians$quorum_number = function (degrees) {
         return degrees * Math.PI / 180;
     };

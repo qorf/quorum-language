@@ -134,6 +134,15 @@ class plugins_quorum_Libraries_Compute_Math_():
 			return float("nan")
 
 
+	def RaiseNaturalNumberToPower__quorum_number (self, power):
+		# e to a power, with exp rather than pow(e, power), as on Java: an
+		# infinity on overflow, as Java's Math.exp gives
+		try:
+			return math.exp(power)
+		except OverflowError:
+			return float("inf")
+
+
 	def DegreesToRadians__quorum_number (self, degrees):
 		return degrees * math.pi / 180
 

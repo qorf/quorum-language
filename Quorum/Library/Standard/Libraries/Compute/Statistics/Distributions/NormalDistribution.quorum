@@ -21,11 +21,68 @@ class NormalDistribution is NumberDistribution
     number solverAbsoluteAccuracy = DEFAULT_INVERSE_ABSOLUTE_ACCURACY
     number mean = 0
     number standardDeviation = 1.0
-    // Kept for every call: making a Gamma fills its 15 Lanczos coefficients
-    // into a new array, and the studentized range calls this class's
-    // CumulativeDistribution tens of thousands of times for each p-value
-    Gamma gamma
     Math math
+
+    /*
+        The standard normal distribution's coefficients, from W. J. Cody,
+        "Rational Chebyshev Approximations for the Error Function,"
+        Mathematics of Computation 23 (1969), 631-637: Table II (n = 4) for
+        erf on |x| <= 0.5, Table III (n = 8) for erfc on 0.46875 <= x <= 4
+        and Table IV (n = 5) for erfc on x >= 4, with maximal relative errors
+        below 1e-18. Each is rescaled for the standard normal value t =
+        x sqrt 2, so the formulas take t itself rather than a rounded t /
+        sqrt 2 (ComputeShaders' Compute/References/NormalDistribution/
+        rescale.py does this in 50-digit arithmetic and checks the paper's
+        coefficients against Cody's CALERF in netlib's SPECFUN, ACM
+        Algorithm 715). They equal those of Cody's ANORM, which R's pnorm uses.
+    */
+    // |t| <= 0.46875 sqrt 2: P(Z <= t) = 1/2 + t (sum a_j t^2j) / (sum b_j t^2j)
+    private constant number SMALL_LIMIT = 0.6629126073623883
+    private constant number SMALL_A0 = 18154.98125334356
+    private constant number SMALL_A1 = 1067.6894854603709
+    private constant number SMALL_A2 = 161.02823106855587
+    private constant number SMALL_A3 = 2.2352520354606837
+    private constant number SMALL_A4 = 0.06568233791820745
+    private constant number SMALL_B0 = 45507.78933502673
+    private constant number SMALL_B1 = 10260.932208618979
+    private constant number SMALL_B2 = 976.0985517377767
+    private constant number SMALL_B3 = 47.202581904688245
+    // up to 4 sqrt 2 = sqrt 32: P(Z > |t|) = exp(-t^2/2) (sum c_j |t|^j) / (sum d_j |t|^j)
+    private constant number MIDDLE_LIMIT = 5.656854249492381
+    private constant number MIDDLE_C0 = 9842.714838383978
+    private constant number MIDDLE_C1 = 11602.65143764735
+    private constant number MIDDLE_C2 = 6848.190450536283
+    private constant number MIDDLE_C3 = 2494.5375852903726
+    private constant number MIDDLE_C4 = 597.2702763948002
+    private constant number MIDDLE_C5 = 93.50665613217785
+    private constant number MIDDLE_C6 = 8.883149794388377
+    private constant number MIDDLE_C7 = 0.39894151208813466
+    private constant number MIDDLE_C8 = 1.0765576773720192e-8
+    private constant number MIDDLE_D0 = 19685.429676859992
+    private constant number MIDDLE_D1 = 38912.00328609327
+    private constant number MIDDLE_D2 = 34900.95272114598
+    private constant number MIDDLE_D3 = 18615.571640885097
+    private constant number MIDDLE_D4 = 6485.558298266761
+    private constant number MIDDLE_D5 = 1519.3775994075547
+    private constant number MIDDLE_D6 = 235.387901782625
+    private constant number MIDDLE_D7 = 22.266688044328117
+    // beyond: P(Z > |t|) = exp(-t^2/2) / |t| (1/sqrt(2 pi) + z (sum e_j z^j) / (sum f_j z^j)), z = 1/t^2
+    private constant number INVERSE_SQUARE_ROOT_TWO_PI = 0.3989422804014327
+    private constant number FAR_E0 = -2.9112874951168793e-5
+    private constant number FAR_E1 = -0.0014216191932278934
+    private constant number FAR_E2 = -0.022235277870649807
+    private constant number FAR_E3 = -0.12740116116024736
+    private constant number FAR_E4 = -0.215898534057957
+    private constant number FAR_E5 = -0.023073441764940174
+    private constant number FAR_F0 = 7.297515550839662e-5
+    private constant number FAR_F1 = 0.0037823963320275824
+    private constant number FAR_F2 = 0.06598813786892856
+    private constant number FAR_F3 = 0.4682382124808651
+    private constant number FAR_F4 = 1.284260096144911
+    // past this many standard deviations, the tail is below the smallest number
+    private constant number LARGEST_STANDARD_VALUE = 40
+    // exp(-t^2/2) is taken in two factors, t rounded down to sixteenths and the rest (Cody)
+    private constant number SIXTEENTHS = 16
 
     action GetLowerBound returns number
         return mean:GetNegativeInfinityValue()
@@ -59,26 +116,7 @@ class NormalDistribution is NumberDistribution
                    distribution takes a value less than or equal to x
     */
     action CumulativeDistribution(number x) returns number
-        number dev = x - mean
-
-        //Basically, 40 standard deviations is extreme, so just return 1 or 0 at that point
-        if math:AbsoluteValue(dev) > 40 * standardDeviation
-            if dev < 0
-                return 0
-            else
-                return 1
-            end
-        end
-
-        number gammaX = -dev / (standardDeviation * math:squareRoot2)
-        number ret = gamma:RegularizedGammaQ(0.5, gammaX * gammaX, gamma:DEFAULT_EPSILON, 10000)
-        // ret is the probability of being at least |dev| from the mean, on
-        // either side; below the mean, P(X <= x) is half of it. Returning
-        // it directly keeps small left-tail probabilities' digits.
-        if dev < 0
-            return 0.5 * ret
-        end
-        return 1 - (0.5 * ret)
+        return StandardCumulativeDistribution((x - mean) / standardDeviation)
     end
 
     /*
@@ -89,20 +127,55 @@ class NormalDistribution is NumberDistribution
         Attribute: Returns the probability that a value is greater than x
     */
     action Survival(number x) returns number
-        number dev = x - mean
-        if math:AbsoluteValue(dev) > 40 * standardDeviation
-            if dev > 0
+        // P(X > x) = P(Z <= (mean - x) / standardDeviation), by symmetry
+        return StandardCumulativeDistribution((mean - x) / standardDeviation)
+    end
+
+    /*
+        P(Z <= t) for the standard normal Z, from Cody's rational Chebyshev
+        approximations (see the coefficients above): about 16 significant
+        digits everywhere, including far into either tail, where the
+        probability is computed directly rather than as 1 minus something.
+    */
+    private action StandardCumulativeDistribution(number t) returns number
+        number size = math:AbsoluteValue(t)
+        if size <= SMALL_LIMIT
+            number square = t * t
+            number smallNumerator = (((SMALL_A4 * square + SMALL_A3) * square + SMALL_A2) * square + SMALL_A1) * square + SMALL_A0
+            number smallDenominator = (((square + SMALL_B3) * square + SMALL_B2) * square + SMALL_B1) * square + SMALL_B0
+            return 0.5 + t * smallNumerator / smallDenominator
+        end
+        if size > LARGEST_STANDARD_VALUE
+            if t < 0
                 return 0
-            else
-                return 1
             end
+            return 1
         end
-        number gammaX = -dev / (standardDeviation * math:squareRoot2)
-        number ret = gamma:RegularizedGammaQ(0.5, gammaX * gammaX, gamma:DEFAULT_EPSILON, 10000)
-        if dev > 0
-            return 0.5 * ret
+
+        // the ratio that multiplies exp(-t^2/2) in P(Z > |t|)
+        number ratio = 0
+        if size <= MIDDLE_LIMIT
+            number numerator = ((((((((MIDDLE_C8 * size + MIDDLE_C7) * size + MIDDLE_C6) * size + MIDDLE_C5) * size + MIDDLE_C4) * size +
+                MIDDLE_C3) * size + MIDDLE_C2) * size + MIDDLE_C1) * size + MIDDLE_C0)
+            number denominator = (((((((size + MIDDLE_D7) * size + MIDDLE_D6) * size + MIDDLE_D5) * size + MIDDLE_D4) * size +
+                MIDDLE_D3) * size + MIDDLE_D2) * size + MIDDLE_D1) * size + MIDDLE_D0
+            ratio = numerator / denominator
+        else
+            number z = 1.0 / (size * size)
+            number farNumerator = ((((FAR_E5 * z + FAR_E4) * z + FAR_E3) * z + FAR_E2) * z + FAR_E1) * z + FAR_E0
+            number farDenominator = ((((z + FAR_F4) * z + FAR_F3) * z + FAR_F2) * z + FAR_F1) * z + FAR_F0
+            ratio = (INVERSE_SQUARE_ROOT_TWO_PI + z * farNumerator / farDenominator) / size
         end
-        return 1 - (0.5 * ret)
+
+        // exp(-t^2/2) = exp(-w^2/2) exp(-(t - w)(t + w)/2), w = |t| rounded
+        // down to sixteenths: w^2 is exact, so rounding in t^2 costs no digits
+        number rounded = math:Floor(size * SIXTEENTHS) / SIXTEENTHS
+        number rest = (size - rounded) * (size + rounded)
+        number tail = math:RaiseNaturalNumberToPower(-0.5 * rounded * rounded) * math:RaiseNaturalNumberToPower(-0.5 * rest) * ratio
+        if t < 0
+            return tail
+        end
+        return 1 - tail
     end
 
     /*  This action overrides the standard Inverse Cumulative Distribution action to one
