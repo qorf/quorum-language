@@ -96,7 +96,10 @@ void main()
 	uint entityID = gl_InstanceIndex;
 	
 	Instances instances = pushConstants.instances;
-	InstanceData instanceData = instances.data[entityID];
+	// Read the instance's fields straight from the buffer: some drivers (AMD's
+	// Windows driver, 2.0.279) drop the upper 32 bits of buffer references when
+	// a struct holding them is copied into a local, so its reads go nowhere.
+#define instanceData (instances.data[entityID])
 	
 	mat4 modelTransform = instanceData.modelTransform;
 	
