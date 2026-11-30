@@ -12274,7 +12274,11 @@ The ring is one of the editor's own items: it isn't saved,
     */
     private action ConvertToProjectFile(text path) returns File
         File file
-        file:SetWorkingDirectory(projectLocation:GetAbsolutePath())
+        // A scene opened outside any project has no project folder. Its
+        // files are then found as a running game finds them.
+        if projectLocation not= undefined
+            file:SetWorkingDirectory(projectLocation:GetAbsolutePath())
+        end
         file:SetPath(path)
         return file
     end
