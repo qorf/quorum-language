@@ -1,5 +1,7 @@
 package Libraries.Robots.Spike
 
+use Libraries.Multitasking.Task
+
 /*
     The Bargraph library is used to graph and display bargraphs in the SPIKE App. 
     The categories in the bargraph are the different color values from the Color library.
@@ -7,6 +9,7 @@ package Libraries.Robots.Spike
     Attribute: Example
     
     use Libraries.Robots.Spike.Bargraph
+    use Libraries.Robots.Spike.Color
     Bargraph bg
     Color color
     bg:SetValue(color:RED, 0.5)
@@ -22,6 +25,7 @@ class Bargraph
         Attribute: Example
 
         use Libraries.Robots.Spike.Bargraph
+        use Libraries.Robots.Spike.Color
         Bargraph bg
         Color color
         bg:SetValue(color:RED, 0.5)
@@ -40,6 +44,7 @@ private system action ChangeNative(integer color, number value)
 
         Attribute: Example
         use Libraries.Robots.Spike.Bargraph
+        use Libraries.Robots.Spike.Color
         Bargraph bg
         Color color
         bg:SetValue(color:RED, 0.5)
@@ -62,13 +67,29 @@ private system action ClearAllNative()
 
         Attribute: Example
         use Libraries.Robots.Spike.Bargraph
+        use Libraries.Robots.Spike.Color
         Bargraph bg
         Color color
         bg:SetValue(color:RED, 0.5)
         number redValue = bg:GetValue(color:RED)
     */
 
-system action GetValue(integer color) returns number
+action GetValue(integer color) returns number
+    Task waiting
+    GetValueNative(color, waiting)
+    waiting:Wait()
+    return GetResultNative(waiting)
+end
+
+/*
+    This action starts GetValue's work on the hub and hands it to the
+    multitasking library, which runs it until it is done; GetValue then
+    waits for the given task (Libraries.Multitasking.Task's Wait).
+
+    Attribute: Parameter color The color constant whose value will be returned (see Color)
+    Attribute: Parameter waiting The task that runs until the work is done.
+*/
+private system action GetValueNative(integer color, Task waiting)
 
 
     /*
@@ -77,6 +98,7 @@ system action GetValue(integer color) returns number
         Attribute: Example
         use Libraries.Robots.Spike.Bargraph
         use Libraries.Robots.Spike.Hub
+        use Libraries.Robots.Spike.Color
         Bargraph bg
         Hub hb
         Color color
@@ -98,6 +120,7 @@ private system action HideNative()
         Attribute: Example
 
         use Libraries.Robots.Spike.Bargraph
+        use Libraries.Robots.Spike.Color
         Bargraph bg
         Color color
         bg:SetValue(color:RED, 0.5)
@@ -117,6 +140,7 @@ private system action SetValueNative(integer color, number value)
         Attribute: Example
 
         use Libraries.Robots.Spike.Bargraph
+        use Libraries.Robots.Spike.Color
         Bargraph bg
         Color color
         bg:SetValue(color:RED, 0.5)
@@ -128,4 +152,13 @@ end
 
 private system action ShowNative(boolean fullscreen)
 
+
+/*
+    This action returns what the hub gave back for the work a task waited
+    for, such as a value read from the hub.
+
+    Attribute: Parameter waiting The task that waited for the work.
+    Attribute: Returns The value the hub gave back.
+*/
+private system action GetResultNative(Task waiting) returns number
 end

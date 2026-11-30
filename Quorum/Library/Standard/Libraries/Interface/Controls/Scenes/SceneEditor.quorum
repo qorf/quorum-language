@@ -83,6 +83,7 @@ use Libraries.Interface.Controls.Scenes.Items.CameraPerspectiveItem
 use Libraries.Interface.Controls.Scenes.Items.EditorItem2D
 use Libraries.Interface.Controls.Scenes.Items.CameraItem
 use Libraries.Interface.Controls.Scenes.Items.EditorItem3D
+use Libraries.Interface.Controls.Scenes.Items.SceneViewCue
 use Libraries.Game.Scenes.DefaultSceneManager
 use Libraries.Game.Scenes.SceneProperties
 use Libraries.Game.Scenes.Scene
@@ -124,6 +125,7 @@ use Libraries.Game.Graphics.Worlds.TerrainRampPreview
 use Libraries.Game.Graphics.Worlds.TerrainRegionOutline
 use Libraries.Game.Graphics.Worlds.TerrainRegion
 use Libraries.Game.Graphics.Worlds.TerrainBrush
+use Libraries.Game.Graphics.Worlds.TerrainDescriber
 use Libraries.Interface.Controls.Scenes.Items.EditorCamera3D
 use Libraries.Compute.Ray
 use Libraries.Interface.Controls.Scenes.Dialogs.SceneEditorFindDialog
@@ -155,6 +157,9 @@ use Libraries.Game.Graphics.Worlds.TerrainWater
 use Libraries.Game.Graphics.Worlds.TerrainLake
 use Libraries.Game.Graphics.Worlds.TerrainRiver
 use Libraries.Interface.Controls.Scenes.Items.TerrainPathLine
+use Libraries.Interface.Controls.Scenes.Items.LakeLevelHandle
+use Libraries.Interface.Controls.Scenes.Items.CollisionOutline
+use Libraries.Game.Physics.PhysicsProperties3D
 use Libraries.Interface.Undo.SceneEditorRiverEdit
 use Libraries.Game.Graphics.Worlds.WaterShaderProgram
 use Libraries.Interface.Controls.Scenes.Dialogs.TerrainWaterPropertiesDialog
@@ -240,6 +245,26 @@ class SceneEditor is Control, DefaultSceneManager
     integer cameraOrbitX = 0
     integer cameraOrbitY = 0
     integer cameraZoom = 0
+    // True from the first camera key going down until the last one is up,
+    // so the view is described once, when the whole move ends.
+    boolean cameraKeysMoving = false
+    SceneViewDescription viewDescription
+    // The two items the focus goes to after a camera move, in turn, so a
+    // screen reader reads what the camera sees (AnnounceCameraView).
+    SceneViewCue firstViewCue
+    SceneViewCue secondViewCue
+    // The items in view being stepped through from a view cue (Tab), and
+    // which one the cue is on: -1 while not stepping (BrowseView).
+    Array<Item3D> viewItems
+    integer viewItemIndex = -1
+    // Says numbers as the terrain cursor does, one decimal, no ".0" (FormatPlace).
+    TerrainDescriber placeWords
+    // What a moved item is on, and what it was on when the move started,
+    // for "now on" and "now off" (AnnounceSelectionStopped).
+    ScenePlacementDescription placement
+    Item3D supportAtMoveStart = undefined
+    // Where the moved item was when the move started, for the way it moved.
+    Vector3 positionAtMoveStart
 
     // How fast held camera keys move it: turns and orbits in radians a
     // second (90 degrees), slides as a share of the view distance a second,
@@ -697,6 +722,40 @@ class SceneEditor is Control, DefaultSceneManager
     TerrainRiver chosenRiver = undefined
     integer chosenRiverPoint = -1
     boolean riverDragging = false
+    // How many clicks the last press of the pointer was: 2 for the second
+    // click of a double-click (SetPointerClickCount).
+    integer pointerClickCount = 0
+    // Whether a river was being drawn last frame, and whether the status
+    // line shows the river's words, so the sections and the line follow
+    // when drawing starts and ends.
+    boolean riverDrawingShown = false
+    boolean riverStatusShown = false
+
+    // The lake chosen with the Fill water tool, to raise and lower: its
+    // terrain, its handle and where the handle stands, the spill point's
+    // marker, and the handle's drag: the level it is dragged to, whether it
+    // moved, the time since the water last filled again, and the water
+    // before the drag, for undo.
+    TerrainLake chosenLake = undefined
+    EditorTerrain chosenLakeTerrain = undefined
+    LakeLevelHandle lakeHandle = undefined
+    // The collision outlines over items with physics in the selected 3D
+    // layer, the layer they are in, and whether they show (the Show
+    // collision shapes checkbox in a layer's Physics section).
+    Array<CollisionOutline> collisionOutlines
+    EditorLayer3D collisionOutlineLayer = undefined
+    boolean showCollisionShapes = true
+    number lakeHandleX = 0
+    number lakeHandleZ = 0
+    TerrainPathLine spillMarker = undefined
+    boolean lakeDragging = false
+    boolean lakeDragMoved = false
+    number lakeDragLevel = 0
+    number lakeRefillSeconds = 0
+    WaterState lakeDragBefore = undefined
+    constant number LAKE_REFILL_SECONDS = 0.15
+    // How far Alt+] and Alt+[ raise and lower a chosen lake.
+    constant number LAKE_STEP = 0.5
     boolean riverDragMoved = false
     number riverDragX = 0
     number riverDragZ = 0
@@ -813,10 +872,10 @@ class SceneEditor is Control, DefaultSceneManager
 
         Array<text> start = undefined
         Array<text> goal = undefined
-        // The "Contains" action can correctly test for backslashes, but the "Split" command requires the escape character "\\", or it crashes
+        // Split(delimiter, false) splits on the literal backslash on every back end
         if projectPath:Contains("\")
-            start = projectPath:Split("\\")
-            goal = goalPath:Split("\\")
+            start = projectPath:Split("\", false)
+            goal = goalPath:Split("\", false)
         else
             start = projectPath:Split("/")
             goal = goalPath:Split("/")
@@ -1256,12 +1315,19 @@ action Update(number seconds)
         UpdateRiverDrag()
         UpdateRegionDrag()
         UpdateItemDrag()
+        UpdateRiverDrawingShown()
+        UpdateLakeDrag(seconds)
+        // A chosen lake is let go once Fill water isn't the tool.
+        if chosenLake not= undefined and (brushTerrain = undefined or brushTerrain:GetToolNumber() not= brushTerrain:FILL_WATER_TOOL)
+            DropChosenLake()
+        end
         UpdateCameraKeys()
         UpdateFollowCamera()
         // The vehicle guides go wherever the car is, however it moved.
         if vehicleGuides not= undefined and vehicleGuides:IsShowing()
             vehicleGuides:Follow()
         end
+        UpdateCollisionOutlines()
         UpdateTerrainGridPatch()
         // A click in the view gives the scene editor the focus; a preview
         // being placed takes it back, so Enter and the arrow keys reach it.
@@ -1324,17 +1390,19 @@ action Update(number seconds)
 //                camera:Move(workVector3)
             end
     
-            if IsFocused() or manager:GetFocus() is EditorItem3D
+            // While a view cue has the focus, the keys move the item it came
+            // from (GetKeyFocus), so the focus needn't go back to it.
+            if KeysActOnEditor() or GetKeyFocus() is EditorItem3D
                 moved = false
                 workVector3:Set(0, 0, 0)
 
                 EditorItem3D focus = undefined
 
-                if IsFocused()
+                if KeysActOnEditor()
                     isCursor = true
                     focus = cast(EditorItem3D, cast(Object, layer:GetCursor()))
                 else
-                    focus = cast(EditorItem3D, manager:GetFocus())
+                    focus = cast(EditorItem3D, GetKeyFocus())
                 end
     
                 boolean gridSnapEnabled = IsGridSnapping()
@@ -2304,12 +2372,8 @@ action Update(number seconds)
                 highlight:SetNextFocus(filterHighlights:Get(counter + 1))
             end 
 
-            number x = math:Round(item:GetGlobalX(), 2)
-            number y = math:Round(item:GetGlobalY(), 2)
-            number z = math:Round(item:GetGlobalZ(), 2)
-
             highlight:SetName(item:GetName())
-            highlight:SetDescription((counter + 1) + " of " + filterHighlights:GetSize() + ": " + x + ", " + y + ", " + z)
+            highlight:SetDescription((counter + 1) + " of " + filterHighlights:GetSize() + ": " + FormatPlace(item:GetGlobalX(), item:GetGlobalY(), item:GetGlobalZ()))
             counter = counter + 1
         end
 
@@ -4736,6 +4800,10 @@ action Update(number seconds)
             PressRegionTool(terrain, x, y)
             return now
         end
+        // With Fill water, a press on the chosen lake's handle drags it.
+        if terrain not= undefined and terrain:GetToolNumber() = terrain:FILL_WATER_TOOL and BeginLakeDrag(x, y)
+            return now
+        end
         Vector3 hit = PickPointerGround(terrain, x, y)
         if hit = undefined
             return now
@@ -5268,34 +5336,377 @@ the foliage there is drawn again, the terrain is
             NotifyAccessibility(terrain, "There is no ground there to pour water on.")
             return now
         end
+        TerrainWater water = terrain:GetWater()
+        // A click on a lake's water chooses it, to raise or lower it.
+        TerrainLake clicked = water:GetLakeAt(x, z)
+        if clicked not= undefined and not clicked:IsFollowingGround()
+            ChooseLake(terrain, clicked)
+            return now
+        end
         WaterState before
         before:Copy(terrain)
-        TerrainWater water = terrain:GetWater()
-        number level = RoundTenth(data:GetSurfaceHeight(x, z) + terrain:GetWaterDepth())
-        TerrainLake existing = water:GetMaskedLakeAt(x, z)
-        text oldName = ""
-        if existing not= undefined
-            oldName = existing:GetName()
-        end
-        TerrainLake lake = water:FillLake(x, z, level)
+        // The water's depth is above the bottom of the hollow it runs to,
+        // so a click on a hollow's side or its floor gives the same lake.
+        TerrainLake probe
+        number bottom = probe:FindBottom(data, x, z)
+        number level = RoundTenth(bottom + terrain:GetWaterDepth())
+        integer mode = terrain:GetWaterFillMode()
+        TerrainLake lake = water:FillLake(x, z, level, mode)
         if lake = undefined
-            NotifyAccessibility(terrain, "There is no hollow here to hold water: the ground slopes away, so the water would run off.")
+            if mode = probe:FILL_POURED
+                NotifyAccessibility(terrain, "There is no hollow here to hold water: the ground slopes away, so the water would run off.")
+            else
+                NotifyAccessibility(terrain, "No ground here is lower than the water's level, so nothing filled.")
+            end
             return now
         end
         if lake:GetName() = ""
-            if oldName not= ""
-                lake:SetName(oldName)
-            else
-                lake:SetName("Lake " + water:GetLakeCount())
-            end
+            lake:SetName("Lake " + water:GetLakeCount())
         end
         terrain:WaterChanged()
-        text stoppedAt = "water at " + level
-        if water:DidLastFillSpill()
-            stoppedAt = "water at " + RoundTenth(lake:GetLevel()) + ", the hollow's rim"
+        text size = "" + lake:GetWaterCellCount() + " cells, about " + RoundTenth(lake:GetWidth()) + " by " + RoundTenth(lake:GetDepth()) +
+            ", deepest " + RoundTenth(lake:GetDeepest(data))
+        text message = "Filled " + lake:GetName() + " to height " + RoundTenth(lake:GetLevel()) + ": " + size + "."
+        HideSpillMarker()
+        if mode = probe:FILL_POURED and lake:IsSpilled()
+            if lake:DidReachEdge()
+                message = "The water reached the terrain's edge at height " + RoundTenth(lake:GetLevel()) + ", where it would run off: " + size + "."
+            else
+                message = "Stopped at the hollow's rim at height " + RoundTenth(lake:GetLevel()) + ", near " + RoundTenth(lake:GetSpillX()) + ", " +
+                    RoundTenth(lake:GetSpillZ()) + ", where it would spill: " + size + ". Raise the ground there, or choose To the level."
+            end
+            ShowSpillMarker(terrain, lake:GetSpillX(), lake:GetSpillZ())
+        elseif lake:DidReachEdge()
+            message = message + " The water reached the terrain's edge, so the lake stops there."
         end
-        RecordWaterChange(terrain, before, "fill " + lake:GetName(), "Filled the hollow: " + stoppedAt + ", " +
-            lake:GetWaterCellCount() + " cells, about " + RoundTenth(lake:GetWidth()) + " by " + RoundTenth(lake:GetDepth()) + ".")
+        RecordWaterChange(terrain, before, "fill " + lake:GetName(), message + " Alt+] and Alt+[ raise and lower it.")
+        ChooseLake(terrain, lake, false)
+    end
+
+    /*
+    This action sets how the Fill water tool fills: up to its level,
+    wherever the hollow's rim is, or as poured water, which stops at the
+    rim.
+
+    Attribute: Parameter terrain The terrain
+    Attribute: Parameter mode TerrainLake's FILL_TO_LEVEL (0) or FILL_POURED (1)
+    */
+    action SetWaterFillMode(EditorTerrain terrain, integer mode)
+        if terrain = undefined
+            return now
+        end
+        terrain:SetWaterFillMode(mode)
+        TerrainBrushChanged(terrain)
+        if terrain:GetWaterFillMode() = 0
+            NotifyAccessibility(terrain, "Fill water: to the level.")
+        else
+            NotifyAccessibility(terrain, "Fill water: like poured water, stopping at the hollow's rim.")
+        end
+    end
+
+    /*
+    This action chooses a lake, to raise or lower its water with Alt+] and
+    Alt+[ or by dragging its handle, and says how to.
+
+    Attribute: Parameter terrain The lake's terrain
+    Attribute: Parameter lake The lake
+    */
+    action ChooseLake(EditorTerrain terrain, TerrainLake lake)
+        ChooseLake(terrain, lake, true)
+    end
+
+    /*
+    Chooses a lake, saying so if asked.
+    */
+    private action ChooseLake(EditorTerrain terrain, TerrainLake lake, boolean report)
+        chosenLake = lake
+        chosenLakeTerrain = terrain
+        PlaceLakeHandle()
+        if report and lake not= undefined
+            TerrainData data = terrain:GetWorldTerrain():GetData()
+            NotifyAccessibility(terrain, lake:GetName() + ", water at " + RoundTenth(lake:GetLevel()) + ", " + RoundTenth(lake:GetDeepest(data)) +
+                " deep. Alt+] and Alt+[ raise and lower it; drag its handle up or down.")
+        end
+    end
+
+    /*
+    This action lets go of the chosen lake, and hides its handle.
+
+    Attribute: Returns True if a lake was chosen
+    */
+    action DropChosenLake returns boolean
+        if chosenLake = undefined
+            return false
+        end
+        chosenLake = undefined
+        chosenLakeTerrain = undefined
+        lakeDragging = false
+        if lakeHandle not= undefined
+            lakeHandle:Hide()
+        end
+        HideSpillMarker()
+        return true
+    end
+
+    /*
+    Puts the chosen lake's handle at its lowest ground, up to its water.
+    */
+    private action PlaceLakeHandle
+        if chosenLake = undefined or chosenLakeTerrain = undefined
+            return now
+        end
+        EditorLayer layer = GetSelectedLayer()
+        if not (layer is EditorLayer3D)
+            return now
+        end
+        if lakeHandle = undefined
+            LakeLevelHandle handle
+            handle:SetName("Lake Handle")
+            lakeHandle = handle
+            EditorLayer3D layer3D = cast(EditorLayer3D, layer)
+            layer3D:Add(handle)
+        end
+        TerrainData data = chosenLakeTerrain:GetWorldTerrain():GetData()
+        number ground = chosenLake:GetLowestGround(data)
+        number handleX = chosenLake:GetLowestX()
+        number handleZ = chosenLake:GetLowestZ()
+        if not chosenLake:IsMasked()
+            handleX = chosenLake:GetX()
+            handleZ = chosenLake:GetZ()
+            if data:HasHeight(handleX, handleZ)
+                ground = data:GetSurfaceHeight(handleX, handleZ)
+            end
+        end
+        number level = chosenLake:GetLevel()
+        if lakeDragging
+            level = lakeDragLevel
+        end
+        lakeHandleX = handleX
+        lakeHandleZ = handleZ
+        lakeHandle:Place(handleX, ground, handleZ, level)
+        lakeHandle:Show()
+    end
+
+    /*
+    This action raises or lowers the chosen lake's water by an amount, as
+    one step to undo. Alt+] and Alt+[ call it, with the Fill water tool.
+
+    Attribute: Parameter change How much to raise it, or less than 0 to lower it
+    */
+    action StepLakeLevel(number change)
+        if chosenLake = undefined or not CanChangeWater(chosenLakeTerrain)
+            return now
+        end
+        EditorTerrain terrain = chosenLakeTerrain
+        WaterState before
+        before:Copy(terrain)
+        SetChosenLakeLevel(RoundTenth(chosenLake:GetLevel() + change))
+        text changeName = "raise " + chosenLake:GetName()
+        if change < 0
+            changeName = "lower " + chosenLake:GetName()
+        end
+        RecordWaterChange(terrain, before, changeName, DescribeChosenLake())
+    end
+
+    /*
+    Sets the chosen lake's level: a lake of water cells fills again at it
+    (in its own way, to the level or poured), and the handle follows.
+    */
+    private action SetChosenLakeLevel(number level)
+        if chosenLake = undefined
+            return now
+        end
+        TerrainWater water = chosenLakeTerrain:GetWater()
+        water:SetLake(chosenLake, chosenLake:GetX(), chosenLake:GetZ(), chosenLake:GetWidth(), chosenLake:GetDepth(), level)
+        chosenLakeTerrain:WaterChanged()
+        PlaceLakeHandle()
+    end
+
+    /*
+    Returns the chosen lake's level and depth, as words.
+    */
+    private action DescribeChosenLake returns text
+        TerrainData data = chosenLakeTerrain:GetWorldTerrain():GetData()
+        text result = chosenLake:GetName() + ": water at " + RoundTenth(chosenLake:GetLevel()) + ", " + RoundTenth(chosenLake:GetDeepest(data)) + " deep"
+        if chosenLake:IsSpilled() and chosenLake:GetFillMode() = chosenLake:FILL_POURED
+            result = result + ", stopped at its rim"
+        end
+        return result + "."
+    end
+
+    /*
+    This action starts dragging the chosen lake's handle, when the pointer
+    is pressed near it: dragging up or down raises or lowers the water.
+
+    Attribute: Parameter x The pointer's x on the screen
+    Attribute: Parameter y The pointer's y on the screen
+    Attribute: Returns True if the press was on the handle
+    */
+    action BeginLakeDrag(number x, number y) returns boolean
+        if chosenLake = undefined or lakeHandle = undefined or not lakeHandle:IsShowing()
+            return false
+        end
+        Ray pickRay = GetPointerRay(x, y)
+        if pickRay = undefined
+            return false
+        end
+        // How close the ray passes to the handle's post, across the
+        // ground, at the point along it nearest the post.
+        Vector3 origin = pickRay:GetOrigin()
+        Vector3 direction = pickRay:GetDirection()
+        number flatLength = direction:GetX() * direction:GetX() + direction:GetZ() * direction:GetZ()
+        if flatLength < 0.000001
+            return false
+        end
+        number along = ((lakeHandleX - origin:GetX()) * direction:GetX() + (lakeHandleZ - origin:GetZ()) * direction:GetZ()) / flatLength
+        if along < 0
+            return false
+        end
+        number passX = origin:GetX() + direction:GetX() * along - lakeHandleX
+        number passZ = origin:GetZ() + direction:GetZ() * along - lakeHandleZ
+        number passY = origin:GetY() + direction:GetY() * along
+        number distance = math:SquareRoot(passX * passX + passZ * passZ)
+        number reach = math:MaximumOf(1.5, math:SquareRoot(flatLength) * along * 0.03)
+        TerrainData data = chosenLakeTerrain:GetWorldTerrain():GetData()
+        number ground = chosenLake:GetLowestGround(data)
+        if distance > reach or passY < ground - reach or passY > chosenLake:GetLevel() + reach
+            return false
+        end
+        lakeDragging = true
+        lakeDragMoved = false
+        lakeDragLevel = chosenLake:GetLevel()
+        lakeRefillSeconds = 0
+        WaterState before
+        before:Copy(chosenLakeTerrain)
+        lakeDragBefore = before
+        return true
+    end
+
+    /*
+    This action returns true while the chosen lake's handle is dragged.
+
+    Attribute: Returns True while dragging
+    */
+    action IsDraggingLake returns boolean
+        return lakeDragging
+    end
+
+    /*
+    This action follows the pointer while the lake's handle is dragged: the
+    water's level is where the pointer's ray meets an upright plane through
+    the handle, facing the camera. The handle follows at once; the water
+    fills again every so often, and when the drag ends.
+
+    Attribute: Parameter x The pointer's x on the screen
+    Attribute: Parameter y The pointer's y on the screen
+    */
+    action DragLake(number x, number y)
+        if not lakeDragging or chosenLake = undefined
+            return now
+        end
+        Ray pickRay = GetPointerRay(x, y)
+        if pickRay = undefined
+            return now
+        end
+        Vector3 origin = pickRay:GetOrigin()
+        Vector3 direction = pickRay:GetDirection()
+        // The plane's normal: the camera's way, level.
+        number normalX = lakeHandleX - origin:GetX()
+        number normalZ = lakeHandleZ - origin:GetZ()
+        number facing = direction:GetX() * normalX + direction:GetZ() * normalZ
+        if math:AbsoluteValue(facing) < 0.000001
+            return now
+        end
+        number along = (normalX * normalX + normalZ * normalZ) / facing
+        if along < 0
+            return now
+        end
+        lakeDragLevel = RoundTenth(origin:GetY() + direction:GetY() * along)
+        TerrainData data = chosenLakeTerrain:GetWorldTerrain():GetData()
+        number ground = chosenLake:GetLowestGround(data)
+        if lakeDragLevel < ground + 0.1
+            lakeDragLevel = RoundTenth(ground + 0.1)
+        end
+        lakeDragMoved = true
+        PlaceLakeHandle()
+    end
+
+    /*
+    While the lake's handle is dragged: the water fills again at most every
+    0.15 seconds, and once more when the button is let go, as one step to
+    undo.
+    */
+    private action UpdateLakeDrag(number seconds)
+        if not lakeDragging
+            return now
+        end
+        lakeRefillSeconds = lakeRefillSeconds + seconds
+        if strokeMonitor:IsMouseButtonPressed(mouseButtons:LEFT)
+            if lakeDragMoved and lakeRefillSeconds >= LAKE_REFILL_SECONDS and lakeDragLevel not= chosenLake:GetLevel()
+                lakeRefillSeconds = 0
+                SetChosenLakeLevel(lakeDragLevel)
+            end
+            return now
+        end
+        lakeDragging = false
+        if not lakeDragMoved or chosenLake = undefined
+            return now
+        end
+        SetChosenLakeLevel(lakeDragLevel)
+        if lakeDragBefore not= undefined
+            RecordWaterChange(chosenLakeTerrain, lakeDragBefore, "change " + chosenLake:GetName(), DescribeChosenLake())
+        end
+        lakeDragBefore = undefined
+    end
+
+    /*
+    Returns the ray from the camera through a point on the screen, or
+    undefined outside a 3D layer.
+    */
+    private action GetPointerRay(number x, number y) returns Ray
+        EditorLayer selectedLayer = GetSelectedLayer()
+        if not (selectedLayer is EditorLayer3D)
+            return undefined
+        end
+        EditorLayer3D layer3D = cast(EditorLayer3D, selectedLayer)
+        EditorCamera3D camera = layer3D:GetEditorCamera()
+        // GetPickRay mirrors x across the view, so the pointer's x is
+        // mirrored first.
+        number mirroredX = 2 * GetGlobalX() + camera:GetWidth() - x
+        return camera:GetPickRay(mirroredX, y, GetGlobalX(), GetGlobalY(), camera:GetWidth(), camera:GetHeight())
+    end
+
+    /*
+    Marks where poured water would spill over a hollow's rim.
+    */
+    private action ShowSpillMarker(EditorTerrain terrain, number x, number z)
+        EditorLayer layer = GetSelectedLayer()
+        if not (layer is EditorLayer3D)
+            return now
+        end
+        if spillMarker = undefined
+            TerrainPathLine marker
+            marker:SetName("Spill Point")
+            spillMarker = marker
+            EditorLayer3D layer3D = cast(EditorLayer3D, layer)
+            layer3D:Add(marker)
+        end
+        Array<number> xs
+        Array<number> zs
+        xs:Add(x)
+        zs:Add(z)
+        spillMarker:Forget()
+        spillMarker:Place(terrain:GetWorldTerrain():GetData(), xs, zs, 0)
+        spillMarker:Show()
+    end
+
+    /*
+    Hides the spill point's marker.
+    */
+    private action HideSpillMarker
+        if spillMarker not= undefined
+            spillMarker:Hide()
+        end
     end
 
     /*
@@ -5724,7 +6135,13 @@ the foliage there is drawn again, the terrain is
             return now
         end
         if riverDrawing
-            AddRiverDraftPoint(terrain, x, z)
+            // A click on the last point, or the second click of a
+            // double-click, finishes the river.
+            if (byMouse and pointerClickCount >= 2) or (riverDraftX:GetSize() >= 2 and IsNearLastRiverPoint(x, z))
+                FinishRiverDrawing()
+            else
+                AddRiverDraftPoint(terrain, x, z)
+            end
             return now
         end
         TerrainWater water = terrain:GetWater()
@@ -5771,6 +6188,7 @@ the foliage there is drawn again, the terrain is
         end
         // Anywhere else: a new river starts here.
         riverDrawing = true
+        riverStatusShown = false
         riverTerrain = terrain
         riverDraftX:Empty()
         riverDraftZ:Empty()
@@ -5780,7 +6198,7 @@ the foliage there is drawn again, the terrain is
         chosenRiverPoint = -1
         ShowRiverLine(terrain, riverDraftX, riverDraftZ, 0)
         NotifyAccessibility(terrain, "Started a river at " + RoundTenth(x) + ", " + RoundTenth(z) + ", ground height " + RoundTenth(data:GetSurfaceHeight(x, z)) +
-            ". Click, or move the cursor and press Space, to add its next point. Press Enter to finish it, or Escape to stop.")
+            ". Click, or move the cursor and press Space, to add its next point. Double-click, click the last point again or press Enter to finish it, or Escape to stop.")
     end
 
     /*
@@ -5802,6 +6220,17 @@ the foliage there is drawn again, the terrain is
         riverDraftX:Add(x)
         riverDraftZ:Add(z)
         ShowRiverLine(terrain, riverDraftX, riverDraftZ, riverDraftX:GetSize() - 1)
+        riverStatusShown = false
+        // A point in the sea or a lake ends the river there, if the
+        // terrain is set to.
+        if terrain:IsRiverEndingInWater()
+            text waterName = GetWaterNameAt(terrain, x, z)
+            if waterName not= ""
+                NotifyAccessibility(terrain, "Point " + riverDraftX:GetSize() + " is in " + waterName + ", so the river ends there.")
+                FinishRiverDrawing()
+                return now
+            end
+        end
         number drop = data:GetSurfaceHeight(lastX, lastZ) - data:GetSurfaceHeight(x, z)
         text slope = "the ground drops " + RoundTenth(drop)
         if drop < 0
@@ -5809,7 +6238,99 @@ the foliage there is drawn again, the terrain is
         elseif drop = 0
             slope = "the ground is level"
         end
-        NotifyAccessibility(terrain, "Point " + riverDraftX:GetSize() + ", " + RoundTenth(apart) + " units from the last; " + slope + ". Press Enter to finish the river.")
+        NotifyAccessibility(terrain, "Point " + riverDraftX:GetSize() + ", " + RoundTenth(apart) + " units from the last; " + slope + ". Double-click, click this point again or press Enter to finish the river.")
+    end
+
+    /*
+    Returns the name of the water at a place, the sea or a lake, or "" if
+    it is dry.
+    */
+    private action GetWaterNameAt(EditorTerrain terrain, number x, number z) returns text
+        TerrainWater water = terrain:GetWater()
+        TerrainLake lake = water:GetLakeAt(x, z)
+        if lake not= undefined
+            if lake:GetName() = ""
+                return "a lake"
+            end
+            return lake:GetName()
+        end
+        TerrainData data = terrain:GetWorldTerrain():GetData()
+        if water:HasSea() and data:HasHeight(x, z) and data:GetSurfaceHeight(x, z) < water:GetSeaLevel()
+            return "the sea"
+        end
+        return ""
+    end
+
+    /*
+    Returns true if a place is near the last point of the river being drawn,
+    close enough to be a click on it.
+    */
+    private action IsNearLastRiverPoint(number x, number z) returns boolean
+        if riverDraftX:IsEmpty()
+            return false
+        end
+        integer last = riverDraftX:GetSize() - 1
+        number apartX = x - riverDraftX:Get(last)
+        number apartZ = z - riverDraftZ:Get(last)
+        return apartX * apartX + apartZ * apartZ <= RIVER_POINT_REACH * RIVER_POINT_REACH
+    end
+
+    /*
+    This action keeps how many clicks the last press of the pointer was, such
+    as 2 for the second click of a double-click. The 3D view's click
+    behavior sets it before the press is handled.
+
+    Attribute: Parameter count The click count
+    */
+    action SetPointerClickCount(integer count)
+        pointerClickCount = count
+    end
+
+    /*
+    This action sets whether a river being drawn finishes when a point is
+    put in water, the sea or a lake.
+
+    Attribute: Parameter terrain The terrain
+    Attribute: Parameter value True to finish in water
+    */
+    action SetRiverEndingInWater(EditorTerrain terrain, boolean value)
+        if terrain = undefined
+            return now
+        end
+        terrain:SetRiverEndingInWater(value)
+        if value
+            NotifyAccessibility(terrain, "A river being drawn finishes when it reaches water.")
+        else
+            NotifyAccessibility(terrain, "A river being drawn doesn't finish in water.")
+        end
+    end
+
+    /*
+    Follows the river being drawn: the line above the palette says how many
+    points it has and how to finish it, and when drawing starts or ends,
+    the Brush and Water sections show or hide Finish river and Stop.
+    */
+    private action UpdateRiverDrawingShown
+        if riverDrawing and not riverStatusShown
+            riverStatusShown = true
+            ShowPlacementStatus("River: " + riverDraftX:GetSize() + " points. Double-click or click the last point to finish, or press Enter; Escape stops.")
+        elseif not riverDrawing and riverStatusShown
+            riverStatusShown = false
+            ShowPlacementStatus("")
+        end
+        if riverDrawing not= riverDrawingShown
+            riverDrawingShown = riverDrawing
+            EditorTerrain shown = brushTerrain
+            if riverTerrain not= undefined
+                shown = riverTerrain
+            end
+            if shown not= undefined
+                TerrainBrushChanged(shown)
+                if terrainWaterPropertiesDialog:IsShowing()
+                    terrainWaterPropertiesDialog:Refresh()
+                end
+            end
+        end
     end
 
     /*
@@ -10058,6 +10579,16 @@ The Brush section's "Describe the area" button calls it.
         if terrain = undefined
             return now
         end
+        // With Fill water, which has no strength, the keys raise and lower
+        // the chosen lake.
+        if terrain:GetToolNumber() = terrain:FILL_WATER_TOOL and chosenLake not= undefined
+            if stronger
+                StepLakeLevel(LAKE_STEP)
+            else
+                StepLakeLevel(-LAKE_STEP)
+            end
+            return now
+        end
         TerrainBrush brush = terrain:GetBrush()
         number strength = brush:GetStrength()
         if stronger
@@ -10254,9 +10785,15 @@ The ring is one of the editor's own items: it isn't saved,
     This action shows the beam and crosshair wherever the ring shows: at
     the brush of the terrain whose tool is chosen, or at the terrain cursor.
     They are sized for the camera's distance each frame, so they stay about
-    the same size on screen, and pulse as the settings say.
+    the same size on screen, and pulse as the settings say. While an item
+    from the palette is being placed, the beam follows its placeholder
+    instead, and the crosshair hides.
     */
     private action UpdateCursorMarks(number seconds)
+        // While an item from the palette is being placed, the beam stands on
+        // the placeholder instead, so even a very small item can be found
+        // from far away.
+        boolean onPreview = not IsTerrainBrushActive() and HasActivePreview() and GetSelectedLayer() is EditorLayer3D
         EditorTerrain shown = undefined
         if IsTerrainBrushActive()
             shown = brushTerrain
@@ -10266,17 +10803,28 @@ The ring is one of the editor's own items: it isn't saved,
             shown = cursorTerrain
         end
         EditorLayer layer = GetSelectedLayer()
-        if shown = undefined or not shown:IsBrushOnGround() or not (layer is EditorLayer3D)
+        if not onPreview and (shown = undefined or not shown:IsBrushOnGround() or not (layer is EditorLayer3D))
             HideCursorMarks()
             return now
         end
         EditorLayer3D layer3D = cast(EditorLayer3D, layer)
-        TerrainData data = shown:GetWorldTerrain():GetData()
-        number x = shown:GetBrushX()
-        number z = shown:GetBrushZ()
+        TerrainData data = undefined
+        number x = 0
+        number z = 0
         number ground = 0
-        if data:HasHeight(x, z)
-            ground = data:GetSurfaceHeight(x, z)
+        if onPreview
+            // The beam's foot is at the placeholder's origin, which is the
+            // base of most kit models.
+            x = activePreview:GetGlobalX()
+            z = activePreview:GetGlobalZ()
+            ground = activePreview:GetGlobalY()
+        else
+            data = shown:GetWorldTerrain():GetData()
+            x = shown:GetBrushX()
+            z = shown:GetBrushZ()
+            if data:HasHeight(x, z)
+                ground = data:GetSurfaceHeight(x, z)
+            end
         end
         Camera camera = layer3D:GetCamera()
         Vector3 eye = camera:GetPosition()
@@ -10334,7 +10882,7 @@ The ring is one of the editor's own items: it isn't saved,
             cursorBeamShown = false
         end
 
-        if cursorSettings:IsShowingCrosshair()
+        if cursorSettings:IsShowingCrosshair() and not onPreview
             if cursorCrosshair = undefined
                 TerrainCursorCrosshair crosshair
                 crosshair:SetName("Terrain Cursor Crosshair")
@@ -10878,6 +11426,7 @@ The ring is one of the editor's own items: it isn't saved,
         end
         EditorLayer3D layer = cast(EditorLayer3D, GetSelectedLayer())
         EditorCamera3D camera = layer:GetEditorCamera()
+        cameraKeysMoving = true
         if move = constants:CAMERA_LOOK
             if x not= 0
                 cameraLookX = x
@@ -10918,6 +11467,9 @@ The ring is one of the editor's own items: it isn't saved,
     Attribute: Parameter y The key's y: -1, 0 or 1
     */
     action StopCameraMove(integer move, integer x, integer y)
+        // TEMPORARY logging for the camera announcement.
+        SharedLogger cameraLogger
+        cameraLogger:Log("StopCameraMove move " + move + " x " + x + " y " + y + ", keysMoving " + cameraKeysMoving + ", look " + cameraLookX + " " + cameraLookY + ", slide " + cameraSlideX + " " + cameraSlideY + ", orbit " + cameraOrbitX + " " + cameraOrbitY + ", zoom " + cameraZoom)
         if move = constants:CAMERA_LOOK
             if x not= 0 and cameraLookX = x
                 cameraLookX = 0
@@ -10948,6 +11500,232 @@ The ring is one of the editor's own items: it isn't saved,
                 cameraZoom = 0
             end
         end
+        cameraLogger:Log("StopCameraMove after: keysMoving " + cameraKeysMoving + ", still moving " + IsCameraKeyMoving())
+        if cameraKeysMoving and not IsCameraKeyMoving()
+            cameraKeysMoving = false
+            AnnounceCameraView()
+        end
+    end
+
+    /*
+    Returns true while any of the 3D camera's key moves is still going.
+    */
+    private action IsCameraKeyMoving returns boolean
+        if cameraLookX not= 0 or cameraLookY not= 0 or cameraSlideX not= 0 or cameraSlideY not= 0
+            return true
+        end
+        return cameraOrbitX not= 0 or cameraOrbitY not= 0 or cameraZoom not= 0
+    end
+
+    /*
+    Says what the 3D camera sees once a move ends: the item nearest the
+    middle of the view and how far it is, which way the camera faces, then
+    the next items and how many are in view.
+    */
+    private action AnnounceCameraView
+        // TEMPORARY logging for the camera announcement.
+        SharedLogger cameraLogger
+        if not (GetSelectedLayer() is EditorLayer3D)
+            cameraLogger:Log("AnnounceCameraView: the selected layer isn't 3D")
+            return now
+        end
+        EditorLayer3D layer = cast(EditorLayer3D, GetSelectedLayer())
+        EditorCamera3D camera = layer:GetEditorCamera()
+        if camera = undefined
+            cameraLogger:Log("AnnounceCameraView: no editor camera")
+            return now
+        end
+        // The view as it is after the last turn, not the last frame drawn.
+        camera:Update()
+        text message = viewDescription:Describe(layer, GetEditorTag())
+        cameraLogger:Log("AnnounceCameraView: accessibility " + (accessibility not= undefined) + ", message '" + message + "'")
+        ShowViewCue(message, viewDescription:GetLastNearest())
+    end
+
+    /*
+    This action returns a place as a screen reader says it: each number to
+    one decimal place, with no ".0", as the terrain cursor says its place:
+    "41.3, 0.8, -7.5".
+
+    Attribute: Parameter x The x coordinate
+    Attribute: Parameter y The y coordinate
+    Attribute: Parameter z The z coordinate
+    Attribute: Returns The place in words
+    */
+    action FormatPlace(number x, number y, number z) returns text
+        return placeWords:FormatAmount(x) + ", " + placeWords:FormatAmount(y) + ", " + placeWords:FormatAmount(z)
+    end
+
+    /*
+    This action returns a 2D place as a screen reader says it: "41.3, 0.8".
+
+    Attribute: Parameter x The x coordinate
+    Attribute: Parameter y The y coordinate
+    Attribute: Returns The place in words
+    */
+    action FormatPlace(number x, number y) returns text
+        return placeWords:FormatAmount(x) + ", " + placeWords:FormatAmount(y)
+    end
+
+    /*
+    This action has a screen reader say a message by moving the focus to a
+    view cue named with it and outlined on an item, as after a camera move,
+    since a focus change is read every time and an announcement often
+    isn't. In a 2D layer, which has no view cues, it is announced instead.
+    Escape, or any key but the arrows, gives the focus back.
+
+    Attribute: Parameter message What the screen reader says
+    Attribute: Parameter target The item to outline, or undefined for the spot straight ahead
+    */
+    action SayThroughViewCue(text message, Item3D target)
+        if GetSelectedLayer() is EditorLayer3D
+            ShowViewCue(message, target)
+        else
+            NotifyAccessibility(me, message)
+        end
+    end
+
+    /*
+    This action gives the focus to the view cue that doesn't have it, named
+    with a sentence and outlined on an item, so a screen reader reads it as
+    a focus change. The cues take turns, so each call is a new focus change,
+    even when the sentence is the same. The camera keys and the arrow keys
+    both call it when their last key comes up. Escape, Tab or any other key
+    gives the focus back.
+
+    Attribute: Parameter message What the screen reader says
+    Attribute: Parameter target The item to outline, or undefined for the spot straight ahead
+    */
+    private action ShowViewCue(text message, Item3D target)
+        // Any new cue ends stepping through the view; BrowseView goes on.
+        viewItemIndex = -1
+        if not (GetSelectedLayer() is EditorLayer3D)
+            return now
+        end
+        EditorLayer3D layer = cast(EditorLayer3D, GetSelectedLayer())
+        EditorCamera3D camera = layer:GetEditorCamera()
+        if camera = undefined
+            return now
+        end
+        Item focus = manager:GetFocus()
+        Item returnTo = focus
+        if focus is SceneViewCue
+            SceneViewCue focusedCue = cast(SceneViewCue, focus)
+            returnTo = focusedCue:GetReturnItem()
+        end
+        if returnTo = undefined
+            returnTo = me
+        end
+        SceneViewCue cue = firstViewCue
+        if focus not= undefined and focus:Equals(firstViewCue)
+            cue = secondViewCue
+        end
+        PlaceViewCue(cue, layer, camera)
+        cue:SetName(message)
+        cue:SetTarget(target)
+        cue:SetReturnItem(returnTo)
+        // TEMPORARY logging for the view cues.
+        SharedLogger cueLogger
+        cueLogger:Log("ShowViewCue: '" + message + "', back to '" + returnTo:GetName() + "'")
+        cue:Focus()
+    end
+
+    /*
+    This action steps through the items in view from a view cue: 1 for the
+    next, left to right, -1 for the one before. Each step moves the focus to
+    the other view cue, named with the item's name, distance, compass
+    direction and place, such as "Tree, 8 meters, north-west, 2 of 7.", and
+    outlined on it. The first step after any other cue makes the list
+    fresh; it then stays put while stepping, and wraps at either end.
+    Nothing is selected; Enter selects (SelectBrowsedItem).
+
+    Attribute: Parameter step 1 for the next item, -1 for the one before
+    */
+    action BrowseView(integer step)
+        if not (GetSelectedLayer() is EditorLayer3D)
+            return now
+        end
+        EditorLayer3D layer = cast(EditorLayer3D, GetSelectedLayer())
+        EditorCamera3D camera = layer:GetEditorCamera()
+        if camera = undefined
+            return now
+        end
+        if viewItemIndex < 0
+            camera:Update()
+            viewItems = viewDescription:GetItemsLeftToRight(layer, GetEditorTag())
+        end
+        if viewItems:IsEmpty()
+            ShowViewCue("Nothing in view.", undefined)
+            return now
+        end
+        integer count = viewItems:GetSize()
+        if viewItemIndex < 0
+            if step > 0
+                viewItemIndex = 0
+            else
+                viewItemIndex = count - 1
+            end
+        else
+            viewItemIndex = (viewItemIndex + step + count) mod count
+        end
+        integer place = viewItemIndex
+        Item3D item = viewItems:Get(place)
+        ShowViewCue(viewDescription:DescribeItem(camera, item, place + 1, count), item)
+        // ShowViewCue ends stepping; this step goes on.
+        viewItemIndex = place
+    end
+
+    /*
+    This action selects the item a view cue is on while stepping through the
+    view, as Enter at the cursor selects: its highlight takes the focus. It
+    returns false, and does nothing, if no item is being stepped through.
+
+    Attribute: Returns True if an item was selected
+    */
+    action SelectBrowsedItem returns boolean
+        if viewItemIndex < 0 or viewItemIndex >= viewItems:GetSize()
+            return false
+        end
+        Array<Item> chosen
+        chosen:Add(viewItems:Get(viewItemIndex))
+        viewItemIndex = -1
+        SetFilteredItems(chosen, true)
+        return true
+    end
+
+    /*
+    Puts a view cue in the layer, if it isn't there yet, straight ahead of
+    the camera, where its box is outlined when nothing is in view.
+    */
+    private action PlaceViewCue(SceneViewCue cue, EditorLayer3D layer, EditorCamera3D camera)
+        cue:SetSceneEditor(me)
+        Layer3D cueLayer = cue:GetLayer()
+        if cueLayer = undefined or not cueLayer:Equals(layer)
+            if cueLayer not= undefined
+                cueLayer:Remove(cue)
+            end
+            layer:Add(cue)
+        end
+        Vector3 eye = camera:GetPosition()
+        Vector3 look = camera:GetDirection()
+        number ahead = camera:GetViewDistance()
+        cue:SetPosition(eye:GetX() + look:GetX() * ahead, eye:GetY() + look:GetY() * ahead, eye:GetZ() + look:GetZ() * ahead)
+    end
+
+    /*
+    This action gives the focus back from a view cue (the item a screen
+    reader reads what the camera sees from, after the camera moves) to the
+    item that had it before the camera moved, or to the scene editor if that
+    item is gone. Escape on a view cue calls it.
+
+    Attribute: Parameter cue The view cue that has the focus
+    */
+    action LeaveViewCue(SceneViewCue cue)
+        Item back = cue:GetReturnItem()
+        if back = undefined or not back:IsShowing()
+            back = me
+        end
+        back:Focus()
     end
 
     /*
@@ -11457,15 +12235,10 @@ The ring is one of the editor's own items: it isn't saved,
         if IsCameraMoving() = false
             if GetSelectedLayer() is EditorLayer2D
                 Vector3 temp = GetSelectedLayer():GetCamera():GetPosition()
-                number x = math:Round(temp:GetX(), 1)
-                number y = math:Round(temp:GetY(), 1)
-                NotifyAccessibility(me, "Camera " + x + ", " + y)
+                NotifyAccessibility(me, "Camera " + FormatPlace(temp:GetX(), temp:GetY()))
             else
                 Vector3 temp = GetSelectedLayer():GetCamera():GetPosition()
-                number x = math:Round(temp:GetX(), 2)
-                number y = math:Round(temp:GetY(), 2)
-                number z = math:Round(temp:GetZ(), 2)
-                NotifyAccessibility(me, "Camera " + x + ", " + y + ", " + z)
+                SayThroughViewCue("Camera " + FormatPlace(temp:GetX(), temp:GetY(), temp:GetZ()), undefined)
             end
         end
     end
@@ -11479,15 +12252,10 @@ The ring is one of the editor's own items: it isn't saved,
         if IsCameraMoving() = false
             if GetSelectedLayer() is EditorLayer2D
                 Vector3 temp = GetSelectedLayer():GetCamera():GetPosition()
-                number x = math:Round(temp:GetX(), 1)
-                number y = math:Round(temp:GetY(), 1)
-                NotifyAccessibility(me, "Camera " + x + ", " + y)
+                NotifyAccessibility(me, "Camera " + FormatPlace(temp:GetX(), temp:GetY()))
             else
                 Vector3 temp = GetSelectedLayer():GetCamera():GetPosition()
-                number x = math:Round(temp:GetX(), 2)
-                number y = math:Round(temp:GetY(), 2)
-                number z = math:Round(temp:GetZ(), 2)
-                NotifyAccessibility(me, "Camera " + x + ", " + y + ", " + z)
+                SayThroughViewCue("Camera " + FormatPlace(temp:GetX(), temp:GetY(), temp:GetZ()), undefined)
             end
         end
     end
@@ -11502,15 +12270,10 @@ The ring is one of the editor's own items: it isn't saved,
         if IsCameraMoving() = false
             if GetSelectedLayer() is EditorLayer2D
                 Vector3 temp = GetSelectedLayer():GetCamera():GetPosition()
-                number x = math:Round(temp:GetX(), 1)
-                number y = math:Round(temp:GetY(), 1)
-                NotifyAccessibility(me, "Camera " + x + ", " + y)
+                NotifyAccessibility(me, "Camera " + FormatPlace(temp:GetX(), temp:GetY()))
             else
                 Vector3 temp = GetSelectedLayer():GetCamera():GetPosition()
-                number x = math:Round(temp:GetX(), 2)
-                number y = math:Round(temp:GetY(), 2)
-                number z = math:Round(temp:GetZ(), 2)
-                NotifyAccessibility(me, "Camera " + x + ", " + y + ", " + z)
+                SayThroughViewCue("Camera " + FormatPlace(temp:GetX(), temp:GetY(), temp:GetZ()), undefined)
             end
         end
     end
@@ -11571,7 +12334,7 @@ The ring is one of the editor's own items: it isn't saved,
         EditorCursor cursor = GetCursor()
         if cursor is EditorCursor2D
             EditorCursor2D cursor2D = cast(EditorCursor2D, cursor)
-            text position = cast(integer, item:GetGlobalX()) + " " + cast(integer, item:GetGlobalY())
+            text position = FormatPlace(item:GetGlobalX(), item:GetGlobalY())
             Array<Item> items = cursor2D:GetItemsAtCursor()
             if items:GetSize() = 0
                 return position
@@ -11600,28 +12363,7 @@ The ring is one of the editor's own items: it isn't saved,
             end
         else
             EditorCursor3D cursor3D = cast(EditorCursor3D, cursor)
-            text position = ""
-            if cursor:GetGlobalX() = cast(integer, cursor:GetGlobalX())
-                position = position + cast(integer, cursor:GetGlobalX())
-            else
-                position = position + cursor:GetGlobalX()
-            end
-
-            position = position + " "
-
-            if cursor:GetGlobalY() = cast(integer, cursor:GetGlobalY())
-                position = position + cast(integer, cursor:GetGlobalY())
-            else
-                position = position + cursor:GetGlobalY()
-            end
-
-            position = position + " "
-
-            if cursor:GetGlobalZ() = cast(integer, cursor:GetGlobalZ())
-                position = position + cast(integer, cursor:GetGlobalZ())
-            else
-                position = position + cursor:GetGlobalZ()
-            end
+            text position = FormatPlace(cursor:GetGlobalX(), cursor:GetGlobalY(), cursor:GetGlobalZ())
 
             Array<Item> items = cursor3D:GetItemsAtCursor()
             if items:GetSize() = 0
@@ -11650,20 +12392,17 @@ The ring is one of the editor's own items: it isn't saved,
                 return names + (items:GetSize() - 1) + " items, " + position
             end
         end
-        return item:GetGlobalX() + " " + item:GetGlobalY()
+        return FormatPlace(item:GetGlobalX(), item:GetGlobalY())
     end
 
     action SetSelectionXDirection(integer direction)
+        if direction not= 0 and not IsSelectionMoving()
+            RememberSupport()
+        end
         selectionXDirection = direction
-
-        // The terrain cursor isn't spoken: its description is read as the
-        // terrain's value when it changes.
         if direction = 0
             FinishKeyboardMoveEdit()
-            if manager:GetFocus() is EditorItem and not (manager:GetFocus() is TerrainSelectionHighlight)
-                EditorItem focus = cast(EditorItem, manager:GetFocus())
-                NotifyAccessibility(focus, GetDescriptionAtItemPosition(focus))
-            end
+            AnnounceSelectionStopped()
         end
     end
 
@@ -11672,16 +12411,13 @@ The ring is one of the editor's own items: it isn't saved,
     end
 
     action SetSelectionYDirection(integer direction)
+        if direction not= 0 and not IsSelectionMoving()
+            RememberSupport()
+        end
         selectionYDirection = direction
-
-        // The terrain cursor isn't spoken: its description is read as the
-        // terrain's value when it changes.
         if direction = 0
             FinishKeyboardMoveEdit()
-            if manager:GetFocus() is EditorItem and not (manager:GetFocus() is TerrainSelectionHighlight)
-                EditorItem focus = cast(EditorItem, manager:GetFocus())
-                NotifyAccessibility(focus, GetDescriptionAtItemPosition(focus))
-            end
+            AnnounceSelectionStopped()
         end
     end
 
@@ -11690,21 +12426,132 @@ The ring is one of the editor's own items: it isn't saved,
     end
 
     action SetSelectionZDirection(integer direction)
+        if direction not= 0 and not IsSelectionMoving()
+            RememberSupport()
+        end
         selectionZDirection = direction
-
-        // The terrain cursor isn't spoken: its description is read as the
-        // terrain's value when it changes.
         if direction = 0
             FinishKeyboardMoveEdit()
-            if manager:GetFocus() is EditorItem and not (manager:GetFocus() is TerrainSelectionHighlight)
-                EditorItem focus = cast(EditorItem, manager:GetFocus())
-                NotifyAccessibility(focus, GetDescriptionAtItemPosition(focus))
-            end
+            AnnounceSelectionStopped()
         end
     end
 
     action GetSelectionZDirection returns integer
         return selectionZDirection
+    end
+
+    /*
+    Says where the focused item, or a terrain's cursor, ended up once the
+    last arrow key is up: the focus moves to a view cue named with it, as
+    after a camera move, so the screen reader reads it. A 2D item is
+    announced as before.
+    */
+    private action AnnounceSelectionStopped
+        if IsSelectionMoving()
+            return now
+        end
+        Item focus = GetKeyFocus()
+        if focus is TerrainSelectionHighlight
+            TerrainSelectionHighlight highlight = cast(TerrainSelectionHighlight, focus)
+            // The cursor's reading, such as "13 x, 40 z. 18 high, grass,
+            // hillside", outlined on its ring.
+            text reading = highlight:GetAccessibilityCursor()
+            if reading = ""
+                reading = highlight:GetDescription()
+            end
+            ShowViewCue(reading, highlight)
+        elseif focus is EditorItem3D
+            EditorItem3D item3D = cast(EditorItem3D, focus)
+            EditorModel moved = GetMovedModel(item3D)
+            if moved not= undefined and GetSelectedLayer() is EditorLayer3D
+                // The way it moved, where it is, then where it rests:
+                // "North-east. 41.8, 0.8, -7. Candle, on Table, near the north-east corner."
+                EditorLayer3D layer = cast(EditorLayer3D, GetSelectedLayer())
+                Vector3 position = moved:GetGlobalPosition()
+                text message = FormatPlace(position:GetX(), position:GetY(), position:GetZ()) + ". " + placement:Describe(me, layer, moved, supportAtMoveStart)
+                text way = placement:DescribeMove(positionAtMoveStart, position)
+                if way not= ""
+                    message = way + ". " + message
+                end
+                ShowViewCue(message, item3D)
+            else
+                ShowViewCue(GetDescriptionAtItemPosition(item3D), item3D)
+            end
+        elseif focus is EditorItem
+            EditorItem item = cast(EditorItem, focus)
+            NotifyAccessibility(item, GetDescriptionAtItemPosition(item))
+        end
+    end
+
+    /*
+    This action returns the item the keys act on: the item with the focus,
+    or, while a view cue has the focus, the item it came from, so the arrow
+    keys keep moving it without the focus going back to it.
+
+    Attribute: Returns The item, or undefined
+    */
+    action GetKeyFocus returns Item
+        Item focus = manager:GetFocus()
+        if focus is SceneViewCue
+            SceneViewCue cue = cast(SceneViewCue, focus)
+            return cue:GetReturnItem()
+        end
+        return focus
+    end
+
+    /*
+    Returns true if the keys act on the scene editor itself (its 3D or 2D
+    cursor): it has the focus, or a view cue that came from it does.
+    */
+    private action KeysActOnEditor returns boolean
+        if IsFocused()
+            return true
+        end
+        Item keyFocus = GetKeyFocus()
+        return keyFocus not= undefined and keyFocus:Equals(me)
+    end
+
+    /*
+    Returns the item a focused highlight or preview moves: a selection's
+    item, or a new item's preview itself, as DropOnGround finds it, or
+    undefined for anything else (the scene cursor, a terrain).
+    */
+    private action GetMovedModel(EditorItem3D focus) returns EditorModel
+        if focus is TerrainSelectionHighlight
+            return undefined
+        end
+        if focus is SelectionHighlight3D
+            SelectionHighlight3D highlight = cast(SelectionHighlight3D, focus)
+            Item selected = highlight:GetItem()
+            if selected is EditorModel
+                return cast(EditorModel, selected)
+            end
+            return undefined
+        end
+        if focus is ItemPreview3D
+            return cast(EditorModel, focus)
+        end
+        return undefined
+    end
+
+    /*
+    Remembers what the item the keys move is on, as a move starts, so the
+    sentence when it stops can say "now on" or "now off".
+    */
+    private action RememberSupport
+        supportAtMoveStart = undefined
+        Item focus = GetKeyFocus()
+        if not (focus is EditorItem3D) or not (GetSelectedLayer() is EditorLayer3D)
+            return now
+        end
+        EditorModel moved = GetMovedModel(cast(EditorItem3D, focus))
+        if moved = undefined
+            return now
+        end
+        EditorLayer3D layer = cast(EditorLayer3D, GetSelectedLayer())
+        placement:FindSupport(me, layer, moved, placement:GetWorldBox(moved))
+        supportAtMoveStart = placement:GetSupport()
+        positionAtMoveStart:Set(moved:GetGlobalPosition())
     end
 
     action IsSelectionMoving returns boolean
@@ -11715,10 +12562,10 @@ The ring is one of the editor's own items: it isn't saved,
         selectionYawDirection = direction
 
         if direction = 0
-            if manager:GetFocus() is EditorItem3D
-                EditorItem3D focus = cast(EditorItem3D, manager:GetFocus())
+            if GetKeyFocus() is EditorItem3D
+                EditorItem3D focus = cast(EditorItem3D, GetKeyFocus())
                 number yaw = math:Round(focus:GetYaw(), 1)
-                NotifyAccessibility(focus, "yaw " + yaw)
+                SayThroughViewCue(focus:GetName() + ", yaw " + yaw, focus)
             end
         end
     end
@@ -11731,10 +12578,10 @@ The ring is one of the editor's own items: it isn't saved,
         selectionPitchDirection = direction
 
         if direction = 0
-            if manager:GetFocus() is EditorItem3D
-                EditorItem3D focus = cast(EditorItem3D, manager:GetFocus())
+            if GetKeyFocus() is EditorItem3D
+                EditorItem3D focus = cast(EditorItem3D, GetKeyFocus())
                 number pitch = math:Round(focus:GetPitch(), 1)
-                NotifyAccessibility(focus, "pitch " + pitch)
+                SayThroughViewCue(focus:GetName() + ", pitch " + pitch, focus)
             end
         end
     end
@@ -11747,12 +12594,12 @@ The ring is one of the editor's own items: it isn't saved,
         selectionRollDirection = direction
 
         if direction = 0
-            if manager:GetFocus() is EditorItem3D
-                EditorItem3D focus = cast(EditorItem3D, manager:GetFocus())
+            if GetKeyFocus() is EditorItem3D
+                EditorItem3D focus = cast(EditorItem3D, GetKeyFocus())
                 number roll = math:Round(focus:GetRoll(), 1)
-                NotifyAccessibility(focus, "roll " + roll)
-            elseif manager:GetFocus() is EditorItem2D
-                EditorItem2D focus = cast(EditorItem2D, manager:GetFocus())
+                SayThroughViewCue(focus:GetName() + ", roll " + roll, focus)
+            elseif GetKeyFocus() is EditorItem2D
+                EditorItem2D focus = cast(EditorItem2D, GetKeyFocus())
                 number rotation = math:Round(focus:GetRotation(), 1)
                 NotifyAccessibility(focus, rotation + " degrees")
             end
@@ -12144,6 +12991,127 @@ The ring is one of the editor's own items: it isn't saved,
     action GetGridUnitSize returns number
         EditorLayer layer = GetSelectedLayer()
         return layer:GetGridUnitSize()
+    end
+
+    /*
+    This action returns true if the scene editor shows the collision shapes
+    of items with physics in the selected 3D layer.
+
+    Attribute: Returns True if collision shapes show
+    */
+    action IsShowingCollisionShapes returns boolean
+        return showCollisionShapes
+    end
+
+    /*
+    This action shows or hides the collision shapes of items with physics:
+    an outline of each one's collision box, light blue for Unmovable,
+    orange for Non-responsive and green for Responsive. It is the editor's
+    own setting, not saved with the scene, and starts on.
+
+    Attribute: Parameter shown True to show them
+    */
+    action SetShowingCollisionShapes(boolean shown)
+        if shown = showCollisionShapes
+            return now
+        end
+        showCollisionShapes = shown
+        UpdateCollisionOutlines()
+        if shown
+            NotifyAccessibility(me, "Collision shapes shown: light blue Unmovable, orange Non-responsive, green Responsive.")
+        else
+            NotifyAccessibility(me, "Collision shapes hidden.")
+        end
+    end
+
+    /*
+    Keeps one outline over the collision box of each item with physics in
+    the selected 3D layer, and hides the rest. Outlines are kept and reused,
+    and a new mesh is made only when a box's size changes, so this is cheap
+    each frame. A vehicle shows none: its body's box comes from its
+    controller in a game.
+    */
+    private action UpdateCollisionOutlines
+        EditorLayer3D layer = undefined
+        if showCollisionShapes and GetSelectedLayer() is EditorLayer3D
+            layer = cast(EditorLayer3D, GetSelectedLayer())
+        end
+
+        // The outlines move to the selected layer.
+        if collisionOutlineLayer not= undefined and (layer = undefined or not layer:Equals(collisionOutlineLayer))
+            integer index = 0
+            repeat while index < collisionOutlines:GetSize()
+                collisionOutlineLayer:Remove(collisionOutlines:Get(index))
+                index = index + 1
+            end
+            collisionOutlines:Empty()
+            collisionOutlineLayer = undefined
+        end
+        if layer = undefined
+            return now
+        end
+        collisionOutlineLayer = layer
+
+        // The items are found first, since a new outline is added to the
+        // layer being looked through.
+        Array<Model> physicsItems
+        Iterator<Item3D> items = layer:GetIterator()
+        repeat while items:HasNext()
+            Item3D item = items:Next()
+            if item is Model and not item:HasProperty(constants:EDITOR_TAG) and IsEditorPhysicsOn(item) and
+                    GetControllerSettings(item) = undefined
+                physicsItems:Add(cast(Model, item))
+            end
+        end
+
+        integer used = 0
+        repeat while used < physicsItems:GetSize()
+            if used = collisionOutlines:GetSize()
+                CollisionOutline made
+                made:SetName("Collision Outline")
+                collisionOutlines:Add(made)
+                layer:Add(made)
+            end
+            Model physicsItem = physicsItems:Get(used)
+            CollisionOutline outline = collisionOutlines:Get(used)
+            outline:Follow(physicsItem, GetEditorResponsiveness(physicsItem))
+            if not outline:IsShowing()
+                outline:Show()
+            end
+            used = used + 1
+        end
+        repeat while used < collisionOutlines:GetSize()
+            CollisionOutline unused = collisionOutlines:Get(used)
+            if unused:IsShowing()
+                unused:Hide()
+            end
+            used = used + 1
+        end
+    end
+
+    /*
+    Returns an item's responsiveness as the scene editor stores it, from
+    PhysicsProperties3D, or Unmovable when it has none, as a game loads it.
+    */
+    private action GetEditorResponsiveness(Item3D item) returns integer
+        PhysicsProperties3D physics
+        if not item:HasProperty(properties:RESPONSIVENESS)
+            return physics:UNMOVABLE
+        end
+        JavaScriptObjectNotation value = item:GetProperty(properties:RESPONSIVENESS)
+        if value = undefined
+            return physics:UNMOVABLE
+        end
+        integer responsiveness = physics:UNMOVABLE
+        check
+            responsiveness = value:GetInteger()
+        detect e is Error
+            return physics:UNMOVABLE
+        end
+        if responsiveness < physics:UNMOVABLE or responsiveness > physics:RESPONSIVE
+            return physics:UNMOVABLE
+        end
+        return responsiveness
     end
 
     action IsGridSnapping returns boolean
@@ -12803,7 +13771,11 @@ The ring is one of the editor's own items: it isn't saved,
     */
     private action ConvertToProjectFile(text path) returns File
         File file
-        file:SetWorkingDirectory(projectLocation:GetAbsolutePath())
+        // A scene opened outside any project has no project folder. Its
+        // files are then found as a running game finds them.
+        if projectLocation not= undefined
+            file:SetWorkingDirectory(projectLocation:GetAbsolutePath())
+        end
         file:SetPath(path)
         return file
     end
@@ -12853,6 +13825,20 @@ The ring is one of the editor's own items: it isn't saved,
         return false
     end
 
+    /*
+    Returns true if an item has Physics Enabled checked in the editor.
+    */
+    private action IsEditorPhysicsOn(Item3D item) returns boolean
+        if not item:HasProperty(properties:PHYSICS_ENABLED)
+            return false
+        end
+        JavaScriptObjectNotation enabled = item:GetProperty(properties:PHYSICS_ENABLED)
+        if enabled = undefined
+            return false
+        end
+        return enabled:GetBoolean()
+    end
+
     private action CustomSaveProperty3D(Item3D item, text key, JavaScriptObjectNotation json) returns boolean
         SceneConstants constants
         if key = properties:CLASS
@@ -12877,10 +13863,22 @@ The ring is one of the editor's own items: it isn't saved,
                 json:Add(key, value)
                 return true
             end
+            // An item with physics always has its responsiveness saved,
+            // Unmovable if it was never chosen, so a game loads the kind
+            // shown in the Physics card.
+            if IsEditorPhysicsOn(item)
+                json:Add(key, 0)
+                return true
+            end
         elseif key = properties:MASS or key = properties:FRICTION or key = properties:RESTITUTION
             if item:HasProperty(key)
                 number value = item:GetProperty(key):GetNumber()
                 json:Add(key, value)
+                return true
+            end
+            // Likewise its mass, friction and restitution, 0 if never set.
+            if IsEditorPhysicsOn(item)
+                json:Add(key, 0.0)
                 return true
             end
         elseif key = constants:EULER_ANGLES

@@ -69,7 +69,8 @@ class SchurDecomposition
 //        BitwiseOperations ops
 //        integer p = ops:ShiftLeft(1023-53, 52)
 //        precisionEpsilon = 1.0*math:RaiseToPower(10, -p)
-        precisionEpsilon = 2.0e-52
+        // 2^-53, Apache Commons Math's Precision.EPSILON (it was written 2.0e-52)
+        precisionEpsilon = 1.1102230246251565e-16
     end
 
     action Calculate(Matrix matrix)
@@ -369,7 +370,7 @@ class SchurDecomposition
                         p = x * orthogonal:Get(i, k) + y * orthogonal:Get(i, k+1)
                         if notlast
                             p = p + z * orthogonal:Get(i, k+2)
-                            orthogonal:Set(i, k+2, triangular:Get(i, k+2) - p * r)
+                            orthogonal:Set(i, k+2, orthogonal:Get(i, k+2) - p * r)
                         end
                         orthogonal:Set(i, k, orthogonal:Get(i, k) - p)
                         orthogonal:Set(i, k+1, orthogonal:Get(i, k+1) - p * q)                      

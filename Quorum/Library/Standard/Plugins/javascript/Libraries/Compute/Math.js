@@ -64,7 +64,9 @@ function plugins_quorum_Libraries_Compute_Math_() {
     };
 
     this.Logarithm$quorum_number = function (value) {
-        return Math.log(value) / Math.LN10;
+        // Math.log10 is exact for powers of 10, as Java's Math.log10;
+        // dividing by Math.LN10 gave 2.9999999999999996 for 1000.
+        return Math.log10(value);
     };
 
     this.NaturalLogarithm$quorum_number = function (value) {
@@ -76,7 +78,9 @@ function plugins_quorum_Libraries_Compute_Math_() {
     };
 
     this.Round$quorum_number = function (value) {
-        return Math.round(value);
+        // + 0 turns -0 into 0: Math.round(-0.4) is -0 in JavaScript, but
+        // Java's Math.round gives a whole number, which is never -0.
+        return Math.round(value) + 0;
     };
 
     this.RoundToNearestInteger$quorum_number = function (value) {
@@ -99,6 +103,11 @@ function plugins_quorum_Libraries_Compute_Math_() {
 
     this.RaiseToPower$quorum_number$quorum_number = function (value, power) {
         return Math.pow(value, power);
+    };
+
+    // e to a power, with exp rather than pow(e, power), as on Java
+    this.RaiseNaturalNumberToPower$quorum_number = function (power) {
+        return Math.exp(power);
     };
 
     this.DegreesToRadians$quorum_number = function (degrees) {

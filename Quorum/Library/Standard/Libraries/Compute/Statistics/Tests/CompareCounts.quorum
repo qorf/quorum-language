@@ -218,7 +218,7 @@ class CompareCounts is StatisticalTest
             alert("A CompareCounts test using 3 or more input categories and 3 or more output categories is not available yet. Formal Test: Log-Linear Analysis")
         end
         distribution:Setup(df)
-        number p = 1.0 - distribution:CumulativeDistribution(x2)
+        number p = distribution:Survival(x2)
 
         result:SetGroupsFrame(design:GetGroupsFrame())
         result:SetSources(sources)
@@ -251,12 +251,24 @@ class CompareCounts is StatisticalTest
 
 
     /*
-        This action represents a chi-squared test of independence test on two or more columns of data.
-        It calculates the observed values by counting the frequencies of unique items.
-        It then calculates the expected counts and compares the two to get the x2 value.
+        This action computes Pearson's chi-squared test of independence of the design's
+        between-subjects factor and dependent variable: it crosses the two row by row
+        into an r x c table of observed counts, computes each cell's expected count
+        (its row total times its column total, divided by n), and sums
+        (observed - expected)^2 / expected, with df = (r - 1)(c - 1).
 
-        H0: The two variables are independent.
-        Ha: The two variables are not independent.
+        What the two variables are depends on how the design was made:
+            - from an ExperimentalDesign naming a factor and a dependent variable,
+              they are two variables measured on the same rows, and the test is
+              one of independence (association).
+              H0: the two variables are independent.
+              Ha: the two variables are not independent.
+            - from two or more selected columns and no design, the columns are
+              stacked: the factor (Groups) is the column each value came from and
+              the dependent variable (Values) is the value, so the test is one of
+              homogeneity.
+              H0: the columns' values have the same categorical distribution.
+              Ha: they don't.
 
         Attribute: Example
     
@@ -291,8 +303,13 @@ class CompareCounts is StatisticalTest
         number x2 = ChiSquare(observed, expected)  
         number df = (rows-1)*(cols-1)
         distribution:Setup(df)
-        number p = 1.0 - distribution:CumulativeDistribution(x2)
-        number v = math:SquareRoot(x2 / (design:GetNumberOfSubjects() * df))
+        number p = distribution:Survival(x2)
+        // Cramer's V divides by n times one less than the smaller of the table's dimensions, not by n times df
+        integer smaller = rows
+        if cols < rows
+            smaller = cols
+        end
+        number v = math:SquareRoot(x2 / (design:GetNumberOfSubjects() * (smaller - 1)))
 
         Array<text> sources
         text source = ivs:Get(0)
@@ -372,7 +389,7 @@ class CompareCounts is StatisticalTest
             number x2 = ChiSquare(observed:GetColumn(1), expected:GetColumn(1))  
             number df = (rows-1)*(cols-1)
             distribution:Setup(df)
-            number p = 1.0 - distribution:CumulativeDistribution(x2)
+            number p = distribution:Survival(x2)
             number v = math:SquareRoot(x2 / (design:GetNumberOfSubjects() * df))
     
             text variable = design:GetGroupsFrame():GetColumn(i):GetHeader()
@@ -457,7 +474,7 @@ class CompareCounts is StatisticalTest
             number x2 = ChiSquare(observed:GetColumn(1), expected:GetColumn(1))  
             number df = (rows-1)*(cols-1)
             distribution:Setup(df)
-            number p = 1.0 - distribution:CumulativeDistribution(x2)
+            number p = distribution:Survival(x2)
             number v = math:SquareRoot(x2 / (design:GetNumberOfSubjects() * df))
 
             text variable = design:GetGroupsFrame():GetColumn(i):GetHeader()
@@ -548,7 +565,7 @@ class CompareCounts is StatisticalTest
                 number x2 = ChiSquare(observed:GetColumn(1), expected:GetColumn(1))  
                 number df = (rows-1)*(cols-1)
                 distribution:Setup(df)
-                number p = 1.0 - distribution:CumulativeDistribution(x2)
+                number p = distribution:Survival(x2)
                 number v = math:SquareRoot(x2 / (design:GetNumberOfSubjects() * df))
         
                 text variable = design:GetGroupsFrame():GetColumn(i):GetHeader()
@@ -631,7 +648,7 @@ class CompareCounts is StatisticalTest
             number x2 = ChiSquare(observed:GetColumn(1), expected:GetColumn(1))  
             number df = (rows-1)*(cols-1)
             distribution:Setup(df)
-            number p = 1.0 - distribution:CumulativeDistribution(x2)
+            number p = distribution:Survival(x2)
             number v = math:SquareRoot(x2 / (design:GetNumberOfSubjects() * df))
     
             text variable = design:GetGroupsFrame():GetColumn(i):GetHeader()
@@ -1523,16 +1540,17 @@ class CompareCounts is StatisticalTest
 
     CompareSeveralCounts is a Pearson Chi-squared Test Of Independence aka Test Of Association
     Difference between two or more independent groups when the outcome variable has two or more categories. 
+    With an ExperimentalDesign, the groups are the levels of a between-subjects factor and the outcome
+    is the dependent variable, measured on the same rows. With two or more selected columns and no
+    design, the groups are the columns themselves (stacked), so it is a Chi-squared Test Of Homogeneity:
+    whether the columns' values come from the same categorical distribution.
     This test assumes most expected counts are at least 5 and none are less than 1.
     For more information: https://en.wikipedia.org/wiki/Chi-squared_test
+    For more information: https://www.stats4stem.org/chi-square-test-for-homogeneity
 
     ** NOT IMPLEMENTED YET **
     ____________________ is a Binomial Test
     Test two possible outcomes' observed versus expected results.
-    For more information: https://www.stats4stem.org/chi-square-test-for-homogeneity
-
-    ** NOT IMPLEMENTED YET **
-    ____________________ is a Chi-squared Test Of Homogeniety
     For more information: https://www.stats4stem.org/chi-square-test-for-homogeneity
 
     ** NOT IMPLEMENTED YET **

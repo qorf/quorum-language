@@ -23,7 +23,7 @@ public class Integer32BitArray {
     }
     
     public void Set(int index, int value) throws InvalidLocationError {
-        if(ints == null || index > ints.length || index < 0) {
+        if(ints == null || index >= ints.length || index < 0) {
             throw new InvalidLocationError();
         }
         ints[index] = (int) value;
@@ -31,10 +31,20 @@ public class Integer32BitArray {
     
     
     public int GetSize() {
+        // A new array has no items until SetSize.
+        if(ints == null) {
+            return 0;
+        }
         return ints.length;
     }
     
     public void SetSize(int size) {
-        ints = new int[size];
+        // As documented: the items that fit are kept, and new places are 0.
+        // (A new array used to replace them all with zeros.)
+        if(ints == null) {
+            ints = new int[size];
+        } else {
+            ints = java.util.Arrays.copyOf(ints, size);
+        }
     }
 }

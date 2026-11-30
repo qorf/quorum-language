@@ -9,6 +9,7 @@ use Libraries.Containers.Iterator
 use Libraries.Language.Compile.Translate.JarGenerator
 use Libraries.Containers.List
 use Libraries.Language.Compile.Translate.ClassOpcode
+use Libraries.Language.Compile.Translate.WaitAnalysis
 use Libraries.System.DateTime
 use Libraries.Language.Compile.Documentation.DocumentationGenerator
 use Libraries.Language.Compile.Parsing.QuorumLexer
@@ -18,7 +19,7 @@ use Libraries.Language.Compile.CompilerErrorCodes
 use Libraries.Language.Support.TextBuilder
 
 class Compiler
-    public constant number VERSION = 14.0
+    public constant number VERSION = 14.5
     File main = undefined
     File outputFolder = undefined
     File pluginFolder = undefined
@@ -495,6 +496,19 @@ class Compiler
         end
         
         boolean isMissingBuildFile = false
+
+        //mark the actions that can wait, and report those that wait where
+        //they can't (see Libraries.Language.Compile.Translate.WaitAnalysis).
+        //This needs every action's calls, so it runs now, before any code is
+        //written, and an error stops the build.
+        if errors:IsCompilationErrorFree() and
+            (request:GetOutputType() = JAVA_BYTECODE or request:GetOutputType() = JAVASCRIPT
+            or request:GetOutputType() = PYTHON)
+            Array<ClassOpcode> programOpcodes = theOpcodes:CopyToValueArray()
+            WaitAnalysis waiting
+            waiting:Mark(programOpcodes, table, errors)
+        end
+
         //at this point, if the build is compilation free, it 
         //is guaranteed to not have compile errors, as no errors
         //can be issues in the bytecode writing stage.
@@ -643,6 +657,13 @@ class Compiler
                 end
              
                 HashTable<text, Class> transitiveDependencies = MiniTransitiveDependency(classOpcodes)
+                //integer division and mod raise DivideByZeroError (Object.py's
+                //Global_Integer_Divide and Global_Integer_Modulo), so it's
+                //always included, as Error is
+                Class divideByZeroClass = table:GetClass("Libraries.Language.Errors.DivideByZeroError")
+                if divideByZeroClass not= undefined
+                    MiniTransitiveDependency(divideByZeroClass, transitiveDependencies)
+                end
                 Iterator<Class> iterator = transitiveDependencies:GetValueIterator()
                 repeat while iterator:HasNext()
                     Class cl = iterator:Next()
@@ -700,6 +721,15 @@ class Compiler
             Class dependency = uses:Next()
             if not ops:HasKey(dependency:GetStaticKey())
                 MiniTransitiveDependency(dependency, ops)
+            end
+        end
+
+        //classes named without a use statement, such as ones from the same package
+        Iterator<Class> named = clazz:GetDependencies()
+        repeat while named:HasNext()
+            Class namedDependency = named:Next()
+            if not ops:HasKey(namedDependency:GetStaticKey())
+                MiniTransitiveDependency(namedDependency, ops)
             end
         end
     end
@@ -1201,7 +1231,7 @@ There are many ways to load canvases and this is provided only as an exemplar.
                 path = folder:GetPath() + "/Plugins/python/"
 
                 key = clazz:GetStaticKey()
-                Array<text> keys = key:Split("\.")
+                Array<text> keys = key:Split(".", false)
                 i = 0
                 repeat keys:GetSize() times
                     newKey = keys:Get(i)
@@ -1245,7 +1275,7 @@ There are many ways to load canvases and this is provided only as an exemplar.
                         path = folder:GetPath() + "/Plugins/javascript/"
         
                         key = clazz:GetStaticKey()
-                        Array<text> keys = key:Split("\.")
+                        Array<text> keys = key:Split(".", false)
                         i = 0
                         repeat keys:GetSize() times
                             newKey = keys:Get(i)
@@ -1288,7 +1318,7 @@ There are many ways to load canvases and this is provided only as an exemplar.
                 path = folder:GetPath() + "/Plugins/javascript/"
 
                 key = clazz:GetStaticKey()
-                Array<text> keys = key:Split("\.")
+                Array<text> keys = key:Split(".", false)
                 i = 0
                 repeat keys:GetSize() times
                     newKey = keys:Get(i)
@@ -1813,7 +1843,7 @@ There are many ways to load canvases and this is provided only as an exemplar.
         File file
         file:SetWorkingDirectory(loc2)
 
-        Array<text> values = key:Split("\.")
+        Array<text> values = key:Split(".", false)
 
         text location = "/"
         Iterator<text> it = values:GetIterator()
@@ -1834,7 +1864,7 @@ There are many ways to load canvases and this is provided only as an exemplar.
     end
 
     action GetStandardLibraryFile(text key, text fromPackage) returns File
-        Array<text> values = key:Split("\.")
+        Array<text> values = key:Split(".", false)
         if standardLibraryFolder = undefined
             File build
             build:SetPath(DEFAULT_STANDARD_LIBRARY_FOLDER)

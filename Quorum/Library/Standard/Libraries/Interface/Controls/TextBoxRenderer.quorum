@@ -463,8 +463,11 @@ class TextBoxRenderer is Control
     Recycles all Drawables in the array, and empties the array.
     */
     private action RecycleLine(Array<Drawable> line)
+        // From the end: taking from the front shifts every remaining item,
+        // which made emptying a long text take time growing with the square
+        // of its length.
         repeat until line:IsEmpty()
-            Drawable drawable = line:RemoveFromFront()
+            Drawable drawable = line:RemoveFromEnd()
             Remove(drawable)
             RecycleDrawable(drawable)
         end

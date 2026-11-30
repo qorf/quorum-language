@@ -28,6 +28,21 @@ class ClassificationDistribution is NumberDistribution
         return ret
     end
 
+    /*
+        Returns P(X > x), the regularized upper incomplete gamma function
+        Q(f/2, x/2), so very small probabilities keep their digits (R:
+        pchisq(x, df, lower.tail = FALSE)).
+
+        Attribute: Parameter x the value
+        Attribute: Returns the probability that a value is greater than x
+    */
+    action Survival(number x) returns number
+        if x <= 0.0
+            return 1.0
+        end
+        return gamma:RegularizedGammaQ(degreesOfFreedom / 2.0, x / 2.0)
+    end
+
     action GetLowerBound returns number 
         return 0
     end

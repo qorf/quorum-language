@@ -12,7 +12,7 @@ class VarianceRatioDistribution is NumberDistribution
     number degreesOfFreedom = 0.0
     number numeratorDegreesOfFreedom = 0.0
     number denominatorDegreesOfFreedom = 0.0
-    number solverAbsoluteAccuracy = 0.0
+    number solverAbsoluteAccuracy = DEFAULT_INVERSE_ABSOLUTE_ACCURACY
     number factor = 0.0
     number utility = 0.0
     Beta beta
@@ -42,6 +42,24 @@ class VarianceRatioDistribution is NumberDistribution
             return f
         end
         return ret
+    end
+
+    /*
+        Returns P(X > x), the regularized incomplete beta function
+        I(m / (m + n x); m/2, n/2) for n numerator and m denominator degrees
+        of freedom, so very small probabilities keep their digits (R: pf(x,
+        n, m, lower.tail = FALSE)).
+
+        Attribute: Parameter x the value
+        Attribute: Returns the probability that a value is greater than x
+    */
+    action Survival(number x) returns number
+        if x <= 0.0
+            return 1.0
+        end
+        number n = numeratorDegreesOfFreedom
+        number m = denominatorDegreesOfFreedom
+        return beta:RegularizedBeta(m / (m + n * x), 0.5 * m, 0.5 * n)
     end
 
     

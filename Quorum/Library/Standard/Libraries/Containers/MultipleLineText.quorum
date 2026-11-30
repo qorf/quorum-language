@@ -143,28 +143,39 @@ class MultipleLineText
             wouldn't have reached this point in the if/else structure.
             */
             Array<text> lines = SplitIntoLines(value)
-            leftChild:Initialize(lines:RemoveFromFront(), leafSize, fibonacci, false)
 
-            text secondLine = lines:RemoveFromFront()
-            if lines:IsEmpty()
-                rightChild:Initialize(secondLine, leafSize, fibonacci, keepEmptyEndLine)
-            else
-                rightChild:Initialize(secondLine, leafSize, fibonacci, false)
+            // A last line that is empty is left out unless asked to keep it,
+            // as before; with only two lines it is always kept.
+            integer count = lines:GetSize()
+            if not keepEmptyEndLine and count > 2 and lines:Get(count - 1):GetSize() = 0
+                count = count - 1
             end
 
-            repeat while not lines:IsEmpty()
-                MultipleLineText newNode
-                newNode:Initialize(lines:RemoveFromFront(), leafSize, fibonacci, false)
-                if (not keepEmptyEndLine) and lines:IsEmpty() and newNode:GetText():GetSize() = 0
-                    // Don't add the last line if it's empty and we're not
-                    // explicitly asked to keep it.
-                else
-                    rightChild = rightChild:Concatenate(newNode)
-                end
-            end
-
+            // Built balanced from the start, by halves, so it never needs
+            // balancing: joining one line at a time rebalanced the tree again
+            // and again.
+            integer middle = count / 2
+            leftChild = BuildFromLines(lines, 0, middle, leafSize, fibonacci)
+            rightChild = BuildFromLines(lines, middle, count, leafSize, fibonacci)
             SetChildren(leftChild, rightChild)
         end
+    end
+
+    /*
+    Builds a balanced tree of the lines from start up to finish, each line a
+    leaf, by building each half and joining the two.
+    */
+    private action BuildFromLines(Array<text> lines, integer start, integer finish, number leafSize, Array<integer> fibonacci) returns MultipleLineText
+        MultipleLineText node
+        if finish - start = 1
+            node:Initialize(lines:Get(start), leafSize, fibonacci, false)
+        else
+            integer middle = start + (finish - start) / 2
+            MultipleLineText leftHalf = BuildFromLines(lines, start, middle, leafSize, fibonacci)
+            MultipleLineText rightHalf = BuildFromLines(lines, middle, finish, leafSize, fibonacci)
+            node:SetChildren(leftHalf, rightHalf)
+        end
+        return node
     end
 
     private action TextFitsInLine(text value) returns boolean
@@ -173,8 +184,11 @@ class MultipleLineText
             return false
         end
 
-        // For monospaced fonts. This check differs for other conditions.
-        return value:GetSize() <= maxLeafSize
+        // A single line is kept in one leaf whatever its length: line
+        // wrapping isn't supported yet (see SplitIntoLines), so a line
+        // longer than the leaf size can't be split, and trying to split it
+        // called Initialize on the same text without end.
+        return true
     end
 
     private action SplitIntoLines(text value) returns Array<text>
@@ -393,59 +407,21 @@ class MultipleLineText
     will be inserted.
     */
     private action Split(text splitter, text delimiter) returns Array<text>
-        // TODO: Rewrite this. it is horrid. There are much more clever ways to do this.
-
-	Array<text> results
-	integer pos = 0
-	integer length = splitter:GetSize()
-	Text delim
-        delim:SetValue(delimiter)
-	integer delimLength = delim:GetSize()
-	text newString = ""
-
-	repeat while pos < length
-            // If this doesn't start the delimiter, add it to the new string.
-            if splitter:GetCharacter(pos) not= delim:GetCharacter(0)
-                newString = newString + splitter:GetCharacter(pos)
-                pos = pos + 1
+        Array<text> results
+        integer delimiterSize = delimiter:GetSize()
+        integer start = 0
+        integer found = splitter:IndexOf(delimiter, 0)
+        repeat while found >= 0
+            results:Add(splitter:GetSubtext(start, found + delimiterSize))
+            start = found + delimiterSize
+            // IndexOf can't start at the very end of the text.
+            if start < splitter:GetSize()
+                found = splitter:IndexOf(delimiter, start)
             else
-                // Matches start of delimiter. Keep track and bail if we don't match the delimiter
-                text tmpString = ""
-                integer delimPos = 0
-                text currentChar = splitter:GetCharacter(pos)
-                text currentDelimChar = delim:GetCharacter(0)
-
-                // As long as the values read continue to match the delimiter...
-                repeat while delimPos < delimLength and currentChar = currentDelimChar and pos < length
-                    tmpString = tmpString + splitter:GetCharacter(pos)
-                    delimPos = delimPos + 1 // keep going through delimiter
-                    pos = pos + 1 // and keep moving ahead in main string
-                    
-                    if pos < length
-                        currentChar = splitter:GetCharacter(pos)
-                    end
-
-                    if delimPos < delimLength
-                        currentDelimChar = delim:GetCharacter(delimPos)
-                    end
-                end
-
-                // Whether or not it's a delimiter, we add it to the end of the
-                // current string. This results in always preserving delimiters
-                // at the end of strings.
-                newString = newString + tmpString
-
-                if delimPos = delimLength
-                    // Delimiter hit. Store the result.
-                    results:Add(newString)
-                    newString = ""  
-                end
+                found = -1
             end
-	end
-
-        // Add the last string to the results.
-        results:Add(newString)
-
+        end
+        results:Add(splitter:GetSubtext(start))
         return results
     end
 
@@ -564,6 +540,50 @@ class MultipleLineText
     output result:GetText()
     */
     action Concatenate(MultipleLineText textTree) returns MultipleLineText
+        // A last line with no line separator continues on textTree's first
+        // line: they're one line, so that line is joined into this tree's
+        // last leaf and textTree's other lines follow. (They used to stay
+        // two lines, though GetText was right.)
+        // Nothing to add: joining an empty tree added an empty line.
+        if textTree = undefined or textTree:GetSize() = 0
+            return me
+        end
+        if not EndsWithLineSeparator()
+            Array<MultipleLineText> lines = textTree:GetLines()
+            MultipleLineText first = lines:Get(0)
+            MultipleLineText result = RecursiveConcatenate(first:GetText())
+            integer i = 1
+            repeat while i < lines:GetSize()
+                result = result:Join(lines:Get(i))
+                i = i + 1
+            end
+            return result
+        end
+        return Join(textTree)
+    end
+
+    /*
+    True if the last leaf ends with a line separator. Only the right side is
+    followed down, so this takes time in proportion to the tree's depth.
+    */
+    private action EndsWithLineSeparator returns boolean
+        if IsLeaf()
+            if characters = undefined
+                return false
+            end
+            return characters:EndsWith(lineSeparator)
+        end
+        if right = undefined
+            return left:EndsWithLineSeparator()
+        end
+        return right:EndsWithLineSeparator()
+    end
+
+    /*
+    Puts the two trees side by side as one, without joining lines (what
+    Concatenate did before). The other tree's first line starts a new line.
+    */
+    private action Join(MultipleLineText textTree) returns MultipleLineText
         MultipleLineText newRoot
 
         /* 
@@ -609,7 +629,7 @@ class MultipleLineText
             MultipleLineText newLine
             newLine:Initialize("", maxLeafSize, fibonacciArray, false)
             
-            result = result:Concatenate(newLine)
+            result = result:Join(newLine)
         end
 
         return result
@@ -682,7 +702,7 @@ class MultipleLineText
             current = trees:Get(counter)
             if current not= undefined
                 if result not= undefined
-                    result = current:Concatenate(result)
+                    result = current:Join(result)
                 else
                     result = current
                 end
@@ -713,7 +733,7 @@ class MultipleLineText
                     if progress = undefined
                         progress = current
                     else
-                        progress = current:Concatenate(progress)
+                        progress = current:Join(progress)
                     end
                     trees:Set(counter, undefined)
                 end
@@ -731,7 +751,7 @@ class MultipleLineText
         if progress not= undefined
             // Reinsert the concatenated tree into the structure. This can
             // possibly cascade into further concatenations.
-            AddTree(progress:Concatenate(tree), trees, counter)
+            AddTree(progress:Join(tree), trees, counter)
         else
             // No tree was found at the final index, so place the tree there.
             trees:Set(counter, tree)

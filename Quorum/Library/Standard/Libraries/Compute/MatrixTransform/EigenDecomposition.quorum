@@ -4,7 +4,6 @@ use Libraries.Compute.Matrix
 use Libraries.Compute.Vector
 use Libraries.Containers.Array
 use Libraries.Compute.Math
-use Libraries.Compute.BitwiseOperations
 use Libraries.Compute.ComplexNumber
 
 /*
@@ -35,19 +34,14 @@ use Libraries.Compute.ComplexNumber
 */
 
 class EigenDecomposition
-    BitwiseOperations ops
     Math math
     constant number DEFAULT_EPSILON = 1.0e-12
 
     /* Maximum allowed iterations for convergence of the transformation. */
     constant integer MAX_ITERATIONS = 30
 
-    /** Positive zero bits. */
-    private integer POSITIVE_ZERO_BITS = 0
-    /** Negative zero bits. */
-    private integer NEGATIVE_ZERO_BITS = 0
-    /** Offset to order signed numbers lexicographically. */
-    private integer SIGN_MASK = -1//0x8000000000000000L
+    /* 2^-52, the tridiagonal QL loop's splitting tolerance (JAMA's tql2). */
+    constant number SPLIT_EPSILON = 2.220446049250313e-16
 
     /* This matrix represents the original matrix */
     Matrix original = undefined
@@ -75,14 +69,8 @@ class EigenDecomposition
     boolean symmetricOverride = false
 
     on create
-//        integer p = ops:ShiftLeft(1023-53, 52)
-//        precisionEpsilon = 1.0*math:RaiseToPower(10, -p)
-        precisionEpsilon = 2.0e-52
-
-        number zero = 0.0
-        POSITIVE_ZERO_BITS = zero:GetNumberOfBits()
-        number negzero = -0.0
-        NEGATIVE_ZERO_BITS = negzero:GetNumberOfBits()
+        // 2^-53, Apache Commons Math's Precision.EPSILON (it was written 2.0e-52)
+        precisionEpsilon = 1.1102230246251565e-16
     end
 
     action Calculate(Matrix matrix)
@@ -157,19 +145,26 @@ class EigenDecomposition
             end
         end
 
+        // An off-diagonal value is small enough to split the matrix when it
+        // is at most 2^-52 times the largest |diagonal| + |off-diagonal| so
+        // far, as in JAMA's tql2. Apache Commons Math's test, against the two
+        // neighboring diagonal values (|e| + delta = delta), is never met
+        // when many equal eigenvalues sit beside much larger ones, because
+        // rounding keeps |e| near 2^-52 times the largest eigenvalue.
+        number largestSoFar = 0
         integer j = 0
         repeat while j < size
             integer iterations = 0
             integer m = 0
             boolean firstloop = true
+            largestSoFar = math:MaximumOf(largestSoFar, math:AbsoluteValue(realEigenvalues:Get(j)) + math:AbsoluteValue(e:Get(j)))
             repeat while m not= j or firstloop
                 firstloop = false
 
                 boolean flag = true
                 m = j
                 repeat while m < size - 1 and flag
-                    number delta = math:AbsoluteValue(realEigenvalues:Get(m)) + math:AbsoluteValue(realEigenvalues:Get(m + 1))
-                    if math:AbsoluteValue(e:Get(m)) + delta = delta
+                    if math:AbsoluteValue(e:Get(m)) <= SPLIT_EPSILON * largestSoFar
                         flag = false // break
                     end
                     if flag
@@ -322,7 +317,11 @@ class EigenDecomposition
         
         integer i = 0
         repeat while i < size            
-            if i = size - 1 or PrecisionEquals(matT:Get(i+1, i), 0, DEFAULT_EPSILON) or PrecisionEqualsBits(matT:Get(i+1, i), 0)
+            // a 2 by 2 block (a nonzero subdiagonal) is a complex pair, as in
+            // Apache Commons Math; the check against 0 in units of the last
+            // place compared the number with itself, so every block was
+            // read as two real eigenvalues
+            if i = size - 1 or PrecisionEquals(matT:Get(i+1, i), 0, DEFAULT_EPSILON)
                 realEigenvalues:Set(i, matT:Get(i, i))
             else
                 number x = matT:Get(i+1, i+1)
@@ -540,36 +539,6 @@ class EigenDecomposition
         return math:AbsoluteValue(y-x) <= epsilon
     end
 
-    private action PrecisionEqualsBits(number x, number y) returns boolean
-        integer xInt = x:GetNumberOfBits()
-        integer yInt = x:GetNumberOfBits()
-
-        boolean isEqual = false
-        if ops:And(ops:ExclusiveOr(xInt,yInt), SIGN_MASK) = 0
-            // number have same sign, there is no risk of overflow
-            isEqual = math:AbsoluteValue(xInt - yInt) <= 1.0
-        else
-            // number have opposite signs, take care of overflow
-            number deltaPlus = 0
-            number deltaMinus = 0
-            if xInt < yInt
-                deltaPlus  = yInt - POSITIVE_ZERO_BITS
-                deltaMinus = xInt - NEGATIVE_ZERO_BITS
-            else
-                deltaPlus  = xInt - POSITIVE_ZERO_BITS
-                deltaMinus = yInt - NEGATIVE_ZERO_BITS
-            end
-
-            if (deltaPlus > 1.0)
-                isEqual = false
-            else
-                isEqual = deltaMinus <= (1.0 - deltaPlus)
-            end
-        end
-
-        return isEqual and not x:IsNotANumber() and not y:IsNotANumber()
-    end
-
     private action PrecisionCompare(number x, number y, number epsilon) returns integer
         if PrecisionEquals(x, y, epsilon)
             return 0
@@ -582,6 +551,34 @@ class EigenDecomposition
 
     action GetEigenvalues returns Vector
         return realEigenvalues
+    end
+
+    /*
+        This action returns the imaginary parts of the eigenvalues, in the
+        same order as GetEigenvalues' real parts: 0 for a real eigenvalue,
+        and b and -b for a complex pair a + bi and a - bi. A symmetric
+        matrix's are all 0.
+
+        Attribute: Returns The imaginary parts.
+
+        Attribute: Example
+        use Libraries.Compute.Matrix
+        use Libraries.Compute.Vector
+        use Libraries.Compute.MatrixTransform.EigenDecomposition
+
+        Matrix matrix
+        matrix:SetSize(2, 2)
+        matrix:Set(0, 0, 2)
+        matrix:Set(0, 1, -5)
+        matrix:Set(1, 0, 1)
+        matrix:Set(1, 1, 0)
+        EigenDecomposition decomposition
+        decomposition:Calculate(matrix)
+        Vector imaginary = decomposition:GetImaginaryEigenvalues()
+        output imaginary:Get(0)
+    */
+    action GetImaginaryEigenvalues returns Vector
+        return imaginaryEigenvalues
     end
 
     action GetEigenvectors returns Array<Vector>

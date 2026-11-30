@@ -164,8 +164,8 @@ class ClassOpcode is QuorumOpcode
         text link = ""
         text key = from:GetStaticKey()
         text parentKey = theParent:GetStaticKey()
-        Array<text> fromSplit = key:Split("\.")
-        Array<text> parentSplit = parentKey:Split("\.")
+        Array<text> fromSplit = key:Split(".", false)
+        Array<text> parentSplit = parentKey:Split(".", false)
         if fromSplit not= undefined and parentSplit not= undefined
             integer i = 0
             repeat fromSplit:GetSize() - 1 times
@@ -192,8 +192,8 @@ class ClassOpcode is QuorumOpcode
         text link = ""
         text key = from:GetStaticKey()
         text parentKey = theParent:GetStaticKey()
-        Array<text> fromSplit = key:Split("\.")
-        Array<text> parentSplit = parentKey:Split("\.")
+        Array<text> fromSplit = key:Split(".", false)
+        Array<text> parentSplit = parentKey:Split(".", false)
         if fromSplit not= undefined and parentSplit not= undefined
             integer i = 0
             repeat fromSplit:GetSize() - 1 times
@@ -755,7 +755,7 @@ actLink:SetClassAttribute("hover:underline text-sm")
         dq = dq:GetDoubleQuote()
 
         text key = me:GetStaticKey()
-        Array<text> split = key:Split("\.")
+        Array<text> split = key:Split(".", false)
         integer val = split:GetSize() - 1
 
         text path = ""
@@ -771,7 +771,7 @@ actLink:SetClassAttribute("hover:underline text-sm")
         dq = dq:GetDoubleQuote()
 
         text key = me:GetStaticKey()
-        Array<text> split = key:Split("\.")
+        Array<text> split = key:Split(".", false)
         integer val = split:GetSize() - 1
 
         text path = ""
@@ -2104,8 +2104,20 @@ actLink:SetClassAttribute("hover:underline text-sm")
         //in the case where there are no parents or fields, make this a dummy action
         convertedSource:Append(tab + tab + "return" + EOL)
 
-        boolean async = constants:IsUserCodeAsynchronous()
         if clazz:IsProgramStartingClass()
+            //If Main can wait (see
+            //Libraries.Language.Compile.Translate.WaitAnalysis), it is async
+            //and runs through multitasking's _MT_Run, from the Python plugin
+            //of Libraries.Multitasking.Task: it runs Main with the
+            //scheduler beside it, on runloop (a LEGO SPIKE hub's, or a
+            //stand-in on a desktop computer). Main can only wait through
+            //multitasking, so a program whose Main waits always has that
+            //plugin. Otherwise Main is plain and is called directly.
+            boolean async = false
+            if clazz:HasAction("Main")
+                Action mainAction = clazz:GetAction("Main")
+                async = mainAction:CanWait()
+            end
 
             if async
                 convertedSource:Append(EOL + EOL + "async def SuperMain():" + EOL)
@@ -2128,13 +2140,10 @@ actLink:SetClassAttribute("hover:underline text-sm")
                 convertedSource:Append(tab + "starter_______.Main()" + EOL + EOL)
             end
 
-            if async
-                convertedSource:Append("import runloop" + EOL)
-            end
             convertedSource:Append("if __name__ == '__main__':" + EOL)
             if async
-                convertedSource:Append(tab + "runloop.run(SuperMain())" + EOL)
-            else 
+                convertedSource:Append(tab + "_MT_Run(SuperMain())" + EOL)
+            else
                 convertedSource:Append(tab + "SuperMain()" + EOL)
             end
         end
@@ -2460,8 +2469,11 @@ actLink:SetClassAttribute("hover:underline text-sm")
                     clazz:ConvertStaticKeyToUnderScore() + "();" + EOL)
             end
             
-            convertedSource:Append("$starter.Main();" + EOL)
+            //Main can wait (it is then async): hand its promise to whoever
+            //started the program, so it can wait for Main to finish
+            convertedSource:Append("var $finished = $starter.Main();" + EOL)
             convertedSource:Append(OUTPUT_VARIABLE + ";" + EOL)
+            convertedSource:Append("return $finished;" + EOL)
             convertedSource:Append("}" + EOL)
 
             convertedSource:Append("function Stop(){" + EOL)
