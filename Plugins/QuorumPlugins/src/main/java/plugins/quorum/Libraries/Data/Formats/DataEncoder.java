@@ -26,11 +26,14 @@ public class DataEncoder
         String fileExtension = GetFileExtension(file);
         String result = "data:image/" + GetImageSubtype(fileExtension) + ";base64,";
 
+        // Files.readAllBytes reads the whole file and closes it, which Windows needs before the
+        // file can be deleted or moved (a FileInputStream left open kept it locked); a missing
+        // file still stops with FileNotFoundException, as before
+        if (!file.exists())
+            throw new FileNotFoundException(file.getPath());
         try
         {
-            FileInputStream stream = new FileInputStream(file);
-            byte[] bytes = new byte[(int)file.length()];
-            stream.read(bytes);
+            byte[] bytes = java.nio.file.Files.readAllBytes(file.toPath());
             result = result + Base64.getEncoder().encodeToString(bytes);
         }
         catch (FileNotFoundException error)
