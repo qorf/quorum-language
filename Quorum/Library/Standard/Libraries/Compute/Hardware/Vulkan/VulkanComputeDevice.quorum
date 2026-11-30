@@ -219,10 +219,11 @@ class VulkanComputeDevice is HardwareComputeDevice
         if limits = undefined
             VulkanPhysicalDeviceLimits vulkanLimits = physicalDevice:GetLimits()
             HardwareComputeLimits made
-            made:SetMaxWorkGroupThreads(vulkanLimits:GetMaxComputeWorkGroupInvocations())
-            made:SetMaxWorkGroupSize(vulkanLimits:GetMaxComputeWorkGroupSize(0), vulkanLimits:GetMaxComputeWorkGroupSize(1), vulkanLimits:GetMaxComputeWorkGroupSize(2))
-            made:SetMaxWorkGroupCount(vulkanLimits:GetMaxComputeWorkGroupCount(0), vulkanLimits:GetMaxComputeWorkGroupCount(1), vulkanLimits:GetMaxComputeWorkGroupCount(2))
-            made:SetMaxSharedMemoryBytes(vulkanLimits:GetMaxComputeSharedMemorySize())
+            // Vulkan's limits are unsigned 32-bit numbers; see Unsigned
+            made:SetMaxWorkGroupThreads(Unsigned(vulkanLimits:GetMaxComputeWorkGroupInvocations()))
+            made:SetMaxWorkGroupSize(Unsigned(vulkanLimits:GetMaxComputeWorkGroupSize(0)), Unsigned(vulkanLimits:GetMaxComputeWorkGroupSize(1)), Unsigned(vulkanLimits:GetMaxComputeWorkGroupSize(2)))
+            made:SetMaxWorkGroupCount(Unsigned(vulkanLimits:GetMaxComputeWorkGroupCount(0)), Unsigned(vulkanLimits:GetMaxComputeWorkGroupCount(1)), Unsigned(vulkanLimits:GetMaxComputeWorkGroupCount(2)))
+            made:SetMaxSharedMemoryBytes(Unsigned(vulkanLimits:GetMaxComputeSharedMemorySize()))
             // an unsigned 32-bit number; values past 2^31 - 1 arrive negative
             number dataBytes = vulkanLimits:GetMaxStorageBufferRange()
             if dataBytes < 0
@@ -234,6 +235,21 @@ class VulkanComputeDevice is HardwareComputeDevice
             limits = made
         end
         return limits
+    end
+
+    /*
+    Vulkan gives its limits as unsigned 32-bit numbers, which reach Quorum as
+    signed integers: a value past 2,147,483,647 arrives negative. Some
+    drivers give the largest one, 4,294,967,295, to mean no practical limit
+    (AMD's Radeon RX 7800 XT does for the work groups across one run, and
+    read as -1 it made Multiply use the CPU every time). A Quorum integer
+    can't hold more than 2,147,483,647, so a negative value becomes that.
+    */
+    private action Unsigned(integer value) returns integer
+        if value < 0
+            return 2147483647
+        end
+        return value
     end
 
     /*
