@@ -537,8 +537,8 @@ class SceneEditor is Control, DefaultSceneManager
 
     // The 3D grid's size: a patch under a selected item, or the
     // large floor for the scene's cursor, in grid squares across.
-    constant integer GRID_PATCH_SQUARES = 9
-    constant integer GRID_FLOOR_SQUARES = 64
+    constant integer GRID_PATCH_SQUARES = 25
+    constant integer GRID_FLOOR_SQUARES = 128
 
     // The grid on a terrain: lines over the ground around the
     // terrain cursor, this many squares out each way. The flat grid hides
@@ -1736,6 +1736,73 @@ action Update(number seconds)
         if hadSelection
             AnnounceAfterFocus("Selection cleared")
         end
+    end
+
+    /*
+    This action deletes every selected item, such as with Delete or
+    Backspace, as one change that can be undone. With one item selected it
+    is the same as deleting that item's highlight. Focus goes to the scene
+    editor, with the cursor where the focused item was.
+    */
+    action DeleteSelectedItems
+        if filterHighlights:IsEmpty()
+            return now
+        end
+        if filterHighlights:GetSize() = 1
+            Delete(filterHighlights:Get(0))
+            return now
+        end
+
+        // The cursor goes where the focused item was, or the first one.
+        SelectionHighlight focusHighlight = filterHighlights:Get(0)
+        integer counter = 0
+        repeat while counter < filterHighlights:GetSize()
+            if filterHighlights:Get(counter):IsFocused()
+                focusHighlight = filterHighlights:Get(counter)
+            end
+            counter = counter + 1
+        end
+        SetCursorToItem(focusHighlight)
+
+        EditorLayer resultLayer = undefined
+        Array<Item> deleted
+        repeat while filterHighlights:IsEmpty() = false
+            SelectionHighlight highlight = filterHighlights:RemoveFromEnd()
+            Item item = highlight:GetItem()
+            if highlight is SelectionHighlight3D
+                SelectionHighlight3D highlight3D = cast(SelectionHighlight3D, highlight)
+                EditorLayer3D layer3D = cast(EditorLayer3D, highlight3D:GetLayer())
+                resultLayer = layer3D
+                layer3D:Remove(highlight3D)
+                layer3D:Remove(cast(Item3D, item))
+            else
+                SelectionHighlight2D highlight2D = cast(SelectionHighlight2D, highlight)
+                EditorLayer2D layer2D = cast(EditorLayer2D, highlight2D:GetLayer())
+                resultLayer = layer2D
+                layer2D:Remove(highlight2D)
+                layer2D:Remove(cast(Item2D, item))
+            end
+            // In the order they were selected, so undoing puts them back in it.
+            deleted:Add(0, item)
+        end
+        filteredItems = undefined
+        SetFilterHighlightData()
+        SetSelectedItem(undefined)
+        Focus()
+
+        SceneEditorDeleteEdit edit
+        edit:Create(me, resultLayer, deleted)
+        editManager:Add(edit)
+
+        counter = 0
+        repeat while counter < deleted:GetSize()
+            SceneEditorChangeEvent event
+            event:Set(me, deleted:Get(counter), undefined, resultLayer, event:REMOVED)
+            NotifySceneEditorChangeListeners(event)
+            counter = counter + 1
+        end
+
+        AnnounceAfterFocus("Deleted " + deleted:GetSize() + " items")
     end
 
     /*
