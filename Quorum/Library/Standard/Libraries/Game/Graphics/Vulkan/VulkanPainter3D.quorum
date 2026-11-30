@@ -588,7 +588,10 @@ shadowDepthDescription:SetStencilStoreOp(constants:ATTACHMENT_STORE_OP_DONT_CARE
         forwardColorAttachment:SetFinalLayout(constants:IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
         forwardAttachmentDescriptions:Add(forwardColorAttachment)
         // It reads the lit image as it starts, so it waits for the lighting
-        // pass's writes before both reading and writing.
+        // pass's writes before both reading and writing. Its dependency must
+        // be identical to the lighting pass's (see CreateRenderPass), or the
+        // two render passes are incompatible and it cannot use the lighting
+        // framebuffers and pipelines.
         VulkanSubpassDescription forwardSubpass
         forwardSubpass:SetPipelineBindPoint(constants:PIPELINE_BIND_POINT_GRAPHICS)
         forwardSubpass:SetColorAttachments(lightColorAttachmentReferences)
@@ -598,10 +601,10 @@ shadowDepthDescription:SetStencilStoreOp(constants:ATTACHMENT_STORE_OP_DONT_CARE
         VulkanSubpassDependency forwardDependency
         forwardDependency:SetSourceSubpass(constants:SUBPASS_EXTERNAL)
         forwardDependency:SetDestinationSubpass(0)
-        forwardDependency:SetSourceStageMask(constants:PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
-        forwardDependency:SetDestinationStageMask(constants:PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
-        forwardDependency:SetSourceAccessMask(constants:ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
-        forwardDependency:SetDestinationAccessMask(constants:ACCESS_COLOR_ATTACHMENT_READ_BIT + constants:ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
+        forwardDependency:SetSourceStageMask(constants:PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT + constants:PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
+        forwardDependency:SetDestinationStageMask(constants:PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT + constants:PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT)
+        forwardDependency:SetSourceAccessMask(constants:ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT + constants:ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
+        forwardDependency:SetDestinationAccessMask(constants:ACCESS_COLOR_ATTACHMENT_READ_BIT + constants:ACCESS_COLOR_ATTACHMENT_WRITE_BIT + constants:ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
         Array<VulkanSubpassDependency> forwardDependencies
         forwardDependencies:Add(forwardDependency)
         VulkanRenderPass forwardRender
@@ -991,9 +994,12 @@ integer extraSourceStages) returns boolean
         dependency:SetSourceStageMask(constants:PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT + constants:PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT + extraSourceStages)
         dependency:SetDestinationStageMask(constants:PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT + constants:PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT)
         // Color writes too, so a pass waits for the previous frame's writes
-        // to attachments they share, such as the MSAA images.
+        // to attachments they share, such as the MSAA images. Color reads
+        // too, for passes that load what an earlier pass drew. The forward
+        // pass copies this dependency exactly, as it must to share the
+        // lighting pass's framebuffers and pipelines.
         dependency:SetSourceAccessMask(constants:ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT + constants:ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
-        dependency:SetDestinationAccessMask(constants:ACCESS_COLOR_ATTACHMENT_WRITE_BIT + constants:ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+        dependency:SetDestinationAccessMask(constants:ACCESS_COLOR_ATTACHMENT_READ_BIT + constants:ACCESS_COLOR_ATTACHMENT_WRITE_BIT + constants:ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
 
         Array<VulkanSubpassDependency> subpassDependencies
         subpassDependencies:Add(dependency)
