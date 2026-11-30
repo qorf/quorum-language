@@ -34,10 +34,21 @@ use Libraries.Interface.Controls.Scenes.Items.EditorTerrain
     This behavior is used to select an item in the scene editor. The input expected 
     by the scene editor to use this behavior is a left mouse click. If the user clicks 
     on the scene editor and there is a scene item there then the scene editor will try 
-    to select that item. 
+    to select that item. If the behavior is set to add to the selection, the clicked item
+    is added to the items already selected, or removed if it was already selected. Otherwise,
+    the clicked item is also grabbed so it can be dragged (SceneEditor's BeginItemDrag).
 */
 class SelectScene3DItemBehavior is Behavior
     SceneConstants constants
+    boolean addToSelection = false
+
+    action SetAddToSelection(boolean value)
+        addToSelection = value
+    end
+
+    action GetAddToSelection returns boolean
+        return addToSelection
+    end
 
     action Run(BehaviorEvent event)
         MouseEvent mouse = event:GetMouseEvent()
@@ -144,15 +155,22 @@ class SelectScene3DItemBehavior is Behavior
                     clickedTerrain:SetBrushPosition(nearestTerrainHit:GetX(), nearestTerrainHit:GetZ())
                 end
             end
-            // A click selects without moving the camera; moving it is up
-            // to the user.
-            editor:SetKeepCameraOnSelection(true)
-            editor:SetFilteredItems(result, true)
-            editor:SetKeepCameraOnSelection(false)
-            // Holding the button and moving drags the item (SceneEditor's
-            // BeginItemDrag); a terrain stays where it is.
-            if not (result:Get(0) is TerrainItem)
-                editor:BeginItemDrag(mouse:GetX(), mouse:GetY())
+            if addToSelection and not (result:Get(0) is TerrainItem)
+                // Shift and click adds the item to the selection, or takes it out.
+                editor:ToggleFilteredItem(result:Get(0))
+            else
+                // A click selects without moving the camera; moving it is up
+                // to the user. Clicking an item of a group keeps the group, so
+                // it can be dragged together (SceneEditor's SelectForDrag).
+                editor:SetKeepCameraOnSelection(true)
+                editor:SelectForDrag(result)
+                editor:SetKeepCameraOnSelection(false)
+                // Holding the button and moving drags the item, and the rest
+                // of a group with it (SceneEditor's BeginItemDrag); a terrain
+                // stays where it is.
+                if not (result:Get(0) is TerrainItem)
+                    editor:BeginItemDrag(mouse:GetX(), mouse:GetY())
+                end
             end
         end
     end
