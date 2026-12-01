@@ -83,6 +83,7 @@ class CompareMeansPairwise is CompareMeans
     /* Set if the test has already been calculated, and we simply want to run a post hoc follow up */
     private CompareMeansResult testResult = undefined
     private boolean defaultVarianceAssumption = true        
+    private boolean buildOnSignificantTest = false
     private boolean defaultDistributionAssumption = true           
 
     Math math
@@ -172,6 +173,31 @@ class CompareMeansPairwise is CompareMeans
     action AssumeEqualVariances(boolean assume)
         defaultVarianceAssumption = false
         parent:CompareMeans:AssumeEqualVariances(assume)
+    end
+
+    /*
+        For ranked pairwise comparisons with the strict correction: true runs
+        the Conover-Iman test instead of Dunn's test. Both compare the groups'
+        mean ranks with Bonferroni's correction. The Conover-Iman test
+        measures each pair's error from the ranks the overall test
+        (Kruskal-Wallis or Friedman) left unexplained, which is smaller when
+        that test was significant, so it finds differences more readily; it
+        is meant to follow a significant overall test. Neither test assumes or
+        corrects for unequal variances, so AssumeEqualVariances doesn't choose
+        between them. False by default.
+
+        Attribute: Parameter build True to build on a significant overall test.
+    */
+    action BuildOnSignificantTest(boolean build)
+        buildOnSignificantTest = build
+    end
+
+    /*
+        Attribute: Returns True if ranked pairwise comparisons with the strict
+        correction run the Conover-Iman test, false for Dunn's test.
+    */
+    action IsBuildingOnSignificantTest returns boolean
+        return buildOnSignificantTest
     end
 
     action AssumeNormalDistribution(boolean assume)
@@ -699,10 +725,11 @@ class CompareMeansPairwise is CompareMeans
                        
                     end                     
                 else
-                    // Dunn Multiple Comparisons Test           --> does not correct for familywise error
-                    // Conover-Iman Multiple Comparisons Test   --> does not correct for familywise error
+                    // Dunn Multiple Comparisons Test           --> does not correct for familywise error (the default)
+                    // Conover-Iman Multiple Comparisons Test   --> does not correct for familywise error (BuildOnSignificantTest)
+                    // Neither test assumes or corrects for unequal variances, so AssumeEqualVariances doesn't choose between them.
                     if RepeatedMeasures()
-                        if AssumeEqualVariances()
+                        if IsBuildingOnSignificantTest()
                             // All of the following sources produce the same result. R's PMCMRplus package is incorrect as of 11/14/23.
                             // CHOSEN: See page 12: https://www.osti.gov/servlets/purl/6057803
                             // See: https://real-statistics.com/anova-repeated-measures/friedman-test/friedman-test-post-hoc-analysis/
@@ -765,7 +792,7 @@ class CompareMeansPairwise is CompareMeans
                             //  alert("NEEDS WORK.") 
                         end                  
                     else
-                        if AssumeEqualVariances()
+                        if IsBuildingOnSignificantTest()
                             // See: https://real-statistics.com/one-way-analysis-of-variance-anova/kruskal-wallis-test/conover-test-after-kw/
                             // See page 11: https://www.osti.gov/servlets/purl/6057803
                             // Conover-Iman
@@ -1087,13 +1114,13 @@ class CompareMeansPairwise is CompareMeans
             For more information: https://en.wikipedia.org/wiki/Huynh%E2%80%93Feldt_correction
 
         Conover-Iman-Bonferroni Multiple Comparison Test
-            After CompareSeveralRankedMeans
+            After CompareSeveralRankedMeans > BuildOnSignificantTest(true)
             For more information: https://en.wikipedia.org/wiki/Kruskal%E2%80%93Wallis_one-way_analysis_of_variance
             For more information: https://en.wikipedia.org/wiki/Friedman_test
             For more information: https://en.wikipedia.org/wiki/Post_hoc_analysis
 
         Dunn-Bonferroni Multiple Comparison Test
-            After CompareSeveralRankedMeans > AssumeEqualVariances(false)
+            After CompareSeveralRankedMeans (the strict correction's default)
             Find which groups differ between pairs of means when there are many rank ordered groups
             For more information: https://en.wikipedia.org/wiki/Kruskal%E2%80%93Wallis_one-way_analysis_of_variance
             For more information: https://en.wikipedia.org/wiki/Post_hoc_analysis
