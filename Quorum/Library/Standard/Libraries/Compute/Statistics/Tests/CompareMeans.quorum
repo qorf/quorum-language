@@ -1358,13 +1358,14 @@ class CompareMeans is StatisticalTest
 
             HashTable<text, number> ssFactors   // univariate
             HashTable<text, Matrix> sscpFactors // multivariate
-            HashTable<text, number> dfFactors 
+            HashTable<text, number> dfFactors
+            Array<text> factorOrder // the factors and interactions in the design matrix's order: main effects as chosen, then interactions
 
             Matrix residuals
             Matrix sscpResiduals
             number ssResiduals = 0
             number dfResiduals = 0
-      
+
             // Sum Of Squares Residuals
             if not repeated
                 dfResiduals = totalObservations - 1 // Total degrees of freedom to start.
@@ -1409,6 +1410,7 @@ class CompareMeans is StatisticalTest
                     if not dfFactors:HasKey(factor)
                         number df = GetDegreesOfFreedomFromEncoding(factorEncoding)
                         dfFactors:Add(factor, df)
+                        factorOrder:Add(factor)
                         if not repeated
                             dfResiduals = dfResiduals - df
                         end
@@ -1419,7 +1421,8 @@ class CompareMeans is StatisticalTest
 
             boolean significant = false
             Array<text> sources
-            Array<text> dfFactorArray = dfFactors:CopyToKeyArray()
+            // in the design's order, not the hash table's
+            Array<text> dfFactorArray = factorOrder
             number ssSubjects = 0
             number dfSubjects = 0
             number ssTotal = 0  
@@ -2012,6 +2015,11 @@ class CompareMeans is StatisticalTest
                 result:SetInformation(groupText,"median", groupFrame:Median())
                 result:SetInformation(groupText,"variance", groupFrame:Variance())
                 result:SetInformation("proposed","median", userMedian)
+                // the values used (those equal to the proposed median are dropped) and the rank sums,
+                // whose larger side gives the direction: positive means above the proposed median
+                result:SetInformation("proposed","used", n)
+                result:SetInformation("proposed","positive rank sum", sumPos)
+                result:SetInformation("proposed","negative rank sum", sumNeg)
                 result:SetFormalTestName("Wilcoxon Signed-Rank Test")
                 result:SetGroupsFrame(groupFrame)
                 result:SetExperimentalDesign(design)
@@ -2140,6 +2148,12 @@ class CompareMeans is StatisticalTest
                     result:SetInformation(group2Text,"size", size2)
                     result:SetInformation("difference","median", diffMedian)
                     result:SetInformation("difference","variance", diffVar)
+                    // the differences used (zeros are dropped) and their rank sums; the differences
+                    // are group1 minus group2 (the groups frame's first column minus its second)
+                    HashTable<text, number> signedRanks = res:GetInformation():GetValue("proposed")
+                    result:SetInformation("difference","used", signedRanks:GetValue("used"))
+                    result:SetInformation("difference","positive rank sum", signedRanks:GetValue("positive rank sum"))
+                    result:SetInformation("difference","negative rank sum", signedRanks:GetValue("negative rank sum"))
                     result:SetInformation("proposed","median", userMedian)
                     result:SetFormalTestName("Paired Wilcoxon Signed-Rank Test")
                     result:SetGroupsFrame(groupFrame)

@@ -1119,6 +1119,7 @@ class CompareCounts is StatisticalTest
         number k = observed:GetColumns():GetSize()-1 // number of output categories
         number x2 = 0
         number cohensG = 0
+        integer pairs = 0 // pairs of categories, k(k - 1)/2
         integer col = 2 // The first column is row headers
         repeat while col < observed:GetColumns():GetSize()
             integer row = 0
@@ -1127,13 +1128,17 @@ class CompareCounts is StatisticalTest
                 number c = observed:GetColumn(row+1):GetAsNumber(col-1)
                 number top = b - c
                 cohensG = cohensG + (math:AbsoluteValue(math:MaximumOf(b,c) / (b + c)) - 0.5)
+                pairs = pairs + 1
 
                 x2 = x2 + top * top / (b + c)
                 row = row + 1
             end
             col = col + 1
         end
-        cohensG = cohensG / k
+        // Cohen's g is the mean of the pairs' g values, each at most 0.5
+        if pairs > 0
+            cohensG = cohensG / pairs
+        end
         result:SetEffectSize(source, "Cohen's g", cohensG)
         return x2
     end   
@@ -1162,8 +1167,10 @@ class CompareCounts is StatisticalTest
         Matrix measureOnes = measureCounts                          // how many 1s per column
         Matrix measureZeros = measureCounts:Multiply(-1.0):Add(n)     // how many 0s per column
         number measureDifferenceSum = measureOnes:MultiplyElements(measureZeros):GetTotal() // sum of all differences
-        number nChoose2 = math:Factorial(n) / math:Factorial(2) * math:Factorial(n - 2)
-        number measureDelta = (1.0 / k * nChoose2) * measureDifferenceSum
+        // Berry, Johnston and Mielke (2007), doi:10.2466/pms.104.4.1236-1242: delta = sum of ones * zeros / (k * C(n, 2));
+        // C(n, 2) = n(n - 1)/2, computed directly, since factorials overflow
+        number nChoose2 = n * (n - 1.0) / 2.0
+        number measureDelta = measureDifferenceSum / (k * nChoose2)
         Matrix subjectOnesProp = subjectCounts:Divide(cast(number, k))                                          // proportion of 1s per row
         Matrix subjectDifference = subjectOnesProp:MultiplyElements(subjectOnesProp:Multiply(-1.0):Add(1.0))    // sum of all proportion differences
         number subjectOnesPropSum = subjectOnesProp:GetTotal()

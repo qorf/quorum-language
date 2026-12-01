@@ -1332,7 +1332,10 @@ class CompareMeansSummary
             end
             number degreesOfFreedom = result:GetDegreesOfFreedom()
             summary = summary + lf + "Statistic ("+statisticName+"): " + math:Round(statistic, digits)
-            summary = summary + lf + "Degrees Of Freedom: " + math:Round(degreesOfFreedom, digits)
+            // a z statistic (Dunn's pairs, the ranked pairwise tests) has no degrees of freedom: NaN
+            if degreesOfFreedom = degreesOfFreedom
+                summary = summary + lf + "Degrees Of Freedom: " + math:Round(degreesOfFreedom, digits)
+            end
         end
         summary = summary + lf + "Probability: " + math:Round(pvalue, digits)
         if result:GetEffectSizesTable():GetSize() > 0

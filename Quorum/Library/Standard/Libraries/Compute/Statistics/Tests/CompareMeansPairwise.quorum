@@ -10,6 +10,7 @@ use Libraries.Containers.Array
 use Libraries.Compute.Statistics.Calculations.Variance
 use Libraries.Compute.Statistics.Reporting.CompareMeansResult
 use Libraries.Containers.HashTable
+use Libraries.Containers.Iterator
 use Libraries.Compute.Statistics.Distributions.ClassificationDistribution
 use Libraries.Compute.Statistics.Distributions.NormalDistribution
 use Libraries.Compute.Statistics.Calculations.Summarize
@@ -403,12 +404,15 @@ class CompareMeansPairwise is CompareMeans
                         end
                     end
                 end
-                degreesOfFreedom = testResult:GetInformation():GetValue(source):GetValue("error df") * dfCorrection
+                number errorDegreesOfFreedom = testResult:GetInformation():GetValue(source):GetValue("error df")
+                degreesOfFreedom = errorDegreesOfFreedom * dfCorrection
 
-                // Get mean squared error from the anova for this source/effect
+                // Get mean squared error from the anova for this source/effect. It is the
+                // error sum of squares over the uncorrected error df: the Greenhouse-Geisser
+                // correction changes only the df of the distribution the statistic is compared with.
                 if testResult:GetInformation():GetValue(sources:Get(i)):HasKey("error ss")
-                    meanSquaredError = testResult:GetInformation():GetValue(source):GetValue("error ss") / degreesOfFreedom
-                end 
+                    meanSquaredError = testResult:GetInformation():GetValue(source):GetValue("error ss") / errorDegreesOfFreedom
+                end
 
                 // Factor the groups by only this source/effect, ignoring other factors.
                 frame:EmptySelectedColumns()
@@ -745,6 +749,8 @@ class CompareMeansPairwise is CompareMeans
                             t = difference / error
                             number z = math:AbsoluteValue(t)
                             p = 2.0 * (zDistribution:Survival(z))
+                            // z is standard normal: it has no degrees of freedom
+                            df = df:GetNotANumberValue()
         
                             if UsingStrictCorrection()
                                 // Adjust p-value using Bonferroni correction
@@ -808,6 +814,8 @@ class CompareMeansPairwise is CompareMeans
                             t = difference / error
                             number z = math:AbsoluteValue(t)
                             p = 2.0 * (zDistribution:Survival(z))
+                            // z is standard normal: it has no degrees of freedom
+                            df = df:GetNotANumberValue()
         
                             if UsingStrictCorrection()
                                 // Adjust p-value using Bonferroni correction
@@ -896,14 +904,34 @@ class CompareMeansPairwise is CompareMeans
                 number df = 0
                 if not Ranked()
                     df = result:GetDegreesOfFreedom()
+                else
+                    // the ranked tests' z and U have no degrees of freedom
+                    df = df:GetNotANumberValue()
                 end
-                number p = result:GetProbabilityValue() 
+                number p = result:GetProbabilityValue()
+
+                // The two-sample test takes its groups in its own hash table order, so its t can have the
+                // opposite sign to this pair's (group1 minus group2): take the sign from the means.
+                number difference = 0
+                difference = difference:GetNotANumberValue()
+                number error = difference
+                HashTable<text, HashTable<text, number>> info = result:GetInformation()
+                if not Ranked() and info:HasKey(group1Text) and info:HasKey(group2Text)
+                    difference = info:GetValue(group1Text):GetValue("mean") - info:GetValue(group2Text):GetValue("mean")
+                    if (difference < 0 and stat > 0) or (difference > 0 and stat < 0)
+                        stat = -stat
+                    end
+                    if stat not= 0
+                        error = difference / stat
+                    end
+                end
+
                 if not Ranked() and not paired and AssumeEqualVariances() // pooled sd only for equal-variance t-test
                     number m1 = result:GetInformation():GetValue(group1Text):GetValue("mean")
                     number m2 = result:GetInformation():GetValue(group2Text):GetValue("mean")
                     number n1 = result:GetInformation():GetValue(group1Text):GetValue("size")
                     number n2 = result:GetInformation():GetValue(group2Text):GetValue("size")
-                    number error = pooledSD * math:SquareRoot(1.0 / n1 + 1.0 / n2)
+                    error = pooledSD * math:SquareRoot(1.0 / n1 + 1.0 / n2)
                     stat = (m1 - m2) / error
                     df = pooledDF
                     tDistribution:Setup(df)
@@ -937,6 +965,22 @@ class CompareMeansPairwise is CompareMeans
                 pair:SetInformation(combo,result:GetTestStatisticName(), stat)
                 pair:SetInformation(combo,"df", df)
                 pair:SetInformation(combo,"p", p)
+                if not Ranked()
+                    pair:SetInformation(combo,"difference", difference)
+                    pair:SetInformation(combo,"error", error)
+                else
+                    // keep the two-sample test's effect size (Rosenthal's r), under this pair's name
+                    HashTable<text, HashTable<text, number>> effects = result:GetEffectSizesTable()
+                    Iterator<text> effectSources = effects:GetKeyIterator()
+                    repeat while effectSources:HasNext()
+                        HashTable<text, number> sizes = effects:GetValue(effectSources:Next())
+                        Iterator<text> sizeNames = sizes:GetKeyIterator()
+                        repeat while sizeNames:HasNext()
+                            text sizeName = sizeNames:Next()
+                            pair:SetEffectSize(combo, sizeName, sizes:GetValue(sizeName))
+                        end
+                    end
+                end
                 sourceResults:Add(pair)
                 j = j + 1
             end
