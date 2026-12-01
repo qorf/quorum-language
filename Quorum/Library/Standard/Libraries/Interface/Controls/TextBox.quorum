@@ -694,7 +694,13 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
 
         number lineHeight = GetLineHeight()
         integer firstLineInteger = cast(integer, firstLine)
-        yPosition = GetLineY(lineIndex)
+        // The same place GetLineDrawables puts the line's characters: the
+        // line, less the largest descent when not on the baseline, plus half
+        // the line's padding. Without them a typed character sat lower or
+        // higher than the rest, by an amount that changed with the interface
+        // scale, until the line was drawn again.
+        number yPosition = GetLineY(lineIndex) - maxDescent
+        number halfPadding = GetTotalLineHeightPadding() / 2
 
         number xPosition = 0
 
@@ -719,7 +725,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
                 drawable:SetSize(0, 0)
             end
 
-            drawable:SetPosition(xPosition + glyph:lengthToGlyph, yPosition + glyph:heightFromBaseLine - drawable:GetHeight())
+            drawable:SetPosition(xPosition + glyph:lengthToGlyph, yPosition + glyph:heightFromBaseLine - drawable:GetHeight() + halfPadding)
             drawable:SetName("TextBox Character " + index + counter)
             background:AddCharacter(lineIndex, index + counter, drawable)
 
