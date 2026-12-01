@@ -114,6 +114,8 @@ class BlockEditManager is EditManager, TextChangeListener
     action Undo
         //save current state
         Reset()
+        // Reset saved any open group, so none is open now.
+        specialCount = 0
         //ignore upcoming changes
         SetToIgnore(true)
         //do the undo
@@ -123,6 +125,9 @@ class BlockEditManager is EditManager, TextChangeListener
     end
 
     action Redo
+        //save current state, as Undo does, so no group stays open
+        Reset()
+        specialCount = 0
         //ignore upcoming changes
         SetToIgnore(true)
         //do the redo
@@ -155,6 +160,11 @@ call should be the only undo state to be saved.
             currentBlockEdit = edit
                     end
 else
+            // An end with no group open is ignored, so the count never
+            // goes below zero.
+            if specialCount = 0
+                return now
+            end
             specialCount = specialCount - 1
             if specialCount = 0
                 Reset()
