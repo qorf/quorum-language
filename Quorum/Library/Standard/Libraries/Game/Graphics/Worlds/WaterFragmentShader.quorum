@@ -222,8 +222,9 @@ vec3 waterNormal(uint normalMap, vec3 surface, float footprint)
 // copies move half a cycle apart, each starting over while it is faded
 // out, and they are blended. The slopes are then turned from across and
 // along the river into the world's x and z. The layers fade by the
-// pixel's footprint, as waterNormal's do.
-vec3 riverNormal(uint normalMap, vec2 riverCoordinates, vec2 acrossDirection, vec2 downstream, float speed, float footprint)
+// pixel's footprint, as waterNormal's do. sheetNormal is the sheet's own
+// facing: up for a flat river, tilted for a waterfall. The ripples tilt it.
+vec3 riverNormal(uint normalMap, vec2 riverCoordinates, vec2 acrossDirection, vec2 downstream, float speed, float footprint, vec3 sheetNormal)
 {
     float scale = max(water.waves.x, 0.01);
     float cycle = 2.0;
@@ -240,7 +241,7 @@ vec3 riverNormal(uint normalMap, vec2 riverCoordinates, vec2 acrossDirection, ve
     float keepSmall = 1.0 - smoothstep(scale * 0.43 * 0.08, scale * 0.43 * 0.25, footprint);
     vec2 slope = (ripple.xy * keep + small.xy * 0.5 * keepSmall) * water.detail.x;
     vec2 worldSlope = slope.x * acrossDirection + slope.y * downstream;
-    return normalize(vec3(worldSlope.x, 1.0, worldSlope.y));
+    return normalize(sheetNormal + vec3(worldSlope.x, 0.0, worldSlope.y));
 }
 
 // How much of a light's strength reaches a distance, as in the lighting
@@ -343,6 +344,15 @@ void main()
     float surfaceDistance = length(toSurface);
     vec3 V = -toSurface / max(surfaceDistance, 0.0001);
 
+    // The sheet's own facing: up for a lake, tilted downstream on a steep
+    // stretch of river, such as a waterfall. Seen from its back, such as
+    // from under a lake, the surface faces away from the eye. A sloping
+    // sheet seen from its front stays as it is, even when the eye is lower
+    // than it.
+    vec3 sheetNormal = normalize(v_tangentBitangentNormal[2]);
+    float sheetFacing = dot(sheetNormal, V);
+    bool seenFromBack = sheetFacing < 0.0;
+
     // The normal, worked out before anything is discarded: the footprint
     // and the normal's change use the neighboring pixels.
     float footprint = length(fwidth(surface.xz));
@@ -357,7 +367,7 @@ void main()
             acrossDirection = vec2(1.0, 0.0);
         if (dot(downstream, downstream) < 0.0001)
             downstream = vec2(0.0, 1.0);
-        N = riverNormal(normalMap, v_textureCoords, normalize(acrossDirection), normalize(downstream), material.uvScaleX, footprint);
+        N = riverNormal(normalMap, v_textureCoords, normalize(acrossDirection), normalize(downstream), material.uvScaleX, footprint, sheetNormal);
     }
     else
         N = waterNormal(normalMap, surface, footprint);
@@ -387,15 +397,17 @@ void main()
         if (groundDistance <= surfaceDistance)
             discard;
         thickness = groundDistance - surfaceDistance;
-        // How deep the water is here. Looking down into it, the ground
-        // behind is below the surface, and the height between them is the
-        // depth. Looking up through it, such as up the face of a waterfall,
-        // the ground behind is higher than where the eye enters the water,
-        // so the water the eye looks through is used instead.
-        if (V.y >= 0.0)
-            depth = max(surface.y - ground.y, 0.0);
-        else
+        // How deep the water is here: how far the ground behind is from
+        // the sheet, straight out from it. A lake's sheet faces up, so this
+        // is the height between its surface and the ground below. A
+        // waterfall's is the gap between the falling water and the cliff
+        // behind, the same wherever the eye is, so it fades to 0 where the
+        // water meets the cliff or the lake. Seen from the back, such as
+        // from under a lake, the water the eye looks through is used.
+        if (seenFromBack)
             depth = thickness;
+        else
+            depth = thickness * sheetFacing;
     }
 
     // Deeper water is darker. The more water the eye looks through, the
@@ -414,14 +426,10 @@ void main()
     if (!hasGround)
         opacity = 1.0;
 
-    // Seen from its back, such as from under a lake, the surface faces
-    // away from the eye, so its normal is turned over. A sloping sheet,
-    // such as a waterfall, seen from its front stays as it is, even when
-    // the eye is lower than it.
-    vec3 sheetNormal = normalize(v_tangentBitangentNormal[2]);
-    bool seenFromBack = dot(sheetNormal, V) < 0.0;
+    // Seen from its back, the normal is mirrored across the sheet. For a
+    // lake, whose sheet faces up, this turns it upside down.
     if (seenFromBack)
-        N.y = -N.y;
+        N = N - 2.0 * dot(N, sheetNormal) * sheetNormal;
 
     vec3 body = sceneInfo.ambientColor * sceneInfo.ambientIntensity * waterColor;
     vec3 glint = vec3(0.0);
