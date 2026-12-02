@@ -2,6 +2,7 @@ package Libraries.Interface.Behaviors.Scenes.Palette
 
 use Libraries.Interface.Events.BehaviorEvent
 use Libraries.Interface.Controls.Scenes.Items.Previews.ItemPreview
+use Libraries.Interface.Controls.Scenes.Items.Previews.ItemPreview2D
 use Libraries.Interface.Controls.Scenes.SceneEditor
 use Libraries.Interface.Behaviors.Behavior
 
@@ -29,7 +30,9 @@ class ItemCancelBehavior is Behavior
             // click in the scene can place it (or a copy of it). Escape
             // means to stop, so the preview is canceled here if it is still
             // there, which ends multiple placement too.
-            if controller:HasActivePreview()
+            // A 2D placeholder isn't the active (3D) preview, but it places
+            // copies until Escape too, so it is canceled the same way.
+            if controller:HasActivePreview() or preview is ItemPreview2D
                 controller:CancelItemPreview(preview)
             end
             controller:NotifyAccessibility(controller, "Cancelled placement")

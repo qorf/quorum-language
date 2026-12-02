@@ -164,6 +164,36 @@ class LineNumberGutter is Gutter, BreakpointListener
     end
 
     /*
+        This action returns the size, before the interface scale, the line
+        numbers are drawn at: the gutter's own font size if it has one, or
+        else the control's.
+
+        Attribute: Returns The line numbers' font size.
+    */
+    action GetNumberFontSize returns integer
+        ScrollableLineControl control = GetControl()
+        if GetDefaultLayoutProperties():HasNumberPropertyOverride("fontSize")
+            return GetFontSize()
+        end
+        return control:GetFontSize()
+    end
+
+    /*
+        This action returns the width of one digit as the line numbers draw
+        it. The font is shared (the text box and the number labels each set
+        its size as they draw), so it is set to the numbers' size first.
+        Otherwise the gutter's width and where its numbers are placed could
+        be measured at different sizes, and the numbers slid under the code.
+
+        Attribute: Parameter font The font the line numbers use.
+        Attribute: Returns The width of the "0" glyph, in pixels.
+    */
+    action GetDigitWidth(Font font) returns number
+        font:SetSize(cast(integer, GetNumberFontSize() * GetInterfaceScale()))
+        return font:GetGlyph("0"):horizontalAdvance
+    end
+
+    /*
         This action returns how wide the gutter needs to be. It is the width of
         the "0" glyph times the number of digits in the control's line count,
         plus the left and right margins times the interface scale.
@@ -178,7 +208,7 @@ class LineNumberGutter is Gutter, BreakpointListener
         text linesInText = "" + control:GetLineCount()
         integer glyphsRequired = linesInText:GetSize()
         
-        return font:GetGlyph("0"):horizontalAdvance * glyphsRequired + (GetLeftMargin() + GetRightMargin()) * GetInterfaceScale()
+        return GetDigitWidth(font) * glyphsRequired + (GetLeftMargin() + GetRightMargin()) * GetInterfaceScale()
     end
 
     /*
@@ -195,10 +225,7 @@ class LineNumberGutter is Gutter, BreakpointListener
         previousStartLine = startLine
 
         ScrollableLineControl control = GetControl()
-        integer fontSize = control:GetFontSize()
-        if GetDefaultLayoutProperties():HasNumberPropertyOverride("fontSize")
-            fontSize = GetFontSize()
-        end
+        integer fontSize = GetNumberFontSize()
 
         Font font = SelectFont()
 
@@ -218,7 +245,7 @@ class LineNumberGutter is Gutter, BreakpointListener
         */
         number leftMargin = properties:GetLeftMargin() * GetInterfaceScale()
         number rightMargin = properties:GetRightMargin() * GetInterfaceScale()
-        number width = font:GetGlyph("0"):horizontalAdvance * glyphsRequired + leftMargin + rightMargin
+        number width = GetDigitWidth(font) * glyphsRequired + leftMargin + rightMargin
         integer totalLines = control:GetLineCount()
 
         // If the horizontal scroll bar is visible, the rendering area will be slightly shorter than the gutter is.

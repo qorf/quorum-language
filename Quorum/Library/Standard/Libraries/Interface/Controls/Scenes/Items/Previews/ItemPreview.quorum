@@ -6,6 +6,7 @@ use Libraries.Interface.Item2D
 use Libraries.Interface.Controls.Scenes.PropertiesPanel
 use Libraries.Interface.Controls.Scenes.Items.EditorItem
 use Libraries.Interface.Controls.Scenes.Items.SceneViewCue
+use Libraries.System.Logging.SharedLogger
 use Libraries.Interface.Controls.Scenes.Blueprints.ItemBlueprint
 
 /*
@@ -80,6 +81,13 @@ class ItemPreview is EditorItem
             end
         end
 
+        // TEMPORARY logging: what took the focus when a placeholder is canceled.
+        SharedLogger cancelLogger
+        if event:GetNewFocus() = undefined
+            cancelLogger:Log("ItemPreview '" + GetName() + "' canceled: the focus went nowhere")
+        else
+            cancelLogger:Log("ItemPreview '" + GetName() + "' canceled: the focus went to '" + event:GetNewFocus():GetName() + "'")
+        end
         GetSceneEditor():CancelItemPreview(me)
     end
 

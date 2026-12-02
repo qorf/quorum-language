@@ -435,6 +435,9 @@ class SceneEditor is Control, DefaultSceneManager
     // it, a click elsewhere moves it there, and a fainter ghost of it
     // follows the pointer to show where a click would move it.
     ItemPreview3D activePreview = undefined
+    // The 2D item's placeholder being placed, which places copies until
+    // Escape (PlaceCopyOfPreview2D), or undefined.
+    ItemPreview2D activePreview2D = undefined
     // True while a placeholder from the palette (Enter or a double click)
     // places copies: it follows the pointer, and each click or Enter
     // places a copy where it is and keeps it out (multiple placement).
@@ -1244,6 +1247,11 @@ action Update(number seconds)
         end
         if HasActivePreview() and activePreview:IsFocused()
             previewInProperties = false
+        end
+        // The same for a 2D item's placeholder, such as after the Properties
+        // panel gives the focus back to the scene editor.
+        if activePreview2D not= undefined and IsFocused() and activePreview2D:GetLayer() not= undefined
+            activePreview2D:Focus()
         end
         UpdateBrushPreview()
         BlinkBrushPreview(seconds)
@@ -2162,6 +2170,7 @@ action Update(number seconds)
             // TO-DO: Position preview to match cursor
 
             layer:Add(preview)
+            activePreview2D = preview
             preview:Focus()
             return preview
         elseif schematic is ModelBlueprint or schematic is PointLightBlueprint or schematic is SpotLightBlueprint or schematic is Audio3DBlueprint
@@ -2273,6 +2282,9 @@ action Update(number seconds)
             Layer2D own2D = preview2D:GetLayer()
             if own2D not= undefined
                 own2D:Remove(preview2D)
+            end
+            if activePreview2D not= undefined and activePreview2D:Equals(preview2D)
+                activePreview2D = undefined
             end
         end
         // Only the placeholder being placed now is ended. An older one can
@@ -2789,6 +2801,42 @@ action Update(number seconds)
         edit:Create(me, layer, model)
         editManager:Add(edit)
         placingCopyNow = false
+        preview:Focus()
+    end
+
+    /*
+    This action places a copy of a 2D item's placeholder where it is: the
+    copy gets the placeholder's name, size, scale, rotation, color and
+    physics settings (ItemPreview2D:ConvertToDrawable), is announced and can
+    be undone, and the placeholder stays, with the next name and the focus,
+    so the arrow keys move it and Enter places another, until Escape.
+
+    Attribute: Parameter preview The 2D placeholder
+    */
+    action PlaceCopyOfPreview2D(ItemPreview2D preview)
+        if preview = undefined or not (GetSelectedLayer() is EditorLayer2D)
+            return now
+        end
+        if preview:GetItemBlueprint() not= undefined
+            IncrementNameCount(preview:GetItemBlueprint():GetName())
+        end
+        Drawable drawable = preview:ConvertToDrawable()
+        EditorLayer2D layer = cast(EditorLayer2D, GetSelectedLayer())
+        layer:Add(drawable)
+        NotifyAccessibility(preview, "Placed " + drawable:GetName())
+
+        SceneEditorChangeEvent event
+        event:Set(me, drawable, undefined, layer, event:ADDED)
+        NotifySceneEditorChangeListeners(event)
+
+        if preview:GetItemBlueprint() not= undefined
+            text name = preview:GetItemBlueprint():GetName()
+            preview:SetName(name + GetNextNamePostfix(name))
+        end
+
+        SceneEditorInsertEdit edit
+        edit:Create(me, layer, drawable)
+        editManager:Add(edit)
         preview:Focus()
     end
 

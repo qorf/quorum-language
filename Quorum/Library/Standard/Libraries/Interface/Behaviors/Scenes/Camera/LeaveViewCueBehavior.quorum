@@ -2,6 +2,7 @@ package Libraries.Interface.Behaviors.Scenes.Camera
 
 use Libraries.Interface.Events.BehaviorEvent
 use Libraries.Interface.Controls.Scenes.Items.SceneViewCue
+use Libraries.Interface.Controls.Scenes.Items.Previews.ItemPreview
 use Libraries.Interface.Controls.Scenes.SceneEditor
 use Libraries.Interface.Behaviors.Behavior
 
@@ -11,12 +12,20 @@ use Libraries.Interface.Behaviors.Behavior
     to the item that had it before the camera moved. Escape runs it.
 */
 class LeaveViewCueBehavior is Behavior
+    PassKeyFromViewCueBehavior passKey
 
     action Run(BehaviorEvent event)
         if not (event:GetItem() is SceneViewCue)
             return now
         end
         SceneViewCue cue = cast(SceneViewCue, event:GetItem())
+        // From a new item's placeholder, Escape means to stop placing, as it
+        // does on the placeholder itself: the key goes to the placeholder
+        // (giving it the focus back first), so one Escape ends placement.
+        if cue:GetReturnItem() is ItemPreview
+            passKey:Run(event)
+            return now
+        end
         SceneEditor editor = cue:GetSceneEditor()
         if editor not= undefined
             editor:LeaveViewCue(cue)
