@@ -1,0 +1,141 @@
+package Libraries.Game.Graphics.Shaders.Vulkan.Mapping
+
+use Libraries.Game.Graphics.Shaders.Vulkan.VulkanShaderProgram
+use Libraries.Game.Graphics.Vulkan.VulkanDevice
+use Libraries.Game.Graphics.Vulkan.VulkanPipelineInfo
+use Libraries.Game.Graphics.Vulkan.VulkanConstants
+use Libraries.Game.Graphics.Vulkan.VulkanPipelineInfoCreator
+use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
+use Libraries.Game.Graphics.Drawable
+use Libraries.Game.Graphics.DrawableShape
+use Libraries.Game.Graphics.BezierCurve
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.ColorGroup
+
+/*
+    The BezierCurveMappingVulkan class gives BezierCurveVertexShaderVulkan
+    a BezierCurve's points, sizes and colors. It works them out as
+    BezierCurveMappingOpenGL does, but stores them in the curve's vertices,
+    since Vulkan draws many shapes in one batch.
+*/
+class BezierCurveMappingVulkan is VulkanShaderMapping
+
+    // The index of each added vertex input within a DrawableShape.
+    integer endPointsIndex = 0
+    integer controlPointsIndex = 0
+    integer sizesIndex = 0
+    integer lineColorIndex = 0
+    integer dotColorIndex = 0
+    integer dotEnabledIndex = 0
+
+    on create
+        // The info creator adds the default 2D resources, so the mapping
+        // receives them from the Painter2D during drawing.
+        UseDefaultResources2D(true)
+    end
+
+    // Returns the size of each vertex in the DrawableShape: the index of the
+    // last added vertex input, plus its size.
+    action GetVertexSize returns integer
+        return dotEnabledIndex + 1
+    end
+
+    /*
+        Sets up the pipeline: the default 2D information, plus the curve's
+        values. They map to these inputs in BezierCurveVertexShaderVulkan:
+
+        layout(location = 4) in vec4 a_endPoints;
+        layout(location = 5) in vec4 a_controlPoints;
+        layout(location = 6) in vec4 a_sizes;
+        layout(location = 7) in vec4 a_lineColor;
+        layout(location = 8) in vec4 a_dotColor;
+        layout(location = 9) in float a_dotEnabled;
+    */
+    action CreatePipelineInfo(VulkanShaderProgram program, VulkanDevice device) returns VulkanPipelineInfo
+        VulkanConstants constants
+        VulkanPipelineInfoCreator creator
+        creator:Begin(device)
+        creator:AddDefaultInfo2D()
+        endPointsIndex = creator:AddVertexInput(constants:FORMAT_R32G32B32A32_SFLOAT)
+        controlPointsIndex = creator:AddVertexInput(constants:FORMAT_R32G32B32A32_SFLOAT)
+        sizesIndex = creator:AddVertexInput(constants:FORMAT_R32G32B32A32_SFLOAT)
+        lineColorIndex = creator:AddVertexInput(constants:FORMAT_R8G8B8A8_UNORM)
+        dotColorIndex = creator:AddVertexInput(constants:FORMAT_R8G8B8A8_UNORM)
+        dotEnabledIndex = creator:AddVertexInput(constants:FORMAT_R32_SFLOAT)
+
+        VulkanPipelineInfo info = creator:Finish()
+        return info
+    end
+
+    // Stores the curve's values in its vertices, worked out as
+    // BezierCurveMappingOpenGL's MapInputs does.
+    action SetVertexData(ShaderProgram program, Drawable drawable, DrawableShape shape)
+        if drawable is BezierCurve = false
+            return now
+        end
+        BezierCurve curve = cast(BezierCurve, drawable)
+
+        number width = drawable:GetWidth() * drawable:GetScaleX()
+        number height = drawable:GetHeight() * drawable:GetScaleY()
+        if width <= 0
+            return now
+        end
+        if height <= 0
+            return now
+        end
+        number aspectRatio = width / height
+        number pixelDistance = 1.0 / height
+        number antiAliasDistance = 2 * pixelDistance
+        number lineThickness = curve:GetLineThickness() * pixelDistance - pixelDistance
+        number dotThickness = curve:GetPointThickness() * pixelDistance - pixelDistance
+
+        // Translate the points to the [-1, 1] space, adjusting the width by
+        // the aspect ratio, and flip the Y coordinates (Quorum draws with 0
+        // at the bottom, but the shader works with 0 at the top).
+        number x1 = ((curve:GetPoint1():GetX() / width) - 0.5) * 2 * aspectRatio
+        number y1 = (((height - curve:GetPoint1():GetY()) / height) - 0.5) * 2
+        number cx1 = ((curve:GetControlPoint1():GetX() / width) - 0.5) * 2 * aspectRatio
+        number cy1 = (((height - curve:GetControlPoint1():GetY()) / height) - 0.5) * 2
+        number cx2 = ((curve:GetControlPoint2():GetX() / width) - 0.5) * 2 * aspectRatio
+        number cy2 = (((height - curve:GetControlPoint2():GetY()) / height) - 0.5) * 2
+        number x2 = ((curve:GetPoint2():GetX() / width) - 0.5) * 2 * aspectRatio
+        number y2 = (((height - curve:GetPoint2():GetY()) / height) - 0.5) * 2
+
+        shape:SetDataForAllVertices(endPointsIndex, x1)
+        shape:SetDataForAllVertices(endPointsIndex + 1, y1)
+        shape:SetDataForAllVertices(endPointsIndex + 2, x2)
+        shape:SetDataForAllVertices(endPointsIndex + 3, y2)
+        shape:SetDataForAllVertices(controlPointsIndex, cx1)
+        shape:SetDataForAllVertices(controlPointsIndex + 1, cy1)
+        shape:SetDataForAllVertices(controlPointsIndex + 2, cx2)
+        shape:SetDataForAllVertices(controlPointsIndex + 3, cy2)
+        shape:SetDataForAllVertices(sizesIndex, aspectRatio)
+        shape:SetDataForAllVertices(sizesIndex + 1, lineThickness)
+        shape:SetDataForAllVertices(sizesIndex + 2, dotThickness)
+        shape:SetDataForAllVertices(sizesIndex + 3, antiAliasDistance)
+
+        // Black when the curve has no color, as on OpenGL.
+        Color black
+        black:SetColor(0, 0, 0, 1)
+
+        Color lineColor = black
+        ColorGroup lineGroup = curve:GetBackgroundColor()
+        if lineGroup not= undefined
+            lineColor = lineGroup:GetBottomLeft()
+        end
+        shape:SetDataForAllVertices(lineColorIndex, lineColor:EncodeColorAsNumber())
+
+        Color dotColor = black
+        ColorGroup dotGroup = curve:GetIconColor()
+        if dotGroup not= undefined
+            dotColor = dotGroup:GetBottomLeft()
+        end
+        shape:SetDataForAllVertices(dotColorIndex, dotColor:EncodeColorAsNumber())
+
+        number dotEnabled = 0
+        if curve:IsDrawingPoints()
+            dotEnabled = 1
+        end
+        shape:SetDataForAllVertices(dotEnabledIndex, dotEnabled)
+    end
+end

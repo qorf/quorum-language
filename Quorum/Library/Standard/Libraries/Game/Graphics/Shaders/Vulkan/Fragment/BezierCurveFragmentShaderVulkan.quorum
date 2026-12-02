@@ -1,0 +1,117 @@
+package Libraries.Game.Graphics.Shaders.Vulkan.Fragment
+
+use Libraries.Game.Graphics.Shaders.Shader
+
+/*
+    The BezierCurveFragmentShaderVulkan class draws a BezierCurve on Vulkan.
+    It is BezierCurveFragmentShaderOpenGL's drawing, with the curve's values
+    coming from BezierCurveVertexShaderVulkan instead of uniforms:
+
+    v_endPoints: the first point (x, y) and the second point (z, w).
+    v_controlPoints: the first control point (x, y) and the second (z, w).
+    v_sizes: the aspect ratio (x), line thickness (y), dot thickness (z) and
+    anti-alias distance (w).
+    v_dotEnabled: 1 to draw the end points as dots, 0 not to.
+
+    This code is adapted from a shader by Inigo Quilez under the MIT License.
+    https://www.shadertoy.com/view/MlKcDD
+*/
+class BezierCurveFragmentShaderVulkan is Shader
+    constant text SHADER_NAME = "Bezier Curve Fragment Shader"
+
+    on create
+        SetType(parent:Shader:FRAGMENT_SHADER)
+        SetName(SHADER_NAME)
+
+        SetCode(GetVersionHeader() +
+"
+layout(location = 0) in vec4 v_color;
+layout(location = 1) in vec2 v_textureCoords;
+layout(location = 2) flat in uint v_textureIndex;
+layout(location = 3) in vec4 v_endPoints;
+layout(location = 4) in vec4 v_controlPoints;
+layout(location = 5) in vec4 v_sizes;
+layout(location = 6) in vec4 v_lineColor;
+layout(location = 7) in vec4 v_dotColor;
+layout(location = 8) in float v_dotEnabled;
+
+layout(location = 0) out vec4 outputColor;
+
+// Adapted from a shader by Inigo Quilez on Shadertoy, under the MIT License.
+// https://www.shadertoy.com/view/XdVBWd
+
+float length2(in vec2 v)
+{
+    return dot(v,v);
+}
+
+float sdSegmentSq( in vec2 p, in vec2 a, in vec2 b )
+{
+    vec2 pa = p-a, ba = b-a;
+    float h = clamp( dot(pa,ba)/dot(ba,ba), 0.0, 1.0 );
+    return length2( pa - ba*h );
+}
+
+// Tesselation in linear segments. There are better, more performant ways to calculate this,
+// but this implementation is simple and sufficient for basic use cases.
+float udBezier(vec2 p0, vec2 p1, vec2 p2, in vec2 p3, vec2 pos)
+{
+    const int kNum = 50;
+    float result = 1e10;
+    vec2 a = p0;
+    for( int i=1; i<kNum; i++ )
+    {
+        float t = float(i)/float(kNum-1);
+        float s = 1.0-t;
+        vec2 b = p0*s*s*s + p1*3.0*s*s*t + p2*3.0*s*t*t + p3*t*t*t;
+        float d = sdSegmentSq( pos, a, b );
+        result = min(d, result);
+        a = b;
+    }
+
+    return sqrt(result);
+}
+
+void main()
+{
+    vec2 point1 = v_endPoints.xy;
+    vec2 point2 = v_endPoints.zw;
+    vec2 control1 = v_controlPoints.xy;
+    vec2 control2 = v_controlPoints.zw;
+    float aspectRatio = v_sizes.x;
+    float lineThickness = v_sizes.y;
+    float dotThickness = v_sizes.z;
+    float px = v_sizes.w;
+
+    vec2 p = (v_textureCoords.xy - 0.5) * 2.0;
+    p.x *= aspectRatio;
+
+    float be = udBezier(point1, control1, control2, point2, p);
+    vec4 color = vec4(v_lineColor.rgb, 0.0);
+
+    // bezier
+    float d = be;
+    color = mix(color, v_lineColor, 1.0 - smoothstep(lineThickness, lineThickness + px, d));
+
+    // Render the points, if enabled
+    if (v_dotEnabled > 0.5)
+    {
+        float d1 = length(point1 - p);
+        vec4 dotColor = vec4(v_dotColor.rgb, 0.0);
+        float dotAliasDistance = dotThickness + px;
+        dotColor = mix(dotColor, v_dotColor, 1.0 - smoothstep(dotThickness, dotAliasDistance, d1));
+
+        float d2 = length(point2 - p);
+        dotColor = mix(dotColor, v_dotColor, 1.0 - smoothstep(dotThickness, dotAliasDistance, d2));
+
+        // Favor the dot color over the line color if the pixel is within a dot.
+        outputColor = mix(dotColor, color, float(min(d1, d2) > dotAliasDistance));
+    }
+    else
+    {
+        outputColor = color;
+    }
+}"
+)
+    end
+end
