@@ -33,6 +33,10 @@ use Libraries.Game.Graphics.OpenGL.OpenGLConstants
 use Libraries.Game.Graphics.Shaders.OpenGL.OpenGLShaderProgram
 
 class BlockErrorShaderMappingOpenGL is BatchingShaderMapping2DOpenGL
+    // How wide, in pixels before the interface scale, a block's error
+    // outline is at least.
+    constant number ERROR_BORDER_PIXELS = 2
+
 
     ShaderProgram program = undefined
     GameStateManager manager
@@ -334,7 +338,7 @@ borderColor = control:GetMouseOverBorderColor()
 
             if secondaryColor not= undefined
                 if secondaryColor is Color
-                    Color secondary = cast(Color, borderColor)
+                    Color secondary = cast(Color, secondaryColor)
                     shape:SetDataForAllVertices(secondaryColorAttribute:offset / 4, secondary:EncodeColorAsNumber())
                 else
                     Color bottomRight = secondaryColor:GetBottomRight()
@@ -350,6 +354,26 @@ borderColor = control:GetMouseOverBorderColor()
                 Color secondary
                 secondary:SetColor(0.5, 0.25, 0.25, 1)
                 shape:SetDataForAllVertices(secondaryColorAttribute:offset / 4, secondary:EncodeColorAsNumber())
+            end
+
+            // The error's outline: the secondary error color, at least
+            // ERROR_BORDER_PIXELS wide on every side, so the block stands out
+            // by its shape as well as its fill. Hints below still take over.
+            if secondaryColor not= undefined
+                borderColor = secondaryColor
+            end
+            number errorThickness = (1.0 / height) * (ERROR_BORDER_PIXELS * block:GetInterfaceScale())
+            if leftBorder < errorThickness
+                leftBorder = errorThickness
+            end
+            if rightBorder < errorThickness
+                rightBorder = errorThickness
+            end
+            if topBorder < errorThickness
+                topBorder = errorThickness
+            end
+            if bottomBorder < errorThickness
+                bottomBorder = errorThickness
             end
 
             if block:HasImportantHints()

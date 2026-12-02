@@ -36,6 +36,10 @@ use Libraries.Game.Graphics.Vulkan.Commands.BindDescriptorSetCommand
 use Libraries.Interface.Views.BlockErrorShaderView
 
 class BlockErrorShaderMappingVulkan is VulkanShaderMapping
+    // How wide, in pixels before the interface scale, a block's error
+    // outline is at least.
+    constant number ERROR_BORDER_PIXELS = 2
+
     
 GameStateManager gameState
     NumberUtilities utility
@@ -345,27 +349,6 @@ borderColor = control:GetMouseOverBorderColor()
             end
         end
 
-        if backgroundColor not= undefined
-            drawable:GetDrawableShape():SetColor(backgroundColor)
-        end
-
-        if borderColor not= undefined
-            if borderColor is Color
-                Color border = cast(Color, borderColor)
-                shape:SetDataForAllVertices(borderColorIndex, border:EncodeColorAsNumber())
-            else
-                Color bottomRight = borderColor:GetBottomRight()
-                Color bottomLeft = borderColor:GetBottomLeft()
-                Color topRight = borderColor:GetTopRight()
-                Color topLeft = borderColor:GetTopLeft()
-                shape:SetVertexData(borderColorIndex, bottomRight:EncodeColorAsNumber())
-                shape:SetVertexData(borderColorIndex + shape:GetVertexSize(), topRight:EncodeColorAsNumber())
-                shape:SetVertexData(borderColorIndex + shape:GetVertexSize() * 2, bottomLeft:EncodeColorAsNumber())
-                shape:SetVertexData(borderColorIndex + shape:GetVertexSize() * 3, topLeft:EncodeColorAsNumber())
-            end
-        else
-            shape:SetDataForAllVertices(borderColorIndex, 0)
-        end
 
         number topWidth = 20
         number bottomWidth = 10
@@ -392,7 +375,7 @@ if drawable is BlockErrorShaderView
 
             if secondaryColor not= undefined
                 if secondaryColor is Color
-                    Color secondary = cast(Color, borderColor)
+                    Color secondary = cast(Color, secondaryColor)
                     shape:SetDataForAllVertices(secondaryColorIndex, secondary:EncodeColorAsNumber())
                 else
                     Color bottomRight = secondaryColor:GetBottomRight()
@@ -408,6 +391,26 @@ if drawable is BlockErrorShaderView
                 Color secondary
                 secondary:SetColor(0.5, 0.25, 0.25, 1)
                 shape:SetDataForAllVertices(secondaryColorIndex, secondary:EncodeColorAsNumber())
+            end
+
+            // The error's outline: the secondary error color, at least
+            // ERROR_BORDER_PIXELS wide on every side, so the block stands out
+            // by its shape as well as its fill. Hints below still take over.
+            if secondaryColor not= undefined
+                borderColor = secondaryColor
+            end
+            number errorThickness = (1.0 / height) * (ERROR_BORDER_PIXELS * block:GetInterfaceScale())
+            if leftBorder < errorThickness
+                leftBorder = errorThickness
+            end
+            if rightBorder < errorThickness
+                rightBorder = errorThickness
+            end
+            if topBorder < errorThickness
+                topBorder = errorThickness
+            end
+            if bottomBorder < errorThickness
+                bottomBorder = errorThickness
             end
 
             if block:HasImportantHints()
@@ -427,6 +430,31 @@ if drawable is BlockErrorShaderView
             end
         end
         
+        // The colors go in last, after the error and hint colors above have
+        // replaced the block's own, as in the OpenGL mapping. Written before
+        // them, a block with an error kept its normal fill and border.
+        if backgroundColor not= undefined
+            drawable:GetDrawableShape():SetColor(backgroundColor)
+        end
+
+        if borderColor not= undefined
+            if borderColor is Color
+                Color border = cast(Color, borderColor)
+                shape:SetDataForAllVertices(borderColorIndex, border:EncodeColorAsNumber())
+            else
+                Color bottomRight = borderColor:GetBottomRight()
+                Color bottomLeft = borderColor:GetBottomLeft()
+                Color topRight = borderColor:GetTopRight()
+                Color topLeft = borderColor:GetTopLeft()
+                shape:SetVertexData(borderColorIndex, bottomRight:EncodeColorAsNumber())
+                shape:SetVertexData(borderColorIndex + shape:GetVertexSize(), topRight:EncodeColorAsNumber())
+                shape:SetVertexData(borderColorIndex + shape:GetVertexSize() * 2, bottomLeft:EncodeColorAsNumber())
+                shape:SetVertexData(borderColorIndex + shape:GetVertexSize() * 3, topLeft:EncodeColorAsNumber())
+            end
+        else
+            shape:SetDataForAllVertices(borderColorIndex, 0)
+        end
+
         /*
         Counter-intuitively, we actually divide by the height, not the width, to get the proportional
         trapezoid width values. This is because we'll already be offsetting the width in the shader via

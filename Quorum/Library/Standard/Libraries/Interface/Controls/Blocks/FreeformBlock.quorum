@@ -172,7 +172,9 @@ class FreeformBlock is SingleLineBlock
         CodeEditor editor = cast(CodeEditor, GetBlockEnvironment())
         BlockEditManager editManager = editor:GetBlockEditManager()
         undoManager = editManager
-        editManager:SetSpecialAction(true)
+        // The block's text, as BlockInsertEdit finds an edit region's place.
+        integer start = GetStartIndex() + editRegion:GetStartIndex()
+        editManager:StartShortcutGroup(start, editRegion:GetSize())
     end
 
     private action EndUndo()

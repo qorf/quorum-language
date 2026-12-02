@@ -89,13 +89,16 @@ float signedDistanceTrapezoid(in vec2 p, in float r1, float r2, float he )
 
 vec4 postProcess(in vec4 primaryColor, in vec4 secondaryColor) 
 {
-    return mix(secondaryColor, primaryColor, abs(sin(timeUniform.time))); 
+    // A steady fill, so text on it keeps its contrast. The outline pulses.
+    return primaryColor;
 }
 
 void main()
 {
     vec4 rounding = v_rounding;
-    vec4 borderThickness = v_borderThickness;
+    // The outline pulses, as on OpenGL; the fill stays steady so its text
+    // keeps its contrast.
+    vec4 borderThickness = v_borderThickness * abs(sin(timeUniform.time));
     float aspectRatio = v_aspectRatio;
     float antiAliasDistance = v_antiAlias;
 

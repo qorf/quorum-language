@@ -13,6 +13,7 @@ use Libraries.Interface.Events.BlockChangeEvent
 use Libraries.Interface.Controls.Blocks.Block
 use Libraries.Interface.Controls.Blocks.SingleLineBlock
 use Libraries.Interface.Controls.Blocks.MultipleLineBlockPart
+use Libraries.Containers.MultipleLineText
 
 
 class BlockEditManager is EditManager, TextChangeListener
@@ -172,6 +173,80 @@ else
         end
     end
 
+
+    /*
+        Starts a freeform block's shortcut group, as SetSpecialAction(true)
+        does, but first folds the block's own recent typing into it: text
+        edits at the top of the undo list that lie inside the block's text
+        are taken off the list, and the group's snapshot is the code from
+        before them. Undoing the group then goes back to before the
+        shortcut was typed, usually an empty line the parser can read,
+        rather than to the bare shortcut word, which it can't.
+
+        Folding stops at the first edit that isn't typing inside the block,
+        such as the group that made the line, so the snapshot is always a
+        state the code really had.
+
+        Attribute: Parameter start The index in the code where the block's text starts.
+        Attribute: Parameter length How long the block's text is now.
+    */
+    action StartShortcutGroup(integer start, integer length)
+        boolean outermost = false
+        if specialCount = 0
+            outermost = true
+        end
+        SetSpecialAction(true)
+        if not outermost
+            return now
+        end
+        // SetSpecialAction does nothing while undoing or redoing.
+        if currentState not= SPECIAL_STATE
+            return now
+        end
+        if currentBlockEdit = undefined
+            return now
+        end
+
+        MultipleLineText before = editor:GetCode()
+        integer size = length
+        boolean folding = true
+        repeat while folding
+            folding = false
+            Edit last = parent:EditManager:GetLastUndo()
+            if last is BlockInsertEdit
+                BlockInsertEdit insertion = cast(BlockInsertEdit, last)
+                integer insertIndex = insertion:GetCharacterIndex()
+                text added = insertion:GetText()
+                text replaced = insertion:GetDeletedText()
+                if insertIndex >= start
+                    if insertIndex + added:GetSize() <= start + size
+                        before = before:Delete(insertIndex, insertIndex + added:GetSize())
+                        if replaced not= ""
+                            before = before:Insert(insertIndex, replaced)
+                        end
+                        size = size - added:GetSize() + replaced:GetSize()
+                        parent:EditManager:RemoveLastUndo()
+                        insertion:Dispose()
+                        folding = true
+                    end
+                end
+            elseif last is BlockDeleteEdit
+                BlockDeleteEdit deletion = cast(BlockDeleteEdit, last)
+                integer deleteIndex = deletion:GetCharacterIndex()
+                text removed = deletion:GetText()
+                if deleteIndex >= start
+                    if deleteIndex <= start + size
+                        before = before:Insert(deleteIndex, removed)
+                        size = size + removed:GetSize()
+                        parent:EditManager:RemoveLastUndo()
+                        deletion:Dispose()
+                        folding = true
+                    end
+                end
+            end
+        end
+        currentBlockEdit:SetUndoState(before)
+    end
 
     /*
         If true then the Edit Manager will be in the NULL_STATE and will ignore
