@@ -4,8 +4,18 @@ package Libraries.Data.Compression
 The ZipWriter class writes a ZIP archive entry by entry. Entries are written
 in the order they are added, text is stored as UTF-8, PNG images can be drawn
 pixel by pixel and added as entries, and an entry can hold the MD5 checksum of
-some text. ZipWriter creates archives, the work is done by java.util.zip and javax.imageio
-through the plugin plugins.quorum.Libraries.Data.Compression.ZipWriter.
+some text (as Bambu Lab printers expect next to a .gcode). ZipWriter creates
+archives (Decompresser reads them); the work is done by java.util.zip and
+javax.imageio through the plugin plugins.quorum.Libraries.Data.Compression.ZipWriter.
+
+Every action stops with an error that names the archive and the entry when
+something goes wrong: adding before Open, adding the same entry twice,
+copying an entry that was never added (or that was added with AddFile), or
+a file system error.
+
+Every entry is kept in memory until Close, so that AddCopy can copy it,
+except those added with AddFile: a large text file is best added that way,
+since it is read a piece at a time instead of being held as text.
 
 Attribute: Example
 
@@ -127,6 +137,7 @@ class ZipWriter
 
     /*
     Adds another entry with exactly the same bytes as an entry added earlier.
+    An entry added with AddFile can't be copied, since its bytes aren't kept.
 
     Attribute: Parameter entryName The name of the new entry.
     Attribute: Parameter existingEntryName The entry to copy.
@@ -164,6 +175,75 @@ class ZipWriter
         zip:Close()
     */
     system action AddMd5(text entryName, text content)
+
+    /*
+    Adds a text file as an entry, read a piece at a time so it is never held
+    in memory whole. The file is read as text the way File:Read reads it and
+    stored as UTF-8, like AddText. The characters from position firstCharacter up
+    to (not including) position endCharacter are replaced by the replacement
+    text, so the entry holds exactly what AddText would store for
+    text:GetSubtext(0, firstCharacter) + replacement + text:GetSubtext(endCharacter),
+    where text is the whole file. AddFile(name, path, 0, 0, "") adds the
+    file unchanged. Positions count characters, as GetSubtext does.
+
+    Attribute: Parameter entryName The name inside the archive, such as "Metadata/plate_1.gcode".
+    Attribute: Parameter path The text file to add.
+    Attribute: Parameter firstCharacter The first character to replace.
+    Attribute: Parameter endCharacter The character after the last one to replace (firstCharacter for none).
+    Attribute: Parameter replacement The text written in their place.
+
+    Attribute: Example
+
+        use Libraries.Data.Compression.ZipWriter
+
+        ZipWriter zip
+        zip:Open("Outputs/print.zip")
+        zip:AddFile("Metadata/plate_1.gcode", "Outputs/cube.gcode", 0, 0, "")
+        zip:Close()
+    */
+    system action AddFile(text entryName, text path, integer firstCharacter, integer endCharacter, text replacement)
+
+    /*
+    Adds a text entry holding the MD5 checksum of exactly the bytes
+    AddFile(entryName, path, firstCharacter, endCharacter, replacement) would write, in
+    the same form as AddMd5. The file is read a piece at a time.
+
+    Attribute: Parameter entryName The name of the checksum entry.
+    Attribute: Parameter path The text file to checksum.
+    Attribute: Parameter firstCharacter The first character to replace.
+    Attribute: Parameter endCharacter The character after the last one to replace (firstCharacter for none).
+    Attribute: Parameter replacement The text checksummed in their place.
+
+    Attribute: Example
+
+        use Libraries.Data.Compression.ZipWriter
+
+        ZipWriter zip
+        zip:Open("Outputs/print.zip")
+        zip:AddMd5OfFile("Metadata/plate_1.gcode.md5", "Outputs/cube.gcode", 0, 0, "")
+        zip:AddFile("Metadata/plate_1.gcode", "Outputs/cube.gcode", 0, 0, "")
+        zip:Close()
+    */
+    system action AddMd5OfFile(text entryName, text path, integer firstCharacter, integer endCharacter, text replacement)
+
+    /*
+    The first characters of a text file (all of it, if it is shorter), read
+    the way File:Read reads the whole file: the same as File:Read followed by
+    GetSubtext(0, count), without reading the rest. It does not need an open
+    archive.
+
+    Attribute: Parameter path The text file.
+    Attribute: Parameter count How many characters to read at most.
+    Attribute: Returns The start of the file.
+
+    Attribute: Example
+
+        use Libraries.Data.Compression.ZipWriter
+
+        ZipWriter zip
+        text top = zip:ReadStart("Outputs/cube.gcode", 3000)
+    */
+    system action ReadStart(text path, integer count) returns text
 
     /*
     Finishes the archive. Nothing in it can be read until this is called.

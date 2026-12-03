@@ -1,19 +1,22 @@
 package Libraries.Fabrication.Slicing
 
 use Libraries.Containers.Array
-use Libraries.Containers.HashTable
 use Libraries.Fabrication.ArgumentChecker
 use Libraries.Fabrication.Geometry.Contour
 use Libraries.Fabrication.Geometry.ContourSimplifier
 use Libraries.Fabrication.Geometry.GeometryUtilities
+use Libraries.Fabrication.Geometry.PolygonOperations
+use Libraries.Data.Containers.IntegerBuffer
 
 /*
 The ContourGenerator class joins MeshSlicer's segments into the outlines of
 each layer. Segments that share a mesh edge are chained exactly; chains left
 open by a damaged mesh are bridged across gaps up to maxGap. Each loop is
-then simplified, specks smaller than the minimum area are dropped, and every
-loop is oriented: outer loops counter-clockwise, holes clockwise with isHole
-set and depth counting the loops around them.
+then simplified and specks smaller than the minimum area are dropped. On a
+layer where loops cross each other (parts of a model that overlap) or
+themselves (a self-intersecting mesh), the loops are replaced by their union.
+Then every loop is oriented: outer loops counter-clockwise, holes clockwise
+with isHole set and depth counting the loops around them.
 
 Attribute: Example
 
@@ -41,10 +44,17 @@ class ContourGenerator
     integer pointsAfter = 0
     integer droppedCount = 0
     integer openCount = 0
+    boolean mergeCrossings = true
+    integer mergedCount = 0
+    integer mergedPlanes = 0
 
     GeometryUtilities util
     ContourSimplifier simplifier
+    PolygonOperations ops
     ArgumentChecker checker
+    // ChainPlane's edge maps, reused plane after plane
+    EdgeMap planeStarts
+    EdgeMap planeEnds
 
     /*
     How far (mm) a loop may move when its points are thinned out; 0 keeps
@@ -89,6 +99,74 @@ class ContourGenerator
     action SetMinArea(number area)
         checker:RequireAtLeast("ContourGenerator:SetMinArea area", area, 0)
         minArea = area
+    end
+
+    /*
+    true (the default): on a layer where loops cross each other or
+    themselves, replace them by their union (everything inside at least one
+    loop, going by the direction the mesh gave each loop). false: keep them
+    as sliced. Overlapping loops confuse the inside / outside test, so a
+    part that sticks out of another (eye lenses set into a head, say) can
+    turn the whole outline into a hole, which gets no walls or fill.
+
+    Attribute: Parameter toggle Whether to merge crossing loops.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.ContourGenerator
+        use Libraries.Fabrication.Slicing.Segment
+
+        Array<Segment> segments     // from MeshSlicer:Slice(planes)
+        ContourGenerator generator
+        generator:SetMergeCrossings(false)      // keep overlapping loops as they are
+        Array<Contour> outlines = generator:Build(segments, 100, 0.2)
+    */
+    action SetMergeCrossings(boolean toggle)
+        mergeCrossings = toggle
+    end
+
+    /*
+    How many loops the last Build merged because they crossed.
+
+    Attribute: Returns How many loops the last Build replaced by a union (0 for a clean mesh).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.ContourGenerator
+        use Libraries.Fabrication.Slicing.Segment
+
+        Array<Segment> segments     // from MeshSlicer:Slice(planes)
+        ContourGenerator generator
+        Array<Contour> outlines = generator:Build(segments, 100, 0.2)
+        output generator:GetMergedCount() + " crossing loops merged on " + generator:GetMergedPlaneCount() + " layers"
+    */
+    action GetMergedCount returns integer
+        return mergedCount
+    end
+
+    /*
+    How many layers of the last Build had crossing loops merged.
+
+    Attribute: Returns How many layers of the last Build had crossing loops merged.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.ContourGenerator
+        use Libraries.Fabrication.Slicing.Segment
+
+        Array<Segment> segments     // from MeshSlicer:Slice(planes)
+        ContourGenerator generator
+        Array<Contour> outlines = generator:Build(segments, 100, 0.2)
+        output generator:GetMergedPlaneCount() + " layers had overlapping loops"
+    */
+    action GetMergedPlaneCount returns integer
+        return mergedPlanes
     end
 
     /*
@@ -227,16 +305,18 @@ class ContourGenerator
         droppedCount = 0
         flippedCount = 0
         openCount = 0
+        mergedCount = 0
+        mergedPlanes = 0
 
-        Array<integer> planeOf
+        IntegerBuffer planeOf
         integer s = 0
         repeat while s < segments:GetSize()
             Segment seg = segments:Get(s)
             planeOf:Add(seg:planeIndex)
             s = s + 1
         end
-        Array<integer> starts
-        Array<integer> order
+        IntegerBuffer starts
+        IntegerBuffer order
         util:BucketByPlane(planeOf, planeCount, starts, order)
 
         integer p = 0
@@ -250,27 +330,23 @@ class ContourGenerator
     end
 
     // builds the contours of one layer from segment order[from ... to]
-    private action ChainPlane(Array<Segment> segments, Array<integer> order, integer from, integer to,
+    private action ChainPlane(Array<Segment> segments, IntegerBuffer order, integer from, integer to,
                               integer planeIndex, number maxGap, Array<Contour> result)
         integer n = to - from
-        Array<boolean> used
+        IntegerBuffer used
         Array<Contour> open
         Array<Contour> planeResult
-        HashTable<text, integer> startMap // edge key -> segment starting it
-        HashTable<text, integer> endMap // edge key -> segment ending it
+        EdgeMap startMap = planeStarts      // mesh edge -> segment starting on it
+        startMap:Empty(n)
+        EdgeMap endMap = planeEnds          // mesh edge -> segment ending on it
+        endMap:Empty(n)
 
         integer i = 0
         repeat while i < n
-            used:Add(false)
+            used:Add(0)
             Segment seg = segments:Get(order:Get(from + i))
-            text startKey = StartKey(seg)
-            text endKey = EndKey(seg)
-            if not startMap:HasKey(startKey)
-                startMap:Add(startKey, i)
-            end
-            if not endMap:HasKey(endKey)
-                endMap:Add(endKey, i)
-            end
+            startMap:AddIfAbsent(seg:aLow, seg:aHigh, i)
+            endMap:AddIfAbsent(seg:bLow, seg:bHigh, i)
             i = i + 1
         end
 
@@ -280,9 +356,9 @@ class ContourGenerator
         repeat while pass < 2
             i = 0
             repeat while i < n
-                if not used:Get(i)
+                if used:Get(i) = 0
                     Segment seed = segments:Get(order:Get(from + i))
-                    if pass = 1 or not endMap:HasKey(StartKey(seed))
+                    if pass = 1 or not endMap:HasKey(seed:aLow, seed:aHigh)
                         Contour c = WalkChain(segments, order, from, i, startMap, used)
                         c:planeIndex = planeIndex
                         if c:closed
@@ -318,6 +394,10 @@ class ContourGenerator
             i = i + 1
         end
 
+        if mergeCrossings
+            cleaned = MergeCrossings(cleaned, planeIndex)
+        end
+
         OrientPlane(cleaned)
 
         i = 0
@@ -325,6 +405,75 @@ class ContourGenerator
             result:Add(cleaned:Get(i))
             i = i + 1
         end
+    end
+
+    // Loops that cross each other (overlapping parts of a model) or
+    // themselves (a self-intersecting mesh) break the inside / outside count
+    // OrientPlane relies on: a part sticking out of another can make the
+    // whole outline a "hole". If any loop of the plane crosses, all the
+    // plane's closed loops are replaced by their union: everything with
+    // positive winding, in the direction MeshSlicer:EmitSegment gave each
+    // loop. The whole plane is merged, not just the loops that cross,
+    // because a hole only comes out right together with the outline around it.
+    private action MergeCrossings(Array<Contour> loops, integer planeIndex) returns Array<Contour>
+        Array<Contour> closedLoops
+        Array<Contour> others
+        integer i = 0
+        repeat while i < loops:GetSize()
+            Contour candidate = loops:Get(i)
+            if candidate:closed and candidate:GetSize() >= 3
+                closedLoops:Add(candidate)
+            else
+                others:Add(candidate)
+            end
+            i = i + 1
+        end
+
+        IntegerBuffer pairA
+        IntegerBuffer pairB
+        ops:FindCrossings(closedLoops, pairA, pairB)
+        if pairA:GetSize() = 0
+            return loops
+        end
+
+        // A model whose triangles all face inward gives clockwise outlines;
+        // the sign of the total area says which way this mesh runs.
+        number total = 0.0
+        i = 0
+        repeat while i < closedLoops:GetSize()
+            Contour summed = closedLoops:Get(i)
+            total = total + summed:SignedArea2()
+            i = i + 1
+        end
+        boolean reversed = total < 0
+        ops:Clear()
+        i = 0
+        repeat while i < closedLoops:GetSize()
+            Contour added = closedLoops:Get(i)
+            ops:AddPoints(added:xs, added:ys, reversed)
+            i = i + 1
+        end
+        Array<Contour> merged = ops:Resolve(1, planeIndex)
+        mergedCount = mergedCount + closedLoops:GetSize()
+        mergedPlanes = mergedPlanes + 1
+
+        Array<Contour> result
+        i = 0
+        repeat while i < merged:GetSize()
+            Contour piece = merged:Get(i)
+            if minArea > 0 and piece:Area() < minArea
+                droppedCount = droppedCount + 1
+            else
+                result:Add(piece)
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < others:GetSize()
+            result:Add(others:Get(i))
+            i = i + 1
+        end
+        return result
     end
 
     // sets depth and or isHole for each loop by counting the
@@ -368,32 +517,32 @@ class ContourGenerator
 
     // follows segments from the seed until chain closes, runs out,
     // or reaches a segment that is already in use
-    private action WalkChain(Array<Segment> segments, Array<integer> order, integer from, integer seedLocal,
-                             HashTable<text, integer> startMap, Array<boolean> used) returns Contour
+    private action WalkChain(Array<Segment> segments, IntegerBuffer order, integer from, integer seedLocal,
+                             EdgeMap startMap, IntegerBuffer used) returns Contour
         Contour c
         Segment first = segments:Get(order:Get(from + seedLocal))
-        text firstKey = StartKey(first)
+        integer firstLow = first:aLow
+        integer firstHigh = first:aHigh
         c:AddPoint(first:x0, first:y0)
 
         integer curr = seedLocal
         repeat while true
-            used:Set(curr, true)
+            used:Set(curr, 1)
             Segment seg = segments:Get(order:Get(from + curr))
             c:AddPoint(seg:x1, seg:y1)
 
-            text endKey = EndKey(seg)
-            if endKey = firstKey
+            if seg:bLow = firstLow and seg:bHigh = firstHigh
                 c:closed = true
                 c:DropClosingDuplicate()
                 return c
             end
 
-            if not startMap:HasKey(endKey)
+            if not startMap:HasKey(seg:bLow, seg:bHigh)
                 return c
             end
 
-            integer nextIndex = startMap:GetValue(endKey)
-            if used:Get(nextIndex)
+            integer nextIndex = startMap:GetValue(seg:bLow, seg:bHigh)
+            if used:Get(nextIndex) = 1
                 return c
             end
 
@@ -406,10 +555,10 @@ class ContourGenerator
     // repeatedly joins the closest tail-to-head pair of open chains
     // chains that are not able to be closed are marked as open
     private action BridgeGaps(Array<Contour> open, number maxGap, Array<Contour> result)
-        Array<boolean> alive
+        IntegerBuffer alive
         integer i = 0
         repeat while i < open:GetSize()
-            alive:Add(true)
+            alive:Add(1)
             i = i + 1
         end
 
@@ -421,13 +570,13 @@ class ContourGenerator
 
             i = 0
             repeat while i < open:GetSize()
-                if alive:Get(i)
+                if alive:Get(i) = 1
                     Contour a = open:Get(i)
                     number tx = a:TailX()
                     number ty = a:TailY()
                     integer j = 0
                     repeat while j < open:GetSize()
-                        if alive:Get(j)
+                        if alive:Get(j) = 1
                             Contour b = open:Get(j)
                             if i not= j or a:GetSize() >= 3
                                 number dx = b:HeadX() - tx
@@ -449,7 +598,7 @@ class ContourGenerator
             if bestI = -1
                 i = 0
                 repeat while i < open:GetSize()
-                    if alive:Get(i)
+                    if alive:Get(i) = 1
                         result:Add(open:Get(i))
                         openCount = openCount + 1
                     end
@@ -463,19 +612,11 @@ class ContourGenerator
                 joined:closed = true
                 joined:DropClosingDuplicate()
                 result:Add(joined)
-                alive:Set(bestI, false)
+                alive:Set(bestI, 0)
             else
                 joined:AppendAll(open:Get(bestJ))
-                alive:Set(bestJ, false)
+                alive:Set(bestJ, 0)
             end
         end
-    end
-
-    private action StartKey(Segment s) returns text
-        return "" + s:aLow + "_" + s:aHigh
-    end
-
-    private action EndKey(Segment s) returns text
-        return "" + s:bLow + "_" + s:bHigh
     end
 end

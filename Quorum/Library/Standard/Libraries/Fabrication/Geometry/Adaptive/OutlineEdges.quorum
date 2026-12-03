@@ -1,0 +1,278 @@
+package Libraries.Fabrication.Geometry.Adaptive
+
+use Libraries.Containers.Array
+use Libraries.Fabrication.Geometry.Contour
+use Libraries.Fabrication.ArgumentChecker
+use Libraries.Data.Containers.IntegerBuffer
+
+/*
+The OutlineEdges class turns a layer's outline into the straight segments
+the adaptive walls' Voronoi diagram is built from. Each segment's ends are
+kept as whole numbers, the coordinates in mm times scale (1000, so to the
+micrometre), in x0, y0, x1 and y1. Only closed loops of 3 or more points
+are used. Points that lie on a straight line between their neighbours are
+left out, since they are not corners. contour_drops and false_vertices
+count what was left out.
+
+Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Fabrication.Geometry.Contour
+    use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+
+    class Main
+        action Main
+            Contour square
+            square:AddPoint(0, 0)
+            square:AddPoint(1, 0)
+            square:AddPoint(1, 1)
+            square:AddPoint(0, 1)
+            square:closed = true
+            Array<Contour> outline
+            outline:Add(square)
+
+            OutlineEdges edges
+            edges:BuildEdges(outline)
+            output edges:x0:GetSize() + " segments"     // 4
+        end
+    end
+*/
+class OutlineEdges
+    public number scale = 1000.0
+    number max_int = 500000000.0    // biggest a scaled coordinate can be, well inside a 32-bit integer
+
+
+    ArgumentChecker checker
+
+    // scaled coordinates for start of a segment (edge)
+    public IntegerBuffer x0
+    public IntegerBuffer y0
+
+    // scaled coordinates for end of a segment
+    public IntegerBuffer x1
+    public IntegerBuffer y1
+
+    // what BuildEdges left out on purpose: open or short contours, and points on a straight line
+    public integer contour_drops = 0
+    public integer false_vertices = 0
+
+    /*
+    Replaces the segments with those of the outline's closed loops. A loop
+    that is open or has fewer than 3 points is counted in contour_drops and
+    left out. Stops with an error if a coordinate, once scaled, is too large
+    to keep as a whole number.
+
+    Attribute: Parameter outline A layer's outline loops (outer loops counter-clockwise, holes clockwise).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+
+        Array<Contour> outline      // a layer's closed outline loops
+        OutlineEdges edges
+        edges:BuildEdges(outline)
+    */
+    action BuildEdges(Array<Contour> outline)
+        // reset for every outline
+        x0:Empty()
+        y0:Empty()
+        x1:Empty()
+        y1:Empty()
+        contour_drops = 0
+        false_vertices = 0
+
+        // checking if scaled coords are out of range
+        integer i = 0
+        repeat while i < outline:GetSize()
+            Contour c = outline:Get(i)
+            integer size = c:GetSize()
+
+            if c:closed and size >= 3
+                integer j = 0
+                repeat while j < size
+                    number scaledX = c:xs:Get(j) * scale
+                    number scaledY = c:ys:Get(j) * scale
+
+                    if scaledX > max_int or scaledX < 0 - max_int
+                        checker:Fail("OutlineEdges: contour " + i + " vertex " + j + "scaled x out of range")
+                    end
+                    if scaledY > max_int or scaledY < 0 - max_int
+                        checker:Fail("OutlineEdges: contour " + i + " vertex " + j + "scaled y out of range")
+                    end
+                    j = j + 1
+                end
+            end
+            i = i + 1
+        end
+
+        // build segments for contours that have 3+ points
+        integer k = 0
+        repeat while k < outline:GetSize()
+            Contour c = outline:Get(k)
+            if c:closed and c:GetSize() >= 3
+                GetEdges(c)
+            else
+                contour_drops = contour_drops + 1
+            end
+            k = k + 1
+        end
+    end
+
+    /*
+    A coordinate in mm as a whole number of scale units, rounded to the
+    nearest.
+
+    Attribute: Parameter val The coordinate (mm).
+
+    Attribute: Returns The coordinate in scale units.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+
+        OutlineEdges edges
+        output edges:ScaleUp(1.2345)        // 1235
+    */
+    public action ScaleUp(number val) returns integer
+        number bigger = val * scale
+
+        if bigger < 0
+            return cast(integer, bigger - 0.5)
+        end
+        return cast(integer, bigger + 0.5)
+    end
+
+    /*
+    A coordinate in scale units back in mm.
+
+    Attribute: Parameter val The coordinate in scale units.
+
+    Attribute: Returns The coordinate (mm).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+
+        OutlineEdges edges
+        output edges:ScaleDown(1235)        // 1.235
+    */
+    public action ScaleDown(integer val) returns number
+        return cast(number, val) / scale
+    end
+
+    /*
+    Whether a point of a loop lies on the straight line between its
+    neighbours, so that it isn't a corner. The test is done in scale units, as
+    whole numbers, so it is exact.
+
+    Attribute: Parameter c The loop.
+
+    Attribute: Parameter curr_index The point's index in the loop.
+
+    Attribute: Returns True if the point isn't a corner.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+
+        Contour line
+        line:AddPoint(0, 0)
+        line:AddPoint(1, 0)
+        line:AddPoint(2, 0)
+        line:AddPoint(1, 1)
+        line:closed = true
+        OutlineEdges edges
+        output edges:NotVertex(line, 1)     // true
+    */
+    action NotVertex(Contour c, integer curr_index) returns boolean
+        integer size = c:GetSize()
+
+        // prev is 'end' of contour if curr is index 0 (start of loop)
+        integer prev_index = curr_index - 1
+        if prev_index < 0
+            prev_index = size - 1
+        end
+
+        // next is 'start' of contour if curr is index = n-1 (end of loop)
+        integer next_index = curr_index + 1
+        if next_index = size
+            next_index = 0
+        end
+
+        // scaling coordinates of 3 consecutive points (middle is being questioned)
+        integer prevX = ScaleUp(c:xs:Get(prev_index))
+        integer prevY = ScaleUp(c:ys:Get(prev_index))
+        integer currX = ScaleUp(c:xs:Get(curr_index))
+        integer currY = ScaleUp(c:ys:Get(curr_index))
+        integer nextX = ScaleUp(c:xs:Get(next_index))
+        integer nextY = ScaleUp(c:ys:Get(next_index))
+
+        // edge from prev to curr point; incoming vector
+        integer inX = currX - prevX
+        integer inY = currY - prevY
+
+        // edge from curr to next point; outgoing vector
+        integer outX = nextX - currX
+        integer outY = nextY - currY
+
+        // the products are worked out as numbers: in micrometres two edges over
+        // about 46 mm long overflow a 32-bit integer, while a number holds
+        // these whole values exactly
+        number cross_product = cast(number, inX) * cast(number, outY) - cast(number, inY) * cast(number, outX)    // 0 -> vectors are parallel
+        number dot_product = cast(number, inX) * cast(number, outX) + cast(number, inY) * cast(number, outY)      // positive -> vectors go same direction
+
+        return cross_product = 0 and dot_product > 0
+    end
+
+    /*
+    Adds the segments of one closed loop, from each corner to the next, and
+    counts the points that aren't corners in false_vertices.
+
+    Attribute: Parameter c The closed loop.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+
+        Contour square      // a closed loop
+        OutlineEdges edges
+        edges:GetEdges(square)
+    */
+    action GetEdges(Contour c)
+        integer points = c:GetSize()
+
+        integer curr = 0
+        repeat while curr < points
+            // find index of next point; is 0 if curr is last since contour is loop
+            integer next = curr + 1
+            if next = points
+                next = 0
+            end
+
+            // scaled coordinates of segment/edge i to j
+            integer currX = ScaleUp(c:xs:Get(curr))
+            integer currY = ScaleUp(c:ys:Get(curr))
+            integer nextX = ScaleUp(c:xs:Get(next))
+            integer nextY = ScaleUp(c:ys:Get(next))
+
+            // process segment curr and next are different points
+            if currX not= nextX or currY not= nextY
+                x0:Add(currX)
+                y0:Add(currY)
+                x1:Add(nextX)
+                y1:Add(nextY)
+            end
+
+            if NotVertex(c, curr)
+                false_vertices = false_vertices + 1
+            end
+
+            curr = curr + 1
+        end
+    end
+
+end

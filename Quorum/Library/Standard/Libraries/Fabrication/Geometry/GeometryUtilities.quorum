@@ -2,6 +2,8 @@ package Libraries.Fabrication.Geometry
 
 use Libraries.Containers.Array
 use Libraries.Compute.Math
+use Libraries.Data.Containers.NumberBuffer
+use Libraries.Data.Containers.IntegerBuffer
 
 /*
 The GeometryUtilities class holds the small numeric helpers the geometry and
@@ -135,18 +137,18 @@ class GeometryUtilities
 
     Attribute: Example
 
-        use Libraries.Containers.Array
         use Libraries.Fabrication.Geometry.GeometryUtilities
+        use Libraries.Data.Containers.NumberBuffer
 
         GeometryUtilities util
-        Array<number> crossings
+        NumberBuffer crossings
         crossings:Add(12.5)
         crossings:Add(3.0)
         crossings:Add(7.25)
         util:SortNumbers(crossings)
         output crossings:Get(0)      // 3.0
     */
-    action SortNumbers(Array<number> a)
+    action SortNumbers(NumberBuffer a)
         integer i = 1
         repeat while i < a:GetSize()
             number val = a:Get(i)
@@ -168,6 +170,54 @@ class GeometryUtilities
     end
 
     /*
+    How far along the segment from (x0, y0) to (x1, y1) the nearest point to
+    (px, py) is, as a fraction from 0 (the start) to 1 (the end).
+
+    Attribute: Parameter px The point's x.
+
+    Attribute: Parameter py The point's y.
+
+    Attribute: Parameter x0 The segment's start x.
+
+    Attribute: Parameter y0 The segment's start y.
+
+    Attribute: Parameter x1 The segment's end x.
+
+    Attribute: Parameter y1 The segment's end y.
+
+    Attribute: Returns The fraction, from 0 to 1 (0 for a segment of no length).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.GeometryUtilities
+
+        GeometryUtilities util
+        output util:SegmentFraction(3, 4, 0, 0, 10, 0)      // 0.3
+    */
+    action SegmentFraction(number px, number py, number x0, number y0, number x1, number y1) returns number
+        number directionX = x1 - x0
+        number directionY = y1 - y0
+
+        number distanceX = px - x0
+        number distanceY = py - y0
+
+        number length = directionX * directionX + directionY * directionY
+
+        if length <= 0
+            return 0.0
+        end
+
+        number fraction = (distanceX * directionX + distanceY * directionY) / length
+
+        if fraction < 0
+            return 0.0
+        elseif fraction > 1
+            return 1.0
+        end
+        return fraction
+    end
+
+    /*
     The squared distance from point p to the segment from a to b.
 
     Attribute: Parameter px The point's x coordinate (mm).
@@ -186,22 +236,9 @@ class GeometryUtilities
         output util:SegmentDistance2(5, 3, 0, 0, 10, 0)       // 9: 3 mm from the segment
     */
     action SegmentDistance2(number px, number py, number ax, number ay, number bx, number by) returns number
-        number vx = bx - ax
-        number vy = by - ay
-        number wx = px - ax
-        number wy = py - ay
-        number len2 = vx * vx + vy * vy
-        number t = 0.0
-        if len2 > 0.0
-            t = (wx * vx + wy * vy) / len2
-            if t < 0
-                t = 0.0
-            elseif t > 1
-                t = 1.0
-            end
-        end
-        number dx = wx - t * vx
-        number dy = wy - t * vy
+        number t = SegmentFraction(px, py, ax, ay, bx, by)
+        number dx = px - (ax + t * (bx - ax))
+        number dy = py - (ay + t * (by - ay))
         return dx * dx + dy * dy
     end
 
@@ -294,16 +331,16 @@ class GeometryUtilities
 
     Attribute: Example
 
-        use Libraries.Containers.Array
         use Libraries.Fabrication.Geometry.GeometryUtilities
+        use Libraries.Data.Containers.IntegerBuffer
 
         GeometryUtilities util
-        Array<integer> planeOf
+        IntegerBuffer planeOf
         planeOf:Add(1)
         planeOf:Add(0)
         planeOf:Add(1)
-        Array<integer> starts
-        Array<integer> order
+        IntegerBuffer starts
+        IntegerBuffer order
         util:BucketByPlane(planeOf, 2, starts, order)
         // plane 1 owns order[starts[1]] up to order[starts[2]]: items 0 and 2
         integer i = starts:Get(1)
@@ -312,8 +349,8 @@ class GeometryUtilities
             i = i + 1
         end
     */
-    action BucketByPlane(Array<integer> planeOf, integer planeCount,
-                         Array<integer> starts, Array<integer> order)
+    action BucketByPlane(IntegerBuffer planeOf, integer planeCount,
+                         IntegerBuffer starts, IntegerBuffer order)
         starts:Empty()
         order:Empty()
         integer p = 0
@@ -343,7 +380,7 @@ class GeometryUtilities
             order:Add(0)
             i = i + 1
         end
-        Array<integer> cursor
+        IntegerBuffer cursor
         p = 0
         repeat while p < planeCount
             cursor:Add(starts:Get(p))
@@ -359,5 +396,89 @@ class GeometryUtilities
             end
             i = i + 1
         end
+    end
+
+    /*
+    Whether the direction from a corner of a loop to (currX, currY) points
+    into the material at that corner. The loop runs counter-clockwise, so the
+    material is on the left of both edges at the corner.
+
+    Attribute: Parameter vertX The corner's x.
+
+    Attribute: Parameter vertY The corner's y.
+
+    Attribute: Parameter prevX The x of the point before the corner.
+
+    Attribute: Parameter prevY The y of the point before the corner.
+
+    Attribute: Parameter nextX The x of the point after the corner.
+
+    Attribute: Parameter nextY The y of the point after the corner.
+
+    Attribute: Parameter currX The x of the point to test.
+
+    Attribute: Parameter currY The y of the point to test.
+
+    Attribute: Returns True if the point is inside the corner; false for a corner with an edge of no length.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.GeometryUtilities
+
+        GeometryUtilities util
+        // the corner at (0, 0) of a counter-clockwise square from (0, 0) to (10, 10)
+        output util:InCorner(0, 0, 0, 10, 10, 0, 1, 1)      // true
+    */
+    action InCorner (number vertX, number vertY, number prevX, number prevY, number nextX, number nextY, number currX, number currY) returns boolean
+        // vector from vertex to previous point; incoming edge
+        number inX = prevX - vertX
+        number inY = prevY - vertY
+
+        // vector from vertex to next point; outgoing edge
+        number outX = nextX - vertX
+        number outY = nextY - vertY
+
+        // check for zero-length edges (no corner)
+        number inLength = math:SquareRoot(inX * inX + inY * inY)
+        number outLength = math:SquareRoot(outX * outX + outY * outY)
+
+        if inLength <= 0 or outLength <= 0
+            return false
+        end
+
+        // normalizing edges (same as arachne)
+        inX = inX / inLength * 10000
+        inY = inY / inLength * 10000
+        outX = outX / outLength * 10000
+        outY = outY / outLength * 10000
+
+        // vector from vertex to current point
+        number distX = currX - vertX
+        number distY = currY - vertY
+
+        // vector normal to dist vector (90deg counter-clockwise to dist vec)
+        number normX = 0 - distY
+        number normY = distX
+
+        // signed distances of edges to dist vec
+        number inSide = inX * normX + inY * normY
+        number outSide = outX * normX + outY * normY
+
+        // check side curr is on of in and out edges
+        // pos: edge is left of vec; neg: edge is right of vec
+        boolean inLeft = inSide > 0
+        boolean outLeft = outSide > 0
+
+        // edges are on opposite sides of vec -> vec passes between -> point is inside
+        if inLeft not= outLeft
+            return inLeft
+        end
+
+        // both edges are on same side (both left or both right) of vec
+        // check how far In and Out vec reach along dist vec
+        number inEdge = inX * distX + inY * distY
+        number outEdge = outX * distX + outY * distY
+        boolean outNear = outEdge < inEdge
+        return outNear = inLeft     // true if nearer edge has point
     end
 end

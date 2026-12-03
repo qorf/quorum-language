@@ -14,6 +14,23 @@ use Libraries.Containers.Array
            a matching key).
     Two settings with the same key stop the program when the schema is made.
     ProfileManager, Profile:Validate and the JSON files pick it up on their own.
+
+    Attribute: Example
+
+    use Libraries.Fabrication.Profiles.ProfileSchema
+    use Libraries.Fabrication.Profiles.ProfileField
+
+    class Main
+        action Main
+            ProfileSchema schema
+            integer i = 0
+            repeat while i < schema:GetSize()
+                ProfileField field = schema:Get(i)
+                output field:GetKey() + " = " + field:GetDefault()
+                i = i + 1
+            end
+        end
+    end
 */
 class ProfileSchema
     Array<ProfileField> fields
@@ -48,20 +65,42 @@ class ProfileSchema
         // ---- slicing ----
         AddNumber("slicing", "unitScale", "0", 0, 10000, "Model unit scale; 0 = detect from the model size, 25.4 for inch files")
         AddChoice("slicing", "upAxis", "auto", "auto|Z|Y", "Which way is up in the model: auto = turn the side with the most flat area down; Z or Y = keep it as modeled, that axis up")
+        AddBoolean("slicing", "autoOrient", "true", "With upAxis auto: turn the model so its largest flat face is on the bed; false keeps the file's orientation, Z up")
+        AddNumber("slicing", "minBaseShare", "0.05", 0, 1, "Auto-orient: a side becomes the base only if flat faces cover this share of it")
+        AddNumber("slicing", "rotateX", "0", -360, 360, "Turn the model about X after auto-orient (degrees, counter-clockwise looking down X)")
+        AddNumber("slicing", "rotateY", "0", -360, 360, "Turn the model about Y after rotateX (degrees, counter-clockwise looking down Y)")
+        AddNumber("slicing", "rotateZ", "0", -360, 360, "Turn the model on the bed after rotateX and rotateY (degrees, counter-clockwise from above)")
         AddNumber("slicing", "layerHeight", "0.2", 0.04, 1.0, "Layer height (mm)")
         AddNumber("slicing", "cutAmount", "0", 0, 1000, "Height cut off the bottom of the model (mm)")
         AddNumber("slicing", "contourMaxGap", "0.2", 0, 5, "Largest gap closed when joining slice segments into loops (mm)")
         AddNumber("slicing", "simplifyTolerance", "0.02", 0, 1, "How far loops may move when simplified (mm)")
         AddNumber("slicing", "minContourArea", "0.05", 0, 100, "Loops smaller than this are dropped (mm^2)")
+        AddBoolean("slicing", "mergeCrossingLoops", "true", "Merge a layer's loops into one shape where they cross (overlapping parts, self-intersecting meshes)")
 
         // ---- walls and infill ----
         AddNumber("paths", "lineWidth", "0.4", 0.1, 3.0, "Extrusion width (mm)")
         AddInteger("paths", "wallCount", "2", 0, 50, "Number of walls")
         AddNumber("paths", "infillDensity", "0.2", 0, 1, "Sparse infill: 0 = none, 1 = solid")
         AddNumber("paths", "infillOverlap", "0.25", 0, 1, "How far infill reaches into the inner wall, as a fraction of the line width")
+        AddNumber("paths", "adaptiveFillOverlap", "0.25", 0, 1, "How far infill reaches into the innermost adaptive wall, as a fraction of the line width")
         AddInteger("paths", "topLayers", "4", 0, 100, "Solid layers under top surfaces")
         AddInteger("paths", "bottomLayers", "4", 0, 100, "Solid layers over bottom surfaces")
         AddBoolean("paths", "joinFirstLayer", "true", "Chain the first layer's solid fill into continuous zigzags")
+        AddBoolean("paths", "joinSkin", "false", "Chain solid fill on every layer into continuous zigzags (fewer starts and stops)")
+        AddBoolean("paths", "joinInfill", "false", "Chain sparse infill into continuous zigzags, linked along the inner wall (fewer starts and stops)")
+        AddBoolean("paths", "gapFill", "true", "Fill bands inside the innermost wall too narrow for fill lines (thin walls) with solid lines")
+        AddBoolean("paths", "adaptive", "false", "Build dense contours (walls) with the adaptive/variable-width toolpath, not uniform offsets")
+
+        // ---- top surfaces and ironing ----
+        AddInteger("top", "topSurfaceLayers", "0", 0, 100, "Layers under each top surface printed as top surface, with the settings below; 0 = off (ordinary skin)")
+        AddNumber("top", "topSurfaceSpeed", "30", 1, 2000, "Top surface speed (mm/s)")
+        AddNumber("top", "topSurfaceFlow", "1.0", 0.5, 1.5, "Extra extrusion multiplier on top surfaces; a little over 1 closes gaps between lines")
+        AddNumber("top", "accelTopSurface", "0", 0, 100000, "Top surface acceleration; 0 = the same as accelSkin")
+        AddBoolean("top", "ironing", "false", "Iron top surfaces: a second, nearly dry pass that smooths them")
+        AddNumber("top", "ironingSpeed", "15", 1, 2000, "Ironing speed (mm/s)")
+        AddNumber("top", "ironingFlow", "0.15", 0, 1, "Ironing plastic, as a share of a full layer over the ironed area")
+        AddNumber("top", "ironingSpacing", "0.1", 0.01, 2, "Distance between ironing lines (mm)")
+        AddNumber("top", "ironingInset", "0.2", 0, 10, "Ironing stops this far in from a surface's edge (mm)")
 
         // ---- tree supports ----
         AddBoolean("supports", "supportsEnabled", "false", "Generate tree supports")
@@ -71,12 +110,14 @@ class ProfileSchema
         AddNumber("supports", "supportTipDiameter", "1.0", 0.1, 10, "Contact tip diameter (mm)")
         AddNumber("supports", "supportTipLength", "1.0", 0, 50, "How far a tip runs straight down before it may lean (mm)")
         AddNumber("supports", "supportGrowthAngle", "5.0", 0, 45, "How fast branches thicken going down (degrees)")
-        AddNumber("supports", "supportMaxRadius", "4.0", 0.2, 50, "Thickest a branch may get (mm radius)")
+        AddNumber("supports", "supportMaxRadius", "4.0", 0.2, 50, "Thickest a full trunk may get (mm radius); trunks carrying fewer tines stay thinner")
         AddNumber("supports", "supportXYGap", "0.8", 0, 10, "Gap between branches and the model (mm)")
         AddNumber("supports", "supportTineXYGap", "0.3", 0, 10, "Gap between tines and the model (mm)")
         AddInteger("supports", "supportTopGapLayers", "1", 0, 20, "Empty layers between a tip and the model above it")
         AddInteger("supports", "supportBottomGapLayers", "1", 0, 20, "Empty layers between a branch and the model it rests on")
+        AddInteger("supports", "supportWallCount", "1", 1, 10, "Walls around each branch; extra walls go only where they fit, so thin tips keep one")
         AddNumber("supports", "supportDensity", "0.15", 0.01, 1, "Fill density inside branches")
+        AddNumber("supports", "supportFirstLayerDensity", "0", 0, 1, "Fill density of the support's first layer, on the bed; 1 = solid, so a wide support base and the brim around it stick; 0 = same as supportDensity")
         AddInteger("supports", "supportRoofLayers", "2", 0, 20, "Dense layers at the top of each tip")
         AddNumber("supports", "supportRoofDensity", "0.8", 0, 1, "Fill density of the roof layers")
         AddNumber("supports", "supportBaseFlare", "1.0", 0, 20, "Extra width where branches meet the bed (mm)")
@@ -86,6 +127,9 @@ class ProfileSchema
         AddBoolean("supports", "supportBedRouting", "true", "Route branches around the model down to the bed")
         AddNumber("supports", "supportMaxBridge", "0", 0, 100, "Longest span left to bridge instead of supported (mm); 0 = off")
         AddNumber("supports", "supportMinOverhangArea", "0.5", 0, 1000, "Overhang islands smaller than this get no tines (mm^2); 0 = off")
+        AddInteger("supports", "supportMaxBranches", "8", 0, 1000, "Most tines one trunk may carry: fewer gives more, lighter trees that come off one at a time; 0 = no limit")
+        AddNumber("supports", "supportBranchGap", "1.0", 0, 20, "Gap kept between trunks that can't merge any more, so each tree prints separately (mm); 0 = none")
+        AddNumber("supports", "supportMinHeight", "0", 0, 1000, "Overhangs closer to the bed than this get no tines: they sag onto the bed instead of needing tiny posts (mm); 0 = off")
 
         // ---- skirt / brim ----
         AddChoice("adhesion", "adhesionType", "none", "none|skirt|brim", "Skirt, brim or neither")
@@ -94,10 +138,14 @@ class ProfileSchema
         AddInteger("adhesion", "skirtLayers", "1", 1, 1000, "Skirt height in layers")
         AddInteger("adhesion", "brimLoops", "8", 0, 100, "Brim loops")
         AddNumber("adhesion", "brimGap", "0", 0, 10, "Gap between the brim and the model (mm)")
+        AddNumber("adhesion", "brimSupportGap", "0", 0, 20, "Keep the brim this far from the supports, going around the model only, so supports come off without tearing the brim (mm); 0 = the brim goes around the supports too")
 
         // ---- path order ----
         AddNumber("order", "seamX", "0", -1000000, 1000000, "Seams are placed nearest this point (mm)")
         AddNumber("order", "seamY", "1000000", -1000000, 1000000, "Seams are placed nearest this point (mm); the default puts them at the back")
+        AddBoolean("order", "seamCorners", "false", "Put each wall seam on the loop's corner nearest the seam point, if it has one (like Bambu's aligned seams)")
+        AddNumber("order", "seamGap", "0", 0, 2, "Outer wall loops stop this far short of their start (mm); 0 = close exactly")
+        AddNumber("order", "wipeDistance", "0", 0, 20, "After an outer wall loop, wipe this far along the wall while retracting (mm); 0 = off")
         AddNumber("order", "minLoopLength", "1.0", 0, 100, "Loops shorter than this are dropped (mm)")
         AddNumber("order", "minLineLength", "0.4", 0, 100, "Lines shorter than this are dropped (mm)")
         AddNumber("order", "minSegmentLength", "0.05", 0, 100, "Segments shorter than this are merged (mm)")
@@ -111,6 +159,9 @@ class ProfileSchema
         AddNumber("speed", "firstLayerSpeed", "20", 1, 2000, "Speed of everything on the first layer (mm/s)")
         AddNumber("speed", "travelSpeed", "150", 1, 2000, "Travel speed (mm/s)")
         AddNumber("speed", "infillTravelLimit", "5.0", 0, 1000, "Travels inside infill shorter than this don't retract (mm)")
+        AddNumber("speed", "overhangSpeed25", "0", 0, 2000, "Walls with 25-50% of the line hanging past the layer below (mm/s); 0 = no slowdown")
+        AddNumber("speed", "overhangSpeed50", "0", 0, 2000, "Walls with 50-75% of the line hanging past the layer below (mm/s); 0 = no slowdown")
+        AddNumber("speed", "overhangSpeed75", "0", 0, 2000, "Walls with 75-100% of the line hanging past the layer below (mm/s); 0 = no slowdown")
 
         // ---- accelerations (mm/s^2, 0 = leave what the start G-code set) ----
         AddNumber("acceleration", "accelOuterWall", "0", 0, 100000, "Outer wall acceleration")
