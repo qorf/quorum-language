@@ -334,10 +334,14 @@ class FormRowLayout is Layout
         
                             if control:GetPixelHeight() not= 0 or control:GetPercentageHeight() not= 0
                                 // Pixel heights are in points (see SizeControl).
+                                // An explicit height is the control's whole height, so layout
+                                // rows do not multiply it. Rows only scale the line height.
                                 height = control:GetPixelHeight() * control:GetInterfaceScale() + containerHeight * control:GetPercentageHeight()
+                            else
+                                height = height * control:GetLayoutRows()
                             end
         
-                            height = height * control:GetLayoutRows() + cast(integer, (control:GetTopPadding() + control:GetBottomPadding()) * control:GetInterfaceScale() + 0.5)
+                            height = height + cast(integer, (control:GetTopPadding() + control:GetBottomPadding()) * control:GetInterfaceScale() + 0.5)
 
                             // As a special case, if the grouping contains only 1 item per row, allow controls to set themselves to use a percentage of the width, if they request it.
                             if numberOfRowItems = 1 and control:GetPercentageWidth() > 0 and control:GetHorizontalLayoutMode() not= control:MAINTAIN_ASPECT_RATIO
@@ -630,10 +634,14 @@ class FormRowLayout is Layout
 
                     if control:GetPixelHeight() not= 0 or control:GetPercentageHeight() not= 0
                         // Pixel heights are in points (see SizeControl).
+                        // An explicit height is the control's whole height, so layout
+                        // rows do not multiply it. Rows only scale the line height.
                         height = control:GetPixelHeight() * control:GetInterfaceScale() + containerHeight * control:GetPercentageHeight()
+                    else
+                        height = height * control:GetLayoutRows()
                     end
 
-                    height = height * control:GetLayoutRows() + cast(integer, (control:GetTopPadding() + control:GetBottomPadding()) * control:GetInterfaceScale() + 0.5)
+                    height = height + cast(integer, (control:GetTopPadding() + control:GetBottomPadding()) * control:GetInterfaceScale() + 0.5)
     
                     if control:GetHorizontalLayoutMode() = control:MAINTAIN_ASPECT_RATIO
                         width = height * control:GetPercentageWidth()
@@ -1018,9 +1026,13 @@ class FormRowLayout is Layout
         number height = font:GetLineHeight()
         if control:GetPixelHeight() not= 0 or control:GetPercentageHeight() not= 0
             // Pixel heights are in points, like FieldWidth's pixel widths.
+            // An explicit height is the control's whole height, so layout
+            // rows do not multiply it. Rows only scale the line height.
             height = control:GetPixelHeight() * control:GetInterfaceScale() + containerHeight * control:GetPercentageHeight()
+        else
+            height = height * control:GetLayoutRows()
         end
-        height = height * control:GetLayoutRows() + cast(integer, (control:GetTopPadding() + control:GetBottomPadding()) * control:GetInterfaceScale() + 0.5)
+        height = height + cast(integer, (control:GetTopPadding() + control:GetBottomPadding()) * control:GetInterfaceScale() + 0.5)
         if control is Label
             Label label = cast(Label, control)
             label:SetMaximumWidth(width)
