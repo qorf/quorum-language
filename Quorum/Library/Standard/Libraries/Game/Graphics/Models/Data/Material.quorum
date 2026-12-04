@@ -760,7 +760,9 @@ class Material
 
     /*
     This action returns a file's path relative to a folder, such as
-    "../Textures/grass.png". Both are full paths.
+    "../Textures/grass.png". Both are full paths. It is written with / on
+    every system, so a file saved on Windows opens on a Mac or Linux, and
+    Windows reads / as well.
 
     Attribute: Parameter folder The folder's full path.
     Attribute: Parameter target The file's full path.
@@ -768,13 +770,8 @@ class Material
     */
     action GetRelativePath(text folder, text target) returns text
         text separator = "/"
-        text splitter = "/"
-        if folder:Contains("\")
-            separator = "\"
-            splitter = "\"
-        end
-        Array<text> start = folder:Split(splitter, false)
-        Array<text> goal = target:Split(splitter, false)
+        Array<text> start = folder:Replace("\", "/"):Split("/", false)
+        Array<text> goal = target:Replace("\", "/"):Split("/", false)
         integer common = 0
         repeat while common < start:GetSize() and common < goal:GetSize() and start:Get(common) = goal:Get(common)
             common = common + 1

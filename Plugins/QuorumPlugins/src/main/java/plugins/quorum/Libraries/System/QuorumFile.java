@@ -26,7 +26,14 @@ public class QuorumFile {
      * paths. This path always represents an existing directory.
      */
     protected String workingDirectory = defaultWorkingDirectory;
-    
+
+    /*
+     * The path and working directory as the program gave them, before any
+     * \ is read as / (see Resolve).
+     */
+    private String givenPath = "";
+    private String givenWorkingDirectory = defaultWorkingDirectory;
+
     /*
      * The "File" object we are representing here on the Java side.
      */
@@ -106,8 +113,8 @@ public class QuorumFile {
      * Set the path on the native side.
      */
     public void SetPathNative(String path) {
-        this.path = path;
-        this.file = new File(workingDirectory, path);
+        givenPath = path;
+        Resolve();
     }
     
     /**
@@ -138,10 +145,44 @@ public class QuorumFile {
      * @param path
      * @return false if the path does not exist or does not refer to a directory.
      */
-    public boolean SetWorkingDirectoryNative(String path) {        
-        this.workingDirectory = path;
-        this.file = new File(workingDirectory, this.path);
+    public boolean SetWorkingDirectoryNative(String path) {
+        givenWorkingDirectory = path;
+        Resolve();
         return true;
+    }
+
+    /*
+        Works out which file the path names. A path saved on Windows may use
+        \ between folders, which Mac, Linux, Android and iOS read as part of
+        a file name. There, a path with a \ is first tried as written, since
+        a file may really have \ in its name; if no such file exists, each \
+        is read as /, as Windows would. Windows reads both, so there the path
+        is always used as given.
+    */
+    private void Resolve() {
+        workingDirectory = givenWorkingDirectory;
+        path = givenPath;
+        file = new File(workingDirectory, path);
+
+        if (File.separatorChar == '\\') {
+            return;
+        }
+        boolean folderHasBackslash = workingDirectory != null && workingDirectory.indexOf('\\') >= 0;
+        boolean pathHasBackslash = path != null && path.indexOf('\\') >= 0;
+        if (!folderHasBackslash && !pathHasBackslash) {
+            return;
+        }
+        // A real file or folder with \ in its name.
+        if (file.exists()) {
+            return;
+        }
+        if (folderHasBackslash) {
+            workingDirectory = workingDirectory.replace('\\', '/');
+        }
+        if (pathHasBackslash) {
+            path = path.replace('\\', '/');
+        }
+        file = new File(workingDirectory, path);
     }
    
     /*
@@ -216,6 +257,7 @@ public class QuorumFile {
         File newFile = new File(newPath);
         
         if (file.renameTo(newFile)) {
+            givenPath = newPath;
             this.path = newPath;
             this.file = new File(this.path);
 
