@@ -10,13 +10,20 @@ use Libraries.Fabrication.Geometry.GeometryUtilities
 use Libraries.Fabrication.Geometry.LineFill
 use Libraries.Fabrication.Geometry.PolygonOffsetter
 use Libraries.Fabrication.Geometry.PolygonOperations
+use Libraries.Data.Containers.NumberBuffer
+use Libraries.Data.Containers.IntegerBuffer
 
 /*
 The TreeSupport class grows tree supports under a model's overhangs. Thin
 tines are seeded on a triangular grid wherever the model's underside is too
 steep to print on its own (and along overhanging edges), then grown down
-layer by layer: branches lean toward each other and merge, thicken with the
-load they carry, keep clear of the model, and route around it toward the bed.
+layer by layer: each branch leans toward its nearest neighbour and merges
+with it, so a trunk forks into branches that fork again, like a real tree.
+A trunk carries at most maxBranches tines; trunks that are full are held
+branchGap apart, so a wide overhang gets several separate trees that come
+off one at a time instead of one fused clump. Branches thicken with the
+load they carry (only a full trunk reaches the maximum radius), keep clear
+of the model, and route around it toward the bed.
 A branch with no way down rests on the model, preferably where the model is
 wide enough to hold it.
 
@@ -61,8 +68,18 @@ class TreeSupport
     integer topGapLayers = 1
     number lookDown = 1.0
     number density = 0.15
+    // fill density of the support's first layer, on the bed; 0 = density.
+    // A sparse first layer leaves a wide support base held to the bed by its
+    // wall and a few lines, and a brim around it holds on to almost nothing.
+    number firstLayerDensity = 0.0
     number baseFlare = 1.0
     integer baseLayers = 5
+
+    // Branches merge pairwise into trunks carrying at most maxBranches tines
+    // (0 = no limit). Trunks that can't take each other any more keep
+    // branchGap mm between them, so each tree stays separate.
+    integer maxBranches = 8
+    number branchGap = 1.0
 
     // Branches may only come to rest on the model where they land at least
     // minRestWidth / 2 inside its edge (a plinth, shoulders), never on a spear
@@ -77,6 +94,9 @@ class TreeSupport
     // it. Only branches with no way down rest on the model (and then use the
     // rest rules above). false = old behavior (every branch uses the rest rules).
     boolean bedRouting = true
+    // branches routed to the bed stay this far (mm) outside the model's
+    // first-layer outline, leaving a ring free for a brim; 0 = off
+    number bedKeepOut = 0.0
 
     // the avoidance outlines are simplified to this tolerance (mm) each layer,
     // and coarsened further while a layer has more than avoidMaxPoints points
@@ -90,6 +110,9 @@ class TreeSupport
 
     // empty layers between support and a model surface it rests on
     integer bottomGapLayers = 1
+    // walls around each branch; a 2nd or later wall is only added where it
+    // fits from both sides, so thin tips keep a single wall
+    integer wallCount = 1
 
     // flat overhangs anchored on two opposite sides within this span (mm)
     // are left to bridge. 0 = support everything
@@ -97,6 +120,11 @@ class TreeSupport
 
     // overhang islands smaller than this (mm^2) get no tines. 0 = off
     number minOverhangArea = 0.5
+
+    // overhangs whose underside is closer to the bed than this (mm) get no
+    // tines: they would only need stubby posts, and sag onto the bed instead.
+    // 0 = off
+    number minHeight = 0.0
 
     number allowed = 0.0
     number maxMove = 0.0
@@ -110,40 +138,40 @@ class TreeSupport
     // model by layer
     ContourLayers modelLayers
     integer planeTotal = 0
-    Array<boolean> hasBox
-    Array<number> boxMinX
-    Array<number> boxMinY
-    Array<number> boxMaxX
-    Array<number> boxMaxY
+    IntegerBuffer hasBox
+    NumberBuffer boxMinX
+    NumberBuffer boxMinY
+    NumberBuffer boxMaxX
+    NumberBuffer boxMaxY
 
     // Edge index. Slot p (0 <= p < planeTotal) is the model on layer p,
     // slot planeTotal + p is the bed avoidance region on layer p.
     // Each slot has a uniform cell grid (for Nearest) and horizontal bands
     // (for Inside / row crossings), both stored as offset tables.
-    Array<number> segAx
-    Array<number> segAy
-    Array<number> segBx
-    Array<number> segBy
-    Array<boolean> slotHas
-    Array<number> slotMinX
-    Array<number> slotMinY
-    Array<number> slotMaxX
-    Array<number> slotMaxY
-    Array<number> slotCell
-    Array<integer> slotCols
-    Array<integer> slotRows
-    Array<integer> slotCellBase
-    Array<number> slotBandH
-    Array<integer> slotBands
-    Array<integer> slotBandBase
-    Array<integer> cellStart
-    Array<integer> cellSegs
-    Array<integer> bandStart
-    Array<integer> bandSegs
+    NumberBuffer segAx
+    NumberBuffer segAy
+    NumberBuffer segBx
+    NumberBuffer segBy
+    IntegerBuffer slotHas
+    NumberBuffer slotMinX
+    NumberBuffer slotMinY
+    NumberBuffer slotMaxX
+    NumberBuffer slotMaxY
+    NumberBuffer slotCell
+    IntegerBuffer slotCols
+    IntegerBuffer slotRows
+    IntegerBuffer slotCellBase
+    NumberBuffer slotBandH
+    IntegerBuffer slotBands
+    IntegerBuffer slotBandBase
+    IntegerBuffer cellStart
+    IntegerBuffer cellSegs
+    IntegerBuffer bandStart
+    IntegerBuffer bandSegs
 
     // grid over the live branches of one layer
-    Array<integer> ngStart
-    Array<integer> ngItems
+    IntegerBuffer ngStart
+    IntegerBuffer ngItems
     number ngMinX = 0.0
     number ngMinY = 0.0
     number ngCell = 1.0
@@ -151,12 +179,12 @@ class TreeSupport
     integer ngRows = 0
 
     // tines, with a grid of linked lists for the spacing check
-    Array<number> tipX
-    Array<number> tipY
-    Array<integer> tipLayer
-    Array<integer> firstTipOfSurface
-    Array<integer> tgHead
-    Array<integer> tipNext
+    NumberBuffer tipX
+    NumberBuffer tipY
+    IntegerBuffer tipLayer
+    IntegerBuffer firstTipOfSurface
+    IntegerBuffer tgHead
+    IntegerBuffer tipNext
     number tgMinX = 0.0
     number tgMinY = 0.0
     number tgCell = 1.0
@@ -165,7 +193,7 @@ class TreeSupport
 
     // overhang islands of the layer being seeded
     Array<Contour> ovLoops
-    Array<number> ovArea
+    NumberBuffer ovArea
 
     Array<Contour> areas
     Array<Contour> paths
@@ -174,6 +202,8 @@ class TreeSupport
     integer droppedTips = 0
     integer skippedBridges = 0
     integer skippedSmall = 0
+    integer skippedLow = 0
+    integer maxLoad = 0
     number travelX = 0.0
     number travelY = 0.0
 
@@ -300,9 +330,11 @@ class TreeSupport
 
     /*
     How fast branches thicken going down, and the thickest they may get.
+    Only a full trunk (the SetBranching limit of tines) may reach maxR; a
+    branch carrying fewer stays thinner however tall it is.
 
     Attribute: Parameter degrees The growth angle (degrees, 0 to 89).
-    Attribute: Parameter maxR The largest branch radius (mm).
+    Attribute: Parameter maxR The largest radius of a full trunk (mm).
 
     Attribute: Example
 
@@ -371,6 +403,28 @@ class TreeSupport
     end
 
     /*
+    Walls around each branch. Extra walls go only where they fit from both
+    sides, so tips too thin for them keep one wall.
+
+    Attribute: Parameter count The number of walls (1 or more).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetWallCount(2)
+        trees:Generate(outlines, 100)
+    */
+    action SetWallCount(integer count)
+        checker:RequireAtLeast("TreeSupport:SetWallCount count", count, 1)
+        wallCount = count
+    end
+
+    /*
     The fill density inside branches (0 for walls only, up to 1).
 
     Attribute: Parameter value The density, 0 to 1.
@@ -389,6 +443,30 @@ class TreeSupport
     action SetDensity(number value)
         checker:RequireRange("TreeSupport:SetDensity value", value, 0, 1)
         density = value
+    end
+
+    /*
+    The fill density of the support's first layer, on the bed (0 to 1; 0 =
+    the same as SetDensity). 1 prints it solid, in continuous zigzags, so a
+    wide support base sticks to the bed as well as the model does, and a
+    brim around it has something to hold on to.
+
+    Attribute: Parameter value The density, 0 to 1; 0 uses the ordinary support density.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetFirstLayerDensity(1.0)     // solid on the bed
+        trees:Generate(outlines, 100)
+    */
+    action SetFirstLayerDensity(number value)
+        checker:RequireRange("TreeSupport:SetFirstLayerDensity value", value, 0, 1)
+        firstLayerDensity = value
     end
 
     /*
@@ -491,6 +569,33 @@ class TreeSupport
     end
 
     /*
+    Keeps a ring around the model's footprint free of supports, so a brim can
+    go around the model without touching them. Branches routed to the bed
+    (SetBedRouting) lean away in time to land at least this far from the
+    model's first-layer outline, plus their usual xyGap. A branch that can't
+    get out in time rests on the model, as it would anywhere else; one that
+    still reaches the bed inside the ring keeps its foot, and the brim goes
+    around it.
+
+    Attribute: Parameter distance How wide the free ring is (mm); 0 turns this off.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetBedKeepOut(5.8)    // a 4.8 mm brim and 1 mm to spare
+        trees:Generate(outlines, 100)
+    */
+    action SetBedKeepOut(number distance)
+        checker:RequireAtLeast("TreeSupport:SetBedKeepOut distance", distance, 0)
+        bedKeepOut = distance
+    end
+
+    /*
     true (the default): route branches around the model to the bed where possible.
 
     Attribute: Parameter enabled True to route branches to the bed.
@@ -508,6 +613,35 @@ class TreeSupport
     */
     action SetBedRouting(boolean enabled)
         bedRouting = enabled
+    end
+
+    /*
+    How the branches join up. Each branch leans toward its nearest neighbour
+    and merges with it, as long as the trunk they make carries at most
+    maxTines tines; a trunk that is full stops taking branches. Branches that
+    can't merge are kept `gap` mm apart (edge to edge), so each tree prints
+    separately and comes off on its own. More tines per trunk: fewer,
+    thicker trunks. Fewer: more, lighter ones.
+
+    Attribute: Parameter maxTines The most tines one trunk may carry; 0 = no limit.
+    Attribute: Parameter gap The space kept between trunks that can't merge (mm); 0 = none.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetBranching(8, 1.0)      // up to 8 tines per trunk, trunks 1 mm apart
+        trees:Generate(outlines, 100)
+    */
+    action SetBranching(integer maxTines, number gap)
+        checker:RequireAtLeast("TreeSupport:SetBranching maxTines", maxTines, 0)
+        checker:RequireAtLeast("TreeSupport:SetBranching gap", gap, 0)
+        maxBranches = maxTines
+        branchGap = gap
     end
 
     /*
@@ -550,6 +684,30 @@ class TreeSupport
     action SetMinOverhangArea(number area)
         checker:RequireAtLeast("TreeSupport:SetMinOverhangArea area", area, 0)
         minOverhangArea = area
+    end
+
+    /*
+    Overhangs whose underside is closer to the bed than this (mm) get no
+    tines; 0 = off. Near the bed a tine is only a stub of a post, which adds
+    a retraction and a string per post. A low overhang that isn't supported
+    sags at most this far, onto the bed.
+
+    Attribute: Parameter height The lowest overhang supported, above the bed (mm); 0 supports all.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetMinHeight(2.0)     // nothing under overhangs lower than 2 mm
+        trees:Generate(outlines, 100)
+    */
+    action SetMinHeight(number height)
+        checker:RequireAtLeast("TreeSupport:SetMinHeight height", height, 0)
+        minHeight = height
     end
 
     /*
@@ -655,6 +813,27 @@ class TreeSupport
     end
 
     /*
+    The most tines any one trunk carried in the last Generate (at most the
+    SetBranching limit, unless that is 0).
+
+    Attribute: Returns The heaviest trunk's load, in tines; 0 with no supports.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:Generate(outlines, 100)
+        output "the heaviest trunk carries " + trees:GetMaxTrunkLoad() + " tines"
+    */
+    action GetMaxTrunkLoad returns integer
+        return maxLoad
+    end
+
+    /*
     How many branches came to rest on the model instead.
 
     Attribute: Returns How many branches came to rest on the model instead.
@@ -715,6 +894,27 @@ class TreeSupport
     end
 
     /*
+    How many tine spots the last Generate skipped for being closer to the bed than SetMinHeight allows.
+
+    Attribute: Returns How many tine spots the last Generate skipped for being closer to the bed than SetMinHeight allows.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetMinHeight(2.0)
+        trees:Generate(outlines, 100)
+        output trees:GetSkippedLowCount() + " spots too close to the bed"
+    */
+    action GetSkippedLowCount returns integer
+        return skippedLow
+    end
+
+    /*
     Grows the supports for a sliced model, replacing the results of an
     earlier call.
 
@@ -742,6 +942,8 @@ class TreeSupport
         droppedTips = 0
         skippedBridges = 0
         skippedSmall = 0
+        skippedLow = 0
+        maxLoad = 0
         travelX = 0.0
         travelY = 0.0
         planeTotal = planeCount
@@ -806,7 +1008,7 @@ class TreeSupport
         number maxY = 0.0
         p = 0
         repeat while p < planeTotal
-            if hasBox:Get(p)
+            if hasBox:Get(p) = 1
                 if not any
                     minX = boxMinX:Get(p)
                     minY = boxMinY:Get(p)
@@ -855,26 +1057,21 @@ class TreeSupport
         integer rows = r1 - r0 + 1
         integer cols = c1 - c0 + 1
 
-        Array<boolean> prev
-        Array<boolean> cur
+        IntegerBuffer prev
+        IntegerBuffer cur
         integer i = 0
         repeat while i < rows * cols
-            prev:Add(false)
-            cur:Add(false)
+            prev:Add(0)
+            cur:Add(0)
             i = i + 1
         end
-        Array<number> hits
+        NumberBuffer hits
 
         integer layer = 0
         repeat while layer < planeTotal
             firstTipOfSurface:Set(layer, tipX:GetSize())
-            i = 0
-            repeat while i < rows * cols
-                cur:Set(i, false)
-                i = i + 1
-            end
-
-            if hasBox:Get(layer)
+            cur:Fill(0, rows * cols, 0)
+            if hasBox:Get(layer) = 1
                 if layer > 0
                     ComputeOverhangIslands(layer)
                 end
@@ -909,9 +1106,9 @@ class TreeSupport
                         if h mod 2 = 1
                             isIn = true
                         end
-                        cur:Set(idx, isIn)
+                        cur:Set(idx, Flag(isIn))
                         if isIn and layer > 0
-                            if not prev:Get(idx)
+                            if prev:Get(idx) = 0
                                 // the model's underside passes this grid point here
                                 if WantsTip(gx, gy, layer)
                                     AddTip(gx, gy, layer)
@@ -939,11 +1136,11 @@ class TreeSupport
     end
 
     // x positions where the given layer's outlines cross the line y = gy
-    private action RowHits(integer layer, number gy, Array<number> hits)
+    private action RowHits(integer layer, number gy, NumberBuffer hits)
         if layer < 0 or layer >= planeTotal
             return now
         end
-        if not slotHas:Get(layer)
+        if slotHas:Get(layer) = 0
             return now
         end
         if gy < slotMinY:Get(layer) or gy > slotMaxY:Get(layer)
@@ -1026,10 +1223,15 @@ class TreeSupport
         end
     end
 
-    // a spot needs a tine if it's too steep, not part of a tiny island,
-    // and not a short bridge
+    // a spot needs a tine if it's too steep, high enough above the bed,
+    // not part of a tiny island, and not a short bridge
     private action WantsTip(number x, number y, integer layer) returns boolean
         if not NeedsSupport(x, y, layer)
+            return false
+        end
+        // the underside of layer p is p layers above the bed
+        if minHeight > 0 and cast(number, layer) * layerHeight < minHeight
+            skippedLow = skippedLow + 1
             return false
         end
         if not BigEnoughOverhang(x, y)
@@ -1228,12 +1430,12 @@ class TreeSupport
             return now
         end
 
-        Array<number> nodeX
-        Array<number> nodeY
-        Array<integer> nodeDist      // layers below its tine's top
-        Array<integer> nodeWeight    // how many tines it carries
-        Array<number> nodeR          // radius on its current layer
-        Array<boolean> nodeSq        // last placement still overlapped the model
+        NumberBuffer nodeX
+        NumberBuffer nodeY
+        IntegerBuffer nodeDist      // layers below its tine's top
+        IntegerBuffer nodeWeight    // how many tines it carries
+        NumberBuffer nodeR          // radius on its current layer
+        IntegerBuffer nodeSq        // last placement still overlapped the model
 
         // tines were added bottom-up, so tipLayer never decreases
         integer cursor = tipCount - 1
@@ -1253,7 +1455,10 @@ class TreeSupport
                         nodeDist:Add(0)
                         nodeWeight:Add(1)
                         nodeR:Add(tipRadius)
-                        nodeSq:Add(false)
+                        nodeSq:Add(0)
+                        if maxLoad < 1
+                            maxLoad = 1
+                        end
                     else
                         droppedTips = droppedTips + 1
                     end
@@ -1264,9 +1469,9 @@ class TreeSupport
             end
 
             integer n = nodeX:GetSize()
-            Array<number> circleX
-            Array<number> circleY
-            Array<number> circleR
+            NumberBuffer circleX
+            NumberBuffer circleY
+            NumberBuffer circleR
 
             if layer = 0
                 // on the bed: done
@@ -1281,9 +1486,9 @@ class TreeSupport
                 BuildLayer(0, circleX, circleY, circleR)
             else
                 // 1. where each branch heads on the layer below (tines go straight down)
-                Array<number> newX
-                Array<number> newY
-                Array<integer> near
+                NumberBuffer newX
+                NumberBuffer newY
+                IntegerBuffer near
                 integer i = 0
                 repeat while i < n
                     newX:Add(nodeX:Get(i))
@@ -1308,7 +1513,7 @@ class TreeSupport
                             newY:Set(i, placeY)
                         elseif status = 0
                             // on course for the bed: join neighbours unless that leads off course
-                            if LeanTarget(i, nodeX, nodeY, nodeWeight, near)
+                            if LeanTarget(i, nodeX, nodeY, nodeWeight, nodeR, near)
                                 number tx = placeX
                                 number ty = placeY
                                 if AvoidClearance(layer - 1, tx, ty, need + 1.0) >= need
@@ -1331,11 +1536,11 @@ class TreeSupport
                             if minRestWidth > 0
                                 steered = SteerAway(layer, px, py, nodeR:Get(i))
                             end
-                            if not steered and nodeSq:Get(i)
+                            if not steered and nodeSq:Get(i) = 1
                                 steered = SteerClear(layer - 1, px, py, need)
                             end
                             if not steered
-                                steered = LeanTarget(i, nodeX, nodeY, nodeWeight, near)
+                                steered = LeanTarget(i, nodeX, nodeY, nodeWeight, nodeR, near)
                             end
                             if steered
                                 newX:Set(i, placeX)
@@ -1347,13 +1552,15 @@ class TreeSupport
                 end
 
                 // 2. merge branches that now meet: within one step of each
-                // other, or one wholly inside the other
-                Array<boolean> alive
-                Array<integer> into
-                Array<number> mergedR
+                // other, one wholly inside the other, or one's centre inside
+                // the other (they'd only print as one fused blob otherwise),
+                // unless the trunk would carry more than maxBranches tines
+                IntegerBuffer alive
+                IntegerBuffer into
+                NumberBuffer mergedR
                 i = 0
                 repeat while i < n
-                    alive:Add(true)
+                    alive:Add(1)
                     into:Add(i)
                     mergedR:Add(nodeR:Get(i))
                     i = i + 1
@@ -1363,19 +1570,21 @@ class TreeSupport
                 number mergeReach = util:Max2(maxMove, maxRadius) + maxMove
                 i = 0
                 repeat while i < n
-                    if alive:Get(i) and nodeDist:Get(i) >= tineLayers
+                    if alive:Get(i) = 1 and nodeDist:Get(i) >= tineLayers
                         near:Empty()
                         NodeCandidates(newX:Get(i), newY:Get(i), mergeReach, near)
                         integer k = 0
                         repeat while k < near:GetSize()
                             integer m = near:Get(k)
-                            if m > i and alive:Get(m) and nodeDist:Get(m) >= tineLayers
+                            if m > i and alive:Get(m) = 1 and nodeDist:Get(m) >= tineLayers
                                 number mdx = newX:Get(i) - newX:Get(m)
                                 number mdy = newY:Get(i) - newY:Get(m)
                                 number md2 = mdx * mdx + mdy * mdy
                                 number ri = mergedR:Get(i)
                                 number rm = mergedR:Get(m)
-                                integer how = 0     // 1 weighted average, 2 keep i's spot, 3 take m's spot
+                                // 1 weighted average, 2 keep i's spot, 3 take m's spot,
+                                // 4 the smallest circle holding both
+                                integer how = 0
                                 if md2 <= merge2
                                     how = 1
                                 else
@@ -1384,6 +1593,13 @@ class TreeSupport
                                         how = 2
                                     elseif md + ri <= rm
                                         how = 3
+                                    elseif md <= util:Max2(ri, rm)
+                                        how = 4
+                                    end
+                                end
+                                if how > 0 and maxBranches > 0
+                                    if nodeWeight:Get(i) + nodeWeight:Get(m) > maxBranches
+                                        how = 0     // trunk full: LeanTarget holds them apart
                                     end
                                 end
                                 if how > 0
@@ -1396,15 +1612,40 @@ class TreeSupport
                                         newX:Set(i, newX:Get(m))
                                         newY:Set(i, newY:Get(m))
                                     end
+                                    number mergedRadius = util:Max2(ri, rm)
+                                    if how = 4
+                                        // the smallest circle holding both branches, so
+                                        // neither is left overhanging the layer below
+                                        number pairD = math:SquareRoot(md2)
+                                        mergedRadius = (pairD + ri + rm) / 2.0
+                                        number bigX = newX:Get(i)
+                                        number bigY = newY:Get(i)
+                                        number smallX = newX:Get(m)
+                                        number smallY = newY:Get(m)
+                                        number bigR = ri
+                                        if rm > ri
+                                            bigX = newX:Get(m)
+                                            bigY = newY:Get(m)
+                                            smallX = newX:Get(i)
+                                            smallY = newY:Get(i)
+                                            bigR = rm
+                                        end
+                                        number shiftT = (mergedRadius - bigR) / pairD
+                                        newX:Set(i, bigX + (smallX - bigX) * shiftT)
+                                        newY:Set(i, bigY + (smallY - bigY) * shiftT)
+                                    end
                                     nodeWeight:Set(i, nodeWeight:Get(i) + nodeWeight:Get(m))
+                                    if nodeWeight:Get(i) > maxLoad
+                                        maxLoad = nodeWeight:Get(i)
+                                    end
                                     if nodeDist:Get(m) > nodeDist:Get(i)
                                         nodeDist:Set(i, nodeDist:Get(m))
                                     end
-                                    mergedR:Set(i, util:Max2(ri, rm))
-                                    if nodeSq:Get(m)
-                                        nodeSq:Set(i, true)
+                                    mergedR:Set(i, mergedRadius)
+                                    if nodeSq:Get(m) = 1
+                                        nodeSq:Set(i, 1)
                                     end
-                                    alive:Set(m, false)
+                                    alive:Set(m, 0)
                                     into:Set(m, i)
                                 end
                             end
@@ -1415,21 +1656,21 @@ class TreeSupport
                 end
 
                 // 3. keep clear of the model on the layer below
-                Array<number> outX
-                Array<number> outY
-                Array<integer> outDist
-                Array<integer> outWeight
-                Array<number> outR
-                Array<boolean> outSq
-                Array<boolean> kept
+                NumberBuffer outX
+                NumberBuffer outY
+                IntegerBuffer outDist
+                IntegerBuffer outWeight
+                NumberBuffer outR
+                IntegerBuffer outSq
+                IntegerBuffer kept
                 i = 0
                 repeat while i < n
-                    kept:Add(false)
+                    kept:Add(0)
                     i = i + 1
                 end
                 i = 0
                 repeat while i < n
-                    if alive:Get(i)
+                    if alive:Get(i) = 1
                         integer dist = nodeDist:Get(i)
                         number gap = xyGap
                         if dist + 1 < tineLayers
@@ -1453,8 +1694,8 @@ class TreeSupport
                             outDist:Add(dist + 1)
                             outWeight:Add(nodeWeight:Get(i))
                             outR:Add(rn)
-                            outSq:Add(placeOverlap)
-                            kept:Set(i, true)
+                            outSq:Add(Flag(placeOverlap))
+                            kept:Set(i, 1)
                             circleX:Add(nodeX:Get(i))
                             circleY:Add(nodeY:Get(i))
                             circleR:Add(nodeR:Get(i))
@@ -1471,8 +1712,8 @@ class TreeSupport
                 // branches merged away this layer still print here
                 i = 0
                 repeat while i < n
-                    if not alive:Get(i)
-                        if kept:Get(into:Get(i))
+                    if alive:Get(i) = 0
+                        if kept:Get(into:Get(i)) = 1
                             circleX:Add(nodeX:Get(i))
                             circleY:Add(nodeY:Get(i))
                             circleR:Add(nodeR:Get(i))
@@ -1493,60 +1734,130 @@ class TreeSupport
         end
     end
 
-    // Radius on the next layer. It grows with height (growthAngle) and with
-    // the tines carried (cross-section roughly proportional to load), capped
-    // at maxRadius. Load-driven growth is limited so that growth plus a full
-    // lean never overhangs more than the support angle allows.
+    // Radius on the next layer. It grows with height (growthAngle, for a tall
+    // branch's stiffness) and with the tines carried (cross-section roughly
+    // proportional to load), up to LoadCeiling: how thick a branch carrying
+    // this many tines may get. Only a full trunk (maxBranches tines) may reach
+    // maxRadius, so a lone tip under a wing doesn't become a 10 mm pillar just
+    // because it is tall. Load-driven growth is limited so that growth plus a
+    // full lean never overhangs more than the support angle allows.
+    //
+    // A branch wider than that (merged on contact, or caught on an edge)
+    // narrows going down, by what the support angle leaves after a full
+    // lean, so it is never wider than the layer below can hold.
     private action NextRadius(number r, integer dist, integer weight) returns number
         if dist < tineLayers
             return tipRadius
         end
         number byLoad = tipRadius * math:SquareRoot(cast(number, weight))
-        number target = util:Min2(maxRadius, util:Max2(Radius(dist), byLoad))
+        number target = util:Min2(LoadCeiling(weight), util:Max2(Radius(dist), byLoad))
+        if r > target
+            return util:Max2(target, r - util:Max2(0.0, allowed - maxMove))
+        end
         number rate = util:Max2(growth, allowed - maxMove)
-        number grown = util:Min2(target, r + rate)
-        return util:Max2(r, grown)
+        return util:Min2(target, r + rate)
     end
 
-    // Weight-weighted centroid of the branches within mergeSearch; one step
-    // toward it in placeX / placeY. Heavier branches move less.
-    private action LeanTarget(integer i, Array<number> xs, Array<number> ys, Array<integer> ws, Array<integer> found) returns boolean
+    // The thickest a branch carrying `weight` tines may get: tipRadius for
+    // none, maxRadius for a full trunk (maxBranches tines, or 8 with no
+    // limit), between them by the square root of the share of a full load.
+    private action LoadCeiling(integer weight) returns number
+        integer full = maxBranches
+        if full <= 0
+            full = 8
+        end
+        integer carried = weight
+        if carried > full
+            carried = full
+        end
+        number share = cast(number, carried) / cast(number, full)
+        return util:Min2(maxRadius, tipRadius + (maxRadius - tipRadius) * math:SquareRoot(share))
+    end
+
+    // One step (at most maxMove) for branch i, in placeX / placeY:
+    // - toward its partner, the nearest branch within mergeSearch that it may
+    //   still merge with (their tines together within maxBranches). Pairs that
+    //   choose each other meet and merge; seen from the bed up, each trunk
+    //   forks into a few branches that fork again. Of the two, the heavier
+    //   one moves less.
+    // - away from branches it may not merge with (the trunk would be over
+    //   maxBranches) that are closer than branchGap, edge to edge, harder the
+    //   closer they are, so full trunks stay separate trees.
+    // (Leaning toward the centroid of every branch within mergeSearch, as
+    // before, pulled a whole overhang's tines into one fused clump.)
+    // Returns false if the branch should go straight down.
+    private action LeanTarget(integer i, NumberBuffer xs, NumberBuffer ys, IntegerBuffer ws, NumberBuffer rs,
+                              IntegerBuffer found) returns boolean
         number x = xs:Get(i)
         number y = ys:Get(i)
+        integer wi = ws:Get(i)
+        number ri = rs:Get(i)
         found:Empty()
         NodeCandidates(x, y, mergeSearch, found)
         number lim2 = mergeSearch * mergeSearch
-        number sw = 0.0
-        number sx = 0.0
-        number sy = 0.0
+        integer best = -1
+        number bestD2 = lim2
+        number pushX = 0.0
+        number pushY = 0.0
         integer k = 0
         repeat while k < found:GetSize()
             integer j = found:Get(k)
             if j not= i
                 number ax = xs:Get(j) - x
                 number ay = ys:Get(j) - y
-                if ax * ax + ay * ay < lim2
-                    number w = cast(number, ws:Get(j))
-                    sw = sw + w
-                    sx = sx + xs:Get(j) * w
-                    sy = sy + ys:Get(j) * w
+                number d2 = ax * ax + ay * ay
+                if d2 < lim2
+                    boolean fits = maxBranches <= 0 or wi + ws:Get(j) <= maxBranches
+                    if fits
+                        if d2 < bestD2
+                            best = j
+                            bestD2 = d2
+                        end
+                    elseif branchGap > 0
+                        number d = math:SquareRoot(d2)
+                        number shortfall = branchGap - (d - ri - rs:Get(j))
+                        if shortfall > 0
+                            if d < 0.000001
+                                // on top of each other: split along x, by index
+                                ax = 1.0
+                                if i > j
+                                    ax = -1.0
+                                end
+                                ay = 0.0
+                                d = 1.0
+                            end
+                            pushX = pushX - ax / d * shortfall
+                            pushY = pushY - ay / d * shortfall
+                        end
+                    end
                 end
             end
             k = k + 1
         end
-        if sw <= 0
+
+        number moveX = 0.0
+        number moveY = 0.0
+        if best >= 0
+            number bd = math:SquareRoot(bestD2)
+            if bd > 0.000001
+                number wb = cast(number, ws:Get(best))
+                number step = util:Min2(maxMove, bd * wb / (cast(number, wi) + wb))
+                moveX = (xs:Get(best) - x) / bd * step
+                moveY = (ys:Get(best) - y) / bd * step
+            end
+        end
+        moveX = moveX + pushX
+        moveY = moveY + pushY
+        number len = math:SquareRoot(moveX * moveX + moveY * moveY)
+        if len < 0.000001
             return false
         end
-        number dx = sx / sw - x
-        number dy = sy / sw - y
-        number d = math:SquareRoot(dx * dx + dy * dy)
-        if d < 0.000001
-            return false
+        if len > maxMove
+            moveX = moveX / len * maxMove
+            moveY = moveY / len * maxMove
         end
-        number wi = cast(number, ws:Get(i))
-        number step = util:Min2(maxMove, d * sw / (wi + sw))
-        placeX = x + dx / d * step
-        placeY = y + dy / d * step
+        placeX = x + moveX
+        placeY = y + moveY
         return true
     end
 
@@ -1726,10 +2037,10 @@ class TreeSupport
     end
 
     private action CatchEdge(integer layer, number x, number y, number branchR,
-                             Array<number> circleX, Array<number> circleY, Array<number> circleR,
-                             Array<number> outX, Array<number> outY,
-                             Array<integer> outDist, Array<integer> outWeight,
-                             Array<number> outR, Array<boolean> outSq)
+                             NumberBuffer circleX, NumberBuffer circleY, NumberBuffer circleR,
+                             NumberBuffer outX, NumberBuffer outY,
+                             IntegerBuffer outDist, IntegerBuffer outWeight,
+                             NumberBuffer outR, IntegerBuffer outSq)
         number r = branchR
         if layer + 1 < baseLayers
             r = r + baseFlare * cast(number, baseLayers - layer - 1) / cast(number, baseLayers)
@@ -1776,7 +2087,7 @@ class TreeSupport
             outDist:Add(childDist + 1)
             outWeight:Add(1)
             outR:Add(cr)
-            outSq:Add(placeOverlap)
+            outSq:Add(Flag(placeOverlap))
         end
     end
 
@@ -1825,7 +2136,7 @@ class TreeSupport
     end
 
     // grid over one layer's branches, for neighbour and merge searches
-    private action BuildNodeGrid(Array<number> xs, Array<number> ys, number cell)
+    private action BuildNodeGrid(NumberBuffer xs, NumberBuffer ys, number cell)
         ngStart:Empty()
         ngItems:Empty()
         ngCols = 0
@@ -1878,7 +2189,7 @@ class TreeSupport
             ngStart:Set(k, ngStart:Get(k) + ngStart:Get(k - 1))
             k = k + 1
         end
-        Array<integer> fill
+        IntegerBuffer fill
         k = 0
         repeat while k < total
             fill:Add(ngStart:Get(k))
@@ -1894,7 +2205,7 @@ class TreeSupport
     end
 
     // indices of branches in the grid cells within `reach` of (x, y)
-    private action NodeCandidates(number x, number y, number reach, Array<integer> result)
+    private action NodeCandidates(number x, number y, number reach, IntegerBuffer result)
         if ngCols = 0
             return now
         end
@@ -1923,56 +2234,125 @@ class TreeSupport
     // Building a layer's support
     // ------------------------------------------------------------------
 
-    private action BuildLayer(integer layer, Array<number> cx, Array<number> cy, Array<number> cr)
+    private action BuildLayer(integer layer, NumberBuffer cx, NumberBuffer cy, NumberBuffer cr)
         if cx:GetSize() = 0
             return now
         end
 
-        // Clearance from the model on this layer. Tines (still tip-sized)
-        // may come within tineXYGap of it, since they hold up its edges.
-        // Thicker branches keep xyGap away, so they don't hug thin parts all
-        // the way down and fuse to them, unless that would cut away most of
-        // the branch (one squeezed between two parts).
-        Array<Contour> model = modelLayers:GetLayer(layer)
-        Array<Contour> nearClear
-        Array<Contour> farClear
-        if model:GetSize() > 0
-            nearClear = offsetter:Offset(model, -tineXYGap)
-            farClear = offsetter:Offset(model, -xyGap)
-        end
-
-        Array<Array<Contour>> pieces
-        Array<number> qx
-        Array<number> qy
+        // each circle's radius (the base flares out on the lowest layers) and the box around all of them
+        NumberBuffer radii
+        number allMinX = 0
+        number allMinY = 0
+        number allMaxX = 0
+        number allMaxY = 0
         integer i = 0
         repeat while i < cx:GetSize()
             number r = cr:Get(i)
             if layer < baseLayers
                 r = r + baseFlare * cast(number, baseLayers - layer) / cast(number, baseLayers)
             end
+            radii:Add(r)
+            if i = 0 or cx:Get(i) - r < allMinX
+                allMinX = cx:Get(i) - r
+            end
+            if i = 0 or cy:Get(i) - r < allMinY
+                allMinY = cy:Get(i) - r
+            end
+            if i = 0 or cx:Get(i) + r > allMaxX
+                allMaxX = cx:Get(i) + r
+            end
+            if i = 0 or cy:Get(i) + r > allMaxY
+                allMaxY = cy:Get(i) + r
+            end
+            i = i + 1
+        end
+
+        // Clearance from the model on this layer. Tines (still tip-sized)
+        // may come within tineXYGap of it, since they hold up its edges.
+        // Thicker branches keep xyGap away, so they don't hug thin parts all
+        // the way down and fuse to them, unless that would cut away most of
+        // the branch (one squeezed between two parts). Only the clearance
+        // inside the circles' boxes is used, so only the model near them is
+        // offset: clipped to their box grown well past what an offset can
+        // reach (a mitred corner moves at most twice the distance), so the
+        // clip's own edges and corners stay far outside the boxes. The wider
+        // clearance is only made once a branch needs it.
+        Array<Contour> model = modelLayers:GetLayer(layer)
+        Array<Contour> nearModel
+        Array<Contour> nearClear
+        Array<Contour> farClear
+        boolean farMade = false
+        if model:GetSize() > 0
+            number margin = 4.0 * util:Max2(xyGap, tineXYGap) + 1.0
+            nearModel = ops:ClipToBox(model, allMinX - margin, allMinY - margin, allMaxX + margin, allMaxY + margin)
+            if nearModel:GetSize() > 0
+                nearClear = offsetter:Offset(nearModel, -tineXYGap)
+            end
+        end
+
+        // the layer's support: every circle, less the clearance where it reaches
+        // one, unioned in one pass (a union keeps winding 1 and up)
+        Array<Contour> loops
+        NumberBuffer qx
+        NumberBuffer qy
+        i = 0
+        repeat while i < cx:GetSize()
+            number r2 = radii:Get(i)
             qx:Empty()
             qy:Empty()
-            CirclePoints(cx:Get(i), cy:Get(i), r, qx, qy)
-            ops:Clear()
-            ops:AddPoints(qx, qy, false)
-            Array<Contour> piece = ops:Resolve(1, layer)
-            if piece:GetSize() > 0 and nearClear:GetSize() > 0
-                Array<Contour> nearPiece = ops:Difference(piece, nearClear, layer)
-                if cr:Get(i) > tipRadius + 0.001 and farClear:GetSize() > 0
-                    Array<Contour> farPiece = ops:Difference(piece, farClear, layer)
-                    if TotalArea(farPiece) >= 0.5 * TotalArea(nearPiece)
-                        nearPiece = farPiece
+            CirclePoints(cx:Get(i), cy:Get(i), r2, qx, qy)
+            Contour circle
+            circle:Reserve(qx:GetSize(), false)
+            integer q = 0
+            repeat while q < qx:GetSize()
+                circle:AddPoint(qx:Get(q), qy:Get(q))
+                q = q + 1
+            end
+            circle:closed = true
+            circle:planeIndex = layer
+            Array<Contour> piece
+            piece:Add(circle)
+            if nearClear:GetSize() > 0
+                // only the clearance around the circle can cut it
+                number cMinX = cx:Get(i) - r2 - 0.01
+                number cMinY = cy:Get(i) - r2 - 0.01
+                number cMaxX = cx:Get(i) + r2 + 0.01
+                number cMaxY = cy:Get(i) + r2 + 0.01
+                Array<Contour> nearHere = ops:ClipToBox(nearClear, cMinX, cMinY, cMaxX, cMaxY)
+                Array<Contour> nearPiece = piece
+                if nearHere:GetSize() > 0
+                    nearPiece = ops:Difference(piece, nearHere, layer)
+                end
+                if cr:Get(i) > tipRadius + 0.001
+                    if not farMade
+                        farClear = offsetter:Offset(nearModel, -xyGap)
+                        farMade = true
+                    end
+                    if farClear:GetSize() > 0
+                        Array<Contour> farHere = ops:ClipToBox(farClear, cMinX, cMinY, cMaxX, cMaxY)
+                        if farHere:GetSize() > 0
+                            Array<Contour> farPiece = ops:Difference(piece, farHere, layer)
+                            if TotalArea(farPiece) >= 0.5 * TotalArea(nearPiece)
+                                nearPiece = farPiece
+                            end
+                        end
                     end
                 end
                 piece = nearPiece
             end
-            if piece:GetSize() > 0
-                pieces:Add(piece)
+            integer k = 0
+            repeat while k < piece:GetSize()
+                loops:Add(piece:Get(k))
+                k = k + 1
             end
             i = i + 1
         end
-        // one balanced union instead of growing the outline circle by circle
-        Array<Contour> support = UnionAll(pieces, layer)
+        Array<Contour> support
+        if loops:GetSize() > 0
+            ops:Clear()
+            ops:AddContours(loops, false)
+            support = ops:Resolve(1, layer)
+        end
         if support:GetSize() = 0
             return now
         end
@@ -1980,12 +2360,14 @@ class TreeSupport
         // Z gaps, whatever placed the circles: nothing under the model's
         // next topGapLayers layers (tine tops, branches leaning in under an
         // overhang), and nothing within bottomGapLayers above a model surface.
+        // The model layers are clipped to a box around the support first
+        // (the same result, from fewer edges).
         integer above = 1
         repeat while above <= topGapLayers and support:GetSize() > 0
             if layer + above < planeTotal
                 Array<Contour> over = modelLayers:GetLayer(layer + above)
                 if over:GetSize() > 0
-                    support = ops:Difference(support, over, layer)
+                    support = ops:Difference(support, ClipAround(over, support), layer)
                 end
             end
             above = above + 1
@@ -1995,7 +2377,7 @@ class TreeSupport
             if layer - below >= 0
                 Array<Contour> under = modelLayers:GetLayer(layer - below)
                 if under:GetSize() > 0
-                    support = ops:Difference(support, under, layer)
+                    support = ops:Difference(support, ClipAround(under, support), layer)
                 end
             end
             below = below + 1
@@ -2009,21 +2391,36 @@ class TreeSupport
             i = i + 1
         end
 
-        // one wall, its outside edge on the support outline
+        // wallCount walls; the outer wall's outside edge is on the support
+        // outline. Wall w's centre line sits (w + 0.5) line widths inside it,
+        // and is only added where it fits from both sides (shrink past its far
+        // edge, then grow back to its centre), so thin tips keep one wall.
         Array<Contour> layerWalls
         Array<Contour> layerLines
-        Array<Contour> walls = offsetter:Offset(support, lineWidth * 0.5)
-        i = 0
-        repeat while i < walls:GetSize()
-            Contour wall = walls:Get(i)
-            wall:wallIndex = 0
-            layerWalls:Add(wall)
-            i = i + 1
+        integer w = 0
+        repeat while w < wallCount
+            Array<Contour> walls
+            if w = 0
+                walls = offsetter:Offset(support, lineWidth * 0.5)
+            else
+                Array<Contour> deeper = offsetter:Offset(support, lineWidth * cast(number, w + 1))
+                if deeper:GetSize() > 0
+                    walls = offsetter:Offset(deeper, -lineWidth * 0.5)
+                end
+            end
+            i = 0
+            repeat while i < walls:GetSize()
+                Contour wall = walls:Get(i)
+                wall:wallIndex = w
+                layerWalls:Add(wall)
+                i = i + 1
+            end
+            w = w + 1
         end
 
-        // lines inside thick parts, reaching a quarter line into the wall:
-        // dense (roof) right under the model, sparse elsewhere
-        Array<Contour> inner = offsetter:Offset(support, lineWidth * 1.25)
+        // lines inside thick parts, reaching a quarter line into the innermost
+        // wall: dense (roof) right under the model, sparse elsewhere
+        Array<Contour> inner = offsetter:Offset(support, lineWidth * (cast(number, wallCount) + 0.25))
         if inner:GetSize() > 0
             Array<Contour> roofCover
             if roofLayers > 0 and roofDensity > 0
@@ -2053,8 +2450,19 @@ class TreeSupport
                     lineFill:Fill(roof, layer, lineWidth / util:Min2(roofDensity, 1.0), lineWidth, layerLines)
                 end
             end
-            if density > 0 and sparse:GetSize() > 0
-                lineFill:Fill(sparse, layer, lineWidth / util:Min2(density, 1.0), lineWidth, layerLines)
+            // the first layer may be denser (solid), so the base sticks to the bed
+            number fillDensity = density
+            if layer = 0 and firstLayerDensity > 0
+                fillDensity = firstLayerDensity
+            end
+            if fillDensity > 0 and sparse:GetSize() > 0
+                number spacing = lineWidth / util:Min2(fillDensity, 1.0)
+                if layer = 0 and firstLayerDensity > 0
+                    // continuous zigzags: no loose line ends to lift off the bed
+                    lineFill:FillJoined(sparse, layer, spacing, lineWidth, layerLines)
+                else
+                    lineFill:Fill(sparse, layer, spacing, lineWidth, layerLines)
+                end
             end
         end
 
@@ -2062,37 +2470,38 @@ class TreeSupport
         AppendInTravelOrder(layerLines)
     end
 
-    // unions a list of loop sets pairwise, level by level
-    private action UnionAll(Array<Array<Contour>> parts, integer layer) returns Array<Contour>
-        Array<Array<Contour>> level = parts
-        repeat while level:GetSize() > 1
-            Array<Array<Contour>> merged
+    // The loops clipped to a box 0.01 mm around the area's loops: all that
+    // can cut the area when subtracted from it.
+    private action ClipAround(Array<Contour> loops, Array<Contour> area) returns Array<Contour>
+        Contour first = area:Get(0)
+        number minX = first:xs:Get(0)
+        number maxX = minX
+        number minY = first:ys:Get(0)
+        number maxY = minY
+        integer a = 0
+        repeat while a < area:GetSize()
+            Contour con = area:Get(a)
             integer i = 0
-            repeat while i < level:GetSize()
-                if i + 1 < level:GetSize()
-                    merged:Add(ops:Union(level:Get(i), level:Get(i + 1), layer))
-                else
-                    merged:Add(level:Get(i))
-                end
-                i = i + 2
+            repeat while i < con:GetSize()
+                minX = util:Min2(minX, con:xs:Get(i))
+                maxX = util:Max2(maxX, con:xs:Get(i))
+                minY = util:Min2(minY, con:ys:Get(i))
+                maxY = util:Max2(maxY, con:ys:Get(i))
+                i = i + 1
             end
-            level = merged
+            a = a + 1
         end
-        if level:GetSize() = 0
-            Array<Contour> none
-            return none
-        end
-        return level:Get(0)
+        return ops:ClipToBox(loops, minX - 0.01, minY - 0.01, maxX + 0.01, maxY + 0.01)
     end
 
     // adds paths nearest-first from where the nozzle last stopped;
     // open lines may be printed backwards
     private action AppendInTravelOrder(Array<Contour> list)
         integer n = list:GetSize()
-        Array<boolean> used
+        IntegerBuffer used
         integer i = 0
         repeat while i < n
-            used:Add(false)
+            used:Add(0)
             i = i + 1
         end
         integer done = 0
@@ -2102,10 +2511,10 @@ class TreeSupport
             number bestD2 = 0.0
             i = 0
             repeat while i < n
-                if not used:Get(i)
+                if used:Get(i) = 0
                     Contour con = list:Get(i)
                     if con:GetSize() = 0
-                        used:Set(i, true)
+                        used:Set(i, 1)
                         done = done + 1
                     else
                         number ax = con:xs:Get(0) - travelX
@@ -2132,7 +2541,7 @@ class TreeSupport
                 i = i + 1
             end
             if best >= 0
-                used:Set(best, true)
+                used:Set(best, 1)
                 done = done + 1
                 Contour chosen = list:Get(best)
                 if bestFlip
@@ -2151,7 +2560,7 @@ class TreeSupport
     end
 
     // makes a ccw polygon around (x, y): 8 sides when thin, 16 when thick
-    private action CirclePoints(number x, number y, number r, Array<number> qx, Array<number> qy)
+    private action CirclePoints(number x, number y, number r, NumberBuffer qx, NumberBuffer qy)
        integer sides = 8
        number cs = 0.7071067811865476 // cos 45
        number sn = 0.7071067811865476 // sin 45
@@ -2177,7 +2586,7 @@ class TreeSupport
     // Bed avoidance and the edge index
     // ------------------------------------------------------------------
 
-    // avoid(0) = model(0); avoid(p) = model(p) + avoid(p - 1) shrunk by maxMove.
+    // avoid(0) = model(0) (grown by bedKeepOut); avoid(p) = model(p) + avoid(p - 1) shrunk by maxMove.
     // A point deeper than maxMove inside avoid(p - 1) can't get out of it in
     // one layer's lean, so outside avoid(p) the bed is still reachable.
     // Clearance (gap + radius) is applied when it is queried.
@@ -2186,6 +2595,11 @@ class TreeSupport
         integer p = 0
         repeat while p < planeTotal
             Array<Contour> here = modelLayers:GetLayer(p)
+            // the ring kept free for a brim counts as model on the bed, so
+            // branches above it lean out before they get there
+            if p = 0 and bedKeepOut > 0 and here:GetSize() > 0
+                here = offsetter:Offset(here, -bedKeepOut)
+            end
             if previous:GetSize() > 0
                 Array<Contour> shrunk = offsetter:Offset(previous, maxMove)
                 if shrunk:GetSize() > 0
@@ -2286,7 +2700,7 @@ class TreeSupport
         slotCellBase:Add(cellStart:GetSize())
         slotBandBase:Add(bandStart:GetSize())
         if count = 0
-            slotHas:Add(false)
+            slotHas:Add(0)
             slotMinX:Add(0.0)
             slotMinY:Add(0.0)
             slotMaxX:Add(0.0)
@@ -2323,7 +2737,7 @@ class TreeSupport
         integer bands = util:FloorToInt(math:SquareRoot(cast(number, count))) + 1
         number bandH = h / cast(number, bands)
 
-        slotHas:Add(true)
+        slotHas:Add(1)
         slotMinX:Add(lowX)
         slotMinY:Add(lowY)
         slotMaxX:Add(highX)
@@ -2367,7 +2781,7 @@ class TreeSupport
             cellStart:Set(cellBase + k, running)
             k = k + 1
         end
-        Array<integer> fillAt
+        IntegerBuffer fillAt
         k = 0
         repeat while k < cellTotal
             fillAt:Add(cellStart:Get(cellBase + k))
@@ -2424,7 +2838,7 @@ class TreeSupport
             bandStart:Set(bandBase + k, runningBands)
             k = k + 1
         end
-        Array<integer> bandAt
+        IntegerBuffer bandAt
         k = 0
         repeat while k < bands
             bandAt:Add(bandStart:Get(bandBase + k))
@@ -2487,7 +2901,7 @@ class TreeSupport
         if slot < 0 or slot >= slotHas:GetSize()
             return now
         end
-        if not slotHas:Get(slot)
+        if slotHas:Get(slot) = 0
             return now
         end
         if x < slotMinX:Get(slot) - reach or x > slotMaxX:Get(slot) + reach
@@ -2556,7 +2970,7 @@ class TreeSupport
         if slot < 0 or slot >= slotHas:GetSize()
             return false
         end
-        if not slotHas:Get(slot)
+        if slotHas:Get(slot) = 0
             return false
         end
         if x < slotMinX:Get(slot) or x > slotMaxX:Get(slot)
@@ -2626,7 +3040,7 @@ class TreeSupport
                 end
                 k = k + 1
             end
-            hasBox:Add(found)
+            hasBox:Add(Flag(found))
             boxMinX:Add(lowX)
             boxMinY:Add(lowY)
             boxMaxX:Add(highX)
@@ -2636,6 +3050,14 @@ class TreeSupport
     end
 
     // Net area of a set of loops (holes subtract).
+    /* 1 for true, 0 for false: the flags are kept in IntegerBuffers, not Array<boolean>, which boxes every value. */
+    private action Flag(boolean value) returns integer
+        if value
+            return 1
+        end
+        return 0
+    end
+
     private action TotalArea(Array<Contour> loops) returns number
         number twice = 0.0
         integer i = 0

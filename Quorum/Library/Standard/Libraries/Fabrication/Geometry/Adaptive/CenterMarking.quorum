@@ -1,0 +1,355 @@
+package Libraries.Fabrication.Geometry.Adaptive
+
+use Libraries.Fabrication.Geometry.GeometryUtilities
+use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+use Libraries.Compute.Math
+use Libraries.Data.Containers.IntegerBuffer
+use Libraries.Data.Containers.NumberBuffer
+
+/*
+The CenterMarking class finds the central parts of the adaptive walls'
+skeleton: the lines along the middle of each feature, where beads are
+added or taken away (Kuipers et al. 2020, section 3.2). An edge is central
+when its radius changes slowly along it (it is significant), and a node
+when it is a local maximum of the radius or the end of a central edge.
+Short unmarked stretches between central parts, shorter than
+filterDistance, are marked as well, so the marking doesn't flicker on and
+off along a feature.
+
+beadCount gives each node's width in nozzle widths (2 * radius /
+nozzleWidth, or -1 for a node without a radius); nodeCentral and
+edgeCentral are 1 for central nodes and edges.
+
+Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Fabrication.Geometry.Contour
+    use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+    use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+    use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+    use Libraries.Fabrication.Geometry.Adaptive.CenterMarking
+
+    class Main
+        action Main
+            Array<Contour> outline      // a layer's closed outline loops
+            OutlineEdges edges
+            edges:BuildEdges(outline)
+            VoronoiDiagram voronoi
+            voronoi:Generate(edges)
+            SkeletalTrapezoidation skeleton
+            skeleton:Build(edges, voronoi)
+            CenterMarking marking
+            marking:nozzleWidth = 0.4
+            marking:Build(skeleton)
+        end
+    end
+*/
+class CenterMarking
+    public NumberBuffer beadCount
+    public IntegerBuffer nodeCentral
+    public IntegerBuffer edgeCentral
+
+    public number significanceThreshold = 0.3826834     // cos(135 / 2) for alpha_max = 135 degrees
+    public number nozzleWidth = 0.4                     // w*
+    public number filterDistance = 0.4                  // distance for marking filtering
+
+    GeometryUtilities util
+    Math math
+
+    // the edges touching each node, built once per Build: node v's edges are
+    // nodeEdges[nodeEdgeStart[v]] up to nodeEdges[nodeEdgeStart[v + 1]], in ascending edge order
+    IntegerBuffer nodeEdgeStart
+    IntegerBuffer nodeEdges
+    IntegerBuffer nodeEdgeFill
+
+    /*
+    Marks the central nodes and edges of a skeleton, replacing any earlier
+    marking, and works out every node's bead count.
+
+    Attribute: Parameter st The skeleton.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+        use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+        use Libraries.Fabrication.Geometry.Adaptive.CenterMarking
+
+        Array<Contour> outline      // a layer's closed outline loops
+        OutlineEdges edges
+        edges:BuildEdges(outline)
+        VoronoiDiagram voronoi
+        voronoi:Generate(edges)
+        SkeletalTrapezoidation skeleton
+        skeleton:Build(edges, voronoi)
+        CenterMarking marking
+        marking:Build(skeleton)
+    */
+    action Build(SkeletalTrapezoidation st)
+        // reset
+        beadCount:Empty()
+        nodeCentral:Empty()
+        edgeCentral:Empty()
+
+        // adding in every node's beadcount
+        // i.e. how many beads fit across the feature at the node, assuming each bead is a nozzle width
+        integer v = 0
+        repeat while v < st:xs:GetSize()
+            nodeCentral:Add(0)
+            if st:rad:Get(v) >= 0.0
+                beadCount:Add(2.0 * st:rad:Get(v) / nozzleWidth)        // bead count is 2R/w* (diameter measured in nozzle widths)
+            else
+                beadCount:Add(-1.0)                                     // defaults to -1
+            end
+            v = v + 1
+        end
+
+        // every edge defaults to 0 (not central)
+        integer e = 0
+        repeat while e < st:cleanStart:GetSize()
+            edgeCentral:Add(0)
+            e = e + 1
+        end
+
+        BuildNodeEdges(st)
+
+        // a node that is a local maxima is central
+        // i.e. every neighbour's radius is smaller
+        integer n = 0
+        repeat while n < st:xs:GetSize()
+
+            // check nodes with a radius
+            if st:rad:Get(n) >= 0.0
+                boolean hasNeighbour = false
+                boolean isMax = true
+
+                // go through the edges that touch the node
+                integer ni = nodeEdgeStart:Get(n)
+                integer nEnd = nodeEdgeStart:Get(n + 1)
+                if ni < nEnd
+                    hasNeighbour = true
+                end
+                repeat while ni < nEnd
+                    integer ne = nodeEdges:Get(ni)
+
+                    // compare to neighbor's radius
+                    if st:rad:Get(OtherEnd(st, ne, n)) >= st:rad:Get(n)
+                        isMax = false
+                    end
+                    ni = ni + 1
+                end
+
+                // mark node as central
+                if hasNeighbour and isMax
+                    nodeCentral:Set(n, 1)
+                end
+            end
+            n = n + 1
+        end
+
+        // finding edges that are central
+        // edges are central when its radius changes slowly
+        // if its endpoints are inside the outline, they are marked as central too (endpoints outside the outline are left unmarked)
+        integer se = 0
+        repeat while se < st:cleanStart:GetSize()
+            // edge ends and length
+            integer a = st:cleanStart:Get(se)
+            integer b = st:cleanEnd:Get(se)
+            number len = EdgeLength(st, se)
+
+            // calculate the slope of the edge (this is the change in radius per mm)
+            // edge slope: |R(a) -R(b)| / length
+            if len > 0.0 and st:rad:Get(a) >= 0.0 and st:rad:Get(b) >= 0.0
+                number slope = util:AbsNum(st:rad:Get(b) - st:rad:Get(a)) / len
+
+                // check if slope is significant
+                if IsSignificant(slope)
+                    edgeCentral:Set(se, 1)
+
+                    // check if ends are within outline (radius > 0) before marking as central
+                    if st:rad:Get(a) > 0.0
+                        nodeCentral:Set(a, 1)
+                    end
+                    if st:rad:Get(b) > 0.0
+                        nodeCentral:Set(b, 1)
+                    end
+                end
+            end
+            se = se + 1
+        end
+
+        // marking filtering: after initializing marking at all edges and nodes, filter high frequency changes in markings for smoother ToolpathExtraction
+        // i.e. filtering high-frequency oscillation in order of magnitude of the nozzle size
+        // for each marked node with an upward unmarked edge attached, walk along the upward edge until we reach another marked node
+        // if distance traveled is within d_unmarked_max, mark all edges encountered as central
+
+        // going through all central nodes
+        integer w = 0
+        repeat while w < st:xs:GetSize()
+            if nodeCentral:Get(w) = 1
+
+                // collect edges taken on walk
+                IntegerBuffer walked
+                number length = 0.0         // walk distance
+                integer current = w         // node currently at, start at w
+                boolean done = false
+                boolean success = false
+
+                // walking uphill (moving to node with higher radius)
+                repeat while not done
+                    integer best = -1
+                    number bestRadius = -1.0
+
+                    // going through the edges that touch the current node
+                    integer bi = nodeEdgeStart:Get(current)
+                    integer bEnd = nodeEdgeStart:Get(current + 1)
+                    repeat while bi < bEnd
+                        integer be = nodeEdges:Get(bi)
+
+                        // check if edge is not central
+                        if edgeCentral:Get(be) = 0
+                            integer o = OtherEnd(st, be, current)
+
+                            // if edge leads to node with higher radius
+                            if st:rad:Get(o) > st:rad:Get(current) and st:rad:Get(o) > bestRadius
+                                best = be                   // edge
+                                bestRadius = st:rad:Get(o)
+                            end
+                        end
+                        bi = bi + 1
+                    end
+
+                    // could not go upward
+                    if best < 0
+                        done = true
+                    else
+                        // success if: walk was within d_unmarked_max distance and new node is central
+                        walked:Add(best)
+                        length = length + EdgeLength(st, best)
+                        current = OtherEnd(st, best, current)
+                        if length >= filterDistance
+                            done = true
+                        elseif nodeCentral:Get(current) = 1
+                            success = true
+                            done = true
+                        end
+                    end
+                end
+
+                // mark every edge of the walk, their twin edges, and both ends of each walked edge
+                if success
+                    integer k = 0
+                    repeat while k < walked:GetSize()
+                        integer we = walked:Get(k)
+                        edgeCentral:Set(we, 1)
+                        integer twin = st:cleanOpposite:Get(we)
+                        if twin >= 0
+                            edgeCentral:Set(twin, 1)
+                        end
+                        nodeCentral:Set(st:cleanStart:Get(we), 1)
+                        nodeCentral:Set(st:cleanEnd:Get(we), 1)
+                        k = k + 1
+                    end
+                end
+            end
+            w = w + 1
+        end
+    end
+
+    /*
+    Whether an edge whose radius changes by this much per mm is significant:
+    the angle between the outline on its two sides is wider than alpha_max
+    (Kuipers et al. 2020, equation 3), which is when the slope is below
+    significanceThreshold, cos(alpha_max / 2).
+
+    Attribute: Parameter slope How much the radius changes per mm along the edge.
+
+    Attribute: Returns True if the edge is significant.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.CenterMarking
+
+        CenterMarking marking
+        output marking:IsSignificant(0.1)       // true: the radius hardly changes
+    */
+    public action IsSignificant(number slope) returns boolean
+        return slope < significanceThreshold
+    end
+
+    // lists the edges touching each node, so a node's neighbours are found without scanning every edge
+    // an edge is listed under its start and under its end (once if both are the same node),
+    // and each node's list keeps the edges in ascending order, as a scan over all edges would visit them
+    private action BuildNodeEdges(SkeletalTrapezoidation st)
+        integer nodes = st:xs:GetSize()
+        integer edges = st:cleanStart:GetSize()
+
+        // count the edges at each node
+        nodeEdgeStart:Empty()
+        nodeEdgeStart:SetSize(nodes + 1)    // all 0 (Fill(0) would fill the whole capacity)
+        integer e = 0
+        repeat while e < edges
+            integer a = st:cleanStart:Get(e)
+            integer b = st:cleanEnd:Get(e)
+            if a >= 0 and a < nodes
+                nodeEdgeStart:Set(a + 1, nodeEdgeStart:Get(a + 1) + 1)
+            end
+            if b >= 0 and b < nodes and b not= a
+                nodeEdgeStart:Set(b + 1, nodeEdgeStart:Get(b + 1) + 1)
+            end
+            e = e + 1
+        end
+
+        // running totals give where each node's list starts
+        integer v = 1
+        repeat while v <= nodes
+            nodeEdgeStart:Set(v, nodeEdgeStart:Get(v) + nodeEdgeStart:Get(v - 1))
+            v = v + 1
+        end
+
+        // place the edges, in ascending order within each node
+        nodeEdges:SetSize(nodeEdgeStart:Get(nodes))
+        nodeEdgeFill:SetSize(nodes)
+        v = 0
+        repeat while v < nodes
+            nodeEdgeFill:Set(v, nodeEdgeStart:Get(v))
+            v = v + 1
+        end
+        e = 0
+        repeat while e < edges
+            integer from = st:cleanStart:Get(e)
+            integer to = st:cleanEnd:Get(e)
+            if from >= 0 and from < nodes
+                nodeEdges:Set(nodeEdgeFill:Get(from), e)
+                nodeEdgeFill:Set(from, nodeEdgeFill:Get(from) + 1)
+            end
+            if to >= 0 and to < nodes and to not= from
+                nodeEdges:Set(nodeEdgeFill:Get(to), e)
+                nodeEdgeFill:Set(to, nodeEdgeFill:Get(to) + 1)
+            end
+            e = e + 1
+        end
+    end
+
+    // given an edge e with and its endpoint v, returns the other endpoint of the edge
+    private action OtherEnd(SkeletalTrapezoidation st, integer e, integer v) returns integer
+        if st:cleanStart:Get(e) = v
+            return st:cleanEnd:Get(e)
+        end
+        return st:cleanStart:Get(e)
+    end
+
+    // calculates length of an edge (i.e. distance between endpoints a and b)
+    private action EdgeLength(SkeletalTrapezoidation st, integer e) returns number
+        integer a = st:cleanStart:Get(e)
+        integer b = st:cleanEnd:Get(e)
+
+        // distance between both of ends
+        number dx = st:xs:Get(b) - st:xs:Get(a)
+        number dy = st:ys:Get(b) - st:ys:Get(a)
+
+        return math:SquareRoot(dx * dx + dy * dy)
+    end
+end

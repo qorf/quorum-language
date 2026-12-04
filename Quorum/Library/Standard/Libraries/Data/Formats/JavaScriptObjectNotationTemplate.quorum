@@ -2,6 +2,7 @@ package Libraries.Data.Formats
 
 use Libraries.Containers.Array
 use Libraries.Language.Errors.ParseError
+use Libraries.Data.Containers.IntegerBuffer
 
 /*
 The JavaScriptObjectNotationTemplate class edits the top-level values of a
@@ -33,10 +34,10 @@ Attribute: Example
 class JavaScriptObjectNotationTemplate
     text source = ""
     Array<text> keys
-    Array<integer> starts
-    Array<integer> ends
+    IntegerBuffer starts
+    IntegerBuffer ends
     Array<text> replacements
-    Array<boolean> replaced
+    IntegerBuffer replaced
     text additions = ""
 
     text dq = ""
@@ -116,7 +117,7 @@ class JavaScriptObjectNotationTemplate
                 starts:Add(i)
                 ends:Add(valueEnd)
                 replacements:Add("")
-                replaced:Add(false)
+                replaced:Add(0)
                 i = valueEnd
             else
                 Fail(i, "unexpected '" + c + "' where a key was expected")
@@ -394,7 +395,7 @@ class JavaScriptObjectNotationTemplate
         integer position = 0
         integer i = 0
         repeat while i < keys:GetSize()
-            if replaced:Get(i)
+            if replaced:Get(i) = 1
                 result = result + source:GetSubtext(position, starts:Get(i)) + replacements:Get(i)
                 position = ends:Get(i)
             end
@@ -420,7 +421,7 @@ class JavaScriptObjectNotationTemplate
 
     private action Replace(integer index, text replacement)
         replacements:Set(index, replacement)
-        replaced:Set(index, true)
+        replaced:Set(index, 1)
     end
 
     private action ListText(Array<text> items) returns text

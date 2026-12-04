@@ -2,6 +2,8 @@ package Libraries.Fabrication.Geometry
 
 use Libraries.Containers.Array
 use Libraries.Compute.Math
+use Libraries.Data.Containers.NumberBuffer
+use Libraries.Data.Containers.IntegerBuffer
 
 /*
 The LineFill class fills a region with parallel straight lines (a scan-line
@@ -12,7 +14,9 @@ cross, and every other line runs backwards so the nozzle zigzags.
 FillJoined chains the lines into continuous zigzags instead: each line's end
 is linked to the next line's start along the region's edge, so the nozzle
 keeps extruding rather than stopping, jumping and starting again (used on the
-first layer, where every loose line end can lift off the bed).
+first layer, where every loose line end can lift off the bed, on top surfaces,
+and on all solid fill and sparse infill when PathGenerator's SetJoinSkin /
+SetJoinInfill are on).
 
 Attribute: Example
 
@@ -44,6 +48,16 @@ class LineFill
 
     Math math
     GeometryUtilities util
+
+    // Hatch's working buffers, kept between calls and emptied, so filling
+    // layer after layer stops allocating them (see PolygonOperations)
+    NumberBuffer hatchRx
+    NumberBuffer hatchRy
+    IntegerBuffer hatchLoopStart
+    IntegerBuffer hatchSegLine
+    NumberBuffer hatchSegA
+    NumberBuffer hatchSegB
+    NumberBuffer hatchHits
 
     /*
     Fills a region with separate straight lines.
@@ -128,9 +142,12 @@ class LineFill
         end
 
         // rotate the region by -angle so the lines become horizontal
-        Array<number> rx
-        Array<number> ry
-        Array<integer> loopStart
+        NumberBuffer rx = hatchRx
+        rx:Empty()
+        NumberBuffer ry = hatchRy
+        ry:Empty()
+        IntegerBuffer loopStart = hatchLoopStart
+        loopStart:Empty()
         integer c = 0
         repeat while c < region:GetSize()
             Contour con = region:Get(c)
@@ -160,11 +177,15 @@ class LineFill
         end
 
         // with join on, the lines are kept (in rotated space) and chained after
-        Array<integer> segLine
-        Array<number> segA
-        Array<number> segB
+        IntegerBuffer segLine = hatchSegLine
+        segLine:Empty()
+        NumberBuffer segA = hatchSegA
+        segA:Empty()
+        NumberBuffer segB = hatchSegB
+        segB:Empty()
 
-        Array<number> hits
+        NumberBuffer hits = hatchHits
+        hits:Empty()
         integer lineCount = 0
         integer line = util:CeilingToInt(lowY / spacing)
         repeat while cast(number, line) * spacing <= highY
@@ -237,14 +258,14 @@ class LineFill
     // scan line, and so on, as long as that end is within linkMax sideways
     // and the link between them stays inside the region. Each chain is
     // rotated back and added to target as one open path.
-    private action JoinLines(Array<integer> segLine, Array<number> segA, Array<number> segB,
-                             Array<number> rx, Array<number> ry, Array<integer> loopStart, integer loopCount,
+    private action JoinLines(IntegerBuffer segLine, NumberBuffer segA, NumberBuffer segB,
+                             NumberBuffer rx, NumberBuffer ry, IntegerBuffer loopStart, integer loopCount,
                              number spacing, number cs, number sn, integer planeIndex, Array<Contour> target)
         integer count = segLine:GetSize()
-        Array<boolean> used
+        IntegerBuffer used
         integer i = 0
         repeat while i < count
-            used:Add(false)
+            used:Add(0)
             i = i + 1
         end
         // longest sideways step a link may take: steep edges are fine,
@@ -254,10 +275,10 @@ class LineFill
 
         integer seed = 0
         repeat while seed < count
-            if not used:Get(seed)
-                used:Set(seed, true)
-                Array<number> px
-                Array<number> py
+            if used:Get(seed) = 0
+                used:Set(seed, 1)
+                NumberBuffer px
+                NumberBuffer py
                 integer cur = seed
                 number firstY = cast(number, segLine:Get(cur)) * spacing
                 px:Add(segA:Get(cur))
@@ -281,7 +302,7 @@ class LineFill
                         elseif segLine:Get(k) > nextLine
                             scanning = false
                         else
-                            if segLine:Get(k) = nextLine and not used:Get(k)
+                            if segLine:Get(k) = nextLine and used:Get(k) = 0
                                 number startX = segA:Get(k)
                                 if atRight
                                     startX = segB:Get(k)
@@ -301,7 +322,7 @@ class LineFill
                     if best = -1
                         going = false
                     else
-                        used:Set(best, true)
+                        used:Set(best, 1)
                         if atRight
                             px:Add(segB:Get(best))
                             py:Add(nextY)
@@ -342,7 +363,7 @@ class LineFill
     // linkEdgeTolerance of an edge counts as inside. (A real notch puts the
     // midpoint well outside, so this can't let a bad link through.)
     private action LinkInside(number x0, number y0, number x1, number y1,
-                              Array<number> rx, Array<number> ry, Array<integer> loopStart,
+                              NumberBuffer rx, NumberBuffer ry, IntegerBuffer loopStart,
                               integer loopCount) returns boolean
         number mx = (x0 + x1) / 2.0
         number my = (y0 + y1) / 2.0
