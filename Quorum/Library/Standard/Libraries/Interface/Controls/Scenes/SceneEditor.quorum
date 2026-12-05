@@ -667,7 +667,7 @@ class SceneEditor is Control, DefaultSceneManager
     // collision shapes checkbox in a layer's Physics section).
     Array<CollisionOutline> collisionOutlines
     EditorLayer3D collisionOutlineLayer = undefined
-    boolean showCollisionShapes = true
+    boolean showCollisionShapes = false
     number lakeHandleX = 0
     number lakeHandleZ = 0
     TerrainPathLine spillMarker = undefined
@@ -843,6 +843,8 @@ class SceneEditor is Control, DefaultSceneManager
         Scene scene
         scene:Load(file)
         SetName(file:GetPath())
+        // Off unless the scene saved it on (LoadGamePhysics).
+        showCollisionShapes = false
         Load(scene)
         LoadCustomModels(scene:GetData())
         SelectStartingLayer()
@@ -12191,6 +12193,18 @@ The ring is one of the editor's own items: it isn't saved,
             elseif gravity:GetSize() = 2
                 editorLayer:SetGameGravity(gravity:Get(0), gravity:Get(1), 0)
             end
+        end
+        if layer is EditorLayer3D and json:HasValue(properties:SHOW_COLLISION_SHAPES)
+            showCollisionShapes = json:GetBoolean(properties:SHOW_COLLISION_SHAPES)
+        end
+    end
+
+    /*
+    A 3D layer's physics also saves Show collision shapes, when it is on.
+    */
+    action CustomSavePhysics3D(Layer3D layer, JavaScriptObjectNotation json)
+        if showCollisionShapes
+            json:Add(properties:SHOW_COLLISION_SHAPES, true)
         end
     end
 
