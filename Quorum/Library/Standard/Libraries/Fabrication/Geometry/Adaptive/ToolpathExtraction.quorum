@@ -1,0 +1,948 @@
+package Libraries.Fabrication.Geometry.Adaptive
+
+use Libraries.Containers.Array
+use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+use Libraries.Fabrication.Geometry.Adaptive.Bead
+use Libraries.Fabrication.Geometry.Adaptive.BeadPlacement
+use Libraries.Data.Containers.IntegerBuffer
+use Libraries.Data.Containers.NumberBuffer
+
+/*
+The ToolpathExtraction class joins the beads placed on the adaptive walls'
+skeleton into the lines the printer follows (Kuipers et al. 2020, section
+3.6). Each bead crosses the skeleton's ribs and edges at sites (siteX,
+siteY, siteWidth, with the bead's index in siteIndex). Sites of the same
+bead are joined by chords, and the chords into polylines: polyline p's
+sites are polySites[polyStart[p]] up to polySites[polyStart[p + 1]], with
+its bead index in polyIndex. A bead too short to be a line is a dot
+(dotX, dotY, dotWidth). valid is false if the beads couldn't be joined.
+
+Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Fabrication.Geometry.Contour
+    use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+    use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+    use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+    use Libraries.Fabrication.Geometry.Adaptive.CenterMarking
+    use Libraries.Fabrication.Geometry.Adaptive.BeadTransitions
+    use Libraries.Fabrication.Geometry.Adaptive.BeadPlacement
+    use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+    use Libraries.Fabrication.Geometry.Adaptive.ToolpathExtraction
+
+    class Main
+        action Main
+            Array<Contour> outline      // a layer's closed outline loops
+            OutlineEdges edges
+            edges:BuildEdges(outline)
+            VoronoiDiagram voronoi
+            voronoi:Generate(edges)
+            SkeletalTrapezoidation skeleton
+            skeleton:Build(edges, voronoi)
+            CenterMarking marking
+            marking:Build(skeleton)
+            InwardDistributed scheme
+            BeadTransitions transitions
+            transitions:SetScheme(scheme)
+            transitions:Build(skeleton, marking)
+            transitions:SplitRampEnds(skeleton, marking)
+            transitions:SetFractionalCounts(skeleton)
+            BeadPlacement placement
+            placement:Build(skeleton, transitions, scheme)
+            ToolpathExtraction extraction
+            extraction:Build(skeleton, placement, transitions:edgeMarked)
+            output extraction:polyStart:GetSize() + " polylines"
+        end
+    end
+*/
+class ToolpathExtraction
+    public boolean valid = true
+    number tolerance = 0.000000001
+
+    // sites
+    public NumberBuffer siteX
+    public NumberBuffer siteY
+    public NumberBuffer siteWidth
+    public IntegerBuffer siteIndex
+    public IntegerBuffer siteEdge
+    public IntegerBuffer siteRib
+    public IntegerBuffer siteCorner        // the node of a site added at a convex corner (see JoinCorners), else -1
+
+    // chords
+    public IntegerBuffer segStart
+    public IntegerBuffer segEnd
+    public IntegerBuffer segIndex
+    public IntegerBuffer segOdd             // 1 for a chord along its edge (a centre bead), else 0
+
+    // polylines
+    public IntegerBuffer polyStart
+    public IntegerBuffer polySites
+    public IntegerBuffer polyIndex
+
+    // dots (beads that are single points)
+    public NumberBuffer dotX
+    public NumberBuffer dotY
+    public NumberBuffer dotWidth
+    public NumberBuffer dotRadius          // the node's radius (dot can't be over this)
+    public IntegerBuffer dotIndex
+
+    // the chords ending at each site, in the order they were attached: a list per site, chained through
+    // linkSeg / linkNext (entry + 1, 0 at the end), from siteHead to siteTail (entry + 1, 0 for none)
+    IntegerBuffer siteDegree
+    IntegerBuffer siteHead
+    IntegerBuffer siteTail
+    IntegerBuffer linkSeg
+    IntegerBuffer linkNext
+    IntegerBuffer ribCanon
+
+    // the sites of each rib and each edge, by bead: rib r's site for bead k is ribSites[ribSiteStart[r] + k]
+    // (-1 when bead k does not cross it), for k below ribSiteStart[r + 1] - ribSiteStart[r]; edges the same way
+    IntegerBuffer ribSiteStart
+    IntegerBuffer ribSites
+    IntegerBuffer edgeSiteStart
+    IntegerBuffer edgeSites
+
+    // the ribs of each node, in ascending order: node v's ribs are nodeRibs[nodeRibStart[v]] up to
+    // nodeRibs[nodeRibStart[v + 1]]
+    IntegerBuffer nodeRibStart
+    IntegerBuffer nodeRibs
+    IntegerBuffer nodeRibFill
+
+    /*
+    Joins the placed beads into polylines and dots, replacing any earlier
+    results.
+
+    Attribute: Parameter st The skeleton.
+
+    Attribute: Parameter bp The beads placed on it.
+
+    Attribute: Parameter marked 1 for each central edge of the skeleton (BeadTransitions' edgeMarked).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+        use Libraries.Fabrication.Geometry.Adaptive.BeadTransitions
+        use Libraries.Fabrication.Geometry.Adaptive.BeadPlacement
+        use Libraries.Fabrication.Geometry.Adaptive.ToolpathExtraction
+
+        SkeletalTrapezoidation skeleton     // built from the layer's outline
+        BeadTransitions transitions         // built from the skeleton
+        BeadPlacement placement             // built from both
+        ToolpathExtraction extraction
+        extraction:Build(skeleton, placement, transitions:edgeMarked)
+    */
+    action Build(SkeletalTrapezoidation st, BeadPlacement bp, IntegerBuffer marked)
+        // reset
+        siteX:Empty()
+        siteY:Empty()
+        siteWidth:Empty()
+        siteIndex:Empty()
+        siteEdge:Empty()
+        siteRib:Empty()
+        siteCorner:Empty()
+        siteDegree:Empty()
+        siteHead:Empty()
+        siteTail:Empty()
+        linkSeg:Empty()
+        linkNext:Empty()
+        segStart:Empty()
+        segEnd:Empty()
+        segIndex:Empty()
+        segOdd:Empty()
+        polyStart:Empty()
+        polySites:Empty()
+        polyIndex:Empty()
+        ribCanon:Empty()
+        dotX:Empty()
+        dotY:Empty()
+        dotWidth:Empty()
+        dotRadius:Empty()
+        dotIndex:Empty()
+        ribSiteStart:Empty()
+        ribSites:Empty()
+        edgeSiteStart:Empty()
+        edgeSites:Empty()
+
+        // error
+        valid = bp:valid
+        if not valid
+            return now
+        end
+
+        // not a mark for every edge
+        if marked:GetSize() < st:cleanStart:GetSize()
+            valid = false
+            return now
+        end
+
+        // ribs from the same node to the same foot count as one rib (the first one)
+        BuildNodeRibs(st)
+        integer r = 0
+        repeat while r < st:ribNode:GetSize()
+            ribCanon:Add(FirstRibWithFoot(st, r))
+            r = r + 1
+        end
+
+        // sites on ribs: one per bead, where the bead crosses the rib
+        integer rr = 0
+        repeat while rr < st:ribNode:GetSize()
+            ribSiteStart:Add(ribSites:GetSize())
+
+            // only the first rib of each node and foot
+            if ribCanon:Get(rr) = rr
+                integer rn = st:ribNode:Get(rr)
+                integer rf = st:ribFoot:Get(rr)
+                number rv = st:rad:Get(rn)
+
+                // node inside the part, with beads
+                if rv > 0.0 and bp:placed:Get(rn) = 1
+                    // a slot per bead, empty until the bead is found to cross the rib
+                    integer ribFirst = ribSites:GetSize()
+                    integer rs = 0
+                    repeat while rs < bp:beadsAt:Get(rn)
+                        ribSites:Add(-1)
+                        rs = rs + 1
+                    end
+
+                    // go through the node's beads
+                    integer rk = 0
+                    repeat while rk < bp:beadsAt:Get(rn)
+                        Bead rb = bp:beads:Get(bp:beadStart:Get(rn) + rk)
+                        number rloc = rb:location
+
+                        // just above the radius by rounding: take the radius
+                        if rloc > rv and rloc - rv < tolerance
+                            rloc = rv
+                        end
+
+                        // the bead crosses this rib
+                        if rloc > 0.0 and rloc <= rv
+                            // how far from the node toward the foot (0 to 1)
+                            number rt = (rv - rloc) / rv
+                            number rx = st:xs:Get(rn) + (st:xs:Get(rf) - st:xs:Get(rn)) * rt
+                            number ry = st:ys:Get(rn) + (st:ys:Get(rf) - st:ys:Get(rn)) * rt
+
+                            // add the site and remember it
+                            AddSite(rx, ry, rb:width, rk, -1, rr)
+                            ribSites:Set(ribFirst + rk, siteX:GetSize() - 1)
+                        end
+                        rk = rk + 1
+                    end
+                end
+            end
+            rr = rr + 1
+        end
+        ribSiteStart:Add(ribSites:GetSize())
+
+        // sites on unmarked edges: one per bead of the upper node, where the bead crosses the edge
+        integer e = 0
+        repeat while e < st:cleanStart:GetSize()
+            edgeSiteStart:Add(edgeSites:GetSize())
+
+            // only one edge of each twin pair (the lower number)
+            integer twin = st:cleanOpposite:Get(e)
+            boolean lower = true
+            if twin >= 0 and twin < e
+                lower = false
+            end
+
+            // only unmarked edges
+            if lower and marked:Get(e) = 0
+                // the upper (bigger radius) and lower ends
+                integer ea = st:cleanStart:Get(e)
+                integer eb = st:cleanEnd:Get(e)
+                integer upperNode = ea
+                integer lowerNode = eb
+                if st:rad:Get(eb) > st:rad:Get(ea)
+                    upperNode = eb
+                    lowerNode = ea
+                end
+                number rTop = st:rad:Get(upperNode)
+                number rBottom = st:rad:Get(lowerNode)
+
+                // upper node has beads, and the edge isn't flat
+                if bp:placed:Get(upperNode) = 1 and rTop > rBottom
+                    // a slot per bead, empty until the bead is found to cross the edge
+                    integer edgeFirst = edgeSites:GetSize()
+                    integer es = 0
+                    repeat while es < bp:beadsAt:Get(upperNode)
+                        edgeSites:Add(-1)
+                        es = es + 1
+                    end
+
+                    // go through the upper node's beads
+                    integer ek = 0
+                    repeat while ek < bp:beadsAt:Get(upperNode)
+                        Bead ebead = bp:beads:Get(bp:beadStart:Get(upperNode) + ek)
+                        number eloc = ebead:location
+
+                        // just above the radius by rounding: take the radius
+                        if eloc > rTop and eloc - rTop < tolerance
+                            eloc = rTop
+                        end
+
+                        // the bead crosses this edge (at the lower end it belongs to that node's ribs)
+                        if eloc > rBottom + tolerance and eloc <= rTop
+                            // how far from the upper end toward the lower end (0 to 1)
+                            number et = (rTop - eloc) / (rTop - rBottom)
+                            number ex = st:xs:Get(upperNode) + (st:xs:Get(lowerNode) - st:xs:Get(upperNode)) * et
+                            number ey = st:ys:Get(upperNode) + (st:ys:Get(lowerNode) - st:ys:Get(upperNode)) * et
+
+                            // add the site and remember it
+                            AddSite(ex, ey, ebead:width, ek, e, -1)
+                            edgeSites:Set(edgeFirst + ek, siteX:GetSize() - 1)
+                        end
+                        ek = ek + 1
+                    end
+                end
+            end
+            e = e + 1
+        end
+        edgeSiteStart:Add(edgeSites:GetSize())
+
+        // chords: every trapezoid once
+        integer te = 0
+        repeat while te < st:cleanStart:GetSize()
+            // the edge's side 0
+            MakeTrapezoid(st, bp, marked, te, st:cleanCell0:Get(te), st:cleanCategory0:Get(te))
+
+            // no twin: do side 1 too (otherwise the twin's side 0 covers it)
+            if st:cleanOpposite:Get(te) < 0
+                MakeTrapezoid(st, bp, marked, te, st:cleanCell1:Get(te), st:cleanCategory1:Get(te))
+            end
+            te = te + 1
+        end
+
+        // beads that turn a convex corner but have no edge to cross there
+        JoinCorners(st)
+
+        // polylines: chain the chords
+        // no chord used yet
+        IntegerBuffer used
+        integer g = 0
+        repeat while g < segStart:GetSize()
+            used:Add(0)
+            g = g + 1
+        end
+
+        // first the open lines: start from a site with only one chord (a loose end)
+        integer cs = 0
+        repeat while cs < segStart:GetSize()
+            if used:Get(cs) = 0
+                if SiteDegree(segStart:Get(cs)) = 1
+                    WalkRun(segStart:Get(cs), cs, used)
+                elseif SiteDegree(segEnd:Get(cs)) = 1
+                    WalkRun(segEnd:Get(cs), cs, used)
+                end
+            end
+            cs = cs + 1
+        end
+
+        // then whatever is left: closed loops
+        integer cl = 0
+        repeat while cl < segStart:GetSize()
+            if used:Get(cl) = 0
+                WalkRun(segStart:Get(cl), cl, used)
+            end
+            cl = cl + 1
+        end
+
+        // dots: a centre bead on a local maximum is a single point
+        // per node: is it a local maximum, does it have an edge, is it on a marked edge
+        integer n = st:xs:GetSize()
+        IntegerBuffer isMax
+        IntegerBuffer hasEdge
+        IntegerBuffer onMarked
+        integer dv = 0
+        repeat while dv < n
+            isMax:Add(1)
+            hasEdge:Add(0)
+            onMarked:Add(0)
+            dv = dv + 1
+        end
+
+        // go through edges
+        integer de = 0
+        repeat while de < st:cleanStart:GetSize()
+            integer da = st:cleanStart:Get(de)
+            integer db = st:cleanEnd:Get(de)
+
+            // both ends have an edge
+            hasEdge:Set(da, 1)
+            hasEdge:Set(db, 1)
+
+            // an end with a neighbour at least as high isn't a maximum
+            if st:rad:Get(db) >= st:rad:Get(da)
+                isMax:Set(da, 0)
+            end
+            if st:rad:Get(da) >= st:rad:Get(db)
+                isMax:Set(db, 0)
+            end
+
+            // ends of marked edges
+            if marked:Get(de) = 1
+                onMarked:Set(da, 1)
+                onMarked:Set(db, 1)
+            end
+            de = de + 1
+        end
+
+        // go through nodes
+        dv = 0
+        repeat while dv < n
+            // a local maximum, not on a marked edge, inside the part, with beads
+            if hasEdge:Get(dv) = 1 and isMax:Get(dv) = 1 and onMarked:Get(dv) = 0 and st:rad:Get(dv) > 0.0 and bp:placed:Get(dv) = 1
+                // an odd count has a centre bead: record it as a dot
+                integer count = bp:beadsAt:Get(dv)
+                if count mod 2 = 1
+                    integer centre = count / 2
+                    Bead dbead = bp:beads:Get(bp:beadStart:Get(dv) + centre)
+                    dotX:Add(st:xs:Get(dv))
+                    dotY:Add(st:ys:Get(dv))
+                    dotWidth:Add(dbead:width)
+                    dotRadius:Add(st:rad:Get(dv))
+                    dotIndex:Add(centre)
+                end
+            end
+            dv = dv + 1
+        end
+    end
+
+    // a rib's category for lookups: the two sides of a segment (8 and 9) count as one
+    private action RibKind(integer category) returns integer
+        if category = 9
+            return 8
+        end
+        return category
+    end
+
+    // lists the ribs of each node in ascending order (nodeRibStart, nodeRibs), so a node's ribs are found
+    // without a table keyed by text
+    private action BuildNodeRibs(SkeletalTrapezoidation st)
+        integer nodes = st:xs:GetSize()
+        integer ribs = st:ribNode:GetSize()
+
+        // count the ribs at each node
+        nodeRibStart:Empty()
+        nodeRibStart:SetSize(nodes + 1)     // all 0 (Fill(0) would fill the whole capacity)
+        integer r = 0
+        repeat while r < ribs
+            integer node = st:ribNode:Get(r)
+            if node >= 0 and node < nodes
+                nodeRibStart:Set(node + 1, nodeRibStart:Get(node + 1) + 1)
+            end
+            r = r + 1
+        end
+
+        // running totals give where each node's list starts
+        integer v = 1
+        repeat while v <= nodes
+            nodeRibStart:Set(v, nodeRibStart:Get(v) + nodeRibStart:Get(v - 1))
+            v = v + 1
+        end
+
+        // place the ribs, in ascending order within each node
+        nodeRibs:SetSize(nodeRibStart:Get(nodes))
+        nodeRibFill:SetSize(nodes)
+        v = 0
+        repeat while v < nodes
+            nodeRibFill:Set(v, nodeRibStart:Get(v))
+            v = v + 1
+        end
+        r = 0
+        repeat while r < ribs
+            integer at = st:ribNode:Get(r)
+            if at >= 0 and at < nodes
+                nodeRibs:Set(nodeRibFill:Get(at), r)
+                nodeRibFill:Set(at, nodeRibFill:Get(at) + 1)
+            end
+            r = r + 1
+        end
+    end
+
+    // the first rib with the same node and foot as rib r (r itself if there is no earlier one)
+    private action FirstRibWithFoot(SkeletalTrapezoidation st, integer r) returns integer
+        integer node = st:ribNode:Get(r)
+        integer foot = st:ribFoot:Get(r)
+        if node < 0 or node >= st:xs:GetSize()
+            // not a node of the skeleton (never listed): look through the earlier ribs
+            integer q = 0
+            repeat while q < r
+                if st:ribNode:Get(q) = node and st:ribFoot:Get(q) = foot
+                    return q
+                end
+                q = q + 1
+            end
+            return r
+        end
+        integer i = nodeRibStart:Get(node)
+        integer last = nodeRibStart:Get(node + 1)
+        repeat while i < last
+            integer candidate = nodeRibs:Get(i)
+            if st:ribFoot:Get(candidate) = foot
+                return candidate
+            end
+            i = i + 1
+        end
+        return r
+    end
+
+    // the rib from node to (cell, category), -1 if none; where several ribs match, the last one's first rib to
+    // the same foot (as the text-keyed table this replaces kept the last one added)
+    private action RibIndex(SkeletalTrapezoidation st, integer node, integer cell, integer category) returns integer
+        if node < 0 or node >= st:xs:GetSize()
+            return -1
+        end
+        integer kind = RibKind(category)
+        integer found = -1
+        integer i = nodeRibStart:Get(node)
+        integer last = nodeRibStart:Get(node + 1)
+        repeat while i < last
+            integer candidate = nodeRibs:Get(i)
+            if st:ribCell:Get(candidate) = cell and RibKind(st:ribCategory:Get(candidate)) = kind
+                found = ribCanon:Get(candidate)
+            end
+            i = i + 1
+        end
+        return found
+    end
+
+    // the site of bead k on a rib, -1 if is none
+    private action RibSite(integer rib, integer k) returns integer
+        if rib < 0 or rib + 1 >= ribSiteStart:GetSize() or k < 0
+            return -1
+        end
+        integer at = ribSiteStart:Get(rib) + k
+        if at >= ribSiteStart:Get(rib + 1)
+            return -1
+        end
+        return ribSites:Get(at)
+    end
+
+    // the site of bead k on an edge, -1 if is none
+    private action EdgeSite(integer edge, integer k) returns integer
+        if edge < 0 or edge + 1 >= edgeSiteStart:GetSize() or k < 0
+            return -1
+        end
+        integer at = edgeSiteStart:Get(edge) + k
+        if at >= edgeSiteStart:Get(edge + 1)
+            return -1
+        end
+        return edgeSites:Get(at)
+    end
+
+    private action AddSite(number x, number y, number width, integer index, integer edge, integer rib)
+        siteX:Add(x)
+        siteY:Add(y)
+        siteWidth:Add(width)
+        siteIndex:Add(index)
+        siteEdge:Add(edge)
+        siteRib:Add(rib)
+        siteCorner:Add(-1)
+        siteDegree:Add(0)
+        siteHead:Add(0)
+        siteTail:Add(0)
+    end
+
+    // the chords of one trapezoid: edge e, on the side of (cell, category)
+    private action MakeTrapezoid(SkeletalTrapezoidation st, BeadPlacement bp, IntegerBuffer marked,
+                                 integer e, integer cell, integer category)
+        // the two legs: ribs from the edge's ends to this side
+        integer nodeA = st:cleanStart:Get(e)
+        integer nodeB = st:cleanEnd:Get(e)
+        integer legA = RibIndex(st, nodeA, cell, category)
+        integer legB = RibIndex(st, nodeB, cell, category)
+
+        // the top: the edge itself (the lower number of the twin pair), none if marked
+        integer top = e
+        integer twin = st:cleanOpposite:Get(e)
+        if twin >= 0 and twin < e
+            top = twin
+        end
+        if marked:Get(top) = 1
+            top = -1
+        end
+
+        // the most beads either end has
+        integer count = bp:beadsAt:Get(nodeA)
+        if bp:beadsAt:Get(nodeB) > count
+            count = bp:beadsAt:Get(nodeB)
+        end
+
+        // go through bead indices
+        integer k = 0
+        repeat while k < count
+            // bead k's site on each leg
+            integer a = RibSite(legA, k)
+            integer b = RibSite(legB, k)
+
+            // bead k's site on the top
+            integer c = EdgeSite(top, k)
+
+            // join two of them: both legs if we can, otherwise a leg and the top
+            if a >= 0 and b >= 0
+                AddChord(st, e, cell, category, a, b, k)
+            elseif a >= 0 and c >= 0
+                AddChord(st, e, cell, category, a, c, k)
+            elseif b >= 0 and c >= 0
+                AddChord(st, e, cell, category, b, c, k)
+            end
+            k = k + 1
+        end
+    end
+
+    // adds a chord from site a to site b for bead index
+    private action AddChord(SkeletalTrapezoidation st, integer e, integer cell, integer category,
+                            integer a, integer b, integer index)
+        // both sites in the same place: nothing to join
+        if SamePoint(siteX:Get(a), siteY:Get(a), siteX:Get(b), siteY:Get(b))
+            return now
+        end
+
+        // does the chord run along the edge itself? (a centre bead)
+        integer na = st:cleanStart:Get(e)
+        integer nb = st:cleanEnd:Get(e)
+        boolean alongEdge = (OnNode(st, a, na) and OnNode(st, b, nb)) or (OnNode(st, a, nb) and OnNode(st, b, na))
+
+        // a centre bead is made from both sides of the edge, so only one side keeps it
+        if alongEdge
+            boolean keep = false
+            // no twin: side 0 keeps it
+            if st:cleanOpposite:Get(e) < 0
+                keep = cell = st:cleanCell0:Get(e) and category = st:cleanCategory0:Get(e)
+            // twin: the side whose edge runs from the smaller (x, y) to the larger keeps it
+            else
+                number x0 = st:xs:Get(na)
+                number y0 = st:ys:Get(na)
+                number x1 = st:xs:Get(nb)
+                number y1 = st:ys:Get(nb)
+                keep = x0 < x1 or (x0 = x1 and y0 < y1)
+            end
+            if not keep
+                return now
+            end
+        end
+
+        // add chord
+        segStart:Add(a)
+        segEnd:Add(b)
+        segIndex:Add(index)
+        segOdd:Add(Flag(alongEdge))
+
+        // list it at both its sites
+        integer g = segStart:GetSize() - 1
+        Attach(a, g)
+        Attach(b, g)
+    end
+
+    /*
+    A bead turning a convex corner of the outline crosses the corner's bisector (the skeleton edge between the
+    corner's two segments) and so continues from the trapezoids of one segment into those of the other. Where the
+    corner is shallow, the sampled skeleton has that edge only near the middle of the part or not at all: it stops
+    at a node with ribs to both segments, and the bead is left with two loose ends there, one on each rib, a few
+    hundredths of a millimetre apart. Those gaps are wider than AdaptivePath joins, so the wall came out in short
+    open pieces (one per outline segment) with a travel between each.
+
+    This joins each such pair (same node, same bead, one chord each) through the point where the bead's two offset
+    lines meet, which is where the bisector would have put the bead.
+    */
+    private action JoinCorners(SkeletalTrapezoidation st)
+        integer count = siteX:GetSize()
+
+        // the loose rib sites of each node and bead, grouped in the order the groups are first met
+        // (a node's groups are chained: nodeGroup holds its newest group + 1, 0 for none, and groupNext the one
+        // before it + 1)
+        Array<IntegerBuffer> groups
+        IntegerBuffer groupNode
+        IntegerBuffer groupBead
+        IntegerBuffer groupNext
+        IntegerBuffer nodeGroup
+        integer s = 0
+        repeat while s < count
+            integer rib = siteRib:Get(s)
+            if rib >= 0 and SiteDegree(s) = 1
+                integer node = st:ribNode:Get(rib)
+                integer bead = siteIndex:Get(s)
+                if node >= nodeGroup:GetSize()
+                    nodeGroup:SetSize(node + 1)
+                end
+
+                // this node's group for this bead, if it has one
+                integer found = -1
+                if node >= 0
+                    integer gi = nodeGroup:Get(node) - 1
+                    repeat while gi >= 0 and found < 0
+                        if groupBead:Get(gi) = bead
+                            found = gi
+                        end
+                        gi = groupNext:Get(gi) - 1
+                    end
+                else
+                    // not a node of the skeleton: look through every group
+                    integer gj = 0
+                    repeat while gj < groups:GetSize() and found < 0
+                        if groupNode:Get(gj) = node and groupBead:Get(gj) = bead
+                            found = gj
+                        end
+                        gj = gj + 1
+                    end
+                end
+
+                if found < 0
+                    IntegerBuffer fresh
+                    groups:Add(fresh)
+                    found = groups:GetSize() - 1
+                    groupNode:Add(node)
+                    groupBead:Add(bead)
+                    if node >= 0
+                        groupNext:Add(nodeGroup:Get(node))
+                        nodeGroup:Set(node, found + 1)
+                    else
+                        groupNext:Add(0)
+                    end
+                end
+                IntegerBuffer group = groups:Get(found)
+                group:Add(s)
+            end
+            s = s + 1
+        end
+
+        // a node can have two corners beside it (four loose ends): join the closest ends first
+        integer g = 0
+        repeat while g < groups:GetSize()
+            JoinGroup(st, groups:Get(g))
+            g = g + 1
+        end
+    end
+
+    // joins the loose ends of one node and bead in pairs, closest pair first
+    private action JoinGroup(SkeletalTrapezoidation st, IntegerBuffer group)
+        integer n = group:GetSize()
+        if n < 2
+            return now
+        end
+        IntegerBuffer joined
+        IntegerBuffer tried        // pair (i, j) at i * n + j
+        integer i = 0
+        repeat while i < n
+            joined:Add(0)
+            i = i + 1
+        end
+        i = 0
+        repeat while i < n * n
+            tried:Add(0)
+            i = i + 1
+        end
+
+        boolean searching = true
+        repeat while searching
+            // the closest pair not yet tried whose ends are both still loose
+            integer bestI = -1
+            integer bestJ = -1
+            number best = 0.0
+            i = 0
+            repeat while i < n
+                integer j = i + 1
+                repeat while j < n
+                    if joined:Get(i) = 0 and joined:Get(j) = 0 and tried:Get(i * n + j) = 0
+                        number dx = siteX:Get(group:Get(j)) - siteX:Get(group:Get(i))
+                        number dy = siteY:Get(group:Get(j)) - siteY:Get(group:Get(i))
+                        number d2 = dx * dx + dy * dy
+                        if bestI < 0 or d2 < best
+                            bestI = i
+                            bestJ = j
+                            best = d2
+                        end
+                    end
+                    j = j + 1
+                end
+                i = i + 1
+            end
+
+            if bestI < 0
+                searching = false
+            else
+                tried:Set(bestI * n + bestJ, 1)
+                if JoinCorner(st, group:Get(bestI), group:Get(bestJ))
+                    joined:Set(bestI, 1)
+                    joined:Set(bestJ, 1)
+                end
+            end
+        end
+    end
+
+    // joins loose rib sites a and b of one node through their corner point; false if they aren't at a convex corner
+    private action JoinCorner(SkeletalTrapezoidation st, integer a, integer b) returns boolean
+        number ax = siteX:Get(a)
+        number ay = siteY:Get(a)
+        number dx = siteX:Get(b) - ax
+        number dy = siteY:Get(b) - ay
+        number gap2 = dx * dx + dy * dy
+
+        // only ends closer than the bead is wide (and not in the same place, where there is nothing to join)
+        number width = siteWidth:Get(a)
+        if siteWidth:Get(b) > width
+            width = siteWidth:Get(b)
+        end
+        if gap2 >= width * width or gap2 < 0.000000000001
+            return false
+        end
+
+        // the node, and the feet of the two ribs (where they meet the outline)
+        integer ribA = siteRib:Get(a)
+        integer ribB = siteRib:Get(b)
+        integer node = st:ribNode:Get(ribA)
+        number jx = st:xs:Get(node)
+        number jy = st:ys:Get(node)
+        number footAX = st:xs:Get(st:ribFoot:Get(ribA))
+        number footAY = st:ys:Get(st:ribFoot:Get(ribA))
+        number footBX = st:xs:Get(st:ribFoot:Get(ribB))
+        number footBY = st:ys:Get(st:ribFoot:Get(ribB))
+
+        // each bead end runs on along its offset line, square to its rib (node to foot)
+        number ux = footAY - jy
+        number uy = jx - footAX
+        number vx = footBY - jy
+        number vy = jx - footBX
+
+        // where the lines meet: a + t u = b + q v (none if they are parallel, as on opposite walls)
+        number det = vx * uy - ux * vy
+        number scale2 = (ux * ux + uy * uy) * (vx * vx + vy * vy)
+        if det * det < 0.000001 * scale2
+            return false
+        end
+        number t = (vx * dy - dx * vy) / det
+        number cx = ax + t * ux
+        number cy = ay + t * uy
+
+        // a convex corner: the meeting point is beyond the ends (seen from the node) and close to them (the lines
+        // of two walls that taper together meet far away)
+        number mx = ax + dx / 2.0
+        number my = ay + dy / 2.0
+        number ex = cx - mx
+        number ey = cy - my
+        if ex * ex + ey * ey > gap2
+            return false
+        end
+        number fx = cx - jx
+        number fy = cy - jy
+        number gx = mx - jx
+        number gy = my - jy
+        if fx * fx + fy * fy < gx * gx + gy * gy
+            return false
+        end
+
+        // the meeting point must stay on the node's side of each foot
+        // (sites lie between node and foot, so they are inside; this point is made by
+        // extending lines, so it can poke past the outline when a rib isn't square to its segment)
+        if (cx - footAX) * (jx - footAX) + (cy - footAY) * (jy - footAY) <= 0.0
+            return false
+        end
+        if (cx - footBX) * (jx - footBX) + (cy - footBY) * (jy - footBY) <= 0.0
+            return false
+        end
+
+        // the corner site, and a chord to it from each end
+        integer index = siteIndex:Get(a)
+        AddSite(cx, cy, (siteWidth:Get(a) + siteWidth:Get(b)) / 2.0, index, -1, -1)
+        integer corner = siteX:GetSize() - 1
+        siteCorner:Set(corner, node)
+        AddCornerChord(a, corner, index)
+        AddCornerChord(corner, b, index)
+        return true
+    end
+
+    private action AddCornerChord(integer a, integer b, integer index)
+        segStart:Add(a)
+        segEnd:Add(b)
+        segIndex:Add(index)
+        segOdd:Add(0)
+        integer g = segStart:GetSize() - 1
+        Attach(a, g)
+        Attach(b, g)
+    end
+
+    // true if the two points are in the same place
+    private action SamePoint(number ax, number ay, number bx, number by) returns boolean
+        number dx = ax - bx
+        number dy = ay - by
+        return dx * dx + dy * dy < 0.000000000001
+    end
+
+    // true if site s is on node v
+    private action OnNode(SkeletalTrapezoidation st, integer s, integer v) returns boolean
+        return SamePoint(siteX:Get(s), siteY:Get(s), st:xs:Get(v), st:ys:Get(v))
+    end
+
+    // lists a chord at a site
+    private action Attach(integer site, integer seg)
+        integer entry = linkSeg:GetSize()
+        linkSeg:Add(seg)
+        linkNext:Add(0)
+        integer tail = siteTail:Get(site)
+        if tail = 0
+            siteHead:Set(site, entry + 1)
+        else
+            linkNext:Set(tail - 1, entry + 1)
+        end
+        siteTail:Set(site, entry + 1)
+        siteDegree:Set(site, siteDegree:Get(site) + 1)
+    end
+
+    // how many chords end at a site
+    private action SiteDegree(integer site) returns integer
+        return siteDegree:Get(site)
+    end
+
+    // walks one polyline from startSite along firstSeg, chord by chord, until there is no unused chord
+    private action WalkRun(integer startSite, integer firstSeg, IntegerBuffer used)
+        // start a new polyline
+        polyStart:Add(polySites:GetSize())
+        polyIndex:Add(segIndex:Get(firstSeg))
+        polySites:Add(startSite)
+        used:Set(firstSeg, 1)
+
+        integer seg = firstSeg
+        integer site = startSite
+        boolean going = true
+        repeat while going
+            // go to the chord's other site
+            integer next = segEnd:Get(seg)
+            if next = site
+                next = segStart:Get(seg)
+            end
+            polySites:Add(next)
+            site = next
+
+            // find an unused chord at this site
+            // (where 3+ chords meet, a centre bead only goes on into another centre bead)
+            boolean junction = siteDegree:Get(site) > 2
+            integer odd = segOdd:Get(seg)
+            integer nxt = -1
+            integer entry = siteHead:Get(site) - 1
+            repeat while entry >= 0 and nxt < 0
+                integer cand = linkSeg:Get(entry)
+                if used:Get(cand) = 0 and (not junction or segOdd:Get(cand) = odd)
+                    nxt = cand
+                end
+                entry = linkNext:Get(entry) - 1
+            end
+
+            // none: the polyline ends here; otherwise take that chord
+            if nxt < 0
+                going = false
+            else
+                used:Set(nxt, 1)
+                seg = nxt
+            end
+        end
+    end
+
+    // 1 for true, 0 for false: flags are kept in IntegerBuffers, not Array<boolean>, which boxes every value
+    private action Flag(boolean value) returns integer
+        if value
+            return 1
+        end
+        return 0
+    end
+end

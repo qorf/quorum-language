@@ -5,6 +5,7 @@
  */
 package plugins.quorum.Libraries.Containers;
 
+import java.util.Arrays;
 import quorum.Libraries.Language.Errors.InvalidLocationError;
 
 /**
@@ -14,22 +15,22 @@ import quorum.Libraries.Language.Errors.InvalidLocationError;
 public class Number32BitArray {
     public java.lang.Object me_ = null;
     public float[] floats;
-    
+
     public double Get(int index) throws InvalidLocationError {
         if(floats == null || index >= floats.length || index < 0) {
             throw new InvalidLocationError();
         }
         return floats[index];
     }
-    
+
     public void Set(int index, double value) throws InvalidLocationError {
         if(floats == null || index >= floats.length || index < 0) {
             throw new InvalidLocationError();
         }
         floats[index] = (float) value;
     }
-    
-    
+
+
     public int GetSize() {
         // A new array has no items until SetSize.
         if(floats == null) {
@@ -37,7 +38,7 @@ public class Number32BitArray {
         }
         return floats.length;
     }
-    
+
     public void SetSize(int size) {
         // As documented: the items that fit are kept, and new places are 0.
         // (A new array used to replace them all with zeros.)
@@ -46,5 +47,19 @@ public class Number32BitArray {
         } else {
             floats = java.util.Arrays.copyOf(floats, size);
         }
+    }
+
+    public void Fill(double value) throws InvalidLocationError{
+	   	if(floats == null) {
+	        throw new InvalidLocationError();
+	    }
+		Arrays.fill(floats, (float) value);
+    }
+
+    public void Fill(int from, int to, double value) throws InvalidLocationError{
+    	if (floats == null || from < 0 || to > floats.length || from >= to) {
+     		throw new InvalidLocationError();
+     	}
+    	Arrays.fill(floats, from, to, (float) value);
     }
 }

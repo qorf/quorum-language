@@ -9,6 +9,10 @@ use Libraries.Fabrication.Geometry.GeometryUtilities
 use Libraries.Fabrication.Geometry.LineFill
 use Libraries.Fabrication.Geometry.PolygonOffsetter
 use Libraries.Fabrication.Geometry.PolygonOperations
+use Libraries.Fabrication.Geometry.PointIndex
+use Libraries.Fabrication.Slicing.AdaptivePath
+use Libraries.Data.Containers.NumberBuffer
+use Libraries.Data.Containers.IntegerBuffer
 
 /*
 The PathGenerator class turns each layer's outlines into toolpaths: walls
@@ -16,6 +20,9 @@ The PathGenerator class turns each layer's outlines into toolpaths: walls
 under top surfaces and over bottom surfaces) and sparse infill. Parts too
 thin for a wall get a single center line, and bands too thin for an inner
 wall get solid lines, so nothing thin prints hollow.
+
+Optionally, the solid fill of top surfaces is kept apart (GetTopSurface) so
+it can be printed differently, and top surfaces can be ironed (GetIroning).
 
 The paths are not in printing order yet; PathOrderer does that.
 
@@ -42,25 +49,81 @@ class PathGenerator
     integer wallCount = 2
     number infillDensity = 0.2
     number infillOverlap = 0.25
+    // adaptive planes only: how far fill reaches into the innermost adaptive wall, as a fraction of the
+    // line width. Negative leaves a gap. Uniform planes never read this.
+    number adaptiveFillOverlap = 0.25
     number minInfillLength = 0.4
     // shortest tip dot worth printing (mm); anything smaller is a speck
     number minDotLength = 0.1
+    // AdaptivePockets: pockets smaller than this share of a line width squared (0.04 mm2 at 0.4 mm) are
+    // left alone: the squish of the beads beside them fills them
+    number pocketShare = 0.25
+    // ... and pockets with nothing left after insetting by this share of a line width (0.06 mm) are slivers
+    number pocketCoreShare = 0.15
+    // ... and fill areas on adaptive islands smaller than this share of a line width squared (0.64 mm2) are
+    // left in the pockets: too small for the fill to cover reliably
+    number fillablePieceShare = 4.0
+    integer pocketsFilled = 0
+    // of those, the pockets SkinTipPockets found at the narrow tips of solid fill (since the last Generate)
+    integer tipPocketsFilled = 0
     // layer 0's solid fill is printed as continuous zigzags (no loose line
     // ends that can peel off the bed)
     boolean joinFirstLayer = true
+    // solid fill (skin) and sparse infill on every layer are chained into
+    // zigzags too: fewer starts, stops and jumps per layer
+    boolean joinSkin = false
+    boolean joinInfill = false
     integer topLayers = 4
     integer bottomLayers = 4
+    // solid fill within this many layers of a top surface is kept apart as
+    // top surface (0 = off: it is ordinary skin)
+    integer topSurfaceLayers = 0
+    // ironing: a second pass over every top surface, lines this far apart,
+    // kept this far in from the surface's edge (mm)
+    boolean ironing = false
+    number ironingSpacing = 0.1
+    number ironingInset = 0.2
+    // gap fill: bands inside the innermost wall too narrow for fill lines
+    // (thin walls a bit wider than the walls themselves) get solid lines
+    boolean gapFill = true
+    boolean adaptive = false
+    AdaptivePath arachne
+    integer adaptiveFallbacks = 0          // planes where at least one island fell back to uniform walls
+    integer adaptiveFallbackIslands = 0    // islands that fell back, over all planes
+    // per plane: the islands printed with uniform walls (uniformOutline[uniformStart[p] ... uniformStart[p + 1]]),
+    // the islands printed with adaptive walls (adaptiveOutline[adaptiveOutlineStart[p] ...]), and where their
+    // innermost beads, wider than a line width, reach past the usual fill boundary (adaptiveWide[...], see
+    // WideBeadArea)
+    Array<Contour> uniformOutline
+    IntegerBuffer uniformStart
+    Array<Contour> adaptiveOutline
+    IntegerBuffer adaptiveOutlineStart
+    Array<Contour> adaptiveWide
+    IntegerBuffer adaptiveWideStart
+    // per plane: the area the adaptive beads cover (adaptiveReached[adaptiveReachedStart[p] ...]), as
+    // AdaptivePockets works it out in pass 1, kept for SkinTipPockets in pass 2. Empty when gapFill is off.
+    Array<Contour> adaptiveReached
+    IntegerBuffer adaptiveReachedStart
+    integer adaptiveClamped = 0     // adaptive bead points printed at the widest allowed width instead of wider
+    integer adaptiveEndMeetings = 0 // adaptive bead ends that met another bead's end and kept their length
+    integer adaptiveSimplified = 0  // adaptive bead points dropped as not changing the path or width
 
     Array<Contour> walls
     Array<Contour> skin
     Array<Contour> infill
+    Array<Contour> topSurface
+    Array<Contour> ironingLines
+    // gap-filled bands of each plane (gapAreas[gapStart[p] ... gapStart[p + 1]]),
+    // kept out of that plane's fill
+    Array<Contour> gapAreas
+    IntegerBuffer gapStart
 
     // the outlines being processed, grouped by plane
     ContourLayers modelLayers
 
     // area left inside the walls on each plane (inner[innerStart[p] ... inner[innerStart[p + 1]]])
     Array<Contour> inner
-    Array<integer> innerStart
+    IntegerBuffer innerStart
 
     integer planeTotal = 0
 
@@ -68,6 +131,22 @@ class PathGenerator
     integer droppedLoops = 0
     // islands whose inset was rebuilt exactly (see ExactInset)
     integer rebuiltIslands = 0
+    // inset loops kept after cutting off their spurs (see TrimmedLoop)
+    integer trimmedLoops = 0
+    // print how far Generate has got (SetProgress)
+    boolean progress = false
+
+    // FitInset results for the plane being worked on, by depth (see CachedFitInset)
+    NumberBuffer cacheDepth
+    IntegerBuffer cacheStart
+    IntegerBuffer cacheCount
+    Array<Contour> cacheLoops
+
+    // scratch points for AddEdgeBands
+    NumberBuffer bandX
+    NumberBuffer bandY
+    number cos30 = 0.8660254037844386
+    number sin30 = 0.5
     // plane being worked on (PolygonOperations calls take it)
     integer plane = 0
     // planes finished by Generate, counting each of its two passes, so
@@ -79,10 +158,83 @@ class PathGenerator
 
     Math math
     PolygonOffsetter offsetter
+
+    // The outline FitInset is insetting, indexed once per call for LoopFits
+    // and TrimmedLoop (BuildFitIndex): its edges, from the point before to the
+    // point (as Contour:ContainsPoint takes them), in grid cells a
+    // little over the distance limit wide, and in horizontal bands.
+    number fitLimit = 0.0
+    NumberBuffer fitAX
+    NumberBuffer fitAY
+    NumberBuffer fitBX
+    NumberBuffer fitBY
+    number fitOriginX = 0.0
+    number fitOriginY = 0.0
+    number fitCell = 1.0
+    PointIndex fitCells
+    IntegerBuffer fitCellFirst      // per cell: its first entry, -1 if none
+    IntegerBuffer fitEntryEdge      // per entry: an edge passing through the cell
+    IntegerBuffer fitEntryNext      // per entry: the cell's next entry, -1 at the end
+    IntegerBuffer fitLongEdges      // edges spanning too many cells, checked for every point
+    integer fitBandCount = 0
+    number fitBandMin = 0.0
+    number fitBandHeight = 1.0
+    IntegerBuffer fitBandStart      // per band: where its edges start in fitBandEdges
+    IntegerBuffer fitBandEdges
+
+    // The same outline's islands (BuildIslandIndex): per loop, 1 if it is a
+    // hole (as IsHole says), its area (as SignedArea2, made positive) and its
+    // bounding box, for OwnerIsland and IslandWithHoles.
+    IntegerBuffer fitHole
+    NumberBuffer fitLoopArea
+    NumberBuffer fitBoxMinX
+    NumberBuffer fitBoxMinY
+    NumberBuffer fitBoxMaxX
+    NumberBuffer fitBoxMaxY
     PolygonOperations ops
     GeometryUtilities util
     LineFill lineFill
     ArgumentChecker checker
+
+    /*
+    Whether walls are adaptive: their width changes along the path to fill
+    thin features (see AdaptivePath). An island that can't be given good
+    adaptive walls gets uniform walls instead (see GetAdaptiveFallbackCount).
+    Off by default.
+
+    Attribute: Parameter bool True for adaptive walls.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        PathGenerator paths
+        paths:SetAdaptive(true)
+    */
+    action SetAdaptive(boolean bool)
+        adaptive = bool
+    end
+
+    /*
+    How far the fill reaches into the innermost adaptive wall, as a fraction
+    of the line width: a positive value overlaps it, a negative one leaves a
+    gap. It only applies to islands with adaptive walls; uniform walls use
+    SetInfillOverlap.
+
+    Attribute: Parameter overlap The overlap, from -1 to 1.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        PathGenerator paths
+        paths:SetAdaptive(true)
+        paths:SetAdaptiveFillOverlap(0.25)
+    */
+    action SetAdaptiveFillOverlap(number overlap)
+        checker:RequireRange("PathGenerator:SetAdaptiveFillOverlap overlap", overlap, -1, 1)
+        adaptiveFillOverlap = overlap
+    end
 
     /*
     The extrusion width, which is also the spacing of solid fill and the
@@ -237,6 +389,162 @@ class PathGenerator
     end
 
     /*
+    true: solid fill (skin) on every layer is chained into continuous
+    zigzags, as the first layer's is. Each line's end is linked to the next
+    line's start along the edge of the fill, wherever that link stays inside
+    it, so the nozzle keeps extruding instead of stopping, travelling and
+    starting again for every line. false (the default): separate straight
+    lines (the first layer still follows SetJoinFirstLayer).
+
+    Attribute: Parameter toggle Whether to join the solid fill lines.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        PathGenerator paths
+        paths:SetJoinSkin(true)
+        paths:Generate(outlines, 100)
+    */
+    action SetJoinSkin(boolean toggle)
+        joinSkin = toggle
+    end
+
+    /*
+    true: sparse infill lines are chained into continuous zigzags, linked
+    along the edge of the infill where the link stays inside it (like
+    "connected" rectilinear infill in other slicers). The links lie along the
+    innermost wall, so they also tie the infill to it. false (the default):
+    separate straight lines.
+
+    Attribute: Parameter toggle Whether to join the sparse infill lines.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        PathGenerator paths
+        paths:SetInfillDensity(0.15)
+        paths:SetJoinInfill(true)
+        paths:Generate(outlines, 100)
+    */
+    action SetJoinInfill(boolean toggle)
+        joinInfill = toggle
+    end
+
+    /*
+    true (the default): where the space left inside the innermost wall is
+    too narrow for the next wall and too narrow for fill lines (a thin wall
+    a little wider than its walls, such as a boat's hull rim or a
+    chimney), it is filled with solid lines instead of being left as an
+    open slot down the middle of the part. false: such slots stay empty.
+
+    Attribute: Parameter toggle Whether to fill the gaps.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        PathGenerator paths
+        paths:SetGapFill(false)      // leave slots between walls open
+        paths:Generate(outlines, 100)
+    */
+    action SetGapFill(boolean toggle)
+        gapFill = toggle
+    end
+
+    /*
+    Keeps the solid fill of top surfaces apart from the rest of the skin, so
+    it can be printed slower, with its own flow, and in one sweep (see
+    GetTopSurface). count is how many layers down from a surface count as
+    top surface: 1 is just the layer you see; 0 (the default) turns this off
+    and top surfaces are ordinary skin.
+
+    Where a part finishes partway up the print (a ledge, a short pillar next
+    to a tall one), its last layer is a top surface too.
+
+    Attribute: Parameter count How many layers under each top surface.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        PathGenerator paths
+        paths:SetTopSurfaceLayers(1)      // only the layer you see
+        paths:Generate(outlines, 100)
+        Array<Contour> top = paths:GetTopSurface()
+    */
+    action SetTopSurfaceLayers(integer count)
+        checker:RequireAtLeast("PathGenerator:SetTopSurfaceLayers count", count, 0)
+        topSurfaceLayers = count
+    end
+
+    /*
+    Ironing: after a top surface is printed, the nozzle goes over it again
+    at the same height, along lines `spacing` mm apart and across the
+    surface's own lines, pushing out only a trickle of plastic. That melts
+    the ridges flat and fills the small gaps between lines. Only surfaces
+    with nothing printed on them are ironed, and only `inset` mm in from
+    their edge. Off by default.
+
+    Attribute: Parameter toggle Whether to iron top surfaces.
+    Attribute: Parameter spacing The distance between ironing lines (mm), greater than 0; 0.1 - 0.15 is typical.
+    Attribute: Parameter inset How far in from the surface's edge ironing stops (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        PathGenerator paths
+        paths:SetIroning(true, 0.1, 0.2)
+        paths:Generate(outlines, 100)
+        Array<Contour> ironing = paths:GetIroning()
+    */
+    action SetIroning(boolean toggle, number spacing, number inset)
+        checker:RequirePositive("PathGenerator:SetIroning spacing", spacing)
+        checker:RequireAtLeast("PathGenerator:SetIroning inset", inset, 0)
+        ironing = toggle
+        ironingSpacing = spacing
+        ironingInset = inset
+    end
+
+    /*
+    true: Generate prints how far it has got, every tenth of the layers, so
+    a slow model doesn't look like a hang. Off by default.
+
+    Attribute: Parameter toggle Whether to print progress.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        PathGenerator paths
+        paths:SetProgress(true)     // "walls: 10% (38 of 381 layers)" ...
+        paths:Generate(outlines, 381)
+    */
+    action SetProgress(boolean toggle)
+        progress = toggle
+    end
+
+    /*
     The wall loops of every plane from the last Generate.
 
     Attribute: Returns The wall loops of every plane from the last Generate.
@@ -300,6 +608,52 @@ class PathGenerator
     end
 
     /*
+    The top surface fill of every plane (empty unless SetTopSurfaceLayers
+    was given 1 or more). Each path is a zigzag that climbs from one line to
+    the next in one direction; PathOrderer keeps them that way.
+
+    Attribute: Returns The top surface zigzags of every plane.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        PathGenerator paths
+        paths:SetTopSurfaceLayers(1)
+        paths:Generate(outlines, 100)
+        Array<Contour> top = paths:GetTopSurface()
+        output top:GetSize() + " top surface paths"
+    */
+    action GetTopSurface returns Array<Contour>
+        return topSurface
+    end
+
+    /*
+    The ironing zigzags of every plane (empty unless SetIroning turned it on).
+
+    Attribute: Returns The ironing zigzags of every plane.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        PathGenerator paths
+        paths:SetIroning(true, 0.1, 0.2)
+        paths:Generate(outlines, 100)
+        Array<Contour> ironing = paths:GetIroning()
+        output ironing:GetSize() + " ironing paths"
+    */
+    action GetIroning returns Array<Contour>
+        return ironingLines
+    end
+
+    /*
     How many inner-wall / fill loops the last Generate dropped for not fitting inside a thin part.
 
     Attribute: Returns How many inner-wall / fill loops the last Generate dropped for not fitting inside a thin part.
@@ -340,6 +694,28 @@ class PathGenerator
     end
 
     /*
+    How many inset loops the last Generate kept after cutting off spurs
+    (points the offsetter folded too close to the outline) instead of
+    rebuilding their island with the exact, slower inset.
+
+    Attribute: Returns How many inset loops were trimmed.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        PathGenerator paths
+        paths:Generate(outlines, 100)
+        output paths:GetTrimmedLoopCount() + " inset loops had spurs cut off"
+    */
+    action GetTrimmedLoopCount returns integer
+        return trimmedLoops
+    end
+
+    /*
     Makes the walls, skin and infill of every plane, replacing the results
     of an earlier call.
 
@@ -360,13 +736,33 @@ class PathGenerator
         Array<Contour> walls = paths:GetWalls()
     */
     action Generate(Array<Contour> contours, integer planeCount)
+        adaptiveFallbacks = 0
+        adaptiveFallbackIslands = 0
+        uniformOutline:Empty()
+        uniformStart:Empty()
+        adaptiveOutline:Empty()
+        adaptiveOutlineStart:Empty()
+        adaptiveWide:Empty()
+        adaptiveWideStart:Empty()
+        adaptiveReached:Empty()
+        adaptiveReachedStart:Empty()
+        adaptiveClamped = 0
+        adaptiveEndMeetings = 0
+        adaptiveSimplified = 0
+        pocketsFilled = 0
+        tipPocketsFilled = 0
         walls:Empty()
         skin:Empty()
         infill:Empty()
+        topSurface:Empty()
+        ironingLines:Empty()
         inner:Empty()
         innerStart:Empty()
+        gapAreas:Empty()
+        gapStart:Empty()
         droppedLoops = 0
         rebuiltIslands = 0
+        trimmedLoops = 0
         planeTotal = planeCount
         planesDone = 0
         modelLayers:Index(contours, planeCount, true)
@@ -375,49 +771,95 @@ class PathGenerator
         integer p = 0
         repeat while p < planeCount
             plane = p
+            ClearCache()
             innerStart:Add(inner:GetSize())
+            gapStart:Add(gapAreas:GetSize())
+            uniformStart:Add(uniformOutline:GetSize())
+            adaptiveOutlineStart:Add(adaptiveOutline:GetSize())
+            adaptiveWideStart:Add(adaptiveWide:GetSize())
+            adaptiveReachedStart:Add(adaptiveReached:GetSize())
             Array<Contour> layer = modelLayers:GetLayer(p)
             if layer:GetSize() > 0
-                // the center line of wall sits (w + 0.5)
-                // line widths inside the outline
-                integer w = 0
-                repeat while w < wallCount
-                    Array<Contour> ring
-                    Array<Contour> deeper
-                    if w = 0
-                        ring = Inset(layer, lineWidth * 0.5)
-                    else
-                        // only where wall w fits from both sides: shrink past
-                        // the far edge of this wall, then grow back to its centre
-                        deeper = FitInset(layer, lineWidth * cast(number, w + 1), false)
-                        ring = ExactOutset(deeper, lineWidth * 0.5)
+                // the islands that get uniform walls: all of them, unless adaptive walls are on and pass
+                Array<Contour> uniformPart = layer
+                if adaptive
+                    Array<Contour> adaptivePart
+                    Array<Contour> fallbackPart
+                    Array<Contour> beadWalls
+                    integer fellBack = SplitAdaptive(layer, p, adaptivePart, fallbackPart, beadWalls)
+                    uniformPart = fallbackPart
+                    if fellBack > 0
+                        adaptiveFallbacks = adaptiveFallbacks + 1
+                        adaptiveFallbackIslands = adaptiveFallbackIslands + fellBack
                     end
-                    integer r = 0
-                    repeat while r < ring:GetSize()
-                        Contour wall = ring:Get(r)
-                        wall:wallIndex = w
-                        walls:Add(wall)
-                        r = r + 1
+                    if adaptivePart:GetSize() > 0
+                        integer aw = 0
+                        repeat while aw < beadWalls:GetSize()
+                            Contour beadWall = beadWalls:Get(aw)
+                            beadWall:planeIndex = p
+                            walls:Add(beadWall)
+                            aw = aw + 1
+                        end
+                        // the area inside the walls, as for uniform islands: where there is room
+                        // left over the beads end wallCount widths in (see AdaptiveFillArea). FitInset,
+                        // not Inset: the inset cache goes by depth alone, and the uniform islands of
+                        // this plane ask for the same depth
+                        AddAll(inner, FitInset(adaptivePart, lineWidth * cast(number, wallCount), true))
+                        AddAll(adaptiveOutline, adaptivePart)
+                        Array<Contour> wideBeads = WideBeadArea(beadWalls)
+                        AddAll(adaptiveWide, wideBeads)
+                        if gapFill
+                            AdaptivePockets(adaptivePart, beadWalls, wideBeads, p)
+                        end
                     end
-                    if w = 0
-                        ThinIslands(layer, ring, p)
-                    else
-                        WallGaps(layer, w, deeper, p)
-                    end
-                    w = w + 1
                 end
 
-                Array<Contour> area = Inset(layer, lineWidth * cast(number, wallCount))
-                integer a = 0
-                repeat while a < area:GetSize()
-                    inner:Add(area:Get(a))
-                    a = a + 1
+                if uniformPart:GetSize() > 0
+                    integer w = 0
+                    repeat while w < wallCount
+                        Array<Contour> ring
+                        Array<Contour> deeper
+                        if w = 0
+                            ring = Inset(uniformPart, lineWidth * 0.5)
+                        else
+                            // only where wall w fits from both sides: shrink past
+                            // the far edge of this wall, then grow back to its centre
+                            deeper = CachedFitInset(uniformPart, lineWidth * cast(number, w + 1), false)
+                            ring = ExactOutset(deeper, lineWidth * 0.5)
+                        end
+                        integer r = 0
+                        repeat while r < ring:GetSize()
+                            Contour wall = ring:Get(r)
+                            wall:wallIndex = w
+                            walls:Add(wall)
+                            r = r + 1
+                        end
+                        if w = 0
+                            ThinIslands(uniformPart, ring, p)
+                        else
+                            WallGaps(uniformPart, w, deeper, p)
+                        end
+                        w = w + 1
+                    end
+
+                    Array<Contour> area = Inset(uniformPart, lineWidth * cast(number, wallCount))
+                    AddAll(inner, area)
+                    AddAll(uniformOutline, uniformPart)
+                    if gapFill and wallCount > 0 and area:GetSize() > 0
+                        GapFill(uniformPart, area, p)
+                    end
                 end
             end
+            Progress("walls", p)
             p = p + 1
             planesDone = planesDone + 1
         end
         innerStart:Add(inner:GetSize())
+        gapStart:Add(gapAreas:GetSize())
+        uniformStart:Add(uniformOutline:GetSize())
+        adaptiveOutlineStart:Add(adaptiveOutline:GetSize())
+        adaptiveWideStart:Add(adaptiveWide:GetSize())
+        adaptiveReachedStart:Add(adaptiveReached:GetSize())
 
         // pass 2: skin and infill (needs the inner areas of neighbours)
         number sparseSpacing = lineWidth
@@ -427,33 +869,103 @@ class PathGenerator
         p = 0
         repeat while p < planeCount
             plane = p
+            ClearCache()
             Array<Contour> layer2 = modelLayers:GetLayer(p)
             Array<Contour> innerArea = InnerContours(p)
             if layer2:GetSize() > 0 and innerArea:GetSize() > 0
-                // fill area = inner area grown back into the last wall by the overlap
-                number inset = lineWidth * (cast(number, wallCount) + 0.5 - infillOverlap)
-                Array<Contour> fillArea = Inset(layer2, inset)
+                // the fill lines' centres: on uniform islands wallCount + 0.5 - infillOverlap widths in,
+                // so a line's edge reaches infillOverlap widths into the innermost wall; on adaptive
+                // islands likewise with adaptiveFillOverlap, kept clear of wide beads (AdaptiveFillArea)
+                Array<Contour> fillArea
+                Array<Contour> uniformPart2 = PlaneSlice(uniformOutline, uniformStart, p)
+                if uniformPart2:GetSize() > 0
+                    number inset = lineWidth * (cast(number, wallCount) + 0.5 - infillOverlap)
+                    // with no walls there is nothing to overlap: a line's edge
+                    // stops at the outline (centres half a line width in)
+                    if inset < lineWidth * 0.5
+                        inset = lineWidth * 0.5
+                    end
+                    AddAll(fillArea, Inset(uniformPart2, inset))
+                end
+                Array<Contour> adaptivePart2 = PlaneSlice(adaptiveOutline, adaptiveOutlineStart, p)
+                if adaptivePart2:GetSize() > 0
+                    AddAll(fillArea, AdaptiveFillArea(adaptivePart2, PlaneSlice(adaptiveWide, adaptiveWideStart, p)))
+                end
+                Array<Contour> filledGaps = GapContours(p)
+                if fillArea:GetSize() > 0 and filledGaps:GetSize() > 0
+                    // the gap fill already covers these bands
+                    fillArea = ops:Difference(fillArea, filledGaps, p)
+                end
                 if fillArea:GetSize() > 0
                     Array<Contour> skinArea = FindSkin(p, innerArea)
                     if skinArea:GetSize() > 0
                         Array<Contour> solid = ops:Intersect(fillArea, skinArea, p)
-                        // first layer: one continuous zigzag, no loose ends to lift
-                        if joinFirstLayer and p = 0
+                        // all of this plane's solid area, and where its lines start in skin and topSurface,
+                        // for SkinTipPockets once the lines are made
+                        Array<Contour> solidAll = solid
+                        integer skinBefore = skin:GetSize()
+                        integer topBefore = topSurface:GetSize()
+                        if topSurfaceLayers > 0 or ironing
+                            // top surfaces (and their ironing) are made here;
+                            // what's left is ordinary skin
+                            solid = SplitTopSurface(p, solid)
+                        end
+                        // first layer: one continuous zigzag, no loose ends to lift;
+                        // other layers too when joinSkin is on
+                        if joinSkin or (joinFirstLayer and p = 0)
                             lineFill:FillJoined(solid, p, lineWidth, minInfillLength, skin)
                         else
                             lineFill:Fill(solid, p, lineWidth, minInfillLength, skin)
                         end
+                        if gapFill and adaptivePart2:GetSize() > 0
+                            SkinTipPockets(solidAll, adaptivePart2, p, skinBefore, topBefore)
+                        end
                         if infillDensity > 0
                             Array<Contour> sparse = ops:Difference(fillArea, skinArea, p)
-                            lineFill:Fill(sparse, p, sparseSpacing, minInfillLength, infill)
+                            FillSparse(sparse, p, sparseSpacing)
                         end
                     elseif infillDensity > 0
-                        lineFill:Fill(fillArea, p, sparseSpacing, minInfillLength, infill)
+                        FillSparse(fillArea, p, sparseSpacing)
                     end
                 end
             end
+            Progress("fill", p)
             p = p + 1
             planesDone = planesDone + 1
+        end
+        // diagnostics, printed with SetProgress(true) (SliceJob's verbose output)
+        if progress
+            output "extruded mm2: walls " + ExtrudedArea(walls) + ", solid " + (ExtrudedArea(skin) + ExtrudedArea(topSurface)) + ", infill " + ExtrudedArea(infill) + ", region " + RegionArea(contours)
+            if adaptive
+                output "adaptive fallback planes " + adaptiveFallbacks + " of " + planeTotal + " (" + adaptiveFallbackIslands + " islands)"
+                output "adaptive bead points printed at the widest allowed width: " + adaptiveClamped
+                output "adaptive bead ends that met another bead's end (kept full length): " + adaptiveEndMeetings
+                output "adaptive bead points dropped by simplifying: " + adaptiveSimplified
+                output "pockets beside adaptive beads filled: " + pocketsFilled + " (" + tipPocketsFilled + " at solid-fill tips)"
+            end
+        end
+    end
+
+    // sparse infill lines over `area`, chained into zigzags if joinInfill is on
+    private action FillSparse(Array<Contour> area, integer p, number spacing)
+        if area:GetSize() = 0
+            return now
+        end
+        if joinInfill
+            lineFill:FillJoined(area, p, spacing, minInfillLength, infill)
+        else
+            lineFill:Fill(area, p, spacing, minInfillLength, infill)
+        end
+    end
+
+    // Prints "walls: 30% (114 of 381 layers)" after every tenth of the planes.
+    private action Progress(text stage, integer p)
+        if not progress or planeTotal < 10
+            return now
+        end
+        integer step = planeTotal / 10
+        if (p + 1) mod step = 0 or p + 1 = planeTotal
+            output "  " + stage + ": " + ((p + 1) * 100 / planeTotal) + "% (" + (p + 1) + " of " + planeTotal + " layers)"
         end
     end
 
@@ -493,37 +1005,99 @@ class PathGenerator
     // sit closer than `depth` to the edge: spurs on walls, stray walls beside
     // thin ankles, spikes and spear shafts, skin past the outer wall. A real
     // inset loop lies inside the outline and `depth` from it everywhere, so a
-    // loop that doesn't is dropped, and its island rebuilt exactly.
+    // loop that doesn't first has its spurs cut off (TrimmedLoop); only if
+    // that fails, and the loop is big enough to matter, is its island
+    // rebuilt exactly. Specks smaller than a quarter of a line width squared
+    // are dropped: nothing that small prints, and on a jagged outline (a
+    // decimated mesh) the offsetter leaves dozens of them on every layer.
     private action Inset(Array<Contour> outline, number depth) returns Array<Contour>
-        return FitInset(outline, depth, true)
+        return CachedFitInset(outline, depth, true)
+    end
+
+    private action ClearCache
+        cacheDepth:Empty()
+        cacheStart:Empty()
+        cacheCount:Empty()
+        cacheLoops:Empty()
+    end
+
+    // FitInset, remembering each depth's result for the current plane
+    // (ClearCache starts a plane): the walls ask for the same depths more
+    // than once. Wall w + 1's inset is wall w's gap band, and the last
+    // wall's is the area left for fill.
+    private action CachedFitInset(Array<Contour> outline, number depth, boolean count) returns Array<Contour>
+        integer i = 0
+        repeat while i < cacheDepth:GetSize()
+            if cacheDepth:Get(i) = depth
+                Array<Contour> hit
+                integer k = cacheStart:Get(i)
+                repeat while k < cacheStart:Get(i) + cacheCount:Get(i)
+                    hit:Add(cacheLoops:Get(k))
+                    k = k + 1
+                end
+                return hit
+            end
+            i = i + 1
+        end
+        Array<Contour> fresh = FitInset(outline, depth, count)
+        cacheDepth:Add(depth)
+        cacheStart:Add(cacheLoops:GetSize())
+        cacheCount:Add(fresh:GetSize())
+        integer f = 0
+        repeat while f < fresh:GetSize()
+            cacheLoops:Add(fresh:Get(f))
+            f = f + 1
+        end
+        return fresh
     end
 
     private action FitInset(Array<Contour> outline, number depth, boolean count) returns Array<Contour>
+        BuildFitIndex(outline, 0.9 * depth)
+        BuildIslandIndex(outline)
         Array<Contour> raw = offsetter:Offset(outline, depth)
         Array<Contour> kept
         Array<Contour> dropped
+        number speck = lineWidth * lineWidth
         integer i = 0
         repeat while i < raw:GetSize()
             Contour loop = raw:Get(i)
-            if LoopFits(loop, outline, depth)
-                kept:Add(loop)
-            else
-                dropped:Add(loop)
+            number loopArea = loop:Area()
+            if loopArea < 0.25 * speck
+                // a fold-over speck: too small to print, whatever it is
                 if count
                     droppedLoops = droppedLoops + 1
+                end
+            elseif LoopFits(loop, outline, depth)
+                kept:Add(loop)
+            else
+                Contour trimmed = TrimmedLoop(loop, outline, depth)
+                if trimmed:GetSize() >= 3
+                    kept:Add(trimmed)
+                    trimmedLoops = trimmedLoops + 1
+                else
+                    if count
+                        droppedLoops = droppedLoops + 1
+                    end
+                    // only a real piece going missing is worth an exact rebuild
+                    if loopArea >= speck
+                        dropped:Add(loop)
+                    end
                 end
             end
             i = i + 1
         end
 
-        // Islands that got no usable loop, or lost one, are rebuilt with an
-        // exact inset (slower, so only for those). If the island really is
-        // too thin, that comes back empty too.
+        // Islands that lost a loop (one LoopFits rejected and trimming
+        // couldn't save) are rebuilt with an exact inset. An island with no
+        // loop at all is simply too thin at this depth: the offsetter's
+        // folds wind the other way and drop out, so its inset is exact, and
+        // rebuilding it to confirm the island is empty (most of ExactInset's
+        // time on spiky models) found nothing in any of 595 tries.
         Array<Contour> result
         integer o = 0
         repeat while o < outline:GetSize()
-            if not IsHole(o, outline)
-                if OwnsAny(o, outline, kept) and not OwnsAny(o, outline, dropped)
+            if fitHole:Get(o) = 0
+                if not OwnsAny(o, outline, dropped)
                     integer k = 0
                     repeat while k < kept:GetSize()
                         Contour good = kept:Get(k)
@@ -554,18 +1128,21 @@ class PathGenerator
         return result
     end
 
+    // The smallest island (non-hole loop) of the outline containing (x, y),
+    // or -1. Needs BuildIslandIndex(outline) first (FitInset does it). A loop
+    // whose bounding box can't hold the point is skipped: ContainsPoint
+    // counts no crossing for a point above or below every edge, and none
+    // that changes the answer for one left or right of them all (the 10^-6
+    // mm margin keeps rounding of the crossing point out of it).
     private action OwnerIsland(Array<Contour> outline, number x, number y) returns integer
         integer best = -1
         number bestArea = 0.0
         integer i = 0
         repeat while i < outline:GetSize()
-            if not IsHole(i, outline)
+            if fitHole:Get(i) = 0 and MayContain(i, x, y)
                 Contour shape = outline:Get(i)
                 if shape:ContainsPoint(x, y)
-                    number area = shape:SignedArea2()
-                    if area < 0
-                        area = -area
-                    end
+                    number area = fitLoopArea:Get(i)
                     if best = -1 or area < bestArea
                         best = i
                         bestArea = area
@@ -591,14 +1168,15 @@ class PathGenerator
         return false
     end
 
-    // outline[index] plus the holes that start inside it.
+    // outline[index] plus the holes that start inside it. Needs
+    // BuildIslandIndex(outline) first.
     private action IslandWithHoles(integer index, Array<Contour> outline) returns Array<Contour>
         Array<Contour> island
         Contour shape = outline:Get(index)
         island:Add(shape)
         integer i = 0
         repeat while i < outline:GetSize()
-            if i not= index and IsHole(i, outline)
+            if i not= index and fitHole:Get(i) = 1
                 Contour hole = outline:Get(i)
                 if hole:GetSize() > 0
                     if OwnerIsland(outline, hole:xs:Get(0), hole:ys:Get(0)) = index
@@ -611,12 +1189,12 @@ class PathGenerator
         return island
     end
 
-    // Exact inset: the island minus a capsule (a band `depth` wide with round
-    // ends) around every edge of its outline. Whatever is left is everything
-    // at least `depth` from the edge, with no spikes or inside-out loops.
+    // Exact inset: the island minus everything within `depth` of its outline
+    // (AddEdgeBands, material side). Whatever is left is everything at least
+    // `depth` from the edge, with no spikes or inside-out loops.
     private action ExactInset(Array<Contour> island, number depth) returns Array<Contour>
         ops:Clear()
-        if AddEdgeCapsules(island, depth) = 0
+        if AddEdgeBands(island, depth, false) = 0
             Array<Contour> blank
             return blank
         end
@@ -628,78 +1206,173 @@ class PathGenerator
         return ops:Difference(island, band, plane)
     end
 
-    // Adds a capsule of radius r around every edge of the loops to ops.
-    // Returns how many were added (edges shorter than 0.000001 mm are skipped).
-    private action AddEdgeCapsules(Array<Contour> loops, number r) returns integer
-        Array<number> qx
-        Array<number> qy
+    // Adds to ops everything within r of the loops' edges on one side of
+    // them: a band along each edge, plus a round wedge at each corner where
+    // the outline turns away from that side. Material is on the left of
+    // every loop (outer loops counter-clockwise, holes clockwise), so
+    // outward = false covers the material side (for insets) and
+    // outward = true the other side (for outsets). A corner whose turn can't
+    // be trusted (sharper than 90 degrees, or beside an edge shorter than
+    // r / 8, where a 0.002 mm zigzag reads as two sharp turns the wrong way)
+    // gets a whole disc. Returns how many pieces were added
+    // (edges shorter than 0.000001 mm are skipped).
+    private action AddEdgeBands(Array<Contour> loops, number r, boolean outward) returns integer
+        number side = 1.0
+        if outward
+            side = -1.0
+        end
+        number shortEdge = 0.125 * r
         integer added = 0
         integer c = 0
         repeat while c < loops:GetSize()
             Contour con = loops:Get(c)
             integer n = con:GetSize()
-            integer j = n - 1
-            integer i = 0
-            repeat while i < n
-                number startX = con:xs:Get(j)
-                number startY = con:ys:Get(j)
-                number endX = con:xs:Get(i)
-                number endY = con:ys:Get(i)
-                number len = math:SquareRoot((endX - startX) * (endX - startX) + (endY - startY) * (endY - startY))
-                if len > 0.000001
-                    qx:Empty()
-                    qy:Empty()
-                    Capsule(startX, startY, endX, endY, len, r, qx, qy)
-                    ops:AddPoints(qx, qy, false)
-                    added = added + 1
+            if n >= 3
+                integer i = 0
+                repeat while i < n
+                    integer j = i + 1
+                    if j = n
+                        j = 0
+                    end
+                    number ax = con:xs:Get(i)
+                    number ay = con:ys:Get(i)
+                    number bx = con:xs:Get(j)
+                    number by = con:ys:Get(j)
+                    number len = math:SquareRoot((bx - ax) * (bx - ax) + (by - ay) * (by - ay))
+                    if len > 0.000001
+                        number ux = (bx - ax) / len
+                        number uy = (by - ay) / len
+                        // normal pointing to the covered side
+                        number nx = -uy * side
+                        number ny = ux * side
+                        bandX:Empty()
+                        bandY:Empty()
+                        bandX:Add(ax)
+                        bandY:Add(ay)
+                        bandX:Add(bx)
+                        bandY:Add(by)
+                        bandX:Add(bx + r * nx)
+                        bandY:Add(by + r * ny)
+                        bandX:Add(ax + r * nx)
+                        bandY:Add(ay + r * ny)
+                        AddCounterClockwise(bandX, bandY)
+                        added = added + 1
+
+                        // the corner at b, toward the next point that isn't b
+                        integer k = j
+                        integer steps = 0
+                        number cx = bx
+                        number cy = by
+                        number nextLen = 0.0
+                        repeat while nextLen <= 0.000001 and steps < n
+                            k = k + 1
+                            if k = n
+                                k = 0
+                            end
+                            cx = con:xs:Get(k)
+                            cy = con:ys:Get(k)
+                            nextLen = math:SquareRoot((cx - bx) * (cx - bx) + (cy - by) * (cy - by))
+                            steps = steps + 1
+                        end
+                        if nextLen > 0.000001
+                            number vx = (cx - bx) / nextLen
+                            number vy = (cy - by) / nextLen
+                            number turn = ux * vy - uy * vx
+                            number dot = ux * vx + uy * vy
+                            if dot < 0 or len < shortEdge or nextLen < shortEdge
+                                AddDisc(bx, by, r)
+                                added = added + 1
+                            elseif turn * side < -0.000000001
+                                // turning away from the covered side opens a gap
+                                // between the two bands: fill it with an arc
+                                AddWedge(bx, by, r, nx, ny, -vy * side, vx * side, side > 0)
+                                added = added + 1
+                            end
+                        end
+                    end
+                    i = i + 1
                 end
-                j = i
-                i = i + 1
             end
             c = c + 1
         end
         return added
     end
 
-    // Counter-clockwise outline of a capsule around a-b: along the right
-    // side, round b, back along the left side, round a (arcs in 30 degree steps).
-    private action Capsule(number startX, number startY, number endX, number endY, number len, number d,
-                           Array<number> qx, Array<number> qy)
-        number ux = (endX - startX) / len
-        number uy = (endY - startY) / len
-        number nx = -uy
-        number ny = ux
-        // cos / sin of -90, -60, -30, 0, 30, 60, 90 degrees
-        Array<number> cs
-        Array<number> sn
-        cs:Add(0.0)
-        cs:Add(0.5)
-        cs:Add(0.8660254037844386)
-        cs:Add(1.0)
-        cs:Add(0.8660254037844386)
-        cs:Add(0.5)
-        cs:Add(0.0)
-        sn:Add(-1.0)
-        sn:Add(-0.8660254037844386)
-        sn:Add(-0.5)
-        sn:Add(0.0)
-        sn:Add(0.5)
-        sn:Add(0.8660254037844386)
-        sn:Add(1.0)
-        // round b, from the right side to the left side
+    // A pie slice of radius r at (x, y), from normal 1 to normal 2, turning
+    // clockwise or counter-clockwise in 30 degree steps.
+    private action AddWedge(number x, number y, number r, number n1x, number n1y, number n2x, number n2y,
+                            boolean clockwise)
+        bandX:Empty()
+        bandY:Empty()
+        bandX:Add(x)
+        bandY:Add(y)
+        bandX:Add(x + r * n1x)
+        bandY:Add(y + r * n1y)
+        number px = n1x
+        number py = n1y
+        integer step = 0
+        boolean going = true
+        repeat while going and step < 12
+            number tx = px * cos30 - py * sin30
+            number ty = px * sin30 + py * cos30
+            if clockwise
+                tx = px * cos30 + py * sin30
+                ty = -px * sin30 + py * cos30
+            end
+            // reached or passed normal 2?
+            number cross = tx * n2y - ty * n2x
+            boolean passed = cross <= 0
+            if clockwise
+                passed = cross >= 0
+            end
+            if passed
+                going = false
+            else
+                bandX:Add(x + r * tx)
+                bandY:Add(y + r * ty)
+                px = tx
+                py = ty
+                step = step + 1
+            end
+        end
+        bandX:Add(x + r * n2x)
+        bandY:Add(y + r * n2y)
+        AddCounterClockwise(bandX, bandY)
+    end
+
+    // A 12-sided disc of radius r around (x, y).
+    private action AddDisc(number x, number y, number r)
+        bandX:Empty()
+        bandY:Empty()
+        number px = 1.0
+        number py = 0.0
         integer k = 0
-        repeat while k < 7
-            qx:Add(endX + d * (cs:Get(k) * ux + sn:Get(k) * nx))
-            qy:Add(endY + d * (cs:Get(k) * uy + sn:Get(k) * ny))
+        repeat while k < 12
+            bandX:Add(x + r * px)
+            bandY:Add(y + r * py)
+            number qx = px * cos30 - py * sin30
+            number qy = px * sin30 + py * cos30
+            px = qx
+            py = qy
             k = k + 1
         end
-        // round a, from the left side back to the right side (mirrored arc)
-        k = 0
-        repeat while k < 7
-            qx:Add(startX + d * (-cs:Get(k) * ux - sn:Get(k) * nx))
-            qy:Add(startY + d * (-cs:Get(k) * uy - sn:Get(k) * ny))
-            k = k + 1
+        ops:AddPoints(bandX, bandY, false)
+    end
+
+    // Adds the points to ops as a counter-clockwise loop, whichever way they run.
+    private action AddCounterClockwise(NumberBuffer xs, NumberBuffer ys)
+        number area2 = 0.0
+        integer n = xs:GetSize()
+        integer i = 0
+        repeat while i < n
+            integer j = i + 1
+            if j = n
+                j = 0
+            end
+            area2 = area2 + xs:Get(i) * ys:Get(j) - xs:Get(j) * ys:Get(i)
+            i = i + 1
         end
+        ops:AddPoints(xs, ys, area2 < 0)
     end
 
     // ------------------------------------------------------------ thin parts
@@ -707,10 +1380,12 @@ class PathGenerator
     // Outlines too thin for an outer wall (a spike tip, a fin edge, a
     // spear prong) get one line down their middle instead of nothing.
     private action ThinIslands(Array<Contour> layer, Array<Contour> outerRing, integer p)
+        IntegerBuffer holes
+        HoleFlags(layer, holes)
         integer i = 0
         repeat while i < layer:GetSize()
             Contour con = layer:Get(i)
-            if con:GetSize() >= 3 and not IsHole(i, layer)
+            if con:GetSize() >= 3 and holes:Get(i) = 0
                 // a usable outer wall inside it? (shorter loops get dropped
                 // when the paths are ordered)
                 boolean walled = false
@@ -811,18 +1486,273 @@ class PathGenerator
             high = high * 0.75
             tries = tries + 1
         end
-        if high - low < lineWidth * 0.5
-            Dot(con, mx, my, ax, ay, rawLength, p)
-            return now
+
+        // The straight line is kept only if all of it lies inside the part. On a
+        // curved sliver (a C-shaped rim, a bent fin) the centroid is outside the
+        // part, so the line would cut across the empty middle: follow the
+        // island's own shape instead (MidLine).
+        if high - low >= lineWidth * 0.5
+            if SegmentInside(con, mx + ax * low, my + ay * low, mx + ax * high, my + ay * high)
+                Contour line
+                line:AddPoint(mx + ax * low, my + ay * low)
+                line:AddPoint(mx + ax * high, my + ay * high)
+                line:closed = false
+                line:planeIndex = p
+                line:keepShort = true
+                skin:Add(line)
+                return now
+            end
         end
 
+        Contour bent = MidLine(con)
+        if bent:GetSize() >= 2
+            bent:closed = false
+            bent:planeIndex = p
+            bent:keepShort = true
+            skin:Add(bent)
+            return now
+        end
+        Dot(con, mx, my, ax, ay, rawLength, p)
+    end
+
+    // A line down the middle of a thin island that bends: the island's outline
+    // runs from one tip to the other along both sides, so the points halfway
+    // between the two sides, taken at the same share of each side's length, lie
+    // on its centre line. The tips are the vertex farthest from the centroid
+    // and the vertex farthest from that one. The line ends half a line width
+    // short of each tip, like the straight centre line. Returns an empty
+    // contour if the island has no clear two tips or any piece of the line
+    // would leave the island.
+    private action MidLine(Contour con) returns Contour
+        Contour none
+        integer n = con:GetSize()
+        if n < 4
+            return none
+        end
+        number cx = 0.0
+        number cy = 0.0
+        integer i = 0
+        repeat while i < n
+            cx = cx + con:xs:Get(i)
+            cy = cy + con:ys:Get(i)
+            i = i + 1
+        end
+        cx = cx / cast(number, n)
+        cy = cy / cast(number, n)
+        integer tipA = FarthestVertex(con, cx, cy)
+        integer tipB = FarthestVertex(con, con:xs:Get(tipA), con:ys:Get(tipA))
+        if tipA = tipB
+            return none
+        end
+
+        number sideOne = ChainLength(con, tipA, tipB, 1)
+        number sideTwo = ChainLength(con, tipA, tipB, -1)
+        number longer = util:Max2(sideOne, sideTwo)
+        if longer <= 0
+            return none
+        end
+        // a point every quarter line width along the longer side, 4 to 400 of them
+        integer count = util:CeilingToInt(longer / (lineWidth * 0.25))
+        if count < 4
+            count = 4
+        end
+        if count > 400
+            count = 400
+        end
+        NumberBuffer oneX
+        NumberBuffer oneY
+        NumberBuffer twoX
+        NumberBuffer twoY
+        ResampleChain(con, tipA, tipB, 1, sideOne, count, oneX, oneY)
+        ResampleChain(con, tipA, tipB, -1, sideTwo, count, twoX, twoY)
+
+        NumberBuffer midX
+        NumberBuffer midY
+        integer k = 0
+        repeat while k < oneX:GetSize() and k < twoX:GetSize()
+            midX:Add((oneX:Get(k) + twoX:Get(k)) / 2.0)
+            midY:Add((oneY:Get(k) + twoY:Get(k)) / 2.0)
+            k = k + 1
+        end
+
+        Contour line = TrimmedPolyline(midX, midY, lineWidth * 0.5)
+        if line:GetSize() < 2
+            return none
+        end
+        integer s = 0
+        repeat while s + 1 < line:GetSize()
+            if not SegmentInside(con, line:xs:Get(s), line:ys:Get(s), line:xs:Get(s + 1), line:ys:Get(s + 1))
+                return none
+            end
+            s = s + 1
+        end
+        return line
+    end
+
+    // The vertex of con farthest from (x, y).
+    private action FarthestVertex(Contour con, number x, number y) returns integer
+        integer best = 0
+        number bestD2 = -1.0
+        integer i = 0
+        repeat while i < con:GetSize()
+            number dx = con:xs:Get(i) - x
+            number dy = con:ys:Get(i) - y
+            number d2 = dx * dx + dy * dy
+            if d2 > bestD2
+                best = i
+                bestD2 = d2
+            end
+            i = i + 1
+        end
+        return best
+    end
+
+    // The length of con's outline from vertex a to vertex b, walking forward
+    // (direction 1) or backward (direction -1).
+    private action ChainLength(Contour con, integer a, integer b, integer direction) returns number
+        integer n = con:GetSize()
+        number total = 0.0
+        integer at = a
+        integer steps = 0
+        repeat while at not= b and steps < n
+            integer following = (at + direction + n) mod n
+            number dx = con:xs:Get(following) - con:xs:Get(at)
+            number dy = con:ys:Get(following) - con:ys:Get(at)
+            total = total + math:SquareRoot(dx * dx + dy * dy)
+            at = following
+            steps = steps + 1
+        end
+        return total
+    end
+
+    // con's outline from vertex a to vertex b (walking in `direction`, whose
+    // length is `total`), as count + 1 points evenly spaced along it, into
+    // outX / outY: the first is a, the last b.
+    private action ResampleChain(Contour con, integer a, integer b, integer direction, number total,
+                                 integer count, NumberBuffer outX, NumberBuffer outY)
+        integer n = con:GetSize()
+        outX:Empty()
+        outY:Empty()
+        outX:Add(con:xs:Get(a))
+        outY:Add(con:ys:Get(a))
+        integer at = a
+        number walked = 0.0         // the outline's length from a to vertex `at`
+        integer k = 1
+        repeat while k < count
+            number target = total * cast(number, k) / cast(number, count)
+            boolean placed = false
+            repeat while not placed
+                integer following = (at + direction + n) mod n
+                number ex = con:xs:Get(following) - con:xs:Get(at)
+                number ey = con:ys:Get(following) - con:ys:Get(at)
+                number el = math:SquareRoot(ex * ex + ey * ey)
+                if walked + el >= target or following = b
+                    number f = 0.0
+                    if el > 0
+                        f = (target - walked) / el
+                    end
+                    if f < 0
+                        f = 0.0
+                    end
+                    if f > 1
+                        f = 1.0
+                    end
+                    outX:Add(con:xs:Get(at) + ex * f)
+                    outY:Add(con:ys:Get(at) + ey * f)
+                    placed = true
+                else
+                    walked = walked + el
+                    at = following
+                end
+            end
+            k = k + 1
+        end
+        outX:Add(con:xs:Get(b))
+        outY:Add(con:ys:Get(b))
+    end
+
+    // The polyline through (px, py) with `cut` mm taken off each end, as an
+    // open contour; empty if less than half a line width would be left.
+    private action TrimmedPolyline(NumberBuffer px, NumberBuffer py, number cut) returns Contour
         Contour line
-        line:AddPoint(mx + ax * low, my + ay * low)
-        line:AddPoint(mx + ax * high, my + ay * high)
-        line:closed = false
-        line:planeIndex = p
-        line:keepShort = true
-        skin:Add(line)
+        integer m = px:GetSize()
+        if m < 2
+            return line
+        end
+        NumberBuffer along          // the polyline's length up to each point
+        along:Add(0.0)
+        integer i = 1
+        repeat while i < m
+            number dx = px:Get(i) - px:Get(i - 1)
+            number dy = py:Get(i) - py:Get(i - 1)
+            along:Add(along:Get(i - 1) + math:SquareRoot(dx * dx + dy * dy))
+            i = i + 1
+        end
+        number startAt = cut
+        number endAt = along:Get(m - 1) - cut
+        if endAt - startAt < lineWidth * 0.5
+            return line
+        end
+        AddPointAlong(line, px, py, along, startAt)
+        i = 1
+        repeat while i < m - 1
+            if along:Get(i) > startAt and along:Get(i) < endAt
+                line:AddPoint(px:Get(i), py:Get(i))
+            end
+            i = i + 1
+        end
+        AddPointAlong(line, px, py, along, endAt)
+        return line
+    end
+
+    // Adds the point `distance` mm along the polyline (px, py) to line.
+    private action AddPointAlong(Contour line, NumberBuffer px, NumberBuffer py, NumberBuffer along, number distance)
+        integer m = px:GetSize()
+        integer i = 1
+        repeat while i < m - 1 and along:Get(i) < distance
+            i = i + 1
+        end
+        number piece = along:Get(i) - along:Get(i - 1)
+        number f = 0.0
+        if piece > 0
+            f = (distance - along:Get(i - 1)) / piece
+        end
+        line:AddPoint(px:Get(i - 1) + (px:Get(i) - px:Get(i - 1)) * f, py:Get(i - 1) + (py:Get(i) - py:Get(i - 1)) * f)
+    end
+
+    // Does the segment from (ax, ay) to (bx, by) lie inside con? Both ends and
+    // the middle must be inside, and no edge of con may cross it (touching at
+    // a vertex is fine).
+    private action SegmentInside(Contour con, number ax, number ay, number bx, number by) returns boolean
+        if not con:ContainsPoint(ax, ay) or not con:ContainsPoint(bx, by)
+            return false
+        end
+        if not con:ContainsPoint((ax + bx) / 2.0, (ay + by) / 2.0)
+            return false
+        end
+        integer n = con:GetSize()
+        integer j = n - 1
+        integer i = 0
+        repeat while i < n
+            if SegmentsCross(ax, ay, bx, by, con:xs:Get(j), con:ys:Get(j), con:xs:Get(i), con:ys:Get(i))
+                return false
+            end
+            j = i
+            i = i + 1
+        end
+        return true
+    end
+
+    // True if segments ab and cd cross at a point inside both (not at an end).
+    private action SegmentsCross(number ax, number ay, number bx, number by,
+                                 number cx, number cy, number dx, number dy) returns boolean
+        number d1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        number d2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax)
+        number d3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx)
+        number d4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx)
+        boolean abSplitsCd = (d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)
+        boolean cdSplitsAb = (d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0)
+        return abSplitsCd and cdSplitsAb
     end
 
     // An island too small for even a center line (the last layers of an
@@ -852,23 +1782,149 @@ class PathGenerator
 
     // loops[index] is a hole if it lies inside an odd number of the others
     // (Contour:IsInside, so islands that only touch are not holes).
-    private action IsHole(integer index, Array<Contour> loops) returns boolean
-        Contour loop = loops:Get(index)
-        if loop:GetSize() < 3
+    // Which of the outline's loops are holes, and each loop's area and
+    // bounding box, for OwnerIsland and IslandWithHoles (FitInset asks about
+    // the same outline many times).
+    private action BuildIslandIndex(Array<Contour> outline)
+        HoleFlags(outline, fitHole)
+        fitLoopArea:Empty()
+        fitBoxMinX:Empty()
+        fitBoxMinY:Empty()
+        fitBoxMaxX:Empty()
+        fitBoxMaxY:Empty()
+        integer c = 0
+        repeat while c < outline:GetSize()
+            Contour con = outline:Get(c)
+            number area = con:SignedArea2()
+            if area < 0
+                area = -area
+            end
+            fitLoopArea:Add(area)
+            AddBox(con, fitBoxMinX, fitBoxMinY, fitBoxMaxX, fitBoxMaxY)
+            c = c + 1
+        end
+    end
+
+    // Could loop c of the indexed outline contain (x, y)? False only where
+    // ContainsPoint is sure to say no (see OwnerIsland).
+    private action MayContain(integer c, number x, number y) returns boolean
+        if y < fitBoxMinY:Get(c) or y >= fitBoxMaxY:Get(c)
             return false
         end
-        boolean hole = false
-        integer i = 0
-        repeat while i < loops:GetSize()
-            if i not= index
-                Contour other = loops:Get(i)
-                if loop:IsInside(other)
-                    hole = not hole
-                end
-            end
+        return x >= fitBoxMinX:Get(c) - 0.000001 and x <= fitBoxMaxX:Get(c) + 0.000001
+    end
+
+    // Appends the loop's bounding box (an empty box, min above max, for a loop without points).
+    private action AddBox(Contour con, NumberBuffer minX, NumberBuffer minY, NumberBuffer maxX, NumberBuffer maxY)
+        integer n = con:GetSize()
+        if n = 0
+            minX:Add(1.0)
+            minY:Add(1.0)
+            maxX:Add(0.0)
+            maxY:Add(0.0)
+            return now
+        end
+        number loX = con:xs:Get(0)
+        number hiX = loX
+        number loY = con:ys:Get(0)
+        number hiY = loY
+        integer i = 1
+        repeat while i < n
+            loX = util:Min2(loX, con:xs:Get(i))
+            hiX = util:Max2(hiX, con:xs:Get(i))
+            loY = util:Min2(loY, con:ys:Get(i))
+            hiY = util:Max2(hiY, con:ys:Get(i))
             i = i + 1
         end
-        return hole
+        minX:Add(loX)
+        minY:Add(loY)
+        maxX:Add(hiX)
+        maxY:Add(hiY)
+    end
+
+    // flags[i] = 1 if loop i is a hole: an odd number of the other loops
+    // contain it, the same answer as counting loops[i]:IsInside(other) over
+    // the others. The test point Contour:IsInside picks (just inside the
+    // longest edge) is worked out once per loop instead of once per pair, and
+    // a loop whose bounding box can't hold it is skipped (see OwnerIsland).
+    private action HoleFlags(Array<Contour> loops, IntegerBuffer flags)
+        integer count = loops:GetSize()
+        NumberBuffer probeX
+        NumberBuffer probeY
+        NumberBuffer boxMinX
+        NumberBuffer boxMinY
+        NumberBuffer boxMaxX
+        NumberBuffer boxMaxY
+        integer c = 0
+        repeat while c < count
+            Contour con = loops:Get(c)
+            AddBox(con, boxMinX, boxMinY, boxMaxX, boxMaxY)
+            integer n = con:GetSize()
+            if n < 3
+                probeX:Add(0.0)
+                probeY:Add(0.0)
+            else
+                // as Contour:IsInside: the middle of the longest edge, stepped
+                // 1/100000 of its length to the loop's inside
+                integer longest = 0
+                number longestD2 = -1.0
+                integer i = 0
+                repeat while i < n
+                    integer k = (i + 1) mod n
+                    number dx = con:xs:Get(k) - con:xs:Get(i)
+                    number dy = con:ys:Get(k) - con:ys:Get(i)
+                    number d2 = dx * dx + dy * dy
+                    if d2 > longestD2
+                        longest = i
+                        longestD2 = d2
+                    end
+                    i = i + 1
+                end
+                integer after = (longest + 1) mod n
+                number ex = con:xs:Get(after) - con:xs:Get(longest)
+                number ey = con:ys:Get(after) - con:ys:Get(longest)
+                number px = con:xs:Get(longest) + ex / 2.0
+                number py = con:ys:Get(longest) + ey / 2.0
+                number side = 0.00001
+                if con:SignedArea2() < 0
+                    side = -side
+                end
+                px = px - ey * side
+                py = py + ex * side
+                probeX:Add(px)
+                probeY:Add(py)
+            end
+            c = c + 1
+        end
+
+        flags:Empty()
+        integer index = 0
+        repeat while index < count
+            Contour loop = loops:Get(index)
+            boolean hole = false
+            if loop:GetSize() >= 3
+                number x = probeX:Get(index)
+                number y = probeY:Get(index)
+                integer j = 0
+                repeat while j < count
+                    if j not= index
+                        Contour other = loops:Get(j)
+                        if other:GetSize() >= 3 and y >= boxMinY:Get(j) and y < boxMaxY:Get(j) and x >= boxMinX:Get(j) - 0.000001 and x <= boxMaxX:Get(j) + 0.000001
+                            if other:ContainsPoint(x, y)
+                                hole = not hole
+                            end
+                        end
+                    end
+                    j = j + 1
+                end
+            end
+            if hole
+                flags:Add(1)
+            else
+                flags:Add(0)
+            end
+            index = index + 1
+        end
     end
 
     private action LoopFits(Contour loop, Array<Contour> outline, number depth) returns boolean
@@ -877,18 +1933,17 @@ class PathGenerator
             return false
         end
         // A true inset point is never closer than `depth` to the outline; 10%
-        // slack covers rounding. Even one vertex closer than that is a fold-
-        // over the offsetter kept (a spur on the wall), and the island gets
-        // rebuilt exactly instead.
-        number need = 0.9 * depth
+        // slack covers rounding (BuildFitIndex was given 0.9 * depth). Even
+        // one vertex closer than that is a fold-over the offsetter kept (a
+        // spur on the wall), and the island gets rebuilt exactly instead.
         integer v = 0
         repeat while v < n
             number x = loop:xs:Get(v)
             number y = loop:ys:Get(v)
-            if not InsideOutline(outline, x, y)
+            if not InsideFitOutline(x, y)
                 return false
             end
-            if CloserThan(outline, x, y, need)
+            if CloserToFitOutline(x, y)
                 return false
             end
             v = v + 1
@@ -896,24 +1951,79 @@ class PathGenerator
         return true
     end
 
-    // Inside the outline (even-odd over all its loops, so holes count).
-    private action InsideOutline(Array<Contour> outline, number x, number y) returns boolean
-        boolean inside = false
-        integer c = 0
-        repeat while c < outline:GetSize()
-            Contour con = outline:Get(c)
-            if con:ContainsPoint(x, y)
-                inside = not inside
-            end
-            c = c + 1
+    // The loop without the points LoopFits objects to: the tips of spurs the
+    // offsetter left where it folded over a notch in the outline. Returns an
+    // empty contour, so FitInset falls back on the exact inset, if that
+    // would remove more than a quarter of the points or half the area, or
+    // if a gap it closes cuts outside the part or too close to its edge.
+    private action TrimmedLoop(Contour loop, Array<Contour> outline, number depth) returns Contour
+        Contour rejected
+        integer n = loop:GetSize()
+        if n < 3
+            return rejected
         end
-        return inside
+        IntegerBuffer keptIndex
+        integer v = 0
+        repeat while v < n
+            number x = loop:xs:Get(v)
+            number y = loop:ys:Get(v)
+            if InsideFitOutline(x, y) and not CloserToFitOutline(x, y)
+                keptIndex:Add(v)
+            end
+            v = v + 1
+        end
+        integer m = keptIndex:GetSize()
+        if m < 3 or (n - m) * 4 > n
+            return rejected
+        end
+
+        // each new edge, where points were left out, must stay inside and
+        // clear of the outline at its middle
+        integer k = 0
+        repeat while k < m
+            integer from = keptIndex:Get(k)
+            integer to = keptIndex:Get((k + 1) mod m)
+            if (to - from + n) mod n not= 1
+                number mx = (loop:xs:Get(from) + loop:xs:Get(to)) / 2.0
+                number my = (loop:ys:Get(from) + loop:ys:Get(to)) / 2.0
+                if not InsideFitOutline(mx, my) or CloserToFitOutline(mx, my)
+                    return rejected
+                end
+            end
+            k = k + 1
+        end
+
+        Contour trimmed
+        k = 0
+        repeat while k < m
+            integer kv = keptIndex:Get(k)
+            trimmed:AddPoint(loop:xs:Get(kv), loop:ys:Get(kv))
+            k = k + 1
+        end
+        trimmed:closed = true
+        trimmed:planeIndex = loop:planeIndex
+        trimmed:isHole = loop:isHole
+        trimmed:depth = loop:depth
+        if util:AbsNum(trimmed:SignedArea2()) < 0.5 * util:AbsNum(loop:SignedArea2())
+            return rejected
+        end
+        return trimmed
     end
 
-    // Is (x, y) closer than `limit` to any edge of the outline? Stops at the
-    // first edge that is.
-    private action CloserThan(Array<Contour> outline, number x, number y, number limit) returns boolean
-        number limit2 = limit * limit
+    // Indexes the outline for InsideFitOutline (is a point inside it, even-odd
+    // over all its loops so holes count) and CloserToFitOutline (is a point
+    // closer than limit to any of its edges), so each looks at the few edges
+    // that can matter instead of every edge of the layer: an edge closer than
+    // limit to a point passes through one of the 9 cells around it (the cells
+    // are a little wider than limit), and only an edge spanning a point's
+    // height can cross the ray InsideFitOutline casts from it.
+    private action BuildFitIndex(Array<Contour> outline, number limit)
+        fitLimit = limit
+        fitAX:Empty()
+        fitAY:Empty()
+        fitBX:Empty()
+        fitBY:Empty()
+        IntegerBuffer forInside     // edges of loops of at least 3 points (ContainsPoint skips smaller ones)
         integer c = 0
         repeat while c < outline:GetSize()
             Contour con = outline:Get(c)
@@ -921,15 +2031,222 @@ class PathGenerator
             integer j = n - 1
             integer i = 0
             repeat while i < n
-                if util:SegmentDistance2(x, y, con:xs:Get(j), con:ys:Get(j), con:xs:Get(i), con:ys:Get(i)) < limit2
-                    return true
+                if n >= 3
+                    forInside:Add(fitAX:GetSize())
                 end
+                fitAX:Add(con:xs:Get(j))
+                fitAY:Add(con:ys:Get(j))
+                fitBX:Add(con:xs:Get(i))
+                fitBY:Add(con:ys:Get(i))
                 j = i
                 i = i + 1
             end
             c = c + 1
         end
+
+        fitCells:Empty()
+        fitCellFirst:Empty()
+        fitEntryEdge:Empty()
+        fitEntryNext:Empty()
+        fitLongEdges:Empty()
+        fitBandStart:Empty()
+        fitBandEdges:Empty()
+        fitBandCount = 0
+        integer edgeCount = fitAX:GetSize()
+        if edgeCount = 0
+            return now
+        end
+        number lowX = fitAX:Get(0)
+        number lowY = fitAY:Get(0)
+        number highY = lowY
+        integer e = 1
+        repeat while e < edgeCount
+            lowX = util:Min2(lowX, fitAX:Get(e))
+            lowY = util:Min2(lowY, fitAY:Get(e))
+            highY = util:Max2(highY, fitAY:Get(e))
+            e = e + 1
+        end
+
+        // the grid, for CloserToFitOutline
+        fitOriginX = lowX
+        fitOriginY = lowY
+        fitCell = 1.001 * limit         // a little over limit, so rounding can't hide a neighbour
+        if fitCell <= 0
+            fitCell = 1.0
+        end
+        e = 0
+        repeat while e < edgeCount
+            integer x0 = FitCellOf(util:Min2(fitAX:Get(e), fitBX:Get(e)), fitOriginX)
+            integer x1 = FitCellOf(util:Max2(fitAX:Get(e), fitBX:Get(e)), fitOriginX)
+            integer y0 = FitCellOf(util:Min2(fitAY:Get(e), fitBY:Get(e)), fitOriginY)
+            integer y1 = FitCellOf(util:Max2(fitAY:Get(e), fitBY:Get(e)), fitOriginY)
+            if (x1 - x0 + 1) * (y1 - y0 + 1) > 64
+                fitLongEdges:Add(e)
+            else
+                integer gx = x0
+                repeat while gx <= x1
+                    integer gy = y0
+                    repeat while gy <= y1
+                        integer cell = fitCells:IdOf(FitCellKey(gx), FitCellKey(gy))
+                        if cell = fitCellFirst:GetSize()
+                            fitCellFirst:Add(-1)
+                        end
+                        fitEntryEdge:Add(e)
+                        fitEntryNext:Add(fitCellFirst:Get(cell))
+                        fitCellFirst:Set(cell, fitEntryEdge:GetSize() - 1)
+                        gy = gy + 1
+                    end
+                    gx = gx + 1
+                end
+            end
+            e = e + 1
+        end
+
+        // the bands, for InsideFitOutline (counting sort of the edges by band)
+        fitBandCount = edgeCount / 4
+        if fitBandCount < 1
+            fitBandCount = 1
+        end
+        if fitBandCount > 512
+            fitBandCount = 512
+        end
+        fitBandMin = lowY
+        fitBandHeight = (highY - lowY) / cast(number, fitBandCount)
+        if fitBandHeight <= 0
+            fitBandHeight = 1.0
+        end
+        integer b = 0
+        repeat while b <= fitBandCount
+            fitBandStart:Add(0)
+            b = b + 1
+        end
+        integer k = 0
+        repeat while k < forInside:GetSize()
+            integer edge = forInside:Get(k)
+            integer first = FitBandOf(util:Min2(fitAY:Get(edge), fitBY:Get(edge)))
+            integer last = FitBandOf(util:Max2(fitAY:Get(edge), fitBY:Get(edge)))
+            b = first
+            repeat while b <= last
+                fitBandStart:Set(b + 1, fitBandStart:Get(b + 1) + 1)
+                b = b + 1
+            end
+            k = k + 1
+        end
+        b = 1
+        repeat while b <= fitBandCount
+            fitBandStart:Set(b, fitBandStart:Get(b) + fitBandStart:Get(b - 1))
+            b = b + 1
+        end
+        fitBandEdges:SetSize(fitBandStart:Get(fitBandCount))
+        IntegerBuffer cursor
+        b = 0
+        repeat while b < fitBandCount
+            cursor:Add(fitBandStart:Get(b))
+            b = b + 1
+        end
+        k = 0
+        repeat while k < forInside:GetSize()
+            integer edge2 = forInside:Get(k)
+            integer from = FitBandOf(util:Min2(fitAY:Get(edge2), fitBY:Get(edge2)))
+            integer upTo = FitBandOf(util:Max2(fitAY:Get(edge2), fitBY:Get(edge2)))
+            b = from
+            repeat while b <= upTo
+                fitBandEdges:Set(cursor:Get(b), edge2)
+                cursor:Set(b, cursor:Get(b) + 1)
+                b = b + 1
+            end
+            k = k + 1
+        end
+    end
+
+    // Is (x, y) inside the outline BuildFitIndex indexed (even-odd over all
+    // its loops)? The crossings of a ray from (x, y) toward +x, counted
+    // exactly as Contour:ContainsPoint counts them, over the edges of the
+    // point's band (no other edge can cross it).
+    private action InsideFitOutline(number x, number y) returns boolean
+        boolean inside = false
+        if fitBandCount = 0
+            return false
+        end
+        integer b = FitBandOf(y)
+        integer k = fitBandStart:Get(b)
+        repeat while k < fitBandStart:Get(b + 1)
+            integer e = fitBandEdges:Get(k)
+            number xi = fitBX:Get(e)
+            number yi = fitBY:Get(e)
+            number xj = fitAX:Get(e)
+            number yj = fitAY:Get(e)
+            boolean iAbove = yi > y
+            boolean jAbove = yj > y
+            if iAbove not= jAbove
+                number xCross = xi + (y - yi) * (xj - xi) / (yj - yi)
+                if x < xCross
+                    inside = not inside
+                end
+            end
+            k = k + 1
+        end
+        return inside
+    end
+
+    // Is (x, y) closer than fitLimit to an edge of the outline BuildFitIndex
+    // indexed? Checks the long edges, then the edges in the 9 cells around
+    // (x, y), and stops at the first that is.
+    private action CloserToFitOutline(number x, number y) returns boolean
+        number limit2 = fitLimit * fitLimit
+        integer k = 0
+        repeat while k < fitLongEdges:GetSize()
+            integer e = fitLongEdges:Get(k)
+            if util:SegmentDistance2(x, y, fitAX:Get(e), fitAY:Get(e), fitBX:Get(e), fitBY:Get(e)) < limit2
+                return true
+            end
+            k = k + 1
+        end
+        if fitCellFirst:GetSize() = 0
+            return false
+        end
+        integer cx = FitCellOf(x, fitOriginX)
+        integer cy = FitCellOf(y, fitOriginY)
+        integer dx = -1
+        repeat while dx <= 1
+            integer dy = -1
+            repeat while dy <= 1
+                integer cell = fitCells:Find(FitCellKey(cx + dx), FitCellKey(cy + dy))
+                if cell >= 0
+                    integer m = fitCellFirst:Get(cell)
+                    repeat while m >= 0
+                        integer e2 = fitEntryEdge:Get(m)
+                        if util:SegmentDistance2(x, y, fitAX:Get(e2), fitAY:Get(e2), fitBX:Get(e2), fitBY:Get(e2)) < limit2
+                            return true
+                        end
+                        m = fitEntryNext:Get(m)
+                    end
+                end
+                dy = dy + 1
+            end
+            dx = dx + 1
+        end
         return false
+    end
+
+    private action FitCellOf(number v, number origin) returns integer
+        return util:FloorToInt((v - origin) / fitCell)
+    end
+
+    // A grid cell number as a PointIndex key (PointIndex multiplies by 1024).
+    private action FitCellKey(integer cell) returns number
+        return cast(number, cell) / 1024.0
+    end
+
+    private action FitBandOf(number y) returns integer
+        integer b = util:FloorToInt((y - fitBandMin) / fitBandHeight)
+        if b < 0
+            return 0
+        end
+        if b > fitBandCount - 1
+            return fitBandCount - 1
+        end
+        return b
     end
 
     private action FindSkin(integer p, Array<Contour> innerArea) returns Array<Contour>
@@ -942,6 +2259,113 @@ class PathGenerator
             return top
         end
         return ops:Union(top, bottom, p)
+    end
+
+    // ------------------------------------------------------------ top surfaces
+
+    // Fills the part of `solid` that is top surface (not covered by all of
+    // the next topSurfaceLayers layers) into topSurface, and the ironing for
+    // the part with nothing at all on it into ironingLines. Returns the rest
+    // of `solid`, for ordinary skin.
+    //
+    // A layer is covered by the model's whole outline on the layer above,
+    // not just that layer's inner area: where the part narrows going up,
+    // the band under the next layer's walls is covered too.
+    private action SplitTopSurface(integer p, Array<Contour> solid) returns Array<Contour>
+        if solid:GetSize() = 0
+            return solid
+        end
+        Array<Contour> rest = solid
+        Array<Contour> exposed
+        boolean haveExposed = false
+
+        if topSurfaceLayers > 0
+            Array<Contour> covered = CoveredAbove(p, topSurfaceLayers)
+            Array<Contour> top = solid
+            if covered:GetSize() > 0
+                top = ops:Difference(solid, covered, p)
+                rest = ops:Intersect(solid, covered, p)
+            else
+                Array<Contour> none
+                rest = none
+            end
+            if top:GetSize() > 0
+                // Joined zigzags climb from each line to the next one, always
+                // the same way, so no line is ever squeezed in between two
+                // that have already cooled (what leaves ridges and pinholes
+                // on a top surface).
+                lineFill:FillJoined(top, p, lineWidth, minInfillLength, topSurface)
+            end
+            if topSurfaceLayers = 1
+                exposed = top
+                haveExposed = true
+            end
+        end
+
+        if ironing
+            if not haveExposed
+                exposed = solid
+                Array<Contour> above = CoveredAbove(p, 1)
+                if above:GetSize() > 0
+                    exposed = ops:Difference(solid, above, p)
+                end
+            end
+            if exposed:GetSize() > 0
+                Iron(p, exposed)
+            end
+        end
+        return rest
+    end
+
+    // The area covered on every one of the next `count` planes (the model's
+    // whole outline there), or nothing if any of them is empty or past the
+    // top of the model.
+    private action CoveredAbove(integer p, integer count) returns Array<Contour>
+        Array<Contour> nothing
+        Array<Contour> covered
+        integer j = 1
+        repeat while j <= count
+            integer q = p + j
+            if q >= planeTotal
+                return nothing
+            end
+            Array<Contour> above = modelLayers:GetLayer(q)
+            if above:GetSize() = 0
+                return nothing
+            end
+            if j = 1
+                covered = above
+            else
+                covered = ops:Intersect(covered, above, p)
+                if covered:GetSize() = 0
+                    return nothing
+                end
+            end
+            j = j + 1
+        end
+        return covered
+    end
+
+    // Ironing lines over `exposed` (a surface nothing is printed on), kept
+    // ironingInset in from its edge. They run across the surface's own lines:
+    // filling as if on the next plane gives the other of the two angles.
+    private action Iron(integer p, Array<Contour> exposed)
+        Array<Contour> area = exposed
+        if ironingInset > 0
+            area = FitInset(exposed, ironingInset, false)
+        end
+        if area:GetSize() = 0
+            return now
+        end
+        Array<Contour> lines
+        lineFill:FillJoined(area, p + 1, ironingSpacing, minInfillLength, lines)
+        integer i = 0
+        repeat while i < lines:GetSize()
+            Contour line = lines:Get(i)
+            line:planeIndex = p
+            ironingLines:Add(line)
+            i = i + 1
+        end
     end
 
     // The part of innerArea not covered by every one of the next `count`
@@ -976,19 +2400,16 @@ class PathGenerator
         return ops:Difference(innerArea, covered, p)
     end
 
-    // Grows `region` outward by r: the region plus a capsule of radius r
-    // around every edge. Exact, like ExactInset.
+    // Grows `region` outward by r: everything within r of it, corners
+    // rounded (the offsetter's rounded outset).
     private action ExactOutset(Array<Contour> region, number r) returns Array<Contour>
-        ops:Clear()
-        ops:AddContours(region, false)
-        AddEdgeCapsules(region, r)
-        return ops:Resolve(1, plane)
+        return offsetter:OffsetRounded(region, -r)
     end
 
     // Wall w should cover the band w..w+1 widths in. Wherever it couldn't
     // (the part is too thin there), fill that band with solid lines.
     private action WallGaps(Array<Contour> layer, integer w, Array<Contour> deeper, integer p)
-        Array<Contour> band = FitInset(layer, lineWidth * cast(number, w), false)
+        Array<Contour> band = CachedFitInset(layer, lineWidth * cast(number, w), false)
         if band:GetSize() = 0
             return now
         end
@@ -1002,6 +2423,68 @@ class PathGenerator
         end
     end
 
+    // The band inside the innermost wall (`band`, from Inset(layer,
+    // lineWidth * wallCount)) where one more wall wouldn't fit from both
+    // sides: narrower than two line widths, so the fill lines there come out
+    // too short and are dropped, and the band would stay an open slot. Fill
+    // it with solid lines, as WallGaps does between walls, and remember it
+    // so the plane's fill leaves it alone.
+    //
+    // Pieces smaller than half a line width squared are left out: they are
+    // the slivers in the corners of every wide area (where one more wall
+    // would round the corner off), far too small for a line.
+    private action GapFill(Array<Contour> layer, Array<Contour> band, integer p)
+        Array<Contour> gapArea = band
+        Array<Contour> deeper = FitInset(layer, lineWidth * cast(number, wallCount + 1), false)
+        if deeper:GetSize() > 0
+            Array<Contour> reach = ExactOutset(deeper, lineWidth)
+            if reach:GetSize() > 0
+                gapArea = ops:Difference(band, reach, p)
+            end
+        end
+        number smallest = lineWidth * lineWidth * 0.5
+        Array<Contour> kept
+        integer i = 0
+        repeat while i < gapArea:GetSize()
+            Contour piece = gapArea:Get(i)
+            if piece:GetSize() >= 3 and piece:Area() >= smallest
+                kept:Add(piece)
+            end
+            i = i + 1
+        end
+        if kept:GetSize() = 0
+            return now
+        end
+        // A band a little under a line width wide is crossed by lines not
+        // much longer than it is wide, so lines down to half a line width are
+        // kept (and marked so PathOrderer keeps them too); each still lays
+        // the plastic for the area it covers.
+        Array<Contour> lines
+        lineFill:Fill(kept, p, lineWidth, lineWidth * 0.5, lines)
+        i = 0
+        repeat while i < lines:GetSize()
+            Contour line = lines:Get(i)
+            line:keepShort = true
+            skin:Add(line)
+            i = i + 1
+        end
+        i = 0
+        repeat while i < kept:GetSize()
+            gapAreas:Add(kept:Get(i))
+            i = i + 1
+        end
+    end
+
+    private action GapContours(integer p) returns Array<Contour>
+        Array<Contour> area
+        integer k = gapStart:Get(p)
+        repeat while k < gapStart:Get(p + 1)
+            area:Add(gapAreas:Get(k))
+            k = k + 1
+        end
+        return area
+    end
+
     private action InnerContours(integer p) returns Array<Contour>
         Array<Contour> area
         integer k = innerStart:Get(p)
@@ -1010,5 +2493,693 @@ class PathGenerator
             k = k + 1
         end
         return area
+    end
+
+    // ------------------------------------------------------------ adaptive walls
+
+    // Splits the layer into islands (an outer loop and the holes it owns) and builds adaptive walls for each
+    // island on its own, so one island the adaptive walls can't handle doesn't send the whole layer to
+    // uniform walls. Islands whose walls pass AdaptivePath's checks go to adaptivePart, their walls to
+    // beadWalls; the rest go to uniformPart. If no island passes, uniformPart is the whole layer, exactly as
+    // without adaptive walls. Returns how many islands fell back.
+    private action SplitAdaptive(Array<Contour> layer, integer p, Array<Contour> adaptivePart,
+                                 Array<Contour> uniformPart, Array<Contour> beadWalls) returns integer
+        BuildIslandIndex(layer)
+        integer count = layer:GetSize()
+        // per loop: the island it belongs to (its own index for an island), -1 for none
+        IntegerBuffer owner
+        integer i = 0
+        repeat while i < count
+            Contour loop = layer:Get(i)
+            integer own = -1
+            if loop:GetSize() >= 3
+                if fitHole:Get(i) = 0
+                    own = i
+                else
+                    own = OwnerIsland(layer, loop:xs:Get(0), loop:ys:Get(0))
+                end
+            end
+            owner:Add(own)
+            i = i + 1
+        end
+
+        arachne:SetWidth(lineWidth)
+        arachne:SetWallCount(wallCount)
+        IntegerBuffer passedLoop        // per loop: 1 if its island got adaptive walls
+        i = 0
+        repeat while i < count
+            passedLoop:Add(0)
+            i = i + 1
+        end
+        integer passed = 0
+        integer failed = 0
+        integer o = 0
+        repeat while o < count
+            if owner:Get(o) = o
+                Array<Contour> island
+                integer h = 0
+                repeat while h < count
+                    if owner:Get(h) = o
+                        island:Add(layer:Get(h))
+                    end
+                    h = h + 1
+                end
+                Array<Contour> islandWalls = arachne:Generate(island)
+                if arachne:IsValid()
+                    passed = passed + 1
+                    adaptiveClamped = adaptiveClamped + arachne:GetClampedCount()
+                    adaptiveEndMeetings = adaptiveEndMeetings + arachne:GetEndMeetingCount()
+                    adaptiveSimplified = adaptiveSimplified + arachne:GetSimplifiedCount()
+                    AddAll(beadWalls, islandWalls)
+                    h = 0
+                    repeat while h < count
+                        if owner:Get(h) = o
+                            passedLoop:Set(h, 1)
+                        end
+                        h = h + 1
+                    end
+                else
+                    failed = failed + 1
+                    if progress
+                        output "adaptive fallback plane " + p + ", island " + o + ": " + arachne:Reason()
+                    end
+                end
+            end
+            o = o + 1
+        end
+
+        if passed = 0
+            AddAll(uniformPart, layer)
+            return failed
+        end
+        i = 0
+        repeat while i < count
+            if passedLoop:Get(i) = 1
+                adaptivePart:Add(layer:Get(i))
+            else
+                uniformPart:Add(layer:Get(i))
+            end
+            i = i + 1
+        end
+        return failed
+    end
+
+    // The fill lines' centres on adaptive islands. Where there is room for fill, the shell scheme gives the
+    // walls their preferred width once a part is 2 * wallCount + 1 widths wide, so they end wallCount widths in,
+    // as uniform walls do: the centres sit (wallCount + 0.5 - adaptiveFillOverlap) widths in, and a line's edge
+    // reaches adaptiveFillOverlap widths into the innermost bead. In a part a little narrower than that, and
+    // where BeadTransitions has flattened a bump, the innermost bead is wider and reaches deeper; WideBeadArea
+    // marks where, and the fill keeps out of it. (Narrower beads only occur where the walls fill the part and
+    // there are no fill centres anyway.)
+    private action AdaptiveFillArea(Array<Contour> islands, Array<Contour> wide) returns Array<Contour>
+        number depth = lineWidth * (cast(number, wallCount) + 0.5 - adaptiveFillOverlap)
+        Array<Contour> area = FitInset(islands, depth, false)
+        if area:GetSize() > 0 and wide:GetSize() > 0
+            area = ops:Difference(area, wide, plane)
+        end
+        return area
+    end
+
+    // Where fill line centres must keep out of because an innermost bead (bead index wallCount - 1) is wider
+    // than a line width: each such stretch of bead swept at half its width plus (0.5 - adaptiveFillOverlap)
+    // widths, so a fill line beside it overlaps it by adaptiveFillOverlap widths. Only the wide stretches are
+    // swept: a bead at the preferred width lies wholly outside AdaptiveFillArea's inset already. Empty when
+    // no innermost bead is wide (most layers).
+    private action WideBeadArea(Array<Contour> beads) returns Array<Contour>
+        Array<Contour> none
+        ops:Clear()
+        if AddWideBeadBands(beads) = 0
+            return none
+        end
+        return ops:Resolve(1, plane)
+    end
+
+    // Adds to ops, for each innermost bead, a band along every segment where the bead is wider than a line
+    // width (its half-width growing and shrinking along the segment as the bead's does), a disc at each end of
+    // such a stretch, and a disc where the stretch turns by more than about 10 degrees, closing the wedge the
+    // two bands leave on the outside of the turn. (Gentler turns leave slivers far too thin for a fill line.)
+    // Returns how many pieces were added.
+    private action AddWideBeadBands(Array<Contour> beads) returns integer
+        return AddBeadBands(beads, true, lineWidth * (0.5 - adaptiveFillOverlap))
+    end
+
+    // AddWideBeadBands' sweep, for either the wide stretches of the innermost beads (wideOnly) or every
+    // segment of every bead. Each band reaches margin past the bead's half width (0 for the bead's own
+    // footprint). Returns how many pieces were added to ops.
+    private action AddBeadBands(Array<Contour> beads, boolean wideOnly, number margin) returns integer
+        number wideLimit = lineWidth * 1.000001
+        integer added = 0
+        integer c = 0
+        repeat while c < beads:GetSize()
+            Contour bead = beads:Get(c)
+            integer n = bead:GetSize()
+            boolean sweep = n >= 2 and bead:IsAdaptive()
+            if wideOnly and bead:wallIndex not= wallCount - 1
+                sweep = false
+            end
+            if sweep
+                integer segments = n - 1
+                if bead:closed
+                    segments = n
+                end
+                // which segments are wide
+                IntegerBuffer wide
+                integer s = 0
+                repeat while s < segments
+                    integer t = (s + 1) mod n
+                    if not wideOnly or bead:ws:Get(s) > wideLimit or bead:ws:Get(t) > wideLimit
+                        wide:Add(1)
+                    else
+                        wide:Add(0)
+                    end
+                    s = s + 1
+                end
+
+                s = 0
+                repeat while s < segments
+                    if wide:Get(s) = 1
+                        integer t2 = (s + 1) mod n
+                        number ax = bead:xs:Get(s)
+                        number ay = bead:ys:Get(s)
+                        number bx = bead:xs:Get(t2)
+                        number by = bead:ys:Get(t2)
+                        number len = math:SquareRoot((bx - ax) * (bx - ax) + (by - ay) * (by - ay))
+                        number ra = util:Max2(bead:ws:Get(s) / 2.0 + margin, 0.0)
+                        number rb = util:Max2(bead:ws:Get(t2) / 2.0 + margin, 0.0)
+                        if len > 0.000001 and (ra > 0.000001 or rb > 0.000001)
+                            number nx = (ay - by) / len
+                            number ny = (bx - ax) / len
+                            bandX:Empty()
+                            bandY:Empty()
+                            bandX:Add(ax + nx * ra)
+                            bandY:Add(ay + ny * ra)
+                            bandX:Add(bx + nx * rb)
+                            bandY:Add(by + ny * rb)
+                            bandX:Add(bx - nx * rb)
+                            bandY:Add(by - ny * rb)
+                            bandX:Add(ax - nx * ra)
+                            bandY:Add(ay - ny * ra)
+                            AddCounterClockwise(bandX, bandY)
+                            added = added + 1
+                        end
+                    end
+                    s = s + 1
+                end
+
+                integer v = 0
+                repeat while v < n
+                    // the wide segments arriving at and leaving vertex v
+                    boolean wideIn = false
+                    boolean wideOut = false
+                    if v > 0
+                        wideIn = wide:Get(v - 1) = 1
+                    elseif bead:closed
+                        wideIn = wide:Get(segments - 1) = 1
+                    end
+                    if v < segments
+                        wideOut = wide:Get(v) = 1
+                    end
+                    boolean needsDisc = false
+                    if wideIn not= wideOut
+                        needsDisc = true            // a wide stretch ends here
+                    elseif wideIn
+                        integer before = (v + n - 1) mod n
+                        integer after = (v + 1) mod n
+                        number inX = bead:xs:Get(v) - bead:xs:Get(before)
+                        number inY = bead:ys:Get(v) - bead:ys:Get(before)
+                        number outX = bead:xs:Get(after) - bead:xs:Get(v)
+                        number outY = bead:ys:Get(after) - bead:ys:Get(v)
+                        number lengths = math:SquareRoot((inX * inX + inY * inY) * (outX * outX + outY * outY))
+                        if lengths < 0.000000000001
+                            needsDisc = true
+                        elseif (inX * outX + inY * outY) / lengths < 0.985
+                            needsDisc = true
+                        end
+                    end
+                    number radius = bead:ws:Get(v) / 2.0 + margin
+                    if needsDisc and radius > 0.000001
+                        AddDisc(bead:xs:Get(v), bead:ys:Get(v), radius)
+                        added = added + 1
+                    end
+                    v = v + 1
+                end
+            end
+            c = c + 1
+        end
+        return added
+    end
+
+    // The pockets adaptive beads leave on an island: where the island is wider than the beads reach and too
+    // narrow for fill (a thin stroke's outer corner, the outside of a T-junction where one bead's end was
+    // pulled back, the tip of a chevron). Uniform walls have GapFill for these; adaptive islands had nothing,
+    // so the pockets stayed open on every layer. Each pocket of at least pocketShare * lineWidth^2 gets a
+    // dab holding about its volume (PocketDab). The fill's reach (AdaptiveFillArea grown by half a line
+    // width) is left out: fill covers it.
+    private action AdaptivePockets(Array<Contour> islands, Array<Contour> beads, Array<Contour> wide, integer p)
+        ops:Clear()
+        if AddBeadBands(beads, false, 0.0) = 0
+            return now
+        end
+        Array<Contour> reached = ops:Resolve(1, p)
+        AddAll(adaptiveReached, reached)
+        Array<Contour> pockets = ops:Difference(islands, reached, p)
+        if pockets:GetSize() = 0
+            return now
+        end
+        // Only fill areas big enough to get lines are left to the fill. A small one (the diamond inside a
+        // chevron's point, where two strokes meet) is too short for a skin line and missed by sparse infill,
+        // so it stays in the pocket, and the pocket goes to gapAreas so the fill keeps out of it.
+        Array<Contour> fillCentres = AdaptiveFillArea(islands, wide)
+        Array<Contour> fillable
+        if fillCentres:GetSize() > 0
+            IntegerBuffer centreHoles
+            HoleFlags(fillCentres, centreHoles)
+            number fillableArea = lineWidth * lineWidth * fillablePieceShare
+            integer f = 0
+            repeat while f < fillCentres:GetSize()
+                Contour piece = fillCentres:Get(f)
+                if centreHoles:Get(f) = 1 or piece:Area() >= fillableArea
+                    fillable:Add(piece)
+                end
+                f = f + 1
+            end
+        end
+        if fillable:GetSize() > 0
+            Array<Contour> fillReach = ExactOutset(fillable, lineWidth * 0.5)
+            if fillReach:GetSize() > 0
+                pockets = ops:Difference(pockets, fillReach, p)
+            end
+        end
+        IntegerBuffer holes
+        HoleFlags(pockets, holes)
+        number smallest = lineWidth * lineWidth * pocketShare
+        integer i = 0
+        repeat while i < pockets:GetSize()
+            Contour pocket = pockets:Get(i)
+            if holes:Get(i) = 0 and pocket:GetSize() >= 3 and pocket:Area() >= smallest
+                if PocketDab(pocket, p)
+                    pocketsFilled = pocketsFilled + 1
+                    gapAreas:Add(pocket)
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    // One dab for a pocket beside adaptive beads, holding about the pocket's plastic: a line width wide and
+    // area / lineWidth long, through the pocket's deepest point along its long axis, cut short where it
+    // would leave the pocket. Not CenterLine: most pockets are crescents curled round a bead's turn, where
+    // a straight centre line doesn't fit and the mean of the corners lies outside, so CenterLine dropped
+    // them. A sliver (nothing left after insetting by pocketCoreShare of a line width: the seam between two
+    // beads that nearly meet) gets nothing; a full line there would pile up plastic. Returns true if a dab
+    // was added.
+    private action PocketDab(Contour pocket, integer p) returns boolean
+        Array<Contour> one
+        one:Add(pocket)
+        Array<Contour> core = offsetter:OffsetRounded(one, lineWidth * pocketCoreShare)
+        // the deepest point: the core vertex farthest from the pocket's outline
+        number px = 0.0
+        number py = 0.0
+        number deepest = -1.0
+        integer c = 0
+        repeat while c < core:GetSize()
+            Contour ring = core:Get(c)
+            integer k = 0
+            repeat while k < ring:GetSize()
+                number qx = ring:xs:Get(k)
+                number qy = ring:ys:Get(k)
+                number depth = EdgeDistance(pocket, qx, qy)
+                if depth > deepest and pocket:ContainsPoint(qx, qy)
+                    deepest = depth
+                    px = qx
+                    py = qy
+                end
+                k = k + 1
+            end
+            c = c + 1
+        end
+        if deepest < 0.0
+            return false
+        end
+
+        // the long axis: power iteration on the spread of the outline's points (as in CenterLine)
+        integer n = pocket:GetSize()
+        number mx = 0.0
+        number my = 0.0
+        integer i = 0
+        repeat while i < n
+            mx = mx + pocket:xs:Get(i)
+            my = my + pocket:ys:Get(i)
+            i = i + 1
+        end
+        mx = mx / cast(number, n)
+        my = my / cast(number, n)
+        number sxx = 0.0
+        number sxy = 0.0
+        number syy = 0.0
+        i = 0
+        repeat while i < n
+            number ex = pocket:xs:Get(i) - mx
+            number ey = pocket:ys:Get(i) - my
+            sxx = sxx + ex * ex
+            sxy = sxy + ex * ey
+            syy = syy + ey * ey
+            i = i + 1
+        end
+        number ax = 1.0
+        number ay = 0.37
+        integer it = 0
+        repeat while it < 16
+            number nx = sxx * ax + sxy * ay
+            number ny = sxy * ax + syy * ay
+            number nlen = math:SquareRoot(nx * nx + ny * ny)
+            if nlen < 0.000000001
+                it = 16
+            else
+                ax = nx / nlen
+                ay = ny / nlen
+                it = it + 1
+            end
+        end
+
+        // half the volume-matched length each way from the deepest point, stopping at the pocket's edge
+        number half = pocket:Area() / lineWidth / 2.0
+        number step = lineWidth * 0.025
+        number ahead = 0.0
+        repeat while ahead < half and pocket:ContainsPoint(px + ax * (ahead + step), py + ay * (ahead + step))
+            ahead = ahead + step
+        end
+        number behind = 0.0
+        repeat while behind < half and pocket:ContainsPoint(px - ax * (behind + step), py - ay * (behind + step))
+            behind = behind + step
+        end
+        if ahead + behind < minDotLength
+            ahead = minDotLength / 2.0
+            behind = minDotLength / 2.0
+        end
+        Contour dab
+        dab:AddPoint(px - ax * behind, py - ay * behind)
+        dab:AddPoint(px + ax * ahead, py + ay * ahead)
+        dab:closed = false
+        dab:planeIndex = p
+        dab:keepShort = true
+        skin:Add(dab)
+        return true
+    end
+
+    // The pockets left at the narrow tips of a plane's solid fill on adaptive islands, found in pass 2 once the
+    // plane's solid lines are made (skin from skinFrom on, topSurface from topFrom on). LineFill drops lines
+    // shorter than minInfillLength, so where the solid area narrows to a point (inside a letter's pointed
+    // stroke) the last line can stop well short of the innermost bead. AdaptivePockets, in pass 1, counts that
+    // tip as the fill's (its fill reach) and leaves it alone, so it stayed an open hole on every top and bottom
+    // layer. Here the tips are the parts of the solid area an opening by minInfillLength / 2 cuts off, and,
+    // within a line width of them, whatever neither the beads nor the lines actually made cover gets a dab, as
+    // AdaptivePockets gives its pockets (same pocketShare and pocketCoreShare). Only near the tips: the small
+    // wedges where the zigzag turns along a straight wall are left to the squish. The pockets are not
+    // added to gapAreas: the plane's fill is already made.
+    private action SkinTipPockets(Array<Contour> solid, Array<Contour> islands, integer p, integer skinFrom, integer topFrom)
+        if solid:GetSize() = 0 or islands:GetSize() = 0
+            return now
+        end
+        // the narrow parts: what an opening (inset, then outset by the same distance) takes away
+        number r = minInfillLength * 0.5
+        Array<Contour> tips = solid
+        Array<Contour> core = offsetter:OffsetRounded(solid, r)
+        if core:GetSize() > 0
+            Array<Contour> opened = offsetter:OffsetRounded(core, -r)
+            if opened:GetSize() > 0
+                tips = ops:Difference(solid, opened, p)
+            end
+        end
+        if tips:GetSize() = 0
+            return now
+        end
+        Array<Contour> tipReach = ExactOutset(tips, lineWidth)
+        if tipReach:GetSize() = 0
+            return now
+        end
+        Array<Contour> unfilled = ops:Intersect(tipReach, islands, p)
+        Array<Contour> beads = PlaneSlice(adaptiveReached, adaptiveReachedStart, p)
+        if unfilled:GetSize() > 0 and beads:GetSize() > 0
+            unfilled = ops:Difference(unfilled, beads, p)
+        end
+        Array<Contour> dabbed = GapContours(p)
+        if unfilled:GetSize() > 0 and dabbed:GetSize() > 0
+            unfilled = ops:Difference(unfilled, dabbed, p)
+        end
+        if unfilled:GetSize() = 0
+            return now
+        end
+        ops:Clear()
+        integer bands = AddLineBands(skin, skinFrom, lineWidth * 0.5)
+        bands = bands + AddLineBands(topSurface, topFrom, lineWidth * 0.5)
+        if bands > 0
+            Array<Contour> covered = ops:Resolve(1, p)
+            if covered:GetSize() > 0
+                unfilled = ops:Difference(unfilled, covered, p)
+            end
+        end
+        if unfilled:GetSize() = 0
+            return now
+        end
+        IntegerBuffer holes
+        HoleFlags(unfilled, holes)
+        number smallest = lineWidth * lineWidth * pocketShare
+        integer i = 0
+        repeat while i < unfilled:GetSize()
+            Contour pocket = unfilled:Get(i)
+            if holes:Get(i) = 0 and pocket:GetSize() >= 3 and pocket:Area() >= smallest
+                if PocketDab(pocket, p)
+                    pocketsFilled = pocketsFilled + 1
+                    tipPocketsFilled = tipPocketsFilled + 1
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    // Adds to ops the footprint of every line in lines from index `from` on: a band r either side of each
+    // segment and a disc of radius r at each point. Returns how many pieces were added.
+    private action AddLineBands(Array<Contour> lines, integer from, number r) returns integer
+        integer added = 0
+        integer c = from
+        repeat while c < lines:GetSize()
+            Contour line = lines:Get(c)
+            integer n = line:GetSize()
+            integer segments = n - 1
+            if line:closed
+                segments = n
+            end
+            integer s = 0
+            repeat while s < segments
+                integer t = (s + 1) mod n
+                number ax = line:xs:Get(s)
+                number ay = line:ys:Get(s)
+                number bx = line:xs:Get(t)
+                number by = line:ys:Get(t)
+                number len = math:SquareRoot((bx - ax) * (bx - ax) + (by - ay) * (by - ay))
+                if len > 0.000001
+                    number nx = (ay - by) / len * r
+                    number ny = (bx - ax) / len * r
+                    bandX:Empty()
+                    bandY:Empty()
+                    bandX:Add(ax + nx)
+                    bandY:Add(ay + ny)
+                    bandX:Add(bx + nx)
+                    bandY:Add(by + ny)
+                    bandX:Add(bx - nx)
+                    bandY:Add(by - ny)
+                    bandX:Add(ax - nx)
+                    bandY:Add(ay - ny)
+                    AddCounterClockwise(bandX, bandY)
+                    added = added + 1
+                end
+                s = s + 1
+            end
+            integer v = 0
+            repeat while v < n
+                AddDisc(line:xs:Get(v), line:ys:Get(v), r)
+                added = added + 1
+                v = v + 1
+            end
+            c = c + 1
+        end
+        return added
+    end
+
+    // distance from (x, y) to the nearest edge of con (mm)
+    private action EdgeDistance(Contour con, number x, number y) returns number
+        number best = -1.0
+        integer n = con:GetSize()
+        integer j = n - 1
+        integer k = 0
+        repeat while k < n
+            number d2 = util:SegmentDistance2(x, y, con:xs:Get(j), con:ys:Get(j), con:xs:Get(k), con:ys:Get(k))
+            if best < 0.0 or d2 < best
+                best = d2
+            end
+            j = k
+            k = k + 1
+        end
+        if best < 0.0
+            return 0.0
+        end
+        return math:SquareRoot(best)
+    end
+
+    /*
+    How many pockets beside adaptive walls the last Generate filled.
+
+    Attribute: Returns The number of pockets.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        PathGenerator paths
+        paths:SetAdaptive(true)
+        // ... paths:Generate(contours, planeCount) ...
+        output paths:GetAdaptivePocketCount()
+    */
+    action GetAdaptivePocketCount returns integer
+        return pocketsFilled
+    end
+
+    /*
+    How many of the pockets beside adaptive walls the last Generate filled were at the narrow tips of solid fill.
+
+    Attribute: Returns The number of pockets.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        PathGenerator paths
+        paths:SetAdaptive(true)
+        // ... paths:Generate(contours, planeCount) ...
+        output paths:GetAdaptiveTipPocketCount()
+    */
+    action GetAdaptiveTipPocketCount returns integer
+        return tipPocketsFilled
+    end
+
+    // list[start[p] ... start[p + 1]]
+    private action PlaneSlice(Array<Contour> list, IntegerBuffer start, integer p) returns Array<Contour>
+        Array<Contour> picked
+        integer k = start:Get(p)
+        repeat while k < start:Get(p + 1)
+            picked:Add(list:Get(k))
+            k = k + 1
+        end
+        return picked
+    end
+
+    // adds every contour of source to target
+    private action AddAll(Array<Contour> target, Array<Contour> source)
+        integer i = 0
+        repeat while i < source:GetSize()
+            target:Add(source:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+    How many planes of the last Generate had at least one island that got uniform walls instead of adaptive ones.
+
+    Attribute: Returns The number of planes.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        PathGenerator paths
+        paths:SetAdaptive(true)
+        // ... paths:Generate(contours, planeCount) ...
+        output paths:GetAdaptiveFallbackCount()
+    */
+    action GetAdaptiveFallbackCount returns integer
+        return adaptiveFallbacks
+    end
+
+    /*
+    How many islands of the last Generate got uniform walls instead of adaptive ones, over all planes.
+
+    Attribute: Returns The number of islands.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        PathGenerator paths
+        paths:SetAdaptive(true)
+        // ... paths:Generate(contours, planeCount) ...
+        output paths:GetAdaptiveFallbackIslandCount()
+    */
+    action GetAdaptiveFallbackIslandCount returns integer
+        return adaptiveFallbackIslands
+    end
+
+    /*
+    How many adaptive bead points the last Generate printed at the widest allowed width because they asked to be wider.
+
+    Attribute: Returns The number of points.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.PathGenerator
+
+        PathGenerator paths
+        paths:SetAdaptive(true)
+        // ... paths:Generate(contours, planeCount) ...
+        output paths:GetAdaptiveClampedCount()
+    */
+    action GetAdaptiveClampedCount returns integer
+        return adaptiveClamped
+    end
+
+    // Extruded area of a set of paths: length times width, summed (mm^2). Uniform paths use lineWidth.
+    private action ExtrudedArea(Array<Contour> paths) returns number
+        number total = 0.0
+        integer c = 0
+        repeat while c < paths:GetSize()
+            Contour path = paths:Get(c)
+            integer n = path:GetSize()
+            integer segments = n - 1
+            if path:closed
+                segments = n
+            end
+            integer s = 0
+            repeat while s < segments
+                integer t = (s + 1) mod n
+                number dx = path:xs:Get(t) - path:xs:Get(s)
+                number dy = path:ys:Get(t) - path:ys:Get(s)
+                number width = lineWidth
+                if path:IsAdaptive()
+                    width = (path:ws:Get(s) + path:ws:Get(t)) / 2.0
+                end
+                total = total + math:SquareRoot(dx * dx + dy * dy) * width
+                s = s + 1
+            end
+            c = c + 1
+        end
+        return total
+    end
+
+    // Area of outline (include outer wall, exclude holes)
+    private action RegionArea(Array<Contour> loops) returns number
+        number total = 0.0
+        integer c = 0
+        repeat while c < loops:GetSize()
+            Contour loop = loops:Get(c)
+            if loop:closed and loop:GetSize() >= 3
+                if loop:isHole
+                    total = total - loop:Area()
+                else
+                    total = total + loop:Area()
+                end
+            end
+            c = c + 1
+        end
+        return total
     end
 end

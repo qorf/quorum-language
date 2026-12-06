@@ -1,6 +1,8 @@
 package Libraries.Fabrication.Geometry
 
 use Libraries.Containers.Array
+use Libraries.Data.Containers.NumberBuffer
+use Libraries.Fabrication.ArgumentChecker
 
 /*
 The Contour class is a 2D path on one slice plane: a closed loop (an outline,
@@ -34,8 +36,9 @@ class Contour
     public integer planeIndex = 0
     /* True for a loop whose last point connects back to its first. */
     public boolean closed = false
-    public Array<number> xs
-    public Array<number> ys
+    public NumberBuffer xs
+    public NumberBuffer ys
+    public NumberBuffer ws      // a width per point; empty for uniform contours
 
     /* How many loops of the same plane surround this one (ContourGenerator). */
     public integer depth = 0
@@ -153,6 +156,25 @@ class Contour
     end
 
     /*
+    Whether the path has a width for every point, as adaptive walls do (see
+    AddPoint with a width). A path with no points isn't adaptive.
+
+    Attribute: Returns True if every point has its own width.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Contour
+
+        Contour bead
+        bead:AddPoint(0, 0, 0.4)
+        bead:AddPoint(5, 0, 0.5)
+        output bead:IsAdaptive()        // true
+    */
+    public action IsAdaptive returns boolean
+        return xs:GetSize() > 0 and xs:GetSize() = ws:GetSize()
+    end
+
+    /*
     Adds a point at the end, unless it is exactly the same as the last one.
 
     Attribute: Parameter x The x coordinate (mm).
@@ -169,6 +191,13 @@ class Contour
         output path:GetSize()     // 2
     */
     action AddPoint(number x, number y)
+        // path must be uniform OR adaptive (all points must have a width); the checker is only made to fail,
+        // since this is called for every point the slicer makes
+        if IsAdaptive()
+            ArgumentChecker argCheck
+            argCheck:Fail("Contour: path contains widths, cannot add point without a width")
+        end
+
         integer n = xs:GetSize()
         if n > 0
             if xs:Get(n - 1) = x and ys:Get(n - 1) = y
@@ -177,6 +206,69 @@ class Contour
         end
         xs:Add(x)
         ys:Add(y)
+    end
+
+    /*
+    Adds a point with its own line width at the end, for an adaptive path. A
+    path's points either all have widths or none do, so this stops with an
+    error on a path that already has points without widths. If the point is
+    exactly the same as the last one, only the last one's width changes.
+
+    Attribute: Parameter x The x coordinate (mm).
+
+    Attribute: Parameter y The y coordinate (mm).
+
+    Attribute: Parameter w The line width at this point (mm).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Contour
+
+        Contour bead
+        bead:AddPoint(0, 0, 0.4)
+        bead:AddPoint(5, 0, 0.55)       // widens along the path
+    */
+    action AddPoint(number x, number y, number w)
+        integer n = xs:GetSize()
+        if n > 0
+            // a uniform path can't take a width
+            if not IsAdaptive()
+                ArgumentChecker argCheck
+                argCheck:Fail("Contour: path is uniform, cannot add with width")
+            end
+
+            if xs:Get(n - 1) = x and ys:Get(n - 1) = y
+                ws:Set(n-1, w)      // keep later width if point same
+                return now
+            end
+        end
+        xs:Add(x)
+        ys:Add(y)
+        ws:Add(w)
+    end
+
+    /*
+    Makes room for count points (and their widths, when widths is true) without adding any, so a contour whose
+    size is known is not regrown point by point. Changes nothing else.
+
+    Attribute: Parameter count How many points the contour will hold.
+    Attribute: Parameter widths True if the points will have widths (an adaptive contour).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Contour
+
+        Contour bead
+        bead:Reserve(100, true)
+        bead:AddPoint(0, 0, 0.4)
+        output bead:GetSize()     // 1
+    */
+    action Reserve(integer count, boolean widths)
+        xs:Reserve(count)
+        ys:Reserve(count)
+        if widths
+            ws:Reserve(count)
+        end
     end
 
     /*
@@ -198,9 +290,14 @@ class Contour
         output first:GetSize()    // 4
     */
     action AppendAll(Contour other)
+        Reserve(xs:GetSize() + other:GetSize(), other:IsAdaptive())
         integer i = 0
         repeat while i < other:GetSize()
-            AddPoint(other:xs:Get(i), other:ys:Get(i))
+            if other:IsAdaptive()
+                AddPoint(other:xs:Get(i), other:ys:Get(i), other:ws:Get(i))
+            else
+                AddPoint(other:xs:Get(i), other:ys:Get(i))
+            end
             i = i + 1
         end
     end
@@ -257,6 +354,9 @@ class Contour
         integer n = xs:GetSize()
         if n > 1
             if xs:Get(n - 1) = xs:Get(0) and ys:Get(n - 1) = ys:Get(0)
+                if IsAdaptive()
+                    ws:RemoveAt(n - 1)
+                end
                 xs:RemoveAt(n - 1)
                 ys:RemoveAt(n - 1)
             end
@@ -320,7 +420,7 @@ class Contour
         return area
     end
 
-    /*
+  /*
     Reverses the order of the points (and so the direction of a loop).
 
     Attribute: Example
@@ -337,8 +437,27 @@ class Contour
         output square:SignedArea2() < 0     // true: now clockwise, like a hole
     */
     action Reverse
+        integer size = xs:GetSize()
+
+        // consider widths when reversing: one width per point, moved with its point
+        if IsAdaptive()
+            NumberBuffer original
+
+            integer k = 0
+            repeat while k < size
+                original:Add(ws:Get(k))
+                k = k + 1
+            end
+
+            k = 0
+            repeat while k < size
+                ws:Set(k, original:Get(size - 1 - k))
+                k = k + 1
+            end
+        end
+
         integer i = 0
-        integer j = xs:GetSize() - 1
+        integer j = size - 1
         repeat while i < j
             number tx = xs:Get(i)
             number ty = ys:Get(i)
