@@ -1,0 +1,77 @@
+package Libraries.Interface.Controls.Scenes.Items
+
+use Libraries.Game.Graphics.Model
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Texture
+use Libraries.Compute.Vector4
+use Libraries.Interface.Item3D
+use Libraries.Interface.Controls.Scenes.SceneConstants
+
+/*
+    EditorMarkerDisc is one disc of the small glowing orb that shows where an
+    item with no shape of its own is in the scene editor: a point light, a
+    spotlight or a 3D sound. AddMarker puts three on an item, crossed at right
+    angles, so the orb looks the same from any side. Each disc is unlit, so it
+    glows whatever the lights in the scene are (a solid ball around a light is
+    only lit from inside, and looks black).
+
+    The discs are only for the editor: they are tagged as editor items, so they
+    are not saved, selected or read by screen readers, and the game's camera
+    preview leaves them out. They cast no shadows, since around a light they
+    would block it.
+*/
+class EditorMarkerDisc is Model
+    SceneConstants editorConstants
+
+    // How wide the orb is, in scene units.
+    public constant number SIZE = 0.4
+
+    on create
+        SetProperty(editorConstants:EDITOR_TAG, undefined)
+        SetFocusable(false)
+        SetAccessibilityCode(parent:Item:NOT_ACCESSIBLE)
+        SetAcceptsMouseInput(false)
+        SetCastsShadows(false)
+    end
+
+    /*
+        Puts a marker orb of three crossed discs on an item, as its children,
+        so the orb moves with it, and gives the item the orb's size, so
+        clicking the orb selects the item and its selection box fits around it.
+
+        Attribute: Parameter owner The item to mark
+        Attribute: Parameter color The orb's color
+    */
+    action AddMarker(Item3D owner, Color color)
+        integer axis = 0
+        repeat while axis < 3
+            EditorMarkerDisc disc
+            disc:LoadDisc(axis, color)
+            owner:Add(disc)
+            axis = axis + 1
+        end
+        owner:SetDimensions(SIZE, SIZE, SIZE)
+    end
+
+    /*
+        Loads the disc, a circle of the color seen from both sides, and turns
+        it to face along one of the three axes.
+
+        Attribute: Parameter axis 0 for a level disc, 1 for one standing up and
+        facing along z, 2 for one standing up and facing along x.
+        Attribute: Parameter color The disc's color
+    */
+    action LoadDisc(integer axis, Color color)
+        Texture circle
+        circle:LoadFilledCircle(64, color)
+        Vector4 textureCoordinates
+        textureCoordinates:Set(0, 0, 1, 1)
+        // Double-sided, unlit, and blended so the circle's corners don't show.
+        LoadPlane(SIZE, SIZE, circle, textureCoordinates, true, true, true)
+        if axis = 1
+            Rotate(1, 0, 0, 90)
+        elseif axis = 2
+            Rotate(0, 0, 1, 90)
+        end
+    end
+end
