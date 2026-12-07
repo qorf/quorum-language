@@ -11,6 +11,12 @@ use Libraries.Game.Graphics.Worlds.TerrainDescriber
 use Libraries.Compute.Vector3
 use Libraries.Compute.Math
 use Libraries.Containers.Array
+use Libraries.Containers.Iterator
+use Libraries.Compute.Ray
+use Libraries.Compute.Matrix4
+use Libraries.Game.Graphics.Worlds.TerrainItem
+use Libraries.Interface.Controls.Scenes.Items.EditorSpotLight
+use Libraries.Interface.Behaviors.Scenes.Selection.SelectScene3DItemBehavior
 
 /*
     ScenePlacementDescription says where a 3D item rests, for a screen
@@ -511,6 +517,104 @@ class ScenePlacementDescription
             return northSouth
         end
         return northSouth + "-" + eastWest
+    end
+
+    /*
+        Says what a spotlight points at: the first item or ground straight
+        out from the light along its beam, and how far away, such as
+        "pointing at Table, 4.2 meters away", "pointing at the ground, 5.3
+        meters away, 18 high, grass, hillside" or "pointing at nothing".
+        Items are tested by their boxes, as a click picks them
+        (SelectScene3DItemBehavior:GetRayHitDistance), and the ground where
+        the beam meets it. The light, its parents and children, hidden items,
+        the editor's own items, and an item the light is inside are skipped.
+
+        Attribute: Parameter editor The scene editor
+        Attribute: Parameter layer The light's 3D layer
+        Attribute: Parameter light The spotlight
+        Attribute: Returns The words
+    */
+    action DescribeAim(SceneEditor editor, EditorLayer3D layer, EditorSpotLight light) returns text
+        Vector3 origin = light:GetGlobalPosition()
+
+        // The beam's direction in the world: the light's own direction
+        // turned by its transform, as EnvironmentVulkan aims it.
+        Matrix4 transform = light:GetTransform()
+        Vector3 localDirection = light:GetDirection()
+        number x = transform:row0column0 * localDirection:GetX() + transform:row0column1 * localDirection:GetY() + transform:row0column2 * localDirection:GetZ()
+        number y = transform:row1column0 * localDirection:GetX() + transform:row1column1 * localDirection:GetY() + transform:row1column2 * localDirection:GetZ()
+        number z = transform:row2column0 * localDirection:GetX() + transform:row2column1 * localDirection:GetY() + transform:row2column2 * localDirection:GetZ()
+        number length = math:SquareRoot(x * x + y * y + z * z)
+        if length < 0.000001
+            return "pointing at nothing"
+        end
+        Vector3 direction
+        direction:Set(x / length, y / length, z / length)
+        Ray beam
+        beam:Set(origin, direction)
+
+        number far = 1000
+        if layer:GetEditorCamera() not= undefined
+            far = layer:GetEditorCamera():GetFar()
+        end
+
+        SelectScene3DItemBehavior picker
+        Item3D nearest = undefined
+        number nearestDistance = 0
+        TerrainItem nearestTerrain = undefined
+        number nearestTerrainDistance = 0
+        Vector3 nearestTerrainHit = undefined
+
+        Iterator<Item3D> items = layer:GetIterator()
+        repeat while items:HasNext()
+            Item3D other = items:Next()
+            if other is TerrainItem
+                if other:IsShowing()
+                    TerrainItem terrain = cast(TerrainItem, other)
+                    if terrain:GetWorldTerrain() not= undefined
+                        Vector3 hit = terrain:GetWorldTerrain():GetData():RayCast(origin, direction, far)
+                        if hit not= undefined
+                            number groundDistance = hit:Distance(origin)
+                            if nearestTerrain = undefined or groundDistance < nearestTerrainDistance
+                                nearestTerrain = terrain
+                                nearestTerrainDistance = groundDistance
+                                nearestTerrainHit = hit
+                            end
+                        end
+                    end
+                end
+            elseif Counts(light, other)
+                // 0 is an item the light is inside, such as a lamp's
+                // shade; the beam comes out of it, so it is passed over.
+                number distance = picker:GetRayHitDistance(beam, other)
+                if distance > 0 and distance <= far and (nearest = undefined or distance < nearestDistance)
+                    nearest = other
+                    nearestDistance = distance
+                end
+            end
+        end
+
+        if nearest not= undefined and (nearestTerrain = undefined or nearestDistance <= nearestTerrainDistance)
+            return "pointing at " + nearest:GetName() + ", " + FormatMeters(nearestDistance) + " away"
+        end
+        if nearestTerrain not= undefined
+            text result = "pointing at the ground, " + FormatMeters(nearestTerrainDistance) + " away"
+            text spot = words:DescribeSpot(nearestTerrain, nearestTerrainHit:GetX(), nearestTerrainHit:GetZ())
+            if spot not= ""
+                result = result + ", " + spot
+            end
+            return result
+        end
+        return "pointing at nothing"
+    end
+
+    /* Returns a distance as said, such as "1 meter" or "4.2 meters". */
+    private action FormatMeters(number meters) returns text
+        text amount = FormatGap(meters)
+        if amount = "1"
+            return "1 meter"
+        end
+        return amount + " meters"
     end
 
     /* Returns the name of what the item is on: the item's, or "the ground". */

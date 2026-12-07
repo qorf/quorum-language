@@ -115,7 +115,6 @@ public class MacAccessibility {
     private static final long CHECK_3D_MILLISECONDS = 100;
     // TEMPORARY, for logging the camera speech.
     private String lastFocusNote = null;
-    private String lastCursorNote = null;
     private boolean warned3D = false;
     private boolean warnedDetached = false;
 
@@ -359,28 +358,12 @@ public class MacAccessibility {
         try {
             if (kit.HasChanged(focused)) {
                 dirtyNodes.add(kit.GetNodeID());
-                // AccessKit sends nothing when only a box moves, so tell
-                // VoiceOver, for the focused item and its cursor's row. Both
-                // are needed: with only the row, VoiceOver neither moves its
-                // box nor reads the move (plan 20's tests).
-                boolean moved = kit.TakeBoundsMoved();
-                // TEMPORARY logging: the focused item's row, and whether a notice goes out.
-                boolean swapped = kit.TakeCursorSwapped();
-                if (focused) {
-                    String cursorNote = String.valueOf(kit.GetCursorText());
-                    if (swapped || !cursorNote.equals(lastCursorNote)) {
-                        lastCursorNote = cursorNote;
-                        UpdateCheck.Log("Check3DItem: row '" + cursorNote + "', swapped " + swapped
-                            + ", moved " + moved + ", notice " + moved);
-                    }
-                }
-                if (focused && moved) {
-                    MacAccessibilityExtras.queueNotice(kit.GetNodeID(), null, MacAccessibilityExtras.MOVED);
-                    NodeId row = kit.GetCursorRowID();
-                    if (row != null) {
-                        MacAccessibilityExtras.queueNotice(row, kit.GetNodeID(), MacAccessibilityExtras.MOVED);
-                    }
-                }
+                // No notice while an item moves: a layout change every frame
+                // made VoiceOver jump between the window, the tab and the
+                // item, and start speaking over and over. Where a move ends,
+                // such as the scene editor's arrow keys coming up, the focus
+                // goes to a view cue, which VoiceOver reads and draws its box
+                // on. The node is still rebuilt, so its box stays current.
             }
         } catch (RuntimeException error) {
             if (!warned3D) {

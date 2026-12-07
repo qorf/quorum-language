@@ -1,5 +1,6 @@
 package Libraries.Fabrication.Slicing
 
+use Libraries.System.Logging.SharedLogger
 use Libraries.Containers.Array
 use Libraries.Compute.Math
 use Libraries.Fabrication.ArgumentChecker
@@ -133,8 +134,11 @@ class PathGenerator
     integer rebuiltIslands = 0
     // inset loops kept after cutting off their spurs (see TrimmedLoop)
     integer trimmedLoops = 0
-    // print how far Generate has got (SetProgress)
+    // log how far Generate has got (SetProgress)
     boolean progress = false
+    // where the progress and diagnostics go (SetProgress): the program's
+    // logger, if it has set one
+    SharedLogger logger
 
     // FitInset results for the plane being worked on, by depth (see CachedFitInset)
     NumberBuffer cacheDepth
@@ -524,10 +528,12 @@ class PathGenerator
     end
 
     /*
-    true: Generate prints how far it has got, every tenth of the layers, so
-    a slow model doesn't look like a hang. Off by default.
+    true: Generate logs how far it has got, every tenth of the layers, and
+    its statistics at the end, to the shared logger, so a slow model doesn't
+    look like a hang. Off by default. Nothing shows unless the program has
+    given SharedLogger a logger, such as a ConsoleLogger.
 
-    Attribute: Parameter toggle Whether to print progress.
+    Attribute: Parameter toggle Whether to log progress.
 
     Attribute: Example
 
@@ -933,15 +939,15 @@ class PathGenerator
             p = p + 1
             planesDone = planesDone + 1
         end
-        // diagnostics, printed with SetProgress(true) (SliceJob's verbose output)
+        // diagnostics, logged with SetProgress(true) (SliceJob's verbose output)
         if progress
-            output "extruded mm2: walls " + ExtrudedArea(walls) + ", solid " + (ExtrudedArea(skin) + ExtrudedArea(topSurface)) + ", infill " + ExtrudedArea(infill) + ", region " + RegionArea(contours)
+            logger:Log("extruded mm2: walls " + ExtrudedArea(walls) + ", solid " + (ExtrudedArea(skin) + ExtrudedArea(topSurface)) + ", infill " + ExtrudedArea(infill) + ", region " + RegionArea(contours))
             if adaptive
-                output "adaptive fallback planes " + adaptiveFallbacks + " of " + planeTotal + " (" + adaptiveFallbackIslands + " islands)"
-                output "adaptive bead points printed at the widest allowed width: " + adaptiveClamped
-                output "adaptive bead ends that met another bead's end (kept full length): " + adaptiveEndMeetings
-                output "adaptive bead points dropped by simplifying: " + adaptiveSimplified
-                output "pockets beside adaptive beads filled: " + pocketsFilled + " (" + tipPocketsFilled + " at solid-fill tips)"
+                logger:Log("adaptive fallback planes " + adaptiveFallbacks + " of " + planeTotal + " (" + adaptiveFallbackIslands + " islands)")
+                logger:Log("adaptive bead points printed at the widest allowed width: " + adaptiveClamped)
+                logger:Log("adaptive bead ends that met another bead's end (kept full length): " + adaptiveEndMeetings)
+                logger:Log("adaptive bead points dropped by simplifying: " + adaptiveSimplified)
+                logger:Log("pockets beside adaptive beads filled: " + pocketsFilled + " (" + tipPocketsFilled + " at solid-fill tips)")
             end
         end
     end
@@ -958,14 +964,14 @@ class PathGenerator
         end
     end
 
-    // Prints "walls: 30% (114 of 381 layers)" after every tenth of the planes.
+    // Logs "walls: 30% (114 of 381 layers)" after every tenth of the planes.
     private action Progress(text stage, integer p)
         if not progress or planeTotal < 10
             return now
         end
         integer step = planeTotal / 10
         if (p + 1) mod step = 0 or p + 1 = planeTotal
-            output "  " + stage + ": " + ((p + 1) * 100 / planeTotal) + "% (" + (p + 1) + " of " + planeTotal + " layers)"
+            logger:Log("  " + stage + ": " + ((p + 1) * 100 / planeTotal) + "% (" + (p + 1) + " of " + planeTotal + " layers)")
         end
     end
 
@@ -2561,7 +2567,7 @@ class PathGenerator
                 else
                     failed = failed + 1
                     if progress
-                        output "adaptive fallback plane " + p + ", island " + o + ": " + arachne:Reason()
+                        logger:Log("adaptive fallback plane " + p + ", island " + o + ": " + arachne:Reason())
                     end
                 end
             end

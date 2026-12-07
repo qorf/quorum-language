@@ -20,6 +20,7 @@ use Libraries.Fabrication.Printing.Bambu.BambuPackager
 use Libraries.Fabrication.Printing.Bambu.BambuSettingsMap
 use Libraries.Fabrication.Profiles.Profile
 use Libraries.Data.Containers.NumberBuffer
+use Libraries.System.Logging.SharedLogger
 
 /*
 The SliceJob class runs the whole slicer from one Profile: every stage gets
@@ -29,9 +30,12 @@ its settings from the profile, so nothing is hard-coded per printer.
           -> (TreeSupport, SkirtGenerator) -> PathOrderer -> GcodeWriter
           -> (BambuPackager)
 
-Run prints its progress (see SetVerbose) and the warnings the stages
-collected, prefixed with "warning:". SetQuiet(true) prints nothing at all;
-the warnings are still kept, and GetWarnings returns them. The Configure
+Run logs its progress (see SetVerbose) and the warnings the stages
+collected, prefixed with "warning:", to the shared logger
+(Libraries.System.Logging.SharedLogger). They are seen only if the program
+has given SharedLogger a logger: a ConsoleLogger prints them, a FileLogger
+writes them to a file. SetQuiet(true) logs nothing at all; the warnings are
+still kept, and GetWarnings returns them. The Configure
 actions can also be used one at a time, to set up a single stage from a
 profile in a test.
 
@@ -39,9 +43,15 @@ Attribute: Example
 
     use Libraries.Fabrication.SliceJob
     use Libraries.Fabrication.Profiles.ProfileManager
+    use Libraries.System.Logging.SharedLogger
+    use Libraries.System.Logging.ConsoleLogger
 
     class Main
         action Main
+            // show SliceJob's progress and warnings in the console
+            SharedLogger logger
+            ConsoleLogger console
+            logger:SetLogger(console)
             ProfileManager profiles
             profiles:Load("Profiles/profiles.json")
             SliceJob job
@@ -53,6 +63,9 @@ class SliceJob
     text generatorName = "Quorum Libraries.Fabrication"
     boolean verbose = true
     boolean quiet = false
+    // where Log and Report send their messages: the program's logger, if
+    // it has set one (SharedLogger:SetLogger)
+    SharedLogger logger
     Array<text> warnings
     NumberFormatter format
     // From the last Run: paths too short to print, and specks dropped.
@@ -86,8 +99,10 @@ class SliceJob
     TriangleMesh pendingMesh = undefined    // handed from Run / RunFile to SliceMesh
 
     /*
-    Whether Run prints its progress and statistics (on by default). Warnings
-    are printed either way, unless SetQuiet turns them off too.
+    Whether Run logs its progress and statistics to the shared logger (on
+    by default). Warnings are logged either way, unless SetQuiet turns them
+    off too. Nothing shows unless the program has given SharedLogger a
+    logger, such as a ConsoleLogger.
 
     Attribute: Parameter toggle True to print progress.
 
@@ -96,18 +111,18 @@ class SliceJob
         use Libraries.Fabrication.SliceJob
 
         SliceJob job
-        job:SetVerbose(false)       // only warnings are printed
+        job:SetVerbose(false)       // only warnings are logged
     */
     action SetVerbose(boolean toggle)
         verbose = toggle
     end
 
     /*
-    Whether Run prints nothing at all: no progress and no warnings (off by
+    Whether Run logs nothing at all: no progress and no warnings (off by
     default). The warnings are still collected; read them with GetWarnings.
     Errors still stop Run with an alert.
 
-    Attribute: Parameter toggle True to print nothing.
+    Attribute: Parameter toggle True to log nothing.
 
     Attribute: Example
 
@@ -126,7 +141,7 @@ class SliceJob
 
     /*
     The warnings from the last Run, without the "warning: " prefix, whether
-    or not they were printed. Empty before the first Run.
+    or not they were logged. Empty before the first Run.
 
     Attribute: Returns The warnings, in the order the stages reported them.
 
@@ -769,14 +784,14 @@ class SliceJob
 
     private action Log(text message)
         if verbose and not quiet
-            output message
+            logger:Log(message)
         end
     end
 
     private action Report(text message)
         warnings:Add(message)
         if not quiet
-            output "warning: " + message
+            logger:Log("warning: " + message)
         end
     end
 

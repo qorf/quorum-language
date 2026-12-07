@@ -1816,6 +1816,15 @@ InputSet shiftF10SetTextBox
 
         table:Add(cursorSelectItemsInput, cursorSelectItemsBehavior)
 
+        // Shift+Enter adds the items at the cursor to the selection, and
+        // Escape on the scene editor clears a selection built that way. From
+        // qorf/quorum-language PR 138 (sudjae1, Clay-Ivie).
+        CursorSelectItemsBehavior cursorAddItemsBehavior
+        cursorAddItemsBehavior:SetAddToSelection(true)
+        table:Add(sceneKeys:GetCursorAddItemsKey(), cursorAddItemsBehavior)
+        SelectionCancelBehavior editorSelectionCancelBehavior
+        table:Add(sceneKeys:GetSelectionCancelKey(), editorSelectionCancelBehavior)
+
         table:Add(sceneKeys:GetCursorSizeUpKey(), cursorIncreaseSizeBehavior)
         table:Add(sceneKeys:GetCursorSizeDownKey(), cursorDecreaseSizeBehavior)
 
@@ -2124,6 +2133,10 @@ InputSet shiftF10SetTextBox
 
         //sceneItem3DTable:Add(GetLeftClick(), selectSceneItemBehavior)
 table:Add3D(GetLeftClick(), selectScene3DItemBehavior)
+        // Shift and click adds an item to the selection, or takes it out.
+        SelectScene3DItemBehavior addScene3DItemBehavior
+        addScene3DItemBehavior:SetAddToSelection(true)
+        table:Add3D(AddShiftModifier(GetLeftClick()), addScene3DItemBehavior)
         
         // drag and drop
         sceneItemTable:Add(selectionHighlightDragInput, selectionHighlightDragBehavior)

@@ -90,6 +90,15 @@ class SelectionHighlight3D is EditorItem3D, SelectionHighlight
         ShowColor()
 
         SetRotationTransform(item:GetRotationTransform())
+        // The angles the item was turned by, kept on it as it turns and
+        // saved with the scene, so Properties shows them and a new angle is
+        // set from them. The box already has the item's turn.
+        if item:HasProperty(constants:EULER_ANGLES)
+            JavaScriptObjectNotation angles = item:GetProperty(constants:EULER_ANGLES)
+            SetAngles(angles:Get(0):GetNumber(), angles:Get(1):GetNumber(), angles:Get(2):GetNumber())
+        else
+            SetAngles(0, 0, 0)
+        end
 
         // The box goes over the middle of the model's shape, not its
         // origin. The item isn't set yet, so this moves only the box.

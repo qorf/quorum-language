@@ -34,10 +34,21 @@ use Libraries.Interface.Controls.Scenes.Items.EditorTerrain
     This behavior is used to select an item in the scene editor. The input expected 
     by the scene editor to use this behavior is a left mouse click. If the user clicks 
     on the scene editor and there is a scene item there then the scene editor will try 
-    to select that item. 
+    to select that item. If the behavior is set to add to the selection (Shift and
+    click), the clicked item is added to the items already selected, or taken out if
+    it was already selected.
 */
 class SelectScene3DItemBehavior is Behavior
     SceneConstants constants
+    boolean addToSelection = false
+
+    action SetAddToSelection(boolean value)
+        addToSelection = value
+    end
+
+    action GetAddToSelection returns boolean
+        return addToSelection
+    end
 
     action Run(BehaviorEvent event)
         MouseEvent mouse = event:GetMouseEvent()
@@ -146,6 +157,13 @@ class SelectScene3DItemBehavior is Behavior
                     clickedTerrain:SetBrushPosition(nearestTerrainHit:GetX(), nearestTerrainHit:GetZ())
                 end
             end
+            // Shift and click adds the item to the selection, or takes it
+            // out. A terrain is never added. From qorf/quorum-language PR 138
+            // (sudjae1, Clay-Ivie).
+            if addToSelection and not (result:Get(0) is TerrainItem)
+                editor:ToggleFilteredItem(result:Get(0))
+                return now
+            end
             // A click selects without moving the camera; moving it is up
             // to the user.
             editor:SetKeepCameraOnSelection(true)
@@ -164,8 +182,14 @@ class SelectScene3DItemBehavior is Behavior
     if it misses. A model is tested against its mesh's bounds, turned and
     scaled with it. Anything else is tested against a box of its size times
     its scale, centered on its position, lined up with the world's axes.
+    It is also used to find what a spotlight points at
+    (ScenePlacementDescription:DescribeAim).
+
+    Attribute: Parameter ray The ray, with a direction of length 1
+    Attribute: Parameter item The item to test
+    Attribute: Returns How far along the ray it meets the item, or -1
     */
-    private action GetRayHitDistance(Ray ray, Item3D item) returns number
+    action GetRayHitDistance(Ray ray, Item3D item) returns number
         // A model is tested against the bounds of its mesh, in its own
         // space: the click's ray is taken back through the model's
         // position, turn and scale. So the test matches what is drawn,

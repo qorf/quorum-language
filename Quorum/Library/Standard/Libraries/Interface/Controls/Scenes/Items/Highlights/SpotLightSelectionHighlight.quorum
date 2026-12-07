@@ -1,6 +1,9 @@
 package Libraries.Interface.Controls.Scenes.Items.Highlights
 
+use Libraries.Data.Formats.JavaScriptObjectNotation
 use Libraries.Game.Graphics.Color
+use Libraries.Interface.Controls.Scenes.SceneConstants
+use Libraries.Interface.Controls.Scenes.Items.EditorModel
 use Libraries.Interface.Controls.Scenes.Items.EditorSpotLight
 
 /*
@@ -72,5 +75,67 @@ class SpotLightSelectionHighlight is SelectionHighlight3D
         if item not= undefined
             item:SetIntensity(intensity)
         end
+    end
+
+    /*
+        Turns the spotlight with its box, which aims it: its cone points
+        along its own straight-down direction, turned by its yaw, pitch and
+        roll. The angles are kept on the light for the Properties panel and
+        for saving, as a model's highlight keeps them.
+
+        Attribute: Parameter newYaw The yaw angle, in degrees.
+        Attribute: Parameter newPitch The pitch angle, in degrees.
+        Attribute: Parameter newRoll The roll angle, in degrees.
+    */
+    action SetRotation(number newYaw, number newPitch, number newRoll)
+        EditorSpotLight light = GetEditorSpotLight()
+        number yaw = parent:EditorModel:yaw
+        number pitch = parent:EditorModel:pitch
+        number roll = parent:EditorModel:roll
+
+        if light not= undefined
+            if roll not= 0
+                light:Rotate(0, 0, 1, -roll)
+            end
+            if pitch not= 0
+                light:Rotate(1, 0, 0, -pitch)
+            end
+            if yaw not= 0
+                light:Rotate(0, 1, 0, -yaw)
+            end
+
+            if newYaw not= 0
+                light:Rotate(0, 1, 0, newYaw)
+            end
+            if newPitch not= 0
+                light:Rotate(1, 0, 0, newPitch)
+            end
+            if newRoll not= 0
+                light:Rotate(0, 0, 1, newRoll)
+            end
+
+            SceneConstants constants
+            JavaScriptObjectNotation json = undefined
+            if light:HasProperty(constants:EULER_ANGLES)
+                json = light:GetProperty(constants:EULER_ANGLES)
+            else
+                JavaScriptObjectNotation newJson
+                json = newJson
+                json:SetArray()
+                json:Add(0.0)
+                json:Add(0.0)
+                json:Add(0.0)
+                light:SetProperty(constants:EULER_ANGLES, json)
+            end
+
+            JavaScriptObjectNotation temp = json:Get(0)
+            temp:SetNumber(newYaw)
+            temp = json:Get(1)
+            temp:SetNumber(newPitch)
+            temp = json:Get(2)
+            temp:SetNumber(newRoll)
+        end
+
+        parent:EditorItem3D:SetRotation(newYaw, newPitch, newRoll)
     end
 end

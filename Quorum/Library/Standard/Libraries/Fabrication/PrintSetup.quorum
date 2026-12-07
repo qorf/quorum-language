@@ -65,6 +65,7 @@ class PrintSetup
     number longestSide = 100
     boolean supports = false
     boolean brim = false
+    boolean adaptive = false
     Array<text> warnings
     integer droppedPaths = 0
     // The slicing of the current or last Print, for its progress.
@@ -392,6 +393,42 @@ class PrintSetup
     end
 
     /*
+    This action sets whether the walls are adaptive: their width changes
+    along the path so that thin parts are filled exactly, instead of
+    leaving a gap or printing lines over each other (see
+    PathGenerator:SetAdaptive). Off by default. Slicing with adaptive walls
+    can take much longer on some models.
+
+    Attribute: Parameter toggle True for adaptive walls.
+
+    Attribute: Example
+
+    use Libraries.Fabrication.PrintSetup
+
+    PrintSetup setup
+    setup:SetAdaptive(true)
+    */
+    action SetAdaptive(boolean toggle)
+        adaptive = toggle
+    end
+
+    /*
+    This action returns whether the walls are adaptive (SetAdaptive).
+
+    Attribute: Returns True for adaptive walls.
+
+    Attribute: Example
+
+    use Libraries.Fabrication.PrintSetup
+
+    PrintSetup setup
+    output setup:IsAdaptive()
+    */
+    action IsAdaptive returns boolean
+        return adaptive
+    end
+
+    /*
     This action returns the check of the model's parts: their names,
     triangle counts, and whether each is a closed solid.
 
@@ -603,6 +640,7 @@ class PrintSetup
         settings:SetNumber("unitScale", GetScale())
         settings:Set("upAxis", upAxis)
         settings:SetBoolean("supportsEnabled", supports)
+        settings:SetBoolean("adaptive", adaptive)
         if brim
             settings:Set("adhesionType", "brim")
         end

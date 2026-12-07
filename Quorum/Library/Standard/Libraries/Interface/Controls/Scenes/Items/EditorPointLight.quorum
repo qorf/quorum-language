@@ -9,21 +9,27 @@ use Libraries.Interface.Controls.Scenes.Items.EditorModel
 
 /*
     EditorPointLight represents a PointLight that has been added to a 3D scene. 
-    This class is also a model because in the editor a point light will appear 
-    as a cube with a texture loaded onto it. This class loads the placeholder 
-    box that will not be visible when the scene is run independently. There are 
+    This class is also a model because in the editor a point light appears as
+    a small bulb (PointLightMarker) that is not there when the scene is run
+    independently. There are 
     also actions to change properties of the PointLight such as color and intensity.
 */
 class EditorPointLight is EditorModel, PointLight
 
     boolean modelLoaded = false
+    // Whether the orb that shows where the light is in the editor
+    // (EditorMarkerDisc) has been added.
+    boolean markerAdded = false
 
     /*
-        Changes the color of the PointLight
+        Changes the color of the PointLight. The editor model has no shape
+        loaded (LoadPlaceholderBox loads none), so only the light's color is
+        set, as EditorSpotLight does; setting the model's color too failed,
+        since it has nothing to color, and dropping a point light from the
+        palette crashed.
     */
     action SetColor(Color color)
         parent:PointLight:SetColor(color)
-        parent:Model:SetColor(color)
     end
 
     /*
@@ -51,14 +57,20 @@ class EditorPointLight is EditorModel, PointLight
     end
 
     /*
-        Loads a box to represent the light in the editor from a passed color.
+        Shows the light in the editor as a small glowing yellow orb
+        (EditorMarkerDisc), and sets the light's color. The light itself loads
+        no shape: its CastsShadows is the light's, so a shape of its own would
+        be drawn into its shadows and block it.
     */
     action LoadPlaceholderBox(Color color)
         modelLoaded = true
-        //Resources resources
-        //LoadBox(0.5, 0.5, 0.5, resources:GetLightTexture())
-            
-        // We need to add a diffuse color attribute to the model so that the textured box also supports color.
+        if not markerAdded
+            Color bulb
+            bulb:SetColor(1, 0.85, 0.25, 1)
+            EditorMarkerDisc marker
+            marker:AddMarker(me, bulb)
+            markerAdded = true
+        end
         SetColor(color)
     end
 

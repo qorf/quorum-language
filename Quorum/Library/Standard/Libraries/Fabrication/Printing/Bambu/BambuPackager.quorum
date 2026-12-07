@@ -1,5 +1,6 @@
 package Libraries.Fabrication.Printing.Bambu
 
+use Libraries.System.Logging.SharedLogger
 use Libraries.Compute.Math
 use Libraries.Containers.Array
 use Libraries.Containers.Number64BitArray
@@ -112,6 +113,9 @@ class BambuPackager
 
     // Progress messages: when each step finished, in milliseconds.
     boolean reportProgress = false
+    // where the timed step lines go (SetReportProgress): the program's
+    // logger, if it has set one
+    SharedLogger logger
     DateTime timer
     number packStartTime = 0.0
     number lastStepTime = 0.0
@@ -331,10 +335,12 @@ class BambuPackager
     end
 
     /*
-    Whether Pack prints a timed line after each step (off by default). If
-    a run seems stuck, the step after the last line printed is the slow one.
+    Whether Pack logs a timed line after each step to the shared logger
+    (off by default). If a run seems stuck, the step after the last line
+    logged is the slow one. Nothing shows unless the program has given
+    SharedLogger a logger, such as a ConsoleLogger.
 
-    Attribute: Parameter report True to print a line per step.
+    Attribute: Parameter report True to log a line per step.
 
     Attribute: Example
 
@@ -442,7 +448,7 @@ class BambuPackager
         packStartTime = timer:Now()
         lastStepTime = packStartTime
         if reportProgress
-            output "Packing " + gcodeFile:GetPath() + " as " + outputFile:GetPath()
+            logger:Log("Packing " + gcodeFile:GetPath() + " as " + outputFile:GetPath())
         end
         text type = filamentType:ToUpperCase()
         text trayId = filamentId
@@ -585,7 +591,7 @@ class BambuPackager
         Report("finished the archive")
 
         if reportProgress
-            output "  packing took " + Fixed((timer:Now() - packStartTime) / 1000.0, 2) + " s in all"
+            logger:Log("  packing took " + Fixed((timer:Now() - packStartTime) / 1000.0, 2) + " s in all")
         end
         return outputFile
     end
@@ -722,11 +728,11 @@ class BambuPackager
         return warnings
     end
 
-    /* Prints one progress line with the time since the previous one. */
+    /* Logs one progress line with the time since the previous one. */
     private action Report(text message)
         number current = timer:Now()
         if reportProgress
-            output "  " + Fixed((current - lastStepTime) / 1000.0, 2) + " s  " + message
+            logger:Log("  " + Fixed((current - lastStepTime) / 1000.0, 2) + " s  " + message)
         end
         lastStepTime = current
     end

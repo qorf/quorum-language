@@ -309,6 +309,27 @@ class SceneEditor is Control, DefaultSceneManager
     Array<Item> filteredItems = undefined
 
     /*
+    True while a selection is being built from the keyboard with Shift+Enter on the cursor. Focus
+    stays on the cursor until Enter confirms the selection. Any other change to the selection ends it.
+    */
+    boolean keyboardSelectionPending = false
+
+    // The last items copied with CopyItems, stored as JSON so they can be pasted with PasteCopiedItem.
+    Array<JavaScriptObjectNotation> copiedItemsJson
+
+    // The items that copiedItemsJson was made from, in the same order. When several items are pasted,
+    // each copy is placed where its original is at the time of pasting.
+    Array<Item3D> copiedOriginals
+
+    /*
+    The selected 3D items and where they were when the current move started, by keyboard or mouse.
+    When the move finishes, these are recorded as one SceneEditorMoveEdit so the move can be undone.
+    Both arrays are empty when no move is in progress.
+    */
+    Array<Item3D> moveEditItems
+    Array<Vector3> moveEditStartPositions
+
+    /*
     "Highlight" drawables used to show which items have been filtered.
     */
     Array<SelectionHighlight> filterHighlights
@@ -1379,7 +1400,9 @@ action Update(number seconds)
                         // above it, unless its height is being changed.
                         number aboveBefore = -GetGroundChange(focus)
                         boolean groundBefore = lastGround not= undefined
+                        BeginMoveEdit(focus)
                         focus:Move(workVector3)
+                        MoveOtherSelectedItems(focus, workVector3:GetX(), workVector3:GetY(), workVector3:GetZ())
                         if selectionYDirection = 0
                             FollowGroundAfterMove(focus, aboveBefore, groundBefore)
                         end
@@ -1437,7 +1460,12 @@ action Update(number seconds)
         
                                 number aboveStep = -GetGroundChange(focus)
                                 boolean groundStep = lastGround not= undefined
-                                focus:Move(x - focus:GetGlobalX(), y - focus:GetGlobalY(), z - focus:GetGlobalZ())
+                                number deltaX = x - focus:GetGlobalX()
+                                number deltaY = y - focus:GetGlobalY()
+                                number deltaZ = z - focus:GetGlobalZ()
+                                BeginMoveEdit(focus)
+                                focus:Move(deltaX, deltaY, deltaZ)
+                                MoveOtherSelectedItems(focus, deltaX, deltaY, deltaZ)
                                 if selectionYDirection = 0
                                     FollowGroundAfterMove(focus, aboveStep, groundStep)
                                 end
@@ -1459,6 +1487,7 @@ action Update(number seconds)
                     workVector3:Set(focus:GetYaw(), focus:GetPitch(), focus:GetRoll())
                     workVector3:Add(seconds * selectionYawDirection * SELECTION_ROTATIONAL_SPEED_3D, seconds * selectionPitchDirection * SELECTION_ROTATIONAL_SPEED_3D, seconds * selectionRollDirection * SELECTION_ROTATIONAL_SPEED_3D)
                     focus:SetRotation(workVector3)
+                    RotateOtherSelectedItems3D(focus, seconds * selectionYawDirection * SELECTION_ROTATIONAL_SPEED_3D, seconds * selectionPitchDirection * SELECTION_ROTATIONAL_SPEED_3D, seconds * selectionRollDirection * SELECTION_ROTATIONAL_SPEED_3D)
                 end
             end
 
@@ -1516,6 +1545,7 @@ action Update(number seconds)
     
                     if moved
                         target:Move(workVector2)
+                        MoveOtherSelectedItems2D(target, workVector2:GetX(), workVector2:GetY())
                     end
                 else
                     if selectionXDirection not= 0 or selectionYDirection not= 0
@@ -1537,7 +1567,10 @@ action Update(number seconds)
                                 y = layer:GetNextGridCoordinate(y)
                             end
     
-                            target:Move(x - target:GetGlobalX(), y - target:GetGlobalY())
+                            number deltaX2D = x - target:GetGlobalX()
+                            number deltaY2D = y - target:GetGlobalY()
+                            target:Move(deltaX2D, deltaY2D)
+                            MoveOtherSelectedItems2D(target, deltaX2D, deltaY2D)
                             moved = true
                         else
                             gridMoveTimer = gridMoveTimer - seconds
@@ -1555,6 +1588,7 @@ action Update(number seconds)
                     number angle = target:GetRotation()
                     angle = angle + (seconds * selectionRollDirection * SELECTION_ROTATIONAL_SPEED_2D)
                     target:SetRotation(angle)
+                    RotateOtherSelectedItems2D(target, seconds * selectionRollDirection * SELECTION_ROTATIONAL_SPEED_2D)
                 end
             end
         end
@@ -1593,7 +1627,341 @@ action Update(number seconds)
         end
     end
 
+    /*
+    This action moves every selected 3D item other than the focused one by the same amount the
+    focused one moved, so a group of selected items moves together and keeps its layout. Nothing
+    happens if the focused item is not one of the selection highlights, such as the cursor.
+    */
+    /*
+    This action returns the selection highlights other than the focused one, when the focused item
+    is part of the selection. Otherwise, such as when the cursor has focus, it returns an empty array.
+    It is used so that rotating and scaling the focused item also applies to the rest of a group.
+    */
+    private action GetOtherSelectedHighlights(Item focus) returns Array<SelectionHighlight>
+        Array<SelectionHighlight> others
+        if focus = undefined or not (focus is SelectionHighlight)
+            return others
+        end
+
+        SelectionHighlight focusHighlight = cast(SelectionHighlight, focus)
+        if GetSelectionHighlight(focusHighlight:GetItem()) = undefined
+            return others
+        end
+
+        integer counter = 0
+        repeat while counter < filterHighlights:GetSize()
+            SelectionHighlight highlight = filterHighlights:Get(counter)
+            if highlight not= focusHighlight
+                others:Add(highlight)
+            end
+            counter = counter + 1
+        end
+        return others
+    end
+
+    /*
+    This action rotates every other selected 3D item by the same amounts as the focused one. Each
+    item turns around its own center.
+    */
+    private action RotateOtherSelectedItems3D(Item focus, number yaw, number pitch, number roll)
+        Array<SelectionHighlight> others = GetOtherSelectedHighlights(focus)
+        integer counter = 0
+        repeat while counter < others:GetSize()
+            if others:Get(counter) is SelectionHighlight3D
+                SelectionHighlight3D highlight3D = cast(SelectionHighlight3D, others:Get(counter))
+                highlight3D:SetRotation(highlight3D:GetYaw() + yaw, highlight3D:GetPitch() + pitch, highlight3D:GetRoll() + roll)
+            end
+            counter = counter + 1
+        end
+    end
+
+    /*
+    This action rotates every other selected 2D item by the same angle as the focused one. Each
+    item turns around its own center.
+    */
+    private action RotateOtherSelectedItems2D(Item focus, number angle)
+        Array<SelectionHighlight> others = GetOtherSelectedHighlights(focus)
+        integer counter = 0
+        repeat while counter < others:GetSize()
+            if others:Get(counter) is SelectionHighlight2D
+                SelectionHighlight2D highlight2D = cast(SelectionHighlight2D, others:Get(counter))
+                highlight2D:SetRotation(highlight2D:GetRotation() + angle)
+            end
+            counter = counter + 1
+        end
+    end
+
+    /*
+    This action scales every other selected item by the same amounts as the focused one, which has
+    already been scaled. 2D items use only the X and Y amounts. It is used by the scale shortcuts.
+    */
+    action ScaleOtherSelectedItems(Item focus, number x, number y, number z)
+        Array<SelectionHighlight> others = GetOtherSelectedHighlights(focus)
+        integer counter = 0
+        repeat while counter < others:GetSize()
+            if others:Get(counter) is SelectionHighlight3D
+                SelectionHighlight3D highlight3D = cast(SelectionHighlight3D, others:Get(counter))
+                Vector3 amount
+                amount:Set(x, y, z)
+                highlight3D:Scale(amount)
+            elseif others:Get(counter) is SelectionHighlight2D
+                SelectionHighlight2D highlight2D = cast(SelectionHighlight2D, others:Get(counter))
+                highlight2D:Scale(x, y)
+            end
+            counter = counter + 1
+        end
+    end
+
+    /*
+    This action resets the scale of every other selected item, after the focused one has been reset.
+    */
+    action ResetScaleOfOtherSelectedItems(Item focus)
+        Array<SelectionHighlight> others = GetOtherSelectedHighlights(focus)
+        integer counter = 0
+        repeat while counter < others:GetSize()
+            others:Get(counter):ResetScale()
+            counter = counter + 1
+        end
+    end
+
+    /*
+    This action deselects every selected item, including a selection still being built with
+    Shift+Enter. If moveFocus is true, focus moves to the scene editor. It is used by Escape.
+    */
+    action ClearSelection(boolean moveFocus)
+        boolean hadSelection = filteredItems not= undefined and filteredItems:IsEmpty() = false
+        Array<Item> empty
+        SetFilteredItems(empty, moveFocus)
+        if hadSelection
+            SaySelection("Selection cleared")
+        end
+    end
+
+    /*
+    This action deletes every selected item, such as with Delete or
+    Backspace, as one change that can be undone. With one item selected it
+    is the same as deleting that item's highlight. Focus goes to the scene
+    editor, with the cursor where the focused item was.
+    From qorf/quorum-language PR 138 (sudjae1, Clay-Ivie).
+    */
+    action DeleteSelectedItems
+        if filterHighlights:IsEmpty()
+            return now
+        end
+        if filterHighlights:GetSize() = 1
+            Delete(filterHighlights:Get(0))
+            return now
+        end
+
+        // The cursor goes where the focused item was, or the first one.
+        SelectionHighlight focusHighlight = filterHighlights:Get(0)
+        integer counter = 0
+        repeat while counter < filterHighlights:GetSize()
+            if filterHighlights:Get(counter):IsFocused()
+                focusHighlight = filterHighlights:Get(counter)
+            end
+            counter = counter + 1
+        end
+        SetCursorToItem(focusHighlight)
+
+        EditorLayer resultLayer = undefined
+        Array<Item> deleted
+        repeat while filterHighlights:IsEmpty() = false
+            SelectionHighlight highlight = filterHighlights:RemoveFromEnd()
+            Item item = highlight:GetItem()
+            if highlight is SelectionHighlight3D
+                SelectionHighlight3D highlight3D = cast(SelectionHighlight3D, highlight)
+                EditorLayer3D layer3D = cast(EditorLayer3D, highlight3D:GetLayer())
+                resultLayer = layer3D
+                layer3D:Remove(highlight3D)
+                layer3D:Remove(cast(Item3D, item))
+            else
+                SelectionHighlight2D highlight2D = cast(SelectionHighlight2D, highlight)
+                EditorLayer2D layer2D = cast(EditorLayer2D, highlight2D:GetLayer())
+                resultLayer = layer2D
+                layer2D:Remove(highlight2D)
+                layer2D:Remove(cast(Item2D, item))
+            end
+            // In the order they were selected, so undoing puts them back in it.
+            deleted:Add(0, item)
+        end
+        filteredItems = undefined
+        SetFilterHighlightData()
+        SetSelectedItem(undefined)
+        Focus()
+
+        SceneEditorDeleteEdit edit
+        edit:Create(me, resultLayer, deleted)
+        editManager:Add(edit)
+
+        counter = 0
+        repeat while counter < deleted:GetSize()
+            SceneEditorChangeEvent event
+            event:Set(me, deleted:Get(counter), undefined, resultLayer, event:REMOVED)
+            NotifySceneEditorChangeListeners(event)
+            counter = counter + 1
+        end
+
+        SaySelection("Deleted " + deleted:GetSize() + " items")
+    end
+
+    /*
+    This action moves every other selected 2D item by the same amount as the focused one, so a
+    group selection moves together with the arrow keys. Nothing happens if the focused item is
+    not one of the selection highlights, such as the cursor.
+    */
+    private action MoveOtherSelectedItems2D(Item2D focus, number x, number y)
+        if not (focus is SelectionHighlight2D)
+            return now
+        end
+
+        SelectionHighlight2D focusHighlight = cast(SelectionHighlight2D, focus)
+        if GetSelectionHighlight(focusHighlight:GetItem()) = undefined
+            return now
+        end
+
+        integer counter = 0
+        repeat while counter < filterHighlights:GetSize()
+            SelectionHighlight highlight = filterHighlights:Get(counter)
+            if highlight is SelectionHighlight2D
+                SelectionHighlight2D highlight2D = cast(SelectionHighlight2D, highlight)
+                if highlight2D not= focusHighlight
+                    highlight2D:Move(x, y)
+                end
+            end
+            counter = counter + 1
+        end
+    end
+
+    private action MoveOtherSelectedItems(EditorItem3D focus, number x, number y, number z)
+        if not (focus is SelectionHighlight3D)
+            return now
+        end
+
+        SelectionHighlight3D focusHighlight = cast(SelectionHighlight3D, focus)
+        if GetSelectionHighlight(focusHighlight:GetItem()) = undefined
+            return now
+        end
+
+        integer counter = 0
+        repeat while counter < filterHighlights:GetSize()
+            SelectionHighlight highlight = filterHighlights:Get(counter)
+            if highlight is SelectionHighlight3D
+                SelectionHighlight3D highlight3D = cast(SelectionHighlight3D, highlight)
+                if highlight3D not= focusHighlight
+                    highlight3D:Move(x, y, z)
+                end
+            end
+            counter = counter + 1
+        end
+    end
+
+    /*
+    This action is called just before the selected 3D items move. If no move is in progress, it
+    remembers where each selected item is, so the move can be undone once it finishes. If a move
+    is already in progress, nothing changes, so a held key or a mouse drag is recorded as one move.
+    Nothing happens if the focused item is not one of the selection highlights, such as the cursor.
+    */
+    private action BeginMoveEdit(EditorItem3D focus)
+        if moveEditItems:IsEmpty() = false or not (focus is SelectionHighlight3D)
+            return now
+        end
+
+        integer counter = 0
+        repeat while counter < filterHighlights:GetSize()
+            SelectionHighlight highlight = filterHighlights:Get(counter)
+            if highlight is SelectionHighlight3D and highlight:GetItem() is Item3D
+                Item3D item = cast(Item3D, highlight:GetItem())
+                Vector3 start
+                start:Set(item:GetX(), item:GetY(), item:GetZ())
+                moveEditItems:Add(item)
+                moveEditStartPositions:Add(start)
+            end
+            counter = counter + 1
+        end
+    end
+
+    /*
+    This action ends the move in progress, if there is one, and records it as a single edit so it
+    can be undone. If none of the items ended up somewhere new, nothing is recorded.
+    */
+    private action FinishMoveEdit
+        if moveEditItems:IsEmpty()
+            return now
+        end
+
+        Array<Item3D> items = moveEditItems
+        Array<Vector3> startPositions = moveEditStartPositions
+        Array<Item3D> newItems
+        Array<Vector3> newStartPositions
+        moveEditItems = newItems
+        moveEditStartPositions = newStartPositions
+
+        Array<Vector3> endPositions
+        boolean changed = false
+        integer counter = 0
+        repeat while counter < items:GetSize()
+            Item3D item = items:Get(counter)
+            Vector3 start = startPositions:Get(counter)
+            Vector3 finish
+            finish:Set(item:GetX(), item:GetY(), item:GetZ())
+            endPositions:Add(finish)
+            if start:GetX() not= finish:GetX() or start:GetY() not= finish:GetY() or start:GetZ() not= finish:GetZ()
+                changed = true
+            end
+            counter = counter + 1
+        end
+
+        if changed
+            SceneEditorMoveEdit edit
+            edit:Create(me, items, startPositions, endPositions)
+            editManager:Add(edit)
+        end
+    end
+
+    /*
+    This action forgets the move in progress without recording it, such as
+    when a drag is canceled or recorded on its own.
+    */
+    private action ClearMoveEdit
+        Array<Item3D> newItems
+        Array<Vector3> newStartPositions
+        moveEditItems = newItems
+        moveEditStartPositions = newStartPositions
+    end
+
+    /*
+    This action finishes a keyboard move once every movement key has been released, so holding
+    keys in more than one direction is still recorded as one move. A mouse drag in progress is
+    left alone, since it finishes when the mouse is released.
+    */
+    private action FinishKeyboardMoveEdit
+        if selectionXDirection = 0 and selectionYDirection = 0 and selectionZDirection = 0 and not itemDragging
+            FinishMoveEdit()
+        end
+    end
+
+    /*
+    This action moves a 3D item so its position is the given values. If the item is selected,
+    its selection highlight moves with it. This is used to undo and redo moves.
+    */
+    action MoveItemTo(Item3D item, number x, number y, number z)
+        number deltaX = x - item:GetX()
+        number deltaY = y - item:GetY()
+        number deltaZ = z - item:GetZ()
+
+        SelectionHighlight highlight = GetSelectionHighlight(item)
+        if highlight is SelectionHighlight3D
+            SelectionHighlight3D highlight3D = cast(SelectionHighlight3D, highlight)
+            highlight3D:Move(deltaX, deltaY, deltaZ)
+            UpdateActivePropertiesDialog(highlight3D)
+        else
+            item:Move(deltaX, deltaY, deltaZ)
+        end
+    end
+
     action SetFilteredItems(Array<Item> items, boolean moveFocus)
+        keyboardSelectionPending = false
         filteredItems = items
 
         // Remove previous highlights.
@@ -1675,6 +2043,335 @@ action Update(number seconds)
         end
     end
 
+    /*
+    This action returns the items that are currently selected, or undefined if nothing is selected.
+    */
+    action GetFilteredItems returns Array<Item>
+        return filteredItems
+    end
+
+    /*
+    This action adds an item to the current selection, or removes it if it is already selected.
+    The other selected items stay selected. If the item was added, focus moves to its highlight.
+    */
+    action ToggleFilteredItem(Item item)
+        Array<Item> items
+        boolean found = false
+        if filteredItems not= undefined
+            integer counter = 0
+            repeat while counter < filteredItems:GetSize()
+                Item current = filteredItems:Get(counter)
+                if current = item
+                    found = true
+                else
+                    items:Add(current)
+                end
+                counter = counter + 1
+            end
+        end
+
+        if not found
+            items:Add(item)
+        end
+
+        SetFilteredItems(items, true)
+
+        if not found
+            SelectionHighlight highlight = GetSelectionHighlight(item)
+            if highlight not= undefined
+                highlight:Focus()
+            end
+        end
+    end
+
+    /*
+    This action adds the given items to the current selection, keeping the items that are already
+    selected. Items that are already selected stay selected; this never removes anything. Focus is
+    not moved, so the cursor keeps focus and more items can be added from other places in the
+    scene. Pressing Enter afterward confirms the selection and moves focus to it, so the selected
+    items can be moved with the keyboard. It is used by Shift+Enter on the cursor, and the change
+    is announced to screen readers.
+    */
+    action AddSelectedItems(Array<Item> items)
+        if items = undefined or items:IsEmpty()
+            SaySelection("There is nothing at the cursor to select")
+            return now
+        end
+
+        Array<Item> result
+        // A selection left over from a layer of the other kind (2D or 3D) is dropped rather than mixed in.
+        boolean sameKind = true
+        if filteredItems not= undefined and filteredItems:IsEmpty() = false
+            sameKind = (filteredItems:Get(0) is Item3D) = (items:Get(0) is Item3D)
+        end
+        if filteredItems not= undefined and sameKind
+            integer index = 0
+            repeat while index < filteredItems:GetSize()
+                result:Add(filteredItems:Get(index))
+                index = index + 1
+            end
+        end
+
+        integer added = 0
+        text addedName = ""
+        integer counter = 0
+        repeat while counter < items:GetSize()
+            if ContainsItem(result, items:Get(counter)) = false
+                result:Add(items:Get(counter))
+                addedName = items:Get(counter):GetName()
+                added = added + 1
+            end
+            counter = counter + 1
+        end
+
+        boolean wasPending = keyboardSelectionPending
+        // Changing the editor's selected item moves the cursor onto that item, so the cursor's
+        // position is saved here and put back afterward. The cursor stays where the user left it.
+        Item cursorItem = cast(Item, cast(Object, GetCursor()))
+        number cursorX = 0
+        number cursorY = 0
+        number cursorZ = 0
+        if cursorItem is Item3D
+            Item3D cursor3D = cast(Item3D, cursorItem)
+            cursorX = cursor3D:GetX()
+            cursorY = cursor3D:GetY()
+            cursorZ = cursor3D:GetZ()
+        elseif cursorItem is Item2D
+            Item2D cursor2D = cast(Item2D, cursorItem)
+            cursorX = cursor2D:GetX()
+            cursorY = cursor2D:GetY()
+        end
+
+        if added > 0
+            SetFilteredItems(result, false)
+        end
+        // Focus stays on the cursor until Enter confirms the selection. The editor's selected item
+        // is cleared as well: while an item is the selected item, the editor hides the cube cursor
+        // and points the camera at that item, which would look like focus had left the cursor.
+        SetSelectedItem(undefined)
+
+        if cursorItem is Item3D
+            Item3D restore3D = cast(Item3D, cursorItem)
+            restore3D:SetPosition(cursorX, cursorY, cursorZ)
+        elseif cursorItem is Item2D
+            Item2D restore2D = cast(Item2D, cursorItem)
+            restore2D:SetPosition(cursorX, cursorY)
+        end
+        UpdateEditorCameraTarget()
+        keyboardSelectionPending = true
+
+        text hint = ""
+        if wasPending = false
+            hint = ". Press Enter to confirm"
+        end
+        if added = 0
+            if items:GetSize() = 1
+                SaySelection(items:Get(0):GetName() + " is already selected, " + GetSelectedCountText(result:GetSize()) + hint)
+            else
+                SaySelection("Already selected, " + GetSelectedCountText(result:GetSize()) + hint)
+            end
+        elseif added = 1
+            SaySelection("Selected " + addedName + ", " + GetSelectedCountText(result:GetSize()) + hint)
+        else
+            SaySelection("Selected " + added + " items, " + GetSelectedCountText(result:GetSize()) + hint)
+        end
+    end
+
+    /*
+    This action returns true while a selection is being built from the keyboard with Shift+Enter
+    and has not been confirmed with Enter yet.
+    */
+    action IsKeyboardSelectionPending returns boolean
+        return keyboardSelectionPending
+    end
+
+    /*
+    This action confirms a selection built with Shift+Enter. Every selected item stays selected and
+    focus moves from the cursor to the first one, so the arrow keys move all of the selected items
+    together and Tab moves through them. It is used by Enter on the cursor.
+    */
+    action ConfirmKeyboardSelection
+        keyboardSelectionPending = false
+        if filterHighlights:IsEmpty()
+            return now
+        end
+        SetSelectedItem(filterHighlights:Get(0))
+        filterHighlights:Get(0):Focus()
+        UpdateEditorCameraTarget()
+        SaySelection("Selection confirmed, " + GetSelectedCountText(filterHighlights:GetSize()))
+    end
+
+    /*
+    This action selects every item in the selected layer and moves focus to the first one, so the
+    items can be moved through with Tab like any other selection. Every item in the layer is
+    selected, in view or not. Terrains and the scene's camera are left out, as the scene tree
+    leaves out the camera, so moving the selection never moves the ground or the view. Quorum
+    Studio's Edit, Select All runs it, and the screen reader says what was chosen
+    (DescribeSelectAll).
+    From qorf/quorum-language PR 138 (sudjae1, Clay-Ivie).
+    */
+    action SelectAllItems
+        EditorLayer layer = GetSelectedLayer()
+        SceneConstants constants
+        Array<Item> items
+        if layer is EditorLayer3D
+            EditorLayer3D layer3D = cast(EditorLayer3D, layer)
+            Iterator<Item3D> iterator3D = layer3D:GetIterator()
+            repeat while iterator3D:HasNext()
+                Item3D item3D = iterator3D:Next()
+                if item3D:HasProperty(constants:EDITOR_TAG) = false and not (item3D is EditorTerrain) and not (item3D is CameraItem)
+                    items:Add(item3D)
+                end
+            end
+        elseif layer is EditorLayer2D
+            EditorLayer2D layer2D = cast(EditorLayer2D, layer)
+            Iterator<Item2D> iterator2D = layer2D:GetIterator()
+            repeat while iterator2D:HasNext()
+                Item2D item2D = iterator2D:Next()
+                if item2D:HasProperty(constants:EDITOR_TAG) = false and not (item2D is CameraItem)
+                    items:Add(item2D)
+                end
+            end
+        end
+
+        if items:IsEmpty()
+            SaySelection("There are no items to select")
+            return now
+        end
+
+        SetFilteredItems(items, true)
+        SaySelection(DescribeSelectAll(items))
+    end
+
+    /*
+    This action returns what Select All says: how many items, how many of them are in view, and
+    the three largest groups of items by name, with the rest as others, such as "Selected 12
+    items, 5 in view: 6 Tree, 3 Rock, 1 Point Light, 2 others." In a 2D layer, which has no
+    view, the count in view is left out.
+    */
+    private action DescribeSelectAll(Array<Item> items) returns text
+        text message = "Selected " + items:GetSize() + " items"
+        if items:GetSize() = 1
+            message = "Selected 1 item"
+        end
+        if GetSelectedLayer() is EditorLayer3D
+            EditorLayer3D layer3D = cast(EditorLayer3D, GetSelectedLayer())
+            Array<Item3D> inView = viewDescription:GetItemsInView(layer3D, GetEditorTag())
+            integer seen = 0
+            integer index = 0
+            repeat while index < items:GetSize()
+                Item item = items:Get(index)
+                if item is Item3D and inView:Has(cast(Item3D, item))
+                    seen = seen + 1
+                end
+                index = index + 1
+            end
+            message = message + ", " + seen + " in view"
+        end
+
+        // How many items share each name, without " Copy 2" or a number at the end.
+        HashTable<text, integer> counts
+        Array<text> names
+        index = 0
+        repeat while index < items:GetSize()
+            text name = GetGroupName(items:Get(index):GetName())
+            if counts:HasKey(name)
+                counts:Add(name, counts:GetValue(name) + 1)
+            else
+                counts:Add(name, 1)
+                names:Add(name)
+            end
+            index = index + 1
+        end
+
+        // The three largest groups, largest first; the rest are others.
+        text groups = ""
+        integer named = 0
+        integer listed = 0
+        repeat while listed < 3 and names:IsEmpty() = false
+            integer best = 0
+            integer place = 1
+            repeat while place < names:GetSize()
+                if counts:GetValue(names:Get(place)) > counts:GetValue(names:Get(best))
+                    best = place
+                end
+                place = place + 1
+            end
+            text bestName = names:RemoveAt(best)
+            integer count = counts:GetValue(bestName)
+            if groups not= ""
+                groups = groups + ", "
+            end
+            groups = groups + count + " " + bestName
+            named = named + count
+            listed = listed + 1
+        end
+        integer others = items:GetSize() - named
+        if others = 1
+            groups = groups + ", 1 other"
+        elseif others > 1
+            groups = groups + ", " + others + " others"
+        end
+        return message + ": " + groups + "."
+    end
+
+    /*
+    This action returns the name an item is grouped under when Select All describes the
+    selection: its name without a " Copy" ending, such as " Copy 2", and without a number at the
+    end, so "Tree", "Tree 2" and "Tree Copy 1" are all "Tree". A name that is only a number is
+    kept as it is.
+    */
+    private action GetGroupName(text name) returns text
+        text base = name
+        Array<text> parts = name:Split(" Copy")
+        if parts:Get(0):IsEmpty() = false
+            base = parts:Get(0)
+        end
+        text digits = "0123456789"
+        integer cut = base:GetSize()
+        repeat while cut > 0 and (digits:Contains(base:GetCharacter(cut - 1)) or base:GetCharacter(cut - 1) = " ")
+            cut = cut - 1
+        end
+        if cut = 0
+            return name
+        end
+        return base:GetSubtext(0, cut)
+    end
+
+    /*
+    This action returns true if the exact item is in the array.
+    */
+    private action ContainsItem(Array<Item> items, Item item) returns boolean
+        integer counter = 0
+        repeat while counter < items:GetSize()
+            if items:Get(counter) = item
+                return true
+            end
+            counter = counter + 1
+        end
+        return false
+    end
+
+    /*
+    This action returns text such as "1 item selected" or "3 items selected".
+    */
+    private action GetSelectedCountText(integer count) returns text
+        if count = 1
+            return "1 item selected"
+        end
+        return count + " items selected"
+    end
+
+    /*
+    This action has a screen reader say the result of a selection, copy, paste or delete key, by
+    moving the focus to a view cue named with it (SayThroughViewCue), since a focus change is read
+    every time and an announcement often isn't. Keys pressed on the cue go back to the item that
+    had the focus, so Shift+Enter, Enter and the arrows go on working.
+    */
+    private action SaySelection(text message)
+        SayThroughViewCue(message, undefined)
+    end
+
     private action EmptyFilteredItems(boolean moveFocus)
         filteredItems = undefined
 
@@ -1718,7 +2415,7 @@ action Update(number seconds)
             end 
 
             highlight:SetName(item:GetName())
-            highlight:SetDescription((counter + 1) + " of " + filterHighlights:GetSize() + ": " + FormatPlace(item:GetGlobalX(), item:GetGlobalY(), item:GetGlobalZ()))
+            highlight:SetDescription((counter + 1) + " of " + filterHighlights:GetSize() + ": " + FormatPlace(item:GetGlobalX(), item:GetGlobalY(), item:GetGlobalZ()) + GetAimWords(highlight))
             counter = counter + 1
         end
 
@@ -1836,6 +2533,290 @@ action Update(number seconds)
         SceneEditorChangeEvent event
         event:Set(me, item, undefined, resultLayer, event:REMOVED)
         NotifySceneEditorChangeListeners(event)
+    end
+
+    /*
+    The scene loader reads position, size, scale, rotation, and color arrays through an outer
+    array, but SaveItem3D writes them without it. This action wraps those values so a saved item
+    can be loaded back with LoadItem3D, as CopyItems does.
+    */
+    private action WrapArrayProperties(JavaScriptObjectNotation json) returns JavaScriptObjectNotation
+        // Build a new object rather than adding to json, since Add would keep the unwrapped entry too.
+        JavaScriptObjectNotation wrapped
+        Iterator<JavaScriptObjectNotation> iterator = json:GetIterator()
+        repeat while iterator:HasNext()
+            JavaScriptObjectNotation child = iterator:Next()
+            text key = child:GetKey()
+            if key = properties:POSITION or key = properties:SIZE or key = properties:SCALE or key = properties:ROTATION or key = properties:COLOR or key = constants:EULER_ANGLES
+                JavaScriptObjectNotation outer
+                outer:SetArray()
+                outer:Add(child)
+                outer:SetKey(key)
+                wrapped:Add(outer)
+            else
+                wrapped:Add(child)
+            end
+        end
+        return wrapped
+    end
+
+    /*
+    This action returns the name for a new copy of an item. Any " Copy" suffix is removed from the
+    original name first, so copying "Coin Copy 2" also produces "Coin Copy 3" rather than "Coin Copy 2 Copy 1".
+    The number is the first one not already used by an item in the layer.
+    */
+    private action GetCopyName(EditorLayer layer, text originalName) returns text
+        text baseName = originalName
+        Array<text> parts = originalName:Split(" Copy")
+        if parts:Get(0):IsEmpty() = false
+            baseName = parts:Get(0)
+        end
+
+        integer copyNumber = 1
+        repeat while NameExistsInLayer(layer, baseName + " Copy " + copyNumber)
+            copyNumber = copyNumber + 1
+        end
+        return baseName + " Copy " + copyNumber
+    end
+
+    /*
+    This action returns true if an item in the layer has the given name. Editor items are skipped,
+    since the selection highlights share the names of the items they highlight.
+    */
+    private action NameExistsInLayer(EditorLayer layer, text name) returns boolean
+        return NameExistsInLayer(layer, name, undefined)
+    end
+
+    /*
+    This action returns true if an item in the layer other than the skipped one has the given name.
+    Editor items are skipped, since the selection highlights share the names of the items they highlight.
+    */
+    private action NameExistsInLayer(EditorLayer layer, text name, Item skip) returns boolean
+        SceneConstants constants
+        if layer is EditorLayer3D
+            EditorLayer3D layer3D = cast(EditorLayer3D, layer)
+            Iterator<Item3D> items = layer3D:GetIterator()
+            repeat while items:HasNext()
+                Item3D item = items:Next()
+                if item:HasProperty(constants:EDITOR_TAG) = false and item:GetName() = name
+                    if skip = undefined or item:Equals(skip) = false
+                        return true
+                    end
+                end
+            end
+        elseif layer is EditorLayer2D
+            EditorLayer2D layer2D = cast(EditorLayer2D, layer)
+            Iterator<Item2D> items2D = layer2D:GetIterator()
+            repeat while items2D:HasNext()
+                Item2D item2D = items2D:Next()
+                if item2D:HasProperty(constants:EDITOR_TAG) = false and item2D:GetName() = name
+                    if skip = undefined or item2D:Equals(skip) = false
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    /*
+    This action copies the selected items (CopyItems), so they can be pasted with PasteCopiedItem.
+    If nothing is selected, the screen reader says so. Quorum Studio's Edit, Copy runs it.
+    */
+    action CopySelectedItems
+        if filteredItems = undefined or filteredItems:IsEmpty()
+            SaySelection("Nothing is selected to copy")
+            return now
+        end
+        CopyItems(filteredItems)
+    end
+
+    /*
+    This action stores a copy of the given item so it can be pasted into the scene later with
+    PasteCopiedItem. It is the same as calling CopyItems with only this item.
+    */
+    action CopyItem(Item item)
+        Array<Item> items
+        items:Add(item)
+        CopyItems(items)
+    end
+
+    /*
+    This action stores copies of the given items so they can be pasted into the scene later with
+    PasteCopiedItem. Only 3D items can be copied, and other items are skipped. Terrains and
+    cameras are skipped too: a copied terrain would share the original's terrain files, and a scene
+    has one camera. Each item is saved to JSON, the same way the scene is saved, so pasting creates
+    new items and leaves the originals untouched. If nothing could be copied, the previously copied
+    items are kept. Quorum Studio's Edit, Copy runs it.
+    From qorf/quorum-language PR 138 (sudjae1, Clay-Ivie).
+    */
+    action CopyItems(Array<Item> items)
+        if items = undefined
+            return now
+        end
+
+        Array<JavaScriptObjectNotation> copies
+        Array<Item3D> originals
+        integer counter = 0
+        repeat while counter < items:GetSize()
+            Item item = items:Get(counter)
+            if item is Item3D and not (item is EditorTerrain) and not (item is CameraItem)
+                Item3D original = cast(Item3D, item)
+                JavaScriptObjectNotation saved = SaveItem3D(original)
+                if saved not= undefined
+                    copies:Add(WrapArrayProperties(saved))
+                    originals:Add(original)
+                end
+            end
+            counter = counter + 1
+        end
+
+        integer skipped = items:GetSize() - copies:GetSize()
+        if copies:IsEmpty()
+            SaySelection("Nothing was copied")
+            return now
+        end
+        copiedItemsJson = copies
+        copiedOriginals = originals
+        text message = "Copied " + copies:GetSize() + " items"
+        if copies:GetSize() = 1
+            message = "Copied " + originals:Get(0):GetName()
+        end
+        if skipped > 0
+            message = message + ", skipped " + skipped + " that can't be copied"
+        end
+        SaySelection(message)
+    end
+
+    /*
+    This action pastes the last copied items into the selected 3D layer. A single pasted item is
+    placed at the selected item, or at the cursor if no item is selected. When several items are
+    pasted, each copy is placed where its original is now, so the copies sit on top of the items
+    they were copied from. If an original has been deleted since it was copied, its copy goes where
+    the original was when it was copied. The selection and focus stay on whatever was selected
+    before pasting. The pasted items are recorded as a single insert edit so one undo removes all
+    of them. Nothing happens if no items have been copied or the selected layer is not 3D.
+    Quorum Studio's Edit, Paste runs it.
+    From qorf/quorum-language PR 138 (sudjae1, Clay-Ivie).
+    */
+    action PasteCopiedItem
+        EditorLayer layer = GetSelectedLayer()
+        if copiedItemsJson:IsEmpty() or layer is EditorLayer3D = false
+            return now
+        end
+
+        Item3D target = GetPasteTarget(cast(EditorLayer3D, layer))
+
+        // Load every copy first so the center of the group is known before anything is moved. A copy
+        // that can't be loaded is skipped; sources keeps which original each loaded copy came from.
+        Array<Item3D> copies
+        Array<integer> sources
+        number minX = 0
+        number maxX = 0
+        number minY = 0
+        number maxY = 0
+        number minZ = 0
+        number maxZ = 0
+        integer counter = 0
+        repeat while counter < copiedItemsJson:GetSize()
+            Item3D copy3D = LoadItem3D(copiedItemsJson:Get(counter))
+            if copy3D = undefined
+                SharedLogger logger
+                logger:Log("A copied item couldn't be loaded again, so it isn't pasted.")
+            else
+                boolean first = copies:IsEmpty()
+                if first or copy3D:GetX() < minX
+                    minX = copy3D:GetX()
+                end
+                if first or copy3D:GetX() > maxX
+                    maxX = copy3D:GetX()
+                end
+                if first or copy3D:GetY() < minY
+                    minY = copy3D:GetY()
+                end
+                if first or copy3D:GetY() > maxY
+                    maxY = copy3D:GetY()
+                end
+                if first or copy3D:GetZ() < minZ
+                    minZ = copy3D:GetZ()
+                end
+                if first or copy3D:GetZ() > maxZ
+                    maxZ = copy3D:GetZ()
+                end
+                copies:Add(copy3D)
+                sources:Add(counter)
+            end
+            counter = counter + 1
+        end
+        if copies:IsEmpty()
+            SaySelection("Nothing was pasted")
+            return now
+        end
+
+        number shiftX = 0
+        number shiftY = 0
+        number shiftZ = 0
+        if target not= undefined and copies:GetSize() = 1
+            shiftX = target:GetGlobalX() - (minX + maxX) * 0.5
+            shiftY = target:GetGlobalY() - (minY + maxY) * 0.5
+            shiftZ = target:GetGlobalZ() - (minZ + maxZ) * 0.5
+        end
+
+        Array<Item> pasted
+        counter = 0
+        repeat while counter < copies:GetSize()
+            Item3D copy3D = copies:Get(counter)
+            // Each pasted item is added before the next is named, so items pasted together get different numbers.
+            copy3D:SetName(GetCopyName(layer, copy3D:GetName()))
+            if copies:GetSize() > 1
+                // Several items: each copy goes on its original. A deleted original has no layer, so its
+                // copy keeps the position saved when it was copied.
+                integer source = sources:Get(counter)
+                if source < copiedOriginals:GetSize() and copiedOriginals:Get(source):GetLayer() not= undefined
+                    Item3D original = copiedOriginals:Get(source)
+                    copy3D:SetPosition(original:GetX(), original:GetY(), original:GetZ())
+                end
+            else
+                copy3D:SetPosition(copy3D:GetX() + shiftX, copy3D:GetY() + shiftY, copy3D:GetZ() + shiftZ)
+            end
+            AddToLayer(layer, copy3D)
+            pasted:Add(copy3D)
+            counter = counter + 1
+        end
+
+        SceneEditorInsertEdit edit
+        edit:Create(me, layer, pasted)
+        editManager:Add(edit)
+
+        // The selection and focus are left alone, so the announcement comes from the item that has focus.
+        if pasted:GetSize() = 1
+            SaySelection("Pasted " + pasted:Get(0):GetName())
+        else
+            SaySelection("Pasted " + pasted:GetSize() + " items")
+        end
+    end
+
+    /*
+    This action returns where pasted items should go: the selected 3D item, or the layer's cursor
+    if no 3D item is selected. A selection highlight counts as the item it highlights. The camera
+    item is skipped, so pasting while it is selected uses the cursor.
+    */
+    private action GetPasteTarget(EditorLayer3D layer) returns Item3D
+        Object selected = GetSelectedItem()
+        if selected is SelectionHighlight
+            SelectionHighlight highlight = cast(SelectionHighlight, selected)
+            selected = highlight:GetItem()
+        end
+
+        if selected not= undefined and selected is Item3D and (selected is CameraItem) = false
+            return cast(Item3D, selected)
+        end
+
+        Object cursor = layer:GetCursor()
+        if cursor is Item3D
+            return cast(Item3D, cursor)
+        end
+        return undefined
     end
 
     action CreateItemPreview(ItemBlueprint schematic) returns ItemPreview
@@ -10244,6 +11225,18 @@ The ring is one of the editor's own items: it isn't saved,
     end
 
     action Add(EditorLayer layer, Item item)
+        AddToLayer(layer, item)
+
+        SceneEditorInsertEdit edit
+        edit:Create(me, layer, item)
+        editManager:Add(edit)
+    end
+
+    /*
+    This action adds an item to a layer and notifies the change listeners, but does not record
+    an insert edit. It is used when several items are added together under one edit.
+    */
+    private action AddToLayer(EditorLayer layer, Item item)
         if layer is EditorLayer2D and item is Item2D
             EditorLayer2D layer2D = cast(EditorLayer2D, layer)
             Item2D item2D = cast(Item2D, item)
@@ -10262,10 +11255,6 @@ The ring is one of the editor's own items: it isn't saved,
         SceneEditorChangeEvent event
         event:Set(me, item, undefined, layer, event:ADDED)
         NotifySceneEditorChangeListeners(event)
-
-        SceneEditorInsertEdit edit
-        edit:Create(me, layer, item)
-        editManager:Add(edit)
     end
 
     action AddLayer(EditorLayer layer)
@@ -11302,6 +12291,7 @@ The ring is one of the editor's own items: it isn't saved,
         end
         selectionXDirection = direction
         if direction = 0
+            FinishKeyboardMoveEdit()
             AnnounceSelectionStopped()
         end
     end
@@ -11316,6 +12306,7 @@ The ring is one of the editor's own items: it isn't saved,
         end
         selectionYDirection = direction
         if direction = 0
+            FinishKeyboardMoveEdit()
             AnnounceSelectionStopped()
         end
     end
@@ -11330,6 +12321,7 @@ The ring is one of the editor's own items: it isn't saved,
         end
         selectionZDirection = direction
         if direction = 0
+            FinishKeyboardMoveEdit()
             AnnounceSelectionStopped()
         end
     end
@@ -11370,6 +12362,12 @@ The ring is one of the editor's own items: it isn't saved,
                 text way = placement:DescribeMove(positionAtMoveStart, position)
                 if way not= ""
                     message = way + ". " + message
+                end
+                // A spotlight then says what its beam points at from its new
+                // place, as its own sentence: "Pointing at Table, 4.2 meters away."
+                text aim = RefreshAim(item3D)
+                if aim not= ""
+                    message = message + " P" + aim:GetSubtext(3) + "."
                 end
                 ShowViewCue(message, item3D)
             else
@@ -11456,6 +12454,39 @@ The ring is one of the editor's own items: it isn't saved,
         return GetSelectionXDirection() not= 0 or GetSelectionYDirection() not= 0 or GetSelectionZDirection() not= 0
     end
 
+    /*
+    This action returns what a selected spotlight points at, after a comma,
+    such as ", pointing at Table, 4.2 meters away", or "" for any other
+    item. A spotlight's turn speech and its focus description end with it.
+
+    Attribute: Parameter item A selection's highlight
+    Attribute: Returns The words, or ""
+    */
+    private action GetAimWords(Item item) returns text
+        if not (item is SpotLightSelectionHighlight) or not (GetSelectedLayer() is EditorLayer3D)
+            return ""
+        end
+        SpotLightSelectionHighlight highlight = cast(SpotLightSelectionHighlight, item)
+        EditorSpotLight light = highlight:GetEditorSpotLight()
+        if light = undefined
+            return ""
+        end
+        return ", " + placement:DescribeAim(me, cast(EditorLayer3D, GetSelectedLayer()), light)
+    end
+
+    /*
+    This action is called when a turn key comes up. A spotlight's focus
+    description is set again, so it names what the light points at now.
+    Returns what the light points at, as GetAimWords does.
+    */
+    private action RefreshAim(Item item) returns text
+        if not (item is SpotLightSelectionHighlight)
+            return ""
+        end
+        SetFilterHighlightData()
+        return GetAimWords(item)
+    end
+
     action SetSelectionYawDirection(integer direction)
         selectionYawDirection = direction
 
@@ -11463,7 +12494,7 @@ The ring is one of the editor's own items: it isn't saved,
             if GetKeyFocus() is EditorItem3D
                 EditorItem3D focus = cast(EditorItem3D, GetKeyFocus())
                 number yaw = math:Round(focus:GetYaw(), 1)
-                SayThroughViewCue(focus:GetName() + ", yaw " + yaw, focus)
+                SayThroughViewCue(focus:GetName() + ", yaw " + yaw + RefreshAim(focus), focus)
             end
         end
     end
@@ -11479,7 +12510,7 @@ The ring is one of the editor's own items: it isn't saved,
             if GetKeyFocus() is EditorItem3D
                 EditorItem3D focus = cast(EditorItem3D, GetKeyFocus())
                 number pitch = math:Round(focus:GetPitch(), 1)
-                SayThroughViewCue(focus:GetName() + ", pitch " + pitch, focus)
+                SayThroughViewCue(focus:GetName() + ", pitch " + pitch + RefreshAim(focus), focus)
             end
         end
     end
@@ -11495,7 +12526,7 @@ The ring is one of the editor's own items: it isn't saved,
             if GetKeyFocus() is EditorItem3D
                 EditorItem3D focus = cast(EditorItem3D, GetKeyFocus())
                 number roll = math:Round(focus:GetRoll(), 1)
-                SayThroughViewCue(focus:GetName() + ", roll " + roll, focus)
+                SayThroughViewCue(focus:GetName() + ", roll " + roll + RefreshAim(focus), focus)
             elseif GetKeyFocus() is EditorItem2D
                 EditorItem2D focus = cast(EditorItem2D, GetKeyFocus())
                 number rotation = math:Round(focus:GetRotation(), 1)
@@ -12237,6 +13268,12 @@ The ring is one of the editor's own items: it isn't saved,
             return json
         else
             JavaScriptObjectNotation json = parent:DefaultSceneManager:SaveItem3D(item)
+            // The yaw, pitch and roll it was turned by, which only the
+            // editor reads back.
+            if json not= undefined and item:HasProperty(constants:EULER_ANGLES)
+                JavaScriptObjectNotation turned = item:GetProperty(constants:EULER_ANGLES)
+                json:Add(constants:EULER_ANGLES, NewJsonArray(turned:Get(0):GetNumber(), turned:Get(1):GetNumber(), turned:Get(2):GetNumber()))
+            end
             return json
         end
     end
@@ -12345,6 +13382,16 @@ The ring is one of the editor's own items: it isn't saved,
         return file
     end
 
+    /*
+        Returns a saved angle, which a scene file may give as a whole number.
+    */
+    private action ReadAngle(JavaScriptObjectNotation value) returns number
+        if value:IsInteger()
+            return value:GetInteger()
+        end
+        return value:GetNumber()
+    end
+
     private action CustomLoadProperty3D(Item3D item, text key, JavaScriptObjectNotation json) returns boolean
         SceneConstants constants
         if key = properties:PHYSICS_ENABLED
@@ -12384,7 +13431,24 @@ The ring is one of the editor's own items: it isn't saved,
             end
             return true
         elseif key = constants:EULER_ANGLES
-            
+            // The yaw, pitch and roll the item was turned by in the editor,
+            // kept on it for its selection box and Properties. A game uses
+            // the saved rotation instead.
+            JavaScriptObjectNotation saved = json:GetObject(key)
+            // Read from a scene file, the array is inside another one, as
+            // the position's is.
+            if saved:GetSize() = 1
+                saved = saved:Get(0)
+            end
+            if saved:GetSize() = 3
+                JavaScriptObjectNotation angles
+                angles:SetArray()
+                angles:Add(ReadAngle(saved:Get(0)))
+                angles:Add(ReadAngle(saved:Get(1)))
+                angles:Add(ReadAngle(saved:Get(2)))
+                item:SetProperty(constants:EULER_ANGLES, angles)
+            end
+            return true
         end
 
         return false

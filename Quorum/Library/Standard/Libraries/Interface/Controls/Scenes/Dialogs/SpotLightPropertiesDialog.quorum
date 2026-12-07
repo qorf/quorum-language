@@ -17,17 +17,24 @@ use Libraries.Interface.Controls.Scenes.Items.Highlights.SpotLightSelectionHighl
 
 /*
     The SpotLightPropertiesDialog is a selected spotlight's section in the
-    Properties panel: its name, color, intensity, cone and range. The cone's
+    Properties panel: its name, position, color, intensity, cone and range. The cone's
     angles are half-angles, in degrees, from the way the light points: full
     strength inside the inner one, fading to nothing at the outer one. A
     range of 0 works out how far the light reaches from its intensity. The
-    spotlight is aimed by turning it, with the editor's rotate keys.
+    spotlight shines straight down, and is aimed by turning it, with its
+    Yaw, Pitch and Roll or with the editor's rotate keys.
 */
 class SpotLightPropertiesDialog is PropertiesDialog
     // How wide the sliders' labels are, before the interface scale.
     constant number LABEL_WIDTH = 100
 
     TextField nameField = undefined
+    TextField positionXField = undefined
+    TextField positionYField = undefined
+    TextField positionZField = undefined
+    TextField yawField = undefined
+    TextField pitchField = undefined
+    TextField rollField = undefined
     TextField redField = undefined
     TextField greenField = undefined
     TextField blueField = undefined
@@ -38,6 +45,9 @@ class SpotLightPropertiesDialog is PropertiesDialog
 
     // The spotlight whose settings are shown, or undefined.
     EditorSpotLight light = undefined
+    // Its selection highlight. The position is set on it, which moves the
+    // light with it, as the point light's section does.
+    SpotLightSelectionHighlight highlight = undefined
 
     // True while the fields are being filled, so filling them isn't taken
     // as typing.
@@ -59,13 +69,17 @@ class SpotLightPropertiesDialog is PropertiesDialog
         SetHeading(headingLabel)
 
         nameField = AddField(panel, focusArray, "Name:", "Name")
+        AddPositionFields(panel, focusArray)
+        yawField = AddSlider(panel, focusArray, "Yaw:", "Yaw, the turn left or right, in degrees", -180, 180, 1, 15, "degrees")
+        pitchField = AddSlider(panel, focusArray, "Pitch:", "Pitch, the tilt up or down, in degrees", -90, 90, 1, 15, "degrees")
+        rollField = AddSlider(panel, focusArray, "Roll:", "Roll, the lean to either side, in degrees", -180, 180, 1, 15, "degrees")
         redField = AddSlider(panel, focusArray, "Red:", "Red, from 0 to 1", 0, 1, 0.01, 0.1, "")
         greenField = AddSlider(panel, focusArray, "Green:", "Green, from 0 to 1", 0, 1, 0.01, 0.1, "")
         blueField = AddSlider(panel, focusArray, "Blue:", "Blue, from 0 to 1", 0, 1, 0.01, 0.1, "")
-        intensityField = AddField(panel, focusArray, "Intensity:", "Intensity")
+        intensityField = AddSlider(panel, focusArray, "Intensity:", "Intensity, from 0 to 100", 0, 100, 1, 10, "")
         innerField = AddSlider(panel, focusArray, "Inner angle:", "Inner angle, in degrees, of full strength", 0, 90, 1, 5, "degrees")
         outerField = AddSlider(panel, focusArray, "Outer angle:", "Outer angle, in degrees, where the light ends", 0, 90, 1, 5, "degrees")
-        rangeField = AddField(panel, focusArray, "Range:", "Range, in world units, or 0 to work it out from the intensity")
+        rangeField = AddSlider(panel, focusArray, "Range:", "Range, in world units, or 0 to work it out from the intensity", 0, 500, 1, 10, "units")
     end
 
     /*
@@ -85,6 +99,55 @@ class SpotLightPropertiesDialog is PropertiesDialog
         field:AddTextChangeListener(me)
         panel:Add(sliderField)
         focusArray:Add(sliderField:GetSlider())
+        focusArray:Add(field)
+        return field
+    end
+
+    /*
+        Adds the position: a label and the X, Y and Z fields on one line, as
+        the point light's section has them.
+    */
+    private action AddPositionFields(Control panel, Array<Control> focusArray)
+        FlowLayout positionLayout
+        Control positionContainer
+        positionContainer:SetLayout(positionLayout)
+        positionContainer:SetPercentageWidth(1.0)
+        positionContainer:SetVerticalLayoutMode(positionContainer:FIT_CONTENTS)
+        positionContainer:SetLeftMargin(20)
+        positionContainer:SetTopMargin(6)
+        positionContainer:SetRightMargin(30)
+        positionContainer:SetBottomMargin(6)
+
+        Label positionLabel
+        positionLabel:SetText("Position:")
+        positionLabel:SetRightMargin(10)
+        positionContainer:Add(positionLabel)
+
+        FlowLayout fieldLayout
+        Control fieldContainer
+        fieldContainer:SetLayout(fieldLayout)
+        fieldContainer:SetName("Position Fields")
+        fieldContainer:SetHorizontalLayoutMode(fieldContainer:FILL)
+        positionXField = AddPositionField(fieldContainer, focusArray, "X")
+        positionYField = AddPositionField(fieldContainer, focusArray, "Y")
+        positionZField = AddPositionField(fieldContainer, focusArray, "Z")
+        positionContainer:Add(fieldContainer)
+        panel:Add(positionContainer)
+    end
+
+    /*
+        Adds one of the position's fields, a third of the line wide.
+    */
+    private action AddPositionField(Control container, Array<Control> focusArray, text name) returns TextField
+        TextField field
+        field:SetName(name)
+        field:SetText("")
+        field:SetFocusable(true)
+        field:AddTextChangeListener(me)
+        field:SetRightMargin(8)
+        field:SetPercentageWidth(0.33)
+        field:SetPixelWidth(-8)
+        container:Add(field)
         focusArray:Add(field)
         return field
     end
@@ -141,6 +204,7 @@ class SpotLightPropertiesDialog is PropertiesDialog
             end
         else
             light = undefined
+            highlight = undefined
             if IsShowing()
                 Hide()
             end
@@ -154,13 +218,20 @@ class SpotLightPropertiesDialog is PropertiesDialog
         if not (item is SpotLightSelectionHighlight)
             return now
         end
-        SpotLightSelectionHighlight highlight = cast(SpotLightSelectionHighlight, item)
-        light = highlight:GetEditorSpotLight()
+        SpotLightSelectionHighlight selected = cast(SpotLightSelectionHighlight, item)
+        highlight = selected
+        light = selected:GetEditorSpotLight()
         if light = undefined
             return now
         end
         updating = true
         SetText(nameField, light:GetName())
+        SetText(positionXField, "" + selected:GetX())
+        SetText(positionYField, "" + selected:GetY())
+        SetText(positionZField, "" + selected:GetZ())
+        SetText(yawField, "" + selected:GetYaw())
+        SetText(pitchField, "" + selected:GetPitch())
+        SetText(rollField, "" + selected:GetRoll())
         Color color = light:GetColor()
         if color not= undefined
             SetText(redField, "" + color:GetRed())
@@ -196,6 +267,54 @@ class SpotLightPropertiesDialog is PropertiesDialog
             if nameField:GetText() not= light:GetName()
                 light:SetName(nameField:GetText())
             end
+            return now
+        end
+        // A position may be below 0, so it is read on its own. The
+        // highlight moves the light with it.
+        if control:Equals(positionXField) or control:Equals(positionYField) or control:Equals(positionZField)
+            if highlight = undefined
+                return now
+            end
+            TextField positionField = cast(TextField, control)
+            number place = 0
+            check
+                place = positionField:GetText():ParseNumber()
+            detect e is Error
+                return now
+            end
+            if control:Equals(positionXField)
+                highlight:SetX(place)
+            elseif control:Equals(positionYField)
+                highlight:SetY(place)
+            else
+                highlight:SetZ(place)
+            end
+            return now
+        end
+        // The angles may be below 0 too. Turning the highlight turns the
+        // light with it, which aims it.
+        if control:Equals(yawField) or control:Equals(pitchField) or control:Equals(rollField)
+            if highlight = undefined
+                return now
+            end
+            TextField angleField = cast(TextField, control)
+            number angle = 0
+            check
+                angle = angleField:GetText():ParseNumber()
+            detect e is Error
+                return now
+            end
+            number yaw = highlight:GetYaw()
+            number pitch = highlight:GetPitch()
+            number roll = highlight:GetRoll()
+            if control:Equals(yawField)
+                yaw = angle
+            elseif control:Equals(pitchField)
+                pitch = angle
+            else
+                roll = angle
+            end
+            highlight:SetRotation(yaw, pitch, roll)
             return now
         end
         number value = ReadNumber(cast(TextField, control))

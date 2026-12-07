@@ -779,7 +779,20 @@ number restitution = 0
             audio = cast(Audio3D, item)
 
             // Audio needs to be loaded before we can set any of its other properties.
-            audio:Load(json:GetValue(properties:FILE))
+            // A sound placed in the scene editor but not given a file yet has
+            // nothing to load, so it is left out and the rest of the scene
+            // loads. The scene editor loads sounds itself and keeps it.
+            // From qorf/quorum-language PR 138 (sudjae1, Clay-Ivie).
+            text audioFile = ""
+            if json:HasValue(properties:FILE)
+                audioFile = json:GetValue(properties:FILE)
+            end
+            if audioFile = undefined or audioFile = ""
+                SharedLogger logger
+                logger:Log("The sound " + json:GetValue(properties:NAME) + " has no file, so it is left out of the scene.")
+                return undefined
+            end
+            audio:Load(audioFile)
         end
 
         Array<text> keys = json:GetKeys()
