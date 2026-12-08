@@ -3,15 +3,82 @@ package Libraries.Interface.Controls.Charts
 use Libraries.Game.Graphics.Drawable
 use Libraries.Interface.Controls.Icon
 use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.BezierCurve
 use Libraries.Interface.Controls.Charts.Graphics.ChartDrawable
 
 class LineSegment is ChartDrawable
     ChartPoint point1
     ChartPoint point2
 
+    /*
+    The segment is drawn by this curve, a straight Bezier curve that the
+    shader smooths at its edges. A rotated rectangle looks jagged in OpenGL
+    and Vulkan. The segment keeps no texture of its own, but it still holds
+    the line's color, which the SVG writer reads.
+    */
+    BezierCurve curve
+
     on create
         SetFocusable(true)
         SetAccessibilityCode(parent:Item:CHART_ITEM)
+        curve:SetDrawPoints(false)
+        Add(curve)
+    end
+
+    /*
+    This action places the segment between two points, given in the
+    coordinates of the segment's parent, and sets how thick it is drawn.
+
+    Attribute: Parameter x1 The x coordinate of the first end.
+    Attribute: Parameter y1 The y coordinate of the first end.
+    Attribute: Parameter x2 The x coordinate of the second end.
+    Attribute: Parameter y2 The y coordinate of the second end.
+    Attribute: Parameter thickness The width of the line, in pixels.
+    Attribute: Parameter lineColor The color to draw the segment in.
+    */
+    action SetEnds(number x1, number y1, number x2, number y2, number thickness, Color lineColor)
+        number padding = thickness
+        number left = x1
+        number right = x2
+        if x2 < x1
+            left = x2
+            right = x1
+        end
+        number bottom = y1
+        number top = y2
+        if y2 < y1
+            bottom = y2
+            top = y1
+        end
+
+        number boxWidth = right - left + 2 * padding
+        number boxHeight = top - bottom + 2 * padding
+        SetRotation(0)
+        SetPosition(left - padding, bottom - padding)
+        SetSize(boxWidth, boxHeight)
+
+        number startX = x1 - left + padding
+        number startY = y1 - bottom + padding
+        number endX = x2 - left + padding
+        number endY = y2 - bottom + padding
+        number stepX = (endX - startX) / 3.0
+        number stepY = (endY - startY) / 3.0
+
+        curve:SetPosition(0, 0)
+        curve:SetSize(boxWidth, boxHeight)
+        curve:SetLineThickness(thickness)
+        parent:Drawable:SetColor(lineColor)
+        curve:SetBackgroundColor(lineColor)
+        curve:Set(startX, startY, startX + stepX, startY + stepY, startX + 2 * stepX, startY + 2 * stepY, endX, endY)
+    end
+
+    /*
+    This action returns the curve that draws the segment.
+
+    Attribute: Returns The BezierCurve drawn for this segment.
+    */
+    action GetCurve returns BezierCurve
+        return curve
     end
 
     action GetPoint1 returns ChartPoint
@@ -37,5 +104,6 @@ class LineSegment is ChartDrawable
         point1:SetColor(lineColor)
         point2:SetColor(lineColor)
         parent:Drawable:SetColor(lineColor)
+        curve:SetBackgroundColor(lineColor)
     end
 end

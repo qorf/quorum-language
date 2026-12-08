@@ -1217,6 +1217,21 @@ number descent = chart:GetSubtitleLabel():GetFont():GetMaximumDescent()
     */
     private action AddSubChartTitle(ScalableVectorGraphics canvas, ChartAreaPanel subChartArea)
         Label subChartTitle
+        Drawable titleStrip = subChartArea:GetTitleStrip()
+        if titleStrip not= undefined and subChartArea:GetLabel() not= undefined
+            if titleStrip:IsShowing() and titleStrip:GetWidth() > 0
+                Color stripColor = titleStrip:GetColor()
+                Rectangle strip
+                strip:SetSize(titleStrip:GetWidth(), titleStrip:GetHeight())
+                strip:SetPosition(titleStrip:GetGlobalX(), TranslatePositionY(titleStrip) - titleStrip:GetHeight())
+                strip:SetFill(stripColor)
+                strip:SetFillOpacity(stripColor)
+                if HasAccessibility()
+                    strip:SetAriaHidden("true")
+                end
+                canvas:Add(strip)
+            end
+        end
         if subChartArea:GetLabel() not= undefined
             subChartTitle:SetText(subChartArea:GetLabel():GetText())
             subChartTitle:SetTextAnchor("left")

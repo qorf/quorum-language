@@ -102,6 +102,9 @@ class LinePath is Control
     // The default is 1. Increasing the tension reduces the severity of the curve.
     number tension = 1
 
+    // When false, the path draws straight lines between its points instead of a curve.
+    boolean smooth = true
+
     // The two extra points needed for the Catmull-Rom spline, one at the beginning and one at the end.
     Vector2 catmullRomStart
     Vector2 catmullRomEnd
@@ -596,21 +599,39 @@ painter2D:Flush()
             curve:SetPoint1(p1)
             curve:SetPoint2(p2)
 
-            Vector2 c1
-            c1:Set(p2)
-            c1:Subtract(p0)
-            c1:Scale(1.0 / (6.0 * tension))
-            c1:Add(p1)
-            curve:SetControlPoint1(c1)
+            if smooth
+                Vector2 c1
+                c1:Set(p2)
+                c1:Subtract(p0)
+                c1:Scale(1.0 / (6.0 * tension))
+                c1:Add(p1)
+                curve:SetControlPoint1(c1)
 
-            Vector2 c2
-            c2:Set(p2)
-            Vector2 temp
-            temp:Set(p3)
-            temp:Subtract(p1)
-            temp:Scale(1.0 / (6.0 * tension))
-            c2:Subtract(temp)
-            curve:SetControlPoint2(c2)
+                Vector2 c2
+                c2:Set(p2)
+                Vector2 temp
+                temp:Set(p3)
+                temp:Subtract(p1)
+                temp:Scale(1.0 / (6.0 * tension))
+                c2:Subtract(temp)
+                curve:SetControlPoint2(c2)
+            else
+                // Control points a third and two thirds of the way along make a straight line.
+                Vector2 step
+                step:Set(p2)
+                step:Subtract(p1)
+                step:Scale(1.0 / 3.0)
+
+                Vector2 c1
+                c1:Set(p1)
+                c1:Add(step)
+                curve:SetControlPoint1(c1)
+
+                Vector2 c2
+                c2:Set(c1)
+                c2:Add(step)
+                curve:SetControlPoint2(c2)
+            end
 
             curve:SetBackgroundColor(GetBackgroundColor())
             curve:SetIconColor(GetIconColor())
@@ -888,6 +909,65 @@ end
     */
     action SetLineThickness(number lineThickness)
         me:lineThickness = lineThickness
+    end
+
+    /*
+    This action sets whether the LinePath draws a smooth curve through its points, or straight lines
+    between them. By default, the path is smooth.
+
+    Attribute: Parameter smooth True to draw a smooth curve, or false to draw straight lines.
+
+    Attribute: Example
+use Libraries.Game.Game
+use Libraries.Game.Graphics.LinePath
+
+class Main is Game
+    action Main
+        StartGame()
+    end
+
+    action CreateGame
+        LinePath path
+        path:SetSize(400, 400)
+        path:Add(50, 50)
+        path:Add(200, 350)
+        path:Add(350, 50)
+
+        // Draw straight lines between the points.
+        path:SetSmooth(false)
+        Add(path)
+    end
+end
+    */
+    action SetSmooth(boolean smooth)
+        me:smooth = smooth
+        shouldRecalculate = true
+    end
+
+    /*
+    This action returns whether the LinePath draws a smooth curve through its points, or straight
+    lines between them.
+
+    Attribute: Returns True if the path is smooth, or false if it draws straight lines.
+
+    Attribute: Example
+use Libraries.Game.Game
+use Libraries.Game.Graphics.LinePath
+
+class Main is Game
+    action Main
+        StartGame()
+    end
+
+    action CreateGame
+        LinePath path
+        path:SetSmooth(false)
+        boolean smooth = path:IsSmooth()
+    end
+end
+    */
+    action IsSmooth returns boolean
+        return smooth
     end
 
     /*

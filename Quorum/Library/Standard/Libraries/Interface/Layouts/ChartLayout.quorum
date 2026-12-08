@@ -150,40 +150,84 @@ class ChartLayout is Layout
                     integer width = cast(integer, (chartAreaContainer:GetWidth()-tilePadding*(horizontalSections-1))/horizontalSections)
                     integer labelArea = 0
                     
-                    // Calculate the maximum font size for the sub chart labels.
-                    // This way they can be uniformly sized.
+                    // Size the sub chart titles from the axis titles, not from the panel's 
+                    // height, so they are the same size in every kind of chart and every 
+                    // grid: a little smaller than the axis titles, larger than the tick 
+                    // labels. Every title gets the smallest size that fits all of them, 
+                    // and the title area above each panel is fit to that size.
                     integer fontSize = 0
                     if chart:IsShowingSubChartAreaTitles()
-                        labelArea = cast(integer, height*0.10)
+                        // Charts without an x axis, like pie charts, never size its title, 
+                        // so use the size the chart would give it.
+                        number scale = chart:GetInterfaceScale()
+                        number automaticTitleSize = ((chart:GetHeight() + chart:GetWidth()) / scale / 2) * 0.025
+                        integer targetSize = cast(integer, automaticTitleSize * 0.8)
+                        ChartLabel axisTitle = chart:GetHorizontalPanel():GetTitleLabel()
+                        if axisTitle not= undefined and chart:IsShowingXAxis()
+                            if axisTitle:GetFontSize() > 0
+                                targetSize = cast(integer, axisTitle:GetFontSize() * 0.8)
+                            end
+                        end
+                        if targetSize < 10
+                            targetSize = 10
+                        end
+
+                        fontSize = targetSize
                         integer i = 0
                         repeat while i < chart:GetSubChartAreas():GetSize()
                             ChartLabel label = chart:GetSubChartAreas():Get(i):GetLabel()
                             if label not= undefined
-                                label:SetFontSize(cast(integer, labelArea*0.75 / chart:GetInterfaceScale()))
+                                label:SetFontSize(targetSize)
                                 if label:GetWidth() > width
                                     integer newSize = cast(integer, label:GetFontSize() * (width/label:GetWidth()))
-                                    label:SetFontSize(newSize)
+                                    if newSize < fontSize
+                                        fontSize = newSize
+                                    end
                                 end
-                                if label:GetFontSize() < 18
-                                    label:SetFontSize(18)
-                                end
-                                fontSize = label:GetFontSize()
                             end
                             i = i + 1
                         end
+                        if fontSize < 10
+                            fontSize = 10
+                        end
+
+                        number labelHeight = 0
+                        i = 0
+                        repeat while i < chart:GetSubChartAreas():GetSize()
+                            ChartLabel label = chart:GetSubChartAreas():Get(i):GetLabel()
+                            if label not= undefined
+                                label:SetFontSize(fontSize)
+                                if label:GetHeight() > labelHeight
+                                    labelHeight = label:GetHeight()
+                                end
+                            end
+                            i = i + 1
+                        end
+                        labelArea = cast(integer, labelHeight * 1.6)
                     end
 
-                    // Layout the sub chart areas
+                    // Layout the sub chart areas, filling rows from the top, so the 
+                    // order on screen matches the reading and navigation order. Each 
+                    // column's x axis goes under its lowest panel.
+                    integer panelCount = chart:GetSubChartAreas():GetSize()
+                    integer visiblePanels = 0
+                    integer panelIndex = 0
+                    repeat while panelIndex < panelCount
+                        if chart:GetSubChartAreas():Get(panelIndex):IsShowing()
+                            visiblePanels = visiblePanels + 1
+                        end
+                        panelIndex = panelIndex + 1
+                    end
                     integer x = 0
-                    integer y = 0
+                    integer y = (verticalSections - 1) * (height + tilePadding)
                     integer j = 0
                     integer k = 0
                     i = 0
-                    repeat while i < chart:GetSubChartAreas():GetSize()
+                    repeat while i < panelCount
                         ChartAreaPanel subContainer = chart:GetSubChartAreas():Get(i)
                         if x + width > chartAreaContainer:GetWidth()
                             x = 0
-                            y = y + height + tilePadding
+                            y = y - height - tilePadding
                         end
                         subContainer:SetPosition(x, y)
                         subContainer:SetSize(width, height-labelArea)
@@ -199,10 +243,22 @@ class ChartLayout is Layout
                         if subContainer:GetLabel() not= undefined
                             ChartLabel subchartLabel = subContainer:GetLabel()
                             subchartLabel:SetFontSize(fontSize)
-                            subchartLabel:SetPosition(width/2-(subchartLabel:GetWidth()/2), subContainer:GetHeight()+labelArea/6)
+                            subchartLabel:SetPosition(width/2-(subchartLabel:GetWidth()/2), subContainer:GetHeight() + (labelArea - subchartLabel:GetHeight())/2)
+                        end
+                        // The light band behind the title spans the panel's width.
+                        Drawable titleStrip = subContainer:GetTitleStrip()
+                        if titleStrip not= undefined
+                            if labelArea > 0
+                                titleStrip:LoadFilledRectangle(width, labelArea, chart:GetSubChartTitleBackgroundColor())
+                                titleStrip:SetPosition(0, subContainer:GetHeight())
+                                titleStrip:Show()
+                            else
+                                titleStrip:Hide()
+                            end
                         end
                         LayoutChartContent(chart, subContainer)
-                        if y = 0 and k < horizontalContainer:GetNumberOfSections()
+                        boolean lowestInColumn = (i + horizontalSections >= visiblePanels)
+                        if lowestInColumn and k < horizontalContainer:GetNumberOfSections()
                             HorizontalAxisPanel subAxis = chart:GetSubHorizontalPanels():Get(k)
                             subAxis:SetPosition(x,y)
                             subAxis:SetSize(width,horizontalContainer:GetHeight())

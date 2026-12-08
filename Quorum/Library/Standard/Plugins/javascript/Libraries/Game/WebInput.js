@@ -1576,8 +1576,21 @@ function plugins_quorum_Libraries_Game_WebInput_()
             
             if (event.deltaY !== undefined)
             {
-                quorumEvent.Set_Libraries_Interface_Events_MouseEvent__scrollAmount_(-event.deltaY | 0);
-                gameInfo.plugins_quorum_Libraries_Game_WebInput_.mouseInfo.wheel = -event.deltaY;
+                // Quorum's scroll amount is in wheel steps, as GLFW gives it on
+                // the desktop: about 1 per notch, with fractions for a trackpad.
+                // Browsers report pixels (a notch is about 100), lines (a notch
+                // is usually 3) or, with "scroll one screen at a time", pages.
+                var steps = -event.deltaY;
+                if (event.deltaMode === 0)
+                    steps = steps / 100;
+                else if (event.deltaMode === 1)
+                    steps = steps / 3;
+                else if (event.deltaMode === 2)
+                    steps = steps * 10;
+                // No "| 0": the amount is a number, and truncating would drop
+                // small trackpad movements once they're divided.
+                quorumEvent.Set_Libraries_Interface_Events_MouseEvent__scrollAmount_(steps);
+                gameInfo.plugins_quorum_Libraries_Game_WebInput_.mouseInfo.wheel = steps;
             }
             
             return quorumEvent;

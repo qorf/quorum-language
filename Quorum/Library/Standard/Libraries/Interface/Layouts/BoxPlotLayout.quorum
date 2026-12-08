@@ -82,6 +82,24 @@ class BoxPlotLayout is ChartLayout
         horizontal = chart:GetHorizontalFlag() // Default is vertical
         separateBySeries = chart:IsSeparatedBySeries()
         separateByFactor = chart:IsSeparatedByFactor()
+
+        // Separated by panel: this call lays out one panel, which holds the
+        // groups whose panel name is the panel's name, spaced as an ordinary
+        // grouped chart.
+        boolean byPanel = chart:IsSeparatedByPanel()
+        if byPanel
+            Array<PlotGroup> panelGroups
+            integer panelIndex = 0
+            repeat while panelIndex < plotGroups:GetSize()
+                if plotGroups:Get(panelIndex):GetPanel() = chartAreaContainer:GetName()
+                    panelGroups:Add(plotGroups:Get(panelIndex))
+                end
+                panelIndex = panelIndex + 1
+            end
+            plotGroups = panelGroups
+            separateByFactor = false
+        end
+        boolean separated = chart:IsSeparated() and not byPanel
         boolean useFactor = (chart:GetFactorList() not= undefined)
 
         // These calculate the necessary dimensions of the boxplots
@@ -118,7 +136,7 @@ class BoxPlotLayout is ChartLayout
                     integer plotCount = group:GetSize()
 
                     integer plotsPerPanel = plotCount
-                    if chart:IsSeparated()
+                    if separated
                         plotsPerPanel = 1
                     end
 
@@ -143,7 +161,7 @@ class BoxPlotLayout is ChartLayout
                         Plot plot = group:Get(k)
                         //Give each chart an alloted section  
                         integer startw = width*k
-                        if not chart:HasGroups() or chart:IsSeparated()
+                        if not chart:HasGroups() or separated
                             startw = startpanelw
                             if separateBySeries
                                 if useFactor

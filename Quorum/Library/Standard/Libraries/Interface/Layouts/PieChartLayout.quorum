@@ -149,62 +149,77 @@ maxRadialOffset = slice:GetRadialOffset() + chart:GetDefaultRadialOffset()
  - "INSIDE_SLICE"
  - "INSIDE_DONUT"
 */
-                        number radialOffset = 1
                         text annotationPlacement = chart:GetAnnotationPlacement()
                         if pieBox:Get(i):IsSmall()
                             annotationPlacement = "OUTSIDE"
                             label:SetFontColor(color:Black())
                         end
-                        if annotationPlacement = "INSIDE_SLICE"
-                            if chart:GetDonutHolePercent() > 0
-                                radialOffset = ( ((radius + chart:GetDefaultRadialOffset() + slice:GetRadialOffset()) / radius) + chart:GetDonutHolePercent())/ 2
-                            else
-                                radialOffset = ( ((radius + chart:GetDefaultRadialOffset() + slice:GetRadialOffset()) / radius) + chart:GetDonutHolePercent())/ 1.8
-                            end
-                        elseif annotationPlacement = "INSIDE_DONUT"
-                            radialOffset = (chart:GetDonutHolePercent())
-                        elseif annotationPlacement = "OUTSIDE"
-                            radialOffset = (radius + maxRadialOffset) / radius
-                        end
                         slice:SetUnitX(math:Cosine(math:DegreesToRadians(currentTheta)))
                         slice:SetUnitY(math:Sine(math:DegreesToRadians(currentTheta)))
-                        integer x = cast(integer, middleX + (radius * radialOffset) * slice:GetUnitX())
-                        integer y = cast(integer, middleY + (radius * radialOffset) * slice:GetUnitY())
-                        number degrees = currentTheta mod 360
-                        if degrees < 0
-                            degrees = 360 + degrees
+
+                        // Inside a slice, measure from the slice as drawn: its outer radius 
+                        // leaves room for the offsets, and it is pushed out by its own offset.
+                        // The label shrinks until its corners all sit inside the slice; if it 
+                        // still doesn't fit at a small size, it goes outside the pie.
+                        if annotationPlacement = "INSIDE_SLICE"
+                            number shift = chart:GetDefaultRadialOffset() + slice:GetRadialOffset()
+                            number outerRadius = radius - maxRadialOffset - selectionPadding
+                            number innerRadius = donutHolePercent * radius
+                            number anchor = outerRadius * 0.62
+                            if innerRadius > 0
+                                anchor = (innerRadius + outerRadius) / 2
+                            end
+                            number halfSpan = percent * 180
+                            integer startingSize = label:GetFontSize()
+                            boolean fits = PlaceInsideSlice(label, middleX, middleY, anchor + shift, innerRadius + shift, outerRadius + shift, currentTheta, halfSpan, slice:GetUnitX(), slice:GetUnitY())
+                            repeat while not fits and label:GetFontSize() > 10
+                                label:SetFontSize(label:GetFontSize() - 1)
+                                fits = PlaceInsideSlice(label, middleX, middleY, anchor + shift, innerRadius + shift, outerRadius + shift, currentTheta, halfSpan, slice:GetUnitX(), slice:GetUnitY())
+                            end
+                            if not fits
+                                label:SetFontSize(startingSize)
+                                label:SetFontColor(color:Black())
+                                annotationPlacement = "OUTSIDE"
+                            end
                         end
-                        if degrees >= 0 and degrees < 90
-                            if chart:GetAnnotationPlacement() = "INSIDE_DONUT"
-                                label:SetPosition(x-label:GetWidth(), y-label:GetHeight())
-                            elseif chart:GetAnnotationPlacement() = "INSIDE_SLICE"
-                                label:SetPosition(x-label:GetWidth()/2, y-label:GetHeight()/2)
-                            else
-                                label:SetPosition(x, y)
+
+                        if annotationPlacement not= "INSIDE_SLICE"
+                            number radialOffset = 1
+                            if annotationPlacement = "INSIDE_DONUT"
+                                radialOffset = (chart:GetDonutHolePercent())
+                            elseif annotationPlacement = "OUTSIDE"
+                                radialOffset = (radius + maxRadialOffset) / radius
                             end
-                        elseif degrees >= 90 and degrees < 180
-                            if chart:GetAnnotationPlacement() = "INSIDE_DONUT"
-                                label:SetPosition(x, y-label:GetHeight())
-                            elseif chart:GetAnnotationPlacement() = "INSIDE_SLICE"
-                                label:SetPosition(x-label:GetWidth()/2, y-label:GetHeight()/2)
-                            else
-                                label:SetPosition(x-label:GetWidth(), y)
+                            integer x = cast(integer, middleX + (radius * radialOffset) * slice:GetUnitX())
+                            integer y = cast(integer, middleY + (radius * radialOffset) * slice:GetUnitY())
+                            number degrees = currentTheta mod 360
+                            if degrees < 0
+                                degrees = 360 + degrees
                             end
-                        elseif degrees >= 180 and degrees < 270
-                            if chart:GetAnnotationPlacement() = "INSIDE_DONUT"
-                                label:SetPosition(x, y)
-                            elseif chart:GetAnnotationPlacement() = "INSIDE_SLICE"
-                                label:SetPosition(x-label:GetWidth()/2, y-label:GetHeight()/2)
+                            if degrees >= 0 and degrees < 90
+                                if annotationPlacement = "INSIDE_DONUT"
+                                    label:SetPosition(x-label:GetWidth(), y-label:GetHeight())
+                                else
+                                    label:SetPosition(x, y)
+                                end
+                            elseif degrees >= 90 and degrees < 180
+                                if annotationPlacement = "INSIDE_DONUT"
+                                    label:SetPosition(x, y-label:GetHeight())
+                                else
+                                    label:SetPosition(x-label:GetWidth(), y)
+                                end
+                            elseif degrees >= 180 and degrees < 270
+                                if annotationPlacement = "INSIDE_DONUT"
+                                    label:SetPosition(x, y)
+                                else
+                                    label:SetPosition(x-label:GetWidth(), y-label:GetHeight())
+                                end
                             else
-                                label:SetPosition(x-label:GetWidth(), y-label:GetHeight())
-                            end
-                        else
-                            if chart:GetAnnotationPlacement() = "INSIDE_DONUT"
-                                label:SetPosition(x-label:GetWidth(), y)
-                            elseif chart:GetAnnotationPlacement() = "INSIDE_SLICE"
-                                label:SetPosition(x-label:GetWidth()/2, y-label:GetHeight()/2)
-                            else
-                                label:SetPosition(x, y-label:GetHeight())
+                                if annotationPlacement = "INSIDE_DONUT"
+                                    label:SetPosition(x-label:GetWidth(), y)
+                                else
+                                    label:SetPosition(x, y-label:GetHeight())
+                                end
                             end
                         end
                         slice:SetAnnotationLabelX(label:GetGlobalX())
@@ -219,5 +234,51 @@ maxRadialOffset = slice:GetRadialOffset() + chart:GetDefaultRadialOffset()
                 i = i + 1
             end
         end
+    end
+
+    /*
+        This action centers a slice's label at a distance from the pie's center, 
+        along the slice's middle direction, and reports whether all four corners 
+        of the label land inside the slice: between its inner and outer radius, 
+        and within half the slice's angle of its middle direction.
+    */
+    private action PlaceInsideSlice(ControlLabel label, number centerX, number centerY, number distance, number innerRadius, number outerRadius, number middleDegrees, number halfSpan, number unitX, number unitY) returns boolean
+        number labelX = centerX + distance * unitX - label:GetWidth() / 2
+        number labelY = centerY + distance * unitY - label:GetHeight() / 2
+        label:SetPosition(labelX, labelY)
+
+        Math trig
+        integer corner = 0
+        repeat while corner < 4
+            number cornerX = labelX
+            number cornerY = labelY
+            if corner = 1 or corner = 2
+                cornerX = labelX + label:GetWidth()
+            end
+            if corner >= 2
+                cornerY = labelY + label:GetHeight()
+            end
+            number dx = cornerX - centerX
+            number dy = cornerY - centerY
+            number cornerDistance = trig:SquareRoot(dx * dx + dy * dy)
+            if cornerDistance > outerRadius or cornerDistance < innerRadius
+                return false
+            end
+            if halfSpan < 180
+                number cornerDegrees = trig:RadiansToDegrees(trig:InverseTangent(dx, dy))
+                number difference = trig:Remainder(cornerDegrees - middleDegrees, 360)
+                if difference > 180
+                    difference = difference - 360
+                end
+                if difference < -180
+                    difference = difference + 360
+                end
+                if trig:AbsoluteValue(difference) > halfSpan
+                    return false
+                end
+            end
+            corner = corner + 1
+        end
+        return true
     end
 end

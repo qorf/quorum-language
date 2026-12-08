@@ -154,6 +154,12 @@ class LineChart is TwoVariableChart
     */
     action AddChartAreaInstructions(text description)
         
+        if IsSeparatedByPanel()
+            description = description + " To navigate the chart, " + GetEnterInstruction() + " to move into the list of sub charts or " + GetGeneralInstruction() + " to navigate the chart information."
+            me:GetChartArea():SetDescription(description)
+            me:SetDescription(description)
+            return now
+        end
         if not IsSeparated()
             //Not Separated
                 description = description + " To navigate the chart, " + GetEnterInstruction() + " to move into the list of " + GetGroupsText() + " or " + GetGeneralInstruction() + " to navigate the chart information."
@@ -174,13 +180,32 @@ class LineChart is TwoVariableChart
     end
 
     /*
+    This action generates the instruction text for a sub chart area description.
+
+    Attribute: Parameter subChartArea The sub chart area that will have the instructions
+    Attribute: Parameter description The base portion of the description that will appear before the instructions
+    */
+    action AddSubChartAreaInstructions(ChartAreaPanel subChartArea, text description)
+        if IsSeparatedByPanel()
+            description = description + " To navigate the list of sub charts, " + GetGeneralInstruction() + " to move between sub charts in list order,"
+            description = description + " " + GetEnterInstruction() + " to move into the list of " + GetGroupsText() + " for that sub chart, " + GetExitInstruction() + " to return to the chart information."
+            subChartArea:SetDescription(description)
+        else
+            parent:Chart:AddSubChartAreaInstructions(subChartArea, description)
+        end
+    end
+
+    /*
     This action generates the instruction text for a group panel description.
 
     Attribute: Parameter groupPanel The group panel that will have the instructions
     Attribute: Parameter description The base portion of the description that will appear before the instructions
     */
     action AddGroupPanelInstructions(ChartDrawable groupPanel, text description)
-        if GetAllLines():GetSize() > 1
+        if IsSeparatedByPanel()
+            description = description + " To navigate the list of " + GetGroupsText() + ", " + GetGeneralInstruction() + " to move between " + GetGroupsText() + " in list order," 
+            description = description + " " + GetEnterInstruction() + " to move into the list of " + GetChartItemsText() + " for that " + GetGroupText() + ", " + GetExitInstruction() + " to return to the sub chart list."
+        elseif GetAllLines():GetSize() > 1
             description = description + " To navigate the list of " + GetGroupsText() + ", " + GetGeneralInstruction() + " to move between " + GetGroupsText() + " in list order," 
             description = description + " " + GetEnterInstruction() + " to move into the list of " + GetChartItemsText() + " for that " + GetGroupText() + ", " + GetExitInstruction() + " to return to the chart information."
         else

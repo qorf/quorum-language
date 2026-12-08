@@ -53,10 +53,28 @@ class BarChartLayout is SharedBarChartLayout
         transparent:SetColor(0, 0, 0, 0)
 
         Array<BarGroup> barGroups = chart:GetBarGroups()
+
+        // Separated by panel: this call lays out one panel, which holds the
+        // groups whose panel name is the panel's name, spaced as an ordinary
+        // grouped bar chart.
+        boolean byPanel = chart:IsSeparatedByPanel()
+        if byPanel
+            Array<BarGroup> panelGroups
+            integer k = 0
+            repeat while k < barGroups:GetSize()
+                if barGroups:Get(k):GetPanel() = chartAreaContainer:GetName()
+                    panelGroups:Add(barGroups:Get(k))
+                end
+                k = k + 1
+            end
+            barGroups = panelGroups
+        end
+        boolean separated = chart:IsSeparated() and not byPanel
+
         if barGroups:GetSize() > 0
         
             separateBySeries = chart:IsSeparatedBySeries()
-            separateByFactor = chart:IsSeparatedByFactor()
+            separateByFactor = chart:IsSeparatedByFactor() and not byPanel
     
             integer tickHeight = 0
             integer tickWidth = 0
@@ -133,7 +151,7 @@ class BarChartLayout is SharedBarChartLayout
                         if numberOfBars > 1
                             betweenGroupPadding = 0    
                         end          
-                    elseif not chart:IsSeparated()
+                    elseif not separated
                         if numberOfBars > 1
                             betweenBarPadding = cast(integer, (groupWidth*0.10)/(numberOfBars))
                         end
@@ -246,7 +264,7 @@ class BarChartLayout is SharedBarChartLayout
                     j = j + 1
                 end
                 
-                if stacked or chart:IsSeparated()
+                if stacked or separated
                     if horizontal 
                         currentGroup:LoadRectangle(currentYPosition, cast(integer, groupWidth), transparent)
                         currentGroup:SetPosition(groupY, groupX)          

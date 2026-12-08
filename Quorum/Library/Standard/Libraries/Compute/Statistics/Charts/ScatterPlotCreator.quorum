@@ -23,6 +23,11 @@ use Libraries.Compute.Statistics.DataFrameSelection
     There are 2 ways to make a scatter plot from the data frame using this class:
         1. Two columns and one factor: By default, first column is x-axis (independent), second column is y-axis (dependent), colored by factor.
         2. Two or more column: By default, first column is x-axis (independent), and all other columns are used on y-axis (dependent), colored by y-axis columns.
+        3. Two number columns and two factors: colored by the first factor, with one panel 
+           (a small scatter plot) for each level of the second factor, side by side.
+        4. Two number columns and three factors: colored by the first factor, with a grid of 
+           panels: a column for each level of the second factor and a row for each level of 
+           the third. Each panel is named by its levels, such as "Grade 3, North".
 
     Attribute: Author Andreas Stefik, William Allee, Hannah Williams
 
@@ -60,6 +65,10 @@ class ScatterPlotCreator is DataFrameChartCreator, ColumnInput, FactorInput
             else
                 return CreateChart(frame, true)
             end
+        elseif columns = 2 and factors = 2
+            return CreateChartWithPanels(frame, frame:GetColumn(GetFactor(0)), frame:GetColumn(GetFactor(1)), undefined)
+        elseif columns = 2 and factors = 3
+            return CreateChartWithPanels(frame, frame:GetColumn(GetFactor(0)), frame:GetColumn(GetFactor(1)), frame:GetColumn(GetFactor(2)))
         else
             alert("ScatterPlotCreator does not support the number of column/factors that were selected.")
         end
@@ -479,6 +488,155 @@ class ScatterPlotCreator is DataFrameChartCreator, ColumnInput, FactorInput
         chart:SetSeriesList(seriesList)
         SetScale(chart, yAxisMinimum, yAxisMaximum, xAxisMinimum, xAxisMaximum)
         return chart
+    end
+
+    /*
+        This action is used by Create to make a scatter plot split into panels. The first 
+        column gives x and the second gives y; both must hold numbers. The first factor gives 
+        the colors, the second factor gives a column of panels for each of its levels, and 
+        the third factor, if there is one, gives a row of panels for each of its levels. 
+        All panels share one scale. Regression lines are not made for panels.
+
+        Attribute: Parameter frame the data.
+        Attribute: Parameter factor1 the factor that gives the colors.
+        Attribute: Parameter factor2 the factor that gives the columns of panels.
+        Attribute: Parameter factor3 the factor that gives the rows of panels, or undefined for one row.
+    */
+    private action CreateChartWithPanels(DataFrame frame, DataFrameColumn factor1, DataFrameColumn factor2, DataFrameColumn factor3) returns Chart
+        DataFrameColumn dfx = frame:GetColumn(GetColumn(0))
+        DataFrameColumn dfy = frame:GetColumn(GetColumn(1))
+        if not dfx:IsNumberColumn() or not dfy:IsNumberColumn()
+            alert("ScatterPlotCreator needs two number columns when it uses two or three factors.")
+        end
+
+        ScatterPlot chart
+        chart:SetXAxisTitle(dfx:GetHeader())
+        chart:SetYAxisTitle(dfy:GetHeader())
+        chart:SetLegendTitle(factor1:GetHeader())
+
+        Array<text> seriesNames = GetFactorLevels(factor1)
+        Array<text> columnLevels = GetFactorLevels(factor2)
+        Array<text> rowLevels
+        if factor3 not= undefined
+            rowLevels = GetFactorLevels(factor3)
+        else
+            rowLevels:Add("")
+        end
+
+        HashTable<text, Series> seriesFactor
+        Array<Series> seriesList
+        integer i = 0
+        repeat while i < seriesNames:GetSize()
+            Series series
+            series:SetName(seriesNames:Get(i))
+            seriesFactor:Add(seriesNames:Get(i), series)
+            seriesList:Add(series)
+            i = i + 1
+        end
+
+        // Panels in row order, so the grid fills across.
+        Array<text> panelNames
+        i = 0
+        repeat while i < rowLevels:GetSize()
+            integer j = 0
+            repeat while j < columnLevels:GetSize()
+                if factor3 not= undefined
+                    panelNames:Add(columnLevels:Get(j) + ", " + rowLevels:Get(i))
+                else
+                    panelNames:Add(columnLevels:Get(j))
+                end
+                j = j + 1
+            end
+            i = i + 1
+        end
+
+        boolean first = true
+        number xMin = 0
+        number xMax = 1
+        number yMin = 0
+        number yMax = 1
+        i = 0
+        repeat while i < dfx:GetSize()
+            boolean skip = dfx:IsUndefined(i) or dfy:IsUndefined(i) or factor1:IsUndefined(i) or factor2:IsUndefined(i)
+            if factor3 not= undefined
+                if factor3:IsUndefined(i)
+                    skip = true
+                end
+            end
+            if not skip
+                number x = dfx:GetAsNumber(i)
+                number y = dfy:GetAsNumber(i)
+                text panelName = factor2:GetAsText(i)
+                if factor3 not= undefined
+                    panelName = panelName + ", " + factor3:GetAsText(i)
+                end
+
+                ChartPoint point
+                point:SetValueX(x)
+                point:SetValueY(y)
+                point:SetName("Point for " + x + " " + dfx:GetHeader() + " and " + y + " " + dfy:GetHeader() + ", " + panelName)
+                point:SetPanel(panelName)
+                if seriesFactor:HasKey(factor1:GetAsText(i))
+                    Series pointSeries = seriesFactor:GetValue(factor1:GetAsText(i))
+                    pointSeries:AddItem(point)
+                    point:SetSeries(pointSeries)
+                end
+                chart:Add(point)
+
+                if first
+                    xMin = x
+                    xMax = x
+                    yMin = y
+                    yMax = y
+                    first = false
+                end
+                if x < xMin
+                    xMin = x
+                end
+                if x > xMax
+                    xMax = x
+                end
+                if y < yMin
+                    yMin = y
+                end
+                if y > yMax
+                    yMax = y
+                end
+            end
+            i = i + 1
+        end
+
+        xAxisMinimum = xMin
+        xAxisMaximum = xMax
+        yAxisMinimum = yMin
+        yAxisMaximum = yMax
+
+        chart:SetSeriesList(seriesList)
+        SetScale(chart, yAxisMinimum, yAxisMaximum, xAxisMinimum, xAxisMaximum)
+        chart:SeparateByPanel(panelNames, columnLevels:GetSize())
+        return chart
+    end
+
+    /*
+        This action returns the levels of a factor, once each, in the order the 
+        column sorts them, leaving out undefined values.
+    */
+    private action GetFactorLevels(DataFrameColumn factor) returns Array<text>
+        Array<text> levels
+        HashTable<text, boolean> seen
+        DataFrameColumn labels = factor:Copy(true, true)
+        integer i = 0
+        repeat while i < labels:GetSize()
+            if not labels:IsUndefined(i)
+                text level = labels:GetAsText(i)
+                if not seen:HasKey(level)
+                    seen:Add(level, true)
+                    levels:Add(level)
+                end
+            end
+            i = i + 1
+        end
+        return levels
     end
 
     private action SetScale(ScatterPlot chart, number ymin, number ymax, number xmin, number xmax)

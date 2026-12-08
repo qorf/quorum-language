@@ -131,6 +131,11 @@ number blinkIdleTime = 1.0
     end
 
     action LoadChartAreaItems()
+        if IsSeparatedByPanel()
+            LoadPanelChartAreaItems()
+            return now
+        end
+
         integer i = 0
         repeat while i < barGroups:GetSize()
             text groupname = barGroups:Get(i):GetName()
@@ -138,7 +143,7 @@ number blinkIdleTime = 1.0
                 BarGroup barGroupIcon = barGroups:Get(i)
                 barGroupIcon:SetGroupName(groupname)
                 barGroupIcon:SetName(groupname + " group, ")
-                barGroupIcon:SetDescription((i+1) + " of " + barGroups:GetSize() + " groups, has " + barGroups:Get(i):GetSize() + " bars.")
+                barGroupIcon:SetDescription((i+1) + " of " + barGroups:GetSize() + " groups, has " + barGroups:Get(i):GetSize() + " " + GetItemWord(true) + ".")
                 if i = 0
                     AddGroupPanelInstructions(barGroupIcon, barGroupIcon:GetDescription())
                 end
@@ -182,16 +187,16 @@ number blinkIdleTime = 1.0
                     valueText = ""+cast(integer, value)
                 end
 
-                text placement = (j + 1) + " of " + barGroups:Get(i):GetSize() + " bars inside " + groupname + " group."
+                text placement = (j + 1) + " of " + barGroups:Get(i):GetSize() + " " + GetItemWord(true) + " inside " + groupname + " group."
                 if HasGroups()
-                    temp:SetName(barname + " bar, ")
+                    temp:SetName(barname + " " + GetBarLabel(temp) + ", ")
                     if IsSeparated()
                         placement = ""
                     end
                     temp:SetDescription(valueText + ", " + placement)
                 else
-                    temp:SetName(barname + " bar, ")
-                    temp:SetDescription(valueText + ", " + (i + 1) + " of " + barGroups:GetSize() + " bars.")
+                    temp:SetName(barname + " " + GetBarLabel(temp) + ", ")
+                    temp:SetDescription(valueText + ", " + (i + 1) + " of " + barGroups:GetSize() + " " + GetItemWord(true) + ".")
                 end
                 temp:SetInputGroup("Chart")
                 temp:SetFocusable(true)
@@ -240,6 +245,224 @@ number blinkIdleTime = 1.0
                 end
             end
         end
+    end
+
+    /*
+        Puts each bar group, and its bars, in the panel named by the group's panel
+        name (see Chart:SeparateByPanel). Groups whose panel name matches no panel
+        are left out. Trend lines are not shown, since a series' bars are spread
+        over several panels.
+    */
+    private action LoadPanelChartAreaItems
+        showTrendLine = false
+        integer i = 0
+        repeat while i < barGroups:GetSize()
+            BarGroup group = barGroups:Get(i)
+            ChartAreaPanel panel = GetSubChartArea(group:GetPanel())
+            if panel not= undefined
+                text groupname = group:GetName()
+                integer position = panel:GetChartAreaItems():GetSize()
+                integer count = GetNumberOfBarGroupsInPanel(group:GetPanel())
+                group:SetGroupName(groupname)
+                group:SetName(groupname + " group, ")
+                group:SetDescription((position + 1) + " of " + count + " groups in " + panel:GetName() + ", has " + group:GetSize() + " bars.")
+                if position = 0
+                    AddGroupPanelInstructions(group, group:GetDescription())
+                end
+                group:SetInputGroup("Chart")
+                group:SetFocusable(true)
+                group:SetAccessibilityCode(parent:Item:CHART_ITEM)
+                group:SetNextFocus(GetNextFocus())
+                group:SetPreviousFocus(GetPreviousFocus())
+                panel:Add(group)
+                panel:AddChartAreaItem(group)
+                GetGroupPanels():Add(group)
+
+                integer j = 0
+                repeat while j < group:GetSize()
+                    Bar temp = group:Get(j)
+                    number value = math:Round(temp:GetValue(), 2)
+                    text valueText = "" + value
+                    if CheckIfInteger(value)
+                        valueText = "" + cast(integer, value)
+                    end
+                    temp:SetName(temp:GetName() + " bar, ")
+                    temp:SetDescription(valueText + ", " + (j + 1) + " of " + group:GetSize() + " bars inside " + groupname + " group in " + panel:GetName() + ".")
+                    temp:SetInputGroup("Chart")
+                    temp:SetFocusable(true)
+                    temp:SetAccessibilityCode(parent:Item:CHART_ITEM)
+                    temp:SetNextFocus(GetNextFocus())
+                    temp:SetPreviousFocus(GetPreviousFocus())
+
+                    if temp:ShowAnnotation() or ShowAnnotations() and not GetStackedFlag()
+                        ChartLabel barLabel
+                        barLabel:SetText(valueText)
+                        if annotationFontSizeOverride
+                            barLabel:SetFontSize(annotationFontSize)
+                        end
+                        temp:SetAnnotation(barLabel)
+                        panel:Add(barLabel)
+                    end
+                    panel:Add(temp)
+                    j = j + 1
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns the number of bar groups whose panel name is the given name.
+    */
+    private action GetNumberOfBarGroupsInPanel(text panelName) returns integer
+        integer count = 0
+        integer i = 0
+        repeat while i < barGroups:GetSize()
+            if barGroups:Get(i):GetPanel() = panelName
+                count = count + 1
+            end
+            i = i + 1
+        end
+        return count
+    end
+
+    /*
+        Builds the navigation for a chart separated by panel: the chart area, then
+        the panels, then the bar groups in a panel, then the bars in a group. Left
+        and right move in list order at each level; up and down move between the
+        bars of a group by value.
+    */
+    private action GeneratePanelInfoTree(ChartItem summary)
+        Array<ChartAreaPanel> areas
+        integer i = 0
+        repeat while i < GetSubChartAreas():GetSize()
+            ChartAreaPanel candidate = GetSubChartAreas():Get(i)
+            if candidate:IsShowing()
+                areas:Add(candidate)
+            end
+            i = i + 1
+        end
+        if areas:IsEmpty()
+            return now
+        end
+
+        AddChartAreaInstructions(" with " + areas:GetSize() + " sub charts")
+        ChartItem firstArea = areas:Get(0)
+        summary:SetEnterItem(firstArea)
+
+        ChartItem previousArea = undefined
+        i = 0
+        repeat while i < areas:GetSize()
+            ChartAreaPanel area = areas:Get(i)
+            area:SetContainer(me)
+            area:SetEscapeItem(summary)
+            area:SetDisplayName(area:GetName())
+            Array<ChartItem> groups = area:GetChartAreaItems()
+            AddSubChartAreaInstructions(area, " chart area with " + groups:GetSize() + " groups, " + (i + 1) + " of " + areas:GetSize() + " sub charts.")
+            if previousArea not= undefined
+                previousArea:SetRightItem(area)
+                area:SetLeftItem(previousArea)
+            end
+            previousArea = area
+
+            if groups:GetSize() > 0
+                area:SetEnterItem(groups:Get(0))
+                ChartItem previousGroup = undefined
+                integer j = 0
+                repeat while j < groups:GetSize()
+                    ChartItem groupItem = groups:Get(j)
+                    groupItem:SetContainer(me)
+                    groupItem:SetEscapeItem(area)
+                    if previousGroup not= undefined
+                        previousGroup:SetRightItem(groupItem)
+                        groupItem:SetLeftItem(previousGroup)
+                    end
+                    previousGroup = groupItem
+                    if groupItem is BarGroup
+                        BarGroup group = cast(BarGroup, groupItem)
+                        LinkPanelBars(group)
+                    end
+                    j = j + 1
+                end
+                previousGroup:SetDescription(previousGroup:GetDescription() + " End of list order.")
+                previousGroup:SetRightItem(groups:Get(0))
+                groups:Get(0):SetLeftItem(previousGroup)
+            end
+            i = i + 1
+        end
+        previousArea:SetDescription(previousArea:GetDescription() + " End of list order.")
+        previousArea:SetRightItem(firstArea)
+        firstArea:SetLeftItem(previousArea)
+    end
+
+    /*
+        Links the bars of one group for navigation: left and right in list order,
+        up and down by value.
+    */
+    private action LinkPanelBars(BarGroup group)
+        if group:GetSize() = 0
+            return now
+        end
+        ChartItem firstBar = group:Get(0)
+        firstBar:SetContainer(me)
+        group:SetEnterItem(firstBar)
+        firstBar:SetEscapeItem(group)
+        AddChartItemInstructions(firstBar, firstBar:GetDescription())
+
+        ChartItem previousBar = firstBar
+        integer j = 1
+        repeat while j < group:GetSize()
+            ChartItem bar = group:Get(j)
+            bar:SetContainer(me)
+            bar:SetEscapeItem(group)
+            previousBar:SetRightItem(bar)
+            bar:SetLeftItem(previousBar)
+            previousBar = bar
+            j = j + 1
+        end
+        previousBar:SetDescription(previousBar:GetDescription() + " End of list order.")
+        previousBar:SetRightItem(firstBar)
+        firstBar:SetLeftItem(previousBar)
+
+        Array<Bar> sortedBars = group:GetBars():CopyToArray()
+        BarComparison barCompare
+        barCompare:SetAscending(true)
+        sortedBars:Sort(barCompare)
+        previousBar = sortedBars:Get(0)
+        j = 1
+        repeat while j < sortedBars:GetSize()
+            ChartItem sortedBar = sortedBars:Get(j)
+            previousBar:SetUpItem(sortedBar)
+            sortedBar:SetDownItem(previousBar)
+            previousBar = sortedBar
+            j = j + 1
+        end
+        previousBar:SetDescription(previousBar:GetDescription() + " End of value order.")
+    end
+
+    /*
+        This action returns the word a screen reader uses for one of the chart's bars, 
+        such as "bar" or "bars". Histograms use "bin" instead, since a bin can be empty.
+
+        Attribute: Parameter plural True for the plural word, or false for the singular.
+        Attribute: Returns The word for the chart's bars.
+    */
+    action GetItemWord(boolean plural) returns text
+        if plural
+            return "bars"
+        end
+        return "bar"
+    end
+
+    /*
+        This action returns the word a screen reader says after a bar's name, such as 
+        "bar". Histograms say "bin", or "empty bin" for a bin with nothing in it.
+
+        Attribute: Parameter bar The bar being named.
+        Attribute: Returns The word said after the bar's name.
+    */
+    action GetBarLabel(Bar bar) returns text
+        return GetItemWord(false)
     end
 
     private action CheckIfInteger(number value) returns boolean
@@ -612,9 +835,9 @@ if selectionBar not= undefined and barShowing
         ChartItem yAxis = GetVerticalPanel()
         ChartItem chartArea = GetChartArea()
         
-        text bartext = " bars"
+        text bartext = " " + GetItemWord(true)
         if numberOfBars = 1
-            bartext = " bar"    
+            bartext = " " + GetItemWord(false)
         end
         
         
@@ -642,7 +865,9 @@ if selectionBar not= undefined and barShowing
             GetLegend():GenerateInfoTree(me, chartArea, yAxis, xAxis)
         end
 
-        if IsSeparated()
+        if IsSeparatedByPanel()
+            GeneratePanelInfoTree(summary)
+        elseif IsSeparated()
             integer subAreaCount = GetNumberOfVisibleChartAreas()
             if GetNumberOfChartAreas() > 0
                 ChartAreaPanel firstArea = GetSubChartAreas():Get(0)
@@ -653,7 +878,7 @@ if selectionBar not= undefined and barShowing
                 summary:SetEnterItem(firstArea)
                 firstArea:SetEscapeItem(summary)
                 Array<ChartItem> chartAreaItems = GetSubChartAreas():Get(0):GetChartAreaItems()
-                AddSubChartAreaInstructions(firstArea, " chart area with " + chartAreaItems:GetSize() + " bars, 1 of " + subAreaCount + " sub charts")
+                AddSubChartAreaInstructions(firstArea, " chart area with " + chartAreaItems:GetSize() + " " + GetItemWord(true) + ", 1 of " + subAreaCount + " sub charts")
 
                 //Bars within SubChartArea
                 if chartAreaItems:GetSize() > 0
@@ -669,7 +894,10 @@ if selectionBar not= undefined and barShowing
                         ChartItem bar = chartAreaItems:Get(j)
                         bar:SetContainer(me)
                         bar:SetEscapeItem(firstArea)
-                        bar:SetDescription(chartAreaItems:Get(j):GetDescription() + ", " + (j+1) + " of " + chartAreaItems:GetSize() + " bars.")
+                        // Without groups, each bar's description already says where it is.
+                        if HasGroups()
+                            bar:SetDescription(chartAreaItems:Get(j):GetDescription() + ", " + (j+1) + " of " + chartAreaItems:GetSize() + " " + GetItemWord(true) + ".")
+                        end
                         previousBar:SetRightItem(bar)
                         bar:SetLeftItem(previousBar)
                         previousBar = bar
@@ -712,10 +940,10 @@ if selectionBar not= undefined and barShowing
                         nextArea:SetDisplayName(chartSubArea:GetName())
 
                         Array<ChartItem> subAreaItems = chartSubArea:GetChartAreaItems()
-                        chartSubArea:SetDescription(" chart area with " + subAreaItems:GetSize() + " bars, " + (i+1) + " of " + subAreaCount + " sub charts.")
+                        chartSubArea:SetDescription(" chart area with " + subAreaItems:GetSize() + " " + GetItemWord(true) + ", " + (i+1) + " of " + subAreaCount + " sub charts.")
     
                         //Bars within SubChartArea
-                        if chartAreaItems:GetSize() > 0
+                        if subAreaItems:GetSize() > 0
                             ChartItem firstBar = subAreaItems:Get(0)
                             firstBar:SetContainer(me)
                             nextArea:SetEnterItem(firstBar)
@@ -728,7 +956,10 @@ if selectionBar not= undefined and barShowing
                                 ChartItem bar = subAreaItems:Get(j)
                                 bar:SetContainer(me)
                                 bar:SetEscapeItem(nextArea)
-                                bar:SetDescription(bar:GetDescription() + ", " + (j+1) + " of " + subAreaItems:GetSize() + " bars.")
+                                // Without groups, each bar's description already says where it is.
+                                if HasGroups()
+                                    bar:SetDescription(bar:GetDescription() + ", " + (j+1) + " of " + subAreaItems:GetSize() + " " + GetItemWord(true) + ".")
+                                end
                                 previousBar:SetRightItem(bar)
                                 bar:SetLeftItem(previousBar)
                                 previousBar = bar

@@ -848,7 +848,7 @@ RequestLayout()
                 firstArea:SetEscapeItem(summary)
                 firstArea:SetDisplayName(GetSubChartAreas():Get(0):GetName())
                 Array<ChartItem> chartAreaItems = GetSubChartAreas():Get(0):GetChartAreaItems()
-                AddSubChartAreaInstructions(GetSubChartAreas():Get(0), " pie with " + chartAreaItems:GetSize() + " slices, 1 of " + subAreaCount + " pies.")
+                AddSubChartAreaInstructions(GetSubChartAreas():Get(0), DescribePie(GetSubChartAreas():Get(0), 1, subAreaCount))
 
                 //Slices within SubChartArea
                 if chartAreaItems:GetSize() > 0
@@ -906,7 +906,7 @@ RequestLayout()
                         nextArea:SetDisplayName(chartSubArea:GetName())
                         Array<ChartItem> chartSubAreaItems = chartSubArea:GetChartAreaItems()
     
-                        chartSubArea:SetDescription(" pie with " + chartSubAreaItems:GetSize() + " slices, " + (i+1) + " of " + subAreaCount + " pies.")
+                        chartSubArea:SetDescription(DescribePie(chartSubArea, i + 1, subAreaCount))
     
                         //Slices within SubChartArea
                         if chartSubAreaItems:GetSize() > 0
@@ -1003,6 +1003,60 @@ RequestLayout()
         ChartSelection selection = GetSelection()
         selection:Set(chartArea)
     end
+    /*
+        This action describes one pie of a chart split into several pies, for the 
+        screen reader: where it is, how many slices it has, and its largest and 
+        smallest slices with their rounded percents. For example, ", pie 4 of 6, 
+        4 slices. Largest D, 33 percent. Smallest A, 16 percent."
+
+        Attribute: Parameter area the sub chart area holding the pie.
+        Attribute: Parameter position the pie's place in the list, counting from 1.
+        Attribute: Parameter count how many pies there are.
+        Attribute: Returns the description.
+    */
+    private action DescribePie(ChartAreaPanel area, integer position, integer count) returns text
+        Array<ChartItem> items = area:GetChartAreaItems()
+        number total = 0
+        integer sliceCount = 0
+        PieSlice largest = undefined
+        PieSlice smallest = undefined
+        integer k = 0
+        repeat while k < items:GetSize()
+            ChartItem item = items:Get(k)
+            if item is PieSlice
+                PieSlice slice = cast(PieSlice, item)
+                total = total + slice:GetValue()
+                sliceCount = sliceCount + 1
+                if largest = undefined
+                    largest = slice
+                    smallest = slice
+                end
+                if slice:GetValue() > largest:GetValue()
+                    largest = slice
+                end
+                if slice:GetValue() < smallest:GetValue()
+                    smallest = slice
+                end
+            end
+            k = k + 1
+        end
+
+        text itemsText = GetChartItemsText()
+        if sliceCount = 1
+            itemsText = GetChartItemText()
+        end
+        text description = ", " + GetGroupText() + " " + position + " of " + count + ", " + sliceCount + " " + itemsText + "."
+        if sliceCount = 1
+            description = description + " " + largest:GetName() + ", 100 percent."
+        elseif sliceCount > 1 and total > 0
+            integer largestPercent = cast(integer, math:Round(largest:GetValue() / total * 100, 0))
+            integer smallestPercent = cast(integer, math:Round(smallest:GetValue() / total * 100, 0))
+            description = description + " Largest " + largest:GetName() + ", " + largestPercent + " percent."
+            description = description + " Smallest " + smallest:GetName() + ", " + smallestPercent + " percent."
+        end
+        return description
+    end
+
     /* 
         This action sorts the pie slices in the pie chart in descending size order.
     */

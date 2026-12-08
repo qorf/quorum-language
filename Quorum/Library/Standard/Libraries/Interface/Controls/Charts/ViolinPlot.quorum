@@ -130,7 +130,13 @@ class ViolinPlot is Chart
                 Icon plotArea
                 plot:SetPlotArea(plotArea)  
 
-                if IsSeparated()
+                if IsSeparatedByPanel()
+                    chartArea = GetSubChartArea(group:GetPanel())
+                    if chartArea = undefined
+                        chartArea = GetChartArea()
+                    end
+                    chartAreaName = chartArea:GetName()
+                elseif IsSeparated()
                     integer j = 0
                     repeat while j < GetNumberOfChartAreas()
                         if IsSeparatedBySeries()
@@ -308,7 +314,9 @@ class ViolinPlot is Chart
                 plotDescription = plotDescription + medianDot:GetDescription() + ","
                 plotDescription = plotDescription + " data ranges from " + minimumLine:GetDescription() + " to " + maximumLine:GetDescription() + ", "
 
-                if IsSeparated() 
+                if IsSeparatedByPanel()
+                    plotDescription = plotDescription + (k+1) + " of " + group:GetSize() + " plots inside " + groupname + " group in " + chartAreaName + "."
+                elseif IsSeparated() 
                     if IsSeparatedBySeries()
                         plotDescription = plotDescription + (i+1) + " of " + plotGroups:GetSize() + " plots inside " + chartAreaName + " chart area."
                     elseif IsSeparatedByFactor()
@@ -352,6 +360,11 @@ class ViolinPlot is Chart
             // Area covering entire group panel
             group:SetName(group:GetName() + " group, ")
             group:SetDescription((i+1) + " of " + plotGroups:GetSize() + " groups, has " + group:GetSize() + " violin plots.")
+            if IsSeparatedByPanel() and chartArea not= GetChartArea()
+                integer position = chartArea:GetChartAreaItems():GetSize()
+                group:SetDescription((position+1) + " of " + GetNumberOfPlotGroupsInPanel(group:GetPanel()) + " groups in " + chartAreaName + ", has " + group:GetSize() + " violin plots.")
+                chartArea:AddChartAreaItem(group)
+            end
             group:SetInputGroup("Chart")
             group:SetFocusable(true)
             group:SetAccessibilityCode(parent:Item:ITEM)
@@ -388,6 +401,21 @@ class ViolinPlot is Chart
             end
             AddChartAreaInstructions(GetChartArea():GetDescription())
         end
+    end
+
+    /*
+        Returns the number of plot groups whose panel name is the given name.
+    */
+    private action GetNumberOfPlotGroupsInPanel(text panelName) returns integer
+        integer count = 0
+        integer i = 0
+        repeat while i < plotGroups:GetSize()
+            if plotGroups:Get(i):GetPanel() = panelName
+                count = count + 1
+            end
+            i = i + 1
+        end
+        return count
     end
 
     private action CheckIfInteger(number value) returns boolean
@@ -706,7 +734,16 @@ if not ShowAnnotations()
             GetLegend():GenerateInfoTree(me, chartArea, yAxis, xAxis)
         end
 
-        if IsSeparated()
+        if IsSeparatedByPanel()
+            LinkPanelNavigation(summary, "groups")
+            integer g = 0
+            repeat while g < plotGroups:GetSize()
+                PlotGroup panelGroup = plotGroups:Get(g)
+                panelGroup:SetDisplayName(panelGroup:GetName())
+                AddPlots(summary, panelGroup, panelGroup:GetPlots())
+                g = g + 1
+            end
+        elseif IsSeparated()
             //Chart Areas
             integer subAreaCount = GetLegend():GetSeriesList():GetSize()
             if GetNumberOfChartAreas() > 0

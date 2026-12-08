@@ -11,6 +11,7 @@ use Libraries.Web.Page.UnorderedList
 use Libraries.Web.Page.Division
 use Libraries.Web.Page.Script
 use Libraries.Containers.Array
+use Libraries.Containers.HashTable
 use Libraries.Interface.Item
 use Libraries.Interface.Controls.Charts.BoxPlot
 use Libraries.Interface.Controls.Charts.Chart
@@ -145,15 +146,46 @@ class BoxPlotWriter is ChartWriter
 
         text description = GetChartArea():GetAriaLabel() + "."
 
-        if not chart:IsSeparated()
+        // Separated by panel: each panel is a group holding its plot groups,
+        // which hold their plots.
+        boolean byPanel = chart:IsSeparatedByPanel()
+        boolean writeGroups = chart:HasGroups() or byPanel
+        HashTable<text, Group> panelContents
+        if byPanel
+            integer panelIndex = 0
+            repeat while panelIndex < chart:GetSubChartAreas():GetSize() and panelIndex < GetSubChartAreas():GetSize()
+                ChartAreaPanel panelArea = chart:GetSubChartAreas():Get(panelIndex)
+                Group panelContent
+                panelContent:SetSize(GetSubChartAreas():Get(panelIndex):GetWidth(), GetSubChartAreas():Get(panelIndex):GetHeight())
+                panelContent:SetPosition(GetSubChartAreas():Get(panelIndex):GetPositionX(), GetSubChartAreas():Get(panelIndex):GetPositionY())
+                AddSubChartTitle(canvas, panelArea)
+                if HasAccessibility()
+                    panelContent:SetID(canvas:GetID() + "_" + panelArea:GetHashCode())
+                    panelContent:SetStyleClass("quorum-chart-category-list " + GetSelectionBoxStyle())
+                    panelContent:SetTabIndex(-1)
+                    panelContent:SetAriaLabel(panelArea:GetName() + panelArea:GetDescription())
+                    panelContent:SetRole("graphics-object")
+                    panelContent:SetAriaHidden("false")
+                end
+                chartContent:Add(panelContent)
+                panelContents:Add(panelArea:GetName(), panelContent)
+                panelIndex = panelIndex + 1
+            end
+        end
+
+        if not chart:IsSeparated() or byPanel
             Array <PlotGroup> plotGroups = chart:GetPlotGroups()
 
             integer i = 0
             repeat while i < plotGroups:GetSize()
                 PlotGroup group = plotGroups:Get(i)
+                Group groupParent = chartContent
+                if byPanel and panelContents:HasKey(group:GetPanel())
+                    groupParent = panelContents:GetValue(group:GetPanel())
+                end
 
                 Group plotGroupSVG
-                if chart:HasGroups()                
+                if writeGroups
                     plotGroupSVG:SetFill(cast(Color, chart:GetSelectionColor()))
                     plotGroupSVG:SetFillOpacity(cast(Color, chart:GetSelectionColor()))
                     if HasAccessibility()
@@ -164,7 +196,7 @@ class BoxPlotWriter is ChartWriter
                         plotGroupSVG:SetAriaLabel(group:GetName() + group:GetDescription())
                         plotGroupSVG:SetAriaHidden("false")
                     end
-                    chartContent:Add(plotGroupSVG)
+                    groupParent:Add(plotGroupSVG)
 
                     text plotGroupFocus = ""
                     text plotGroupBlur = ""
@@ -199,10 +231,10 @@ class BoxPlotWriter is ChartWriter
                         plotSVG:SetAriaLabel(plot:GetName() + plot:GetDescription())
                         plotSVG:SetAriaHidden("false")
                     end
-                    if chart:HasGroups()
+                    if writeGroups
                         plotGroupSVG:Add(plotSVG)
                     else
-                        chartContent:Add(plotSVG)
+                        groupParent:Add(plotSVG)
                     end
 
                     text plotFocus = ""
@@ -691,7 +723,7 @@ plotLine:SetID(itemSVG:GetID() + "_item")
         scriptText = scriptText  + tab + "var quorum_chart_value_order = {};" + newLine + newLine
         scriptText = scriptText + "quorum_chart_value_order." + canvas:GetID() + " = {" + newLine
 
-        if chart:IsSeparated()
+        if chart:IsSeparated() and not chart:IsSeparatedByPanel()
             Array<ChartAreaPanel> subChartAreas = currentChart:GetSubChartAreas()
             PlotComparison comparison
             comparison:SetAscending(true)
@@ -742,7 +774,7 @@ plotLine:SetID(itemSVG:GetID() + "_item")
                 end
             end
 
-        elseif chart:HasGroups()
+        elseif chart:HasGroups() or chart:IsSeparatedByPanel()
             Array<PlotGroup> plotGroups = currentChart:GetPlotGroups()
             PlotComparison comparison
             comparison:SetAscending(true)

@@ -55,6 +55,21 @@ class Histogram is SharedBarChartParent
     boolean decimalScale = false
     number dataMin = 0
     number dataMax = 0
+
+    /*
+    The kinds of trend line a histogram can draw over its bars. A frequency polygon 
+    draws straight lines through the middle of each bar's end. A smooth curve passes 
+    through the same points but never bends past them. A density curve is a smoothed 
+    estimate made from the data values, scaled to the bars; it doesn't pass through 
+    the bars' ends.
+    */
+    public constant integer FREQUENCY_POLYGON = 0
+    public constant integer SMOOTH_CURVE = 1
+    public constant integer DENSITY_CURVE = 2
+    integer trendLineType = 1
+
+    // Density curves for each series, by name, so they are only worked out once per set of bins.
+    HashTable<text, Array<number>> densityCurves
     
     on create
         CheckPlatformInstructions()
@@ -106,11 +121,28 @@ class Histogram is SharedBarChartParent
             end
             grouptext = GetBarGroups():GetSize() + groups
         end
-        text bartext = GetNumberOfBars() + " bars."
+        integer itemCount = GetNumberOfBars()
         if IsSeparated() and GetSubChartAreas():GetSize() > 0
-            bartext = (GetSubChartAreas():Get(0):GetChartAreaItems():GetSize() * GetNumberOfVisibleChartAreas()) + " bars."
-        elseif GetNumberOfBars() = 1
-            bartext = GetNumberOfBars() + " bar."
+            itemCount = GetSubChartAreas():Get(0):GetChartAreaItems():GetSize() * GetNumberOfVisibleChartAreas()
+        end
+        text bartext = itemCount + " " + GetItemWord(itemCount not= 1)
+
+        // Empty bins are counted with the rest, so say how many there are.
+        integer emptyCount = 0
+        integer groupIndex = 0
+        repeat while groupIndex < GetBarGroups():GetSize()
+            BarGroup group = GetBarGroups():Get(groupIndex)
+            integer barIndex = 0
+            repeat while barIndex < group:GetSize()
+                if group:Get(barIndex):GetValue() = 0
+                    emptyCount = emptyCount + 1
+                end
+                barIndex = barIndex + 1
+            end
+            groupIndex = groupIndex + 1
+        end
+        if emptyCount > 0
+            bartext = bartext + ", " + emptyCount + " empty"
         end
         if GetName() = "Histogram"
             SetDescription(" with " + grouptext + bartext + ".")
@@ -134,6 +166,7 @@ class Histogram is SharedBarChartParent
         end
 
         GetBarGroups():Empty()
+        densityCurves:Empty()
         HashTable <text, Series> seriesFactor
         HashTable <text, BarGroup> groupFactor
         number maxFrequency = 0.0
@@ -654,6 +687,320 @@ class Histogram is SharedBarChartParent
 
     action GetOverlayedFlag returns boolean
         return isOverlayed
+    end
+
+    /*
+        This action returns the word a screen reader uses for the histogram's bars. Each one 
+        is a bin, which can be empty, so it says "bin" or "bins". With more than one column 
+        in a chart area, each bar is one column's bin.
+
+        Attribute: Parameter plural True for the plural word, or false for the singular.
+        Attribute: Returns The word for the histogram's bars.
+    */
+    action GetItemWord(boolean plural) returns text
+        if plural
+            return "bins"
+        end
+        return "bin"
+    end
+
+    /*
+        This action returns the word a screen reader says after a bar's name: "bin", or 
+        "empty bin" when nothing falls in it. It is part of the name, so it is always 
+        heard, even when a screen reader doesn't read the description.
+
+        Attribute: Parameter bar The bar being named.
+        Attribute: Returns The word said after the bar's name.
+    */
+    action GetBarLabel(Bar bar) returns text
+        if bar:GetValue() = 0
+            return "empty " + GetItemWord(false)
+        end
+        return GetItemWord(false)
+    end
+
+    /*
+    This action sets the kind of trend line drawn over the bars when ShowTrendLine is on.
+    The choices are FREQUENCY_POLYGON, straight lines through the middle of each bar's end;
+    SMOOTH_CURVE, a curve through the same points that never bends past them; and 
+    DENSITY_CURVE, a smoothed estimate made from the data values, scaled to the bars.
+    By default, the trend line is a SMOOTH_CURVE. Every kind comes down to 0 at the outer 
+    edges of the first and last bins.
+
+    Attribute: Parameter lineType The kind of trend line: FREQUENCY_POLYGON, SMOOTH_CURVE or DENSITY_CURVE.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Interface.Controls.Charts.Histogram
+
+    DataFrame frame
+    frame:Load("Data/Data.csv")
+    frame:AddSelectedColumns("Column1")
+    Histogram chart = frame:Histogram()
+    chart:ShowTrendLine(true)
+    chart:SetTrendLineType(chart:FREQUENCY_POLYGON)
+    chart:Display()
+    */
+    action SetTrendLineType(integer lineType)
+        if lineType < FREQUENCY_POLYGON or lineType > DENSITY_CURVE
+            alert("The trend line type must be FREQUENCY_POLYGON, SMOOTH_CURVE or DENSITY_CURVE.")
+        end
+        trendLineType = lineType
+        RequestLayout()
+    end
+
+    /*
+    This action returns the kind of trend line drawn over the bars: FREQUENCY_POLYGON,
+    SMOOTH_CURVE or DENSITY_CURVE.
+
+    Attribute: Returns The kind of trend line.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Charts.Histogram
+
+    Histogram chart
+    integer lineType = chart:GetTrendLineType()
+    */
+    action GetTrendLineType returns integer
+        return trendLineType
+    end
+
+    /*
+    This action works out the trend line for one series, given the heights of its bars in 
+    order. It returns x and y pairs. Each x is a position measured in bins: 0 is the middle 
+    of the first bar, 1 the middle of the second, and -0.5 the outer edge of the first. 
+    Each y is in the units of the bars. The layout turns these into positions on the screen.
+
+    Attribute: Parameter series The series the line is for.
+    Attribute: Parameter binValues The height of each of the series' bars, from the first bin to the last.
+    Attribute: Returns The line's points, as x and y pairs.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Charts.Histogram
+    use Libraries.Interface.Controls.Charts.Series
+    use Libraries.Containers.Array
+
+    Histogram chart
+    Series series
+    Array<number> heights
+    heights:Add(4)
+    heights:Add(6)
+    heights:Add(1)
+    chart:SetTrendLineType(chart:FREQUENCY_POLYGON)
+    Array<number> points = chart:CalculateTrendLine(series, heights)
+    */
+    action CalculateTrendLine(Series series, Array<number> binValues) returns Array<number>
+        Array<number> points
+        integer binTotal = binValues:GetSize()
+        if binTotal = 0
+            return points
+        end
+
+        if trendLineType = DENSITY_CURVE
+            Array<number> density = GetDensityCurve(series, binTotal)
+            if density not= undefined
+                return density
+            end
+        end
+
+        // The points the line goes through: 0 at the outer edges, and the middle of each bar's end.
+        Array<number> positions
+        Array<number> heights
+        positions:Add(-0.5)
+        heights:Add(0.0)
+        integer i = 0
+        repeat while i < binTotal
+            positions:Add(cast(number, i))
+            heights:Add(binValues:Get(i))
+            i = i + 1
+        end
+        positions:Add(binTotal - 0.5)
+        heights:Add(0.0)
+
+        if trendLineType = FREQUENCY_POLYGON
+            i = 0
+            repeat while i < positions:GetSize()
+                points:Add(positions:Get(i))
+                points:Add(heights:Get(i))
+                i = i + 1
+            end
+            return points
+        end
+
+        AddMonotoneCurve(positions, heights, points)
+        return points
+    end
+
+    /*
+    This action samples a curve through the given points that never bends past them, so it 
+    has no bumps or dips the bars don't have. It is a piecewise cubic Hermite curve with the 
+    slopes of Fritsch and Butland, as used by MATLAB's pchip: a weighted harmonic mean of the 
+    slopes on each side, or 0 where the bars change direction.
+    F. N. Fritsch and J. Butland, "A Method for Constructing Local Monotone Piecewise Cubic 
+    Interpolants," SIAM Journal on Scientific and Statistical Computing 5(2), 1984.
+    */
+    private action AddMonotoneCurve(Array<number> positions, Array<number> heights, Array<number> points)
+        integer count = positions:GetSize()
+        Array<number> secants
+        integer i = 0
+        repeat while i < count - 1
+            secants:Add((heights:Get(i + 1) - heights:Get(i)) / (positions:Get(i + 1) - positions:Get(i)))
+            i = i + 1
+        end
+
+        Array<number> tangents
+        tangents:Add(secants:Get(0))
+        i = 1
+        repeat while i < count - 1
+            number before = secants:Get(i - 1)
+            number after = secants:Get(i)
+            if before * after <= 0
+                tangents:Add(0.0)
+            else
+                number widthBefore = positions:Get(i) - positions:Get(i - 1)
+                number widthAfter = positions:Get(i + 1) - positions:Get(i)
+                number weightBefore = 2 * widthAfter + widthBefore
+                number weightAfter = widthAfter + 2 * widthBefore
+                tangents:Add((weightBefore + weightAfter) / (weightBefore / before + weightAfter / after))
+            end
+            i = i + 1
+        end
+        tangents:Add(secants:Get(count - 2))
+
+        integer samples = 8
+        i = 0
+        repeat while i < count - 1
+            number span = positions:Get(i + 1) - positions:Get(i)
+            integer step = 0
+            repeat while step < samples
+                number t = step / cast(number, samples)
+                number t2 = t * t
+                number t3 = t2 * t
+                number height = (2 * t3 - 3 * t2 + 1) * heights:Get(i) + (t3 - 2 * t2 + t) * span * tangents:Get(i) + (-2 * t3 + 3 * t2) * heights:Get(i + 1) + (t3 - t2) * span * tangents:Get(i + 1)
+                points:Add(positions:Get(i) + t * span)
+                points:Add(height)
+                step = step + 1
+            end
+            i = i + 1
+        end
+        points:Add(positions:Get(count - 1))
+        points:Add(heights:Get(count - 1))
+    end
+
+    /*
+    This action returns the density curve for a series, made from the column the series came 
+    from, or undefined if there isn't enough data for one. It is a Gaussian kernel density 
+    estimate with Silverman's rule of thumb for the bandwidth, 0.9 times the smaller of the 
+    standard deviation and the interquartile range over 1.34, times n to the power -1/5 
+    (B. W. Silverman, Density Estimation for Statistics and Data Analysis, 1986, equation 3.31; 
+    this is also R's default, bw.nrd0). The curve is scaled to the bars: times the number of 
+    values and the bin width for counts, or the bin width alone for percents.
+    */
+    private action GetDensityCurve(Series series, integer binTotal) returns Array<number>
+        if densityCurves:HasKey(series:GetName())
+            return densityCurves:GetValue(series:GetName())
+        end
+        if binFloor:GetSize() = 0 or binWidth <= 0
+            return undefined
+        end
+
+        DataFrameColumn column = undefined
+        integer i = 0
+        repeat while i < columns:GetSize()
+            if columns:Get(i):GetHeader() = series:GetName()
+                column = columns:Get(i)
+            end
+            i = i + 1
+        end
+        if column = undefined
+            return undefined
+        end
+
+        Array<number> values
+        i = 0
+        repeat while i < column:GetSize()
+            if not column:IsUndefined(i)
+                values:Add(column:GetAsNumber(i))
+            end
+            i = i + 1
+        end
+        integer valueCount = values:GetSize()
+        if valueCount < 2
+            return undefined
+        end
+        values:Sort()
+
+        number sum = 0
+        i = 0
+        repeat while i < valueCount
+            sum = sum + values:Get(i)
+            i = i + 1
+        end
+        number mean = sum / valueCount
+        number squares = 0
+        i = 0
+        repeat while i < valueCount
+            squares = squares + (values:Get(i) - mean) * (values:Get(i) - mean)
+            i = i + 1
+        end
+        number spread = math:SquareRoot(squares / (valueCount - 1))
+        number quartileRange = GetQuantile(values, 0.75) - GetQuantile(values, 0.25)
+        if quartileRange > 0 and quartileRange / 1.34 < spread
+            spread = quartileRange / 1.34
+        end
+        if spread <= 0
+            return undefined
+        end
+        number bandwidth = 0.9 * spread * math:RaiseToPower(valueCount, -0.2)
+
+        number scale = valueCount * binWidth
+        if frequencyIsPercent
+            scale = binWidth
+        end
+        number normalizer = 1.0 / (valueCount * bandwidth * math:SquareRoot(2 * math:pi))
+
+        // Values further than 4 bandwidths away add almost nothing, so only nearby values are summed.
+        // The values are sorted, so the window of nearby values only moves forward.
+        Array<number> points
+        integer samples = 8
+        integer sampleTotal = binTotal * samples
+        integer windowStart = 0
+        number start = binFloor:Get(0)
+        integer k = 0
+        repeat while k <= sampleTotal
+            number position = -0.5 + k / cast(number, samples)
+            number value = start + (position + 0.5) * binWidth
+            repeat while windowStart < valueCount and values:Get(windowStart) < value - 4 * bandwidth
+                windowStart = windowStart + 1
+            end
+            number total = 0
+            integer j = windowStart
+            repeat while j < valueCount and values:Get(j) <= value + 4 * bandwidth
+                number z = (value - values:Get(j)) / bandwidth
+                total = total + math:RaiseNaturalNumberToPower(-0.5 * z * z)
+                j = j + 1
+            end
+            points:Add(position)
+            points:Add(total * normalizer * scale)
+            k = k + 1
+        end
+
+        densityCurves:Add(series:GetName(), points)
+        return points
+    end
+
+    /*
+    This action returns a quantile of sorted values, interpolating between the two nearest 
+    values (Hyndman and Fan's type 7, R's default).
+    */
+    private action GetQuantile(Array<number> sorted, number fraction) returns number
+        number position = fraction * (sorted:GetSize() - 1)
+        integer below = cast(integer, math:Floor(position))
+        if below >= sorted:GetSize() - 1
+            return sorted:Get(sorted:GetSize() - 1)
+        end
+        number part = position - below
+        return sorted:Get(below) + part * (sorted:Get(below + 1) - sorted:Get(below))
     end
 
     /* 

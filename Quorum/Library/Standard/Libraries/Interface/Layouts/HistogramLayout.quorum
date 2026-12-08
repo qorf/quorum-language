@@ -44,6 +44,8 @@ class HistogramLayout is SharedBarChartLayout
 
         // The points used for the trend line, if one is displayed.
         HashTable<Series, Array<number>> seriesTrendLinePoints
+        // The space from one bin to the next, in pixels.
+        number binSpacing = 0
 
         Array<BarGroup> barGroups = chart:GetBarGroups()
         if barGroups:GetSize() > 0
@@ -112,6 +114,7 @@ class HistogramLayout is SharedBarChartLayout
 
             betweenGroupPadding = cast(integer, chart:GetHorizontalPanel():GetTickWidth() * HISTOGRAM_TICK_PADDING_PERCENT)
             scaleDivWidth = (width - axisOffset) / numberOfGroups
+            binSpacing = scaleDivWidth
             
             // Remaining non-white space to be evenly divided amongst all bars
             number remainingArea = width - cast(integer, betweenGroupPadding*(tickCount))
@@ -280,7 +283,40 @@ class HistogramLayout is SharedBarChartLayout
                     else
                         trendLine:MapToRegion(0, chartAreaContainer:GetWidth(), chart:GetYAxisMinimum(), chart:GetYAxisMaximum())
                     end
-                    trendLine:SetPoints(seriesPoints)
+
+                    // The bars give the middle of each bar's end, as pairs in drawing order. The chart works out 
+                    // the line in bins (0 is the middle of the first bar), which become pixels here.
+                    Array<number> binValues
+                    number firstMiddle = 0
+                    integer valueIndex = 1
+                    if horizontal
+                        valueIndex = 0
+                        firstMiddle = seriesPoints:Get(1)
+                    else
+                        firstMiddle = seriesPoints:Get(0)
+                    end
+                    integer p = valueIndex
+                    repeat while p < seriesPoints:GetSize()
+                        binValues:Add(seriesPoints:Get(p))
+                        p = p + 2
+                    end
+
+                    Array<number> linePoints = chart:CalculateTrendLine(seriesList:Get(s), binValues)
+                    Array<number> mappedPoints
+                    p = 0
+                    repeat while p + 1 < linePoints:GetSize()
+                        number along = firstMiddle + linePoints:Get(p) * binSpacing
+                        if horizontal
+                            mappedPoints:Add(linePoints:Get(p + 1))
+                            mappedPoints:Add(along)
+                        else
+                            mappedPoints:Add(along)
+                            mappedPoints:Add(linePoints:Get(p + 1))
+                        end
+                        p = p + 2
+                    end
+                    trendLine:SetSmooth(chart:GetTrendLineType() not= chart:FREQUENCY_POLYGON)
+                    trendLine:SetPoints(mappedPoints)
                 end
                 s = s + 1
             end

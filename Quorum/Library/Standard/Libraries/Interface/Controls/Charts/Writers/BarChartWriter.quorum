@@ -5,6 +5,7 @@ use Libraries.Interface.Controls.Charts.BarChart
 use Libraries.Data.Formats.ScalableVectorGraphics.ScalableVectorGraphics
 use Libraries.Data.Formats.ScalableVectorGraphics.Line
 use Libraries.Containers.Array
+use Libraries.Containers.HashTable
 use Libraries.Data.Formats.ScalableVectorGraphics.Group
 use Libraries.Data.Formats.ScalableVectorGraphics.Polygon
 use Libraries.Data.Formats.ScalableVectorGraphics.Rectangle
@@ -144,14 +145,46 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
             AddRegressionLines(canvas, chart)
         end
 
-        if not chart:IsSeparated()
+        // Separated by panel: each panel is a group holding its bar groups,
+        // which hold their bars, so the page's keyboard script can move from a
+        // panel into its groups and from a group into its bars.
+        boolean byPanel = chart:IsSeparatedByPanel()
+        boolean writeGroups = chart:HasGroups() or byPanel
+        HashTable<text, Group> panelContents
+        if byPanel
+            i = 0
+            repeat while i < chart:GetSubChartAreas():GetSize() and i < GetSubChartAreas():GetSize()
+                ChartAreaPanel panelArea = chart:GetSubChartAreas():Get(i)
+                Group panelContent
+                panelContent:SetSize(GetSubChartAreas():Get(i):GetWidth(), GetSubChartAreas():Get(i):GetHeight())
+                panelContent:SetPosition(GetSubChartAreas():Get(i):GetPositionX(), GetSubChartAreas():Get(i):GetPositionY())
+                AddSubChartTitle(canvas, panelArea)
+                if HasAccessibility()
+                    panelContent:SetID(canvas:GetID() + "_" + panelArea:GetHashCode())
+                    panelContent:SetStyleClass("quorum-chart-category-list " + GetSelectionBoxStyle())
+                    panelContent:SetTabIndex(-1)
+                    panelContent:SetAriaLabel(panelArea:GetName() + panelArea:GetDescription())
+                    panelContent:SetRole("graphics-object")
+                    panelContent:SetAriaHidden("false")
+                end
+                chartContent:Add(panelContent)
+                panelContents:Add(panelArea:GetName(), panelContent)
+                i = i + 1
+            end
+        end
+
+        if not chart:IsSeparated() or byPanel
             
             i = 0
             repeat while i < chart:GetBarGroups():GetSize()
                 BarGroup currentBarGroup = chart:GetBarGroups():Get(i)
+                Group groupParent = chartContent
+                if byPanel and panelContents:HasKey(currentBarGroup:GetPanel())
+                    groupParent = panelContents:GetValue(currentBarGroup:GetPanel())
+                end
     
                 Group barGroupSVG
-                if chart:HasGroups()
+                if writeGroups
                     barGroupSVG:SetFill(cast(Color, chart:GetSelectionColor()))
                     barGroupSVG:SetFillOpacity(cast(Color, chart:GetSelectionColor()))
                     if HasAccessibility()
@@ -163,7 +196,7 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
                         barGroupSVG:SetAriaHidden("false")
                     end
 
-                    chartContent:Add(barGroupSVG)
+                    groupParent:Add(barGroupSVG)
                     
                     text barGroupFocus = ""
                     text barGroupBlur = ""
@@ -210,10 +243,10 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
                         barSVG:AddDataAttribute("label-value",NumberToText(currentBar:GetValue()))
                         barSVG:AddDataAttribute("label-position","center-left")
                     end
-                    if chart:HasGroups()
+                    if writeGroups
                         barGroupSVG:Add(barSVG)
                     else
-                        chartContent:Add(barSVG)
+                        groupParent:Add(barSVG)
                     end
 
                     text barFocus = ""
@@ -517,7 +550,7 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
         scriptText = scriptText  + tab + "var quorum_chart_value_order = {};" + newLine + newLine
         scriptText = scriptText + "quorum_chart_value_order." + canvas:GetID() + " = {" + newLine
 
-        if chart:IsSeparated()
+        if chart:IsSeparated() and not chart:IsSeparatedByPanel()
             Array<ChartAreaPanel> subChartAreas = barChart:GetSubChartAreas()
             BarComparison comparison
             comparison:SetAscending(true)
@@ -568,7 +601,7 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
                 end
             end
 
-        elseif chart:HasGroups()
+        elseif chart:HasGroups() or chart:IsSeparatedByPanel()
             Array<BarGroup> barGroups = barChart:GetBarGroups()
             BarComparison comparison
             comparison:SetAscending(true)

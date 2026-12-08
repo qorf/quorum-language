@@ -26,6 +26,11 @@ use Libraries.Compute.Statistics.DataFrameSelection
     factors and columns. Each column represents a line on the chart, while the single allowed factor
     represents where each data point will be mapped. 
 
+    With one column and two factors, the first factor gives the x positions and the second 
+    factor gives one line for each of its levels. With a third factor, the chart is split 
+    into panels, one for each level of the third factor, side by side, each holding a line 
+    for each level of the second factor. All panels share one scale and one legend.
+
     Attribute: Author Cody Molisee and Andreas Stefik
     Attribute: Example
 
@@ -61,6 +66,10 @@ class LineChartCreator is DataFrameChartCreator, ColumnInput, FactorInput
             return CreateChart(frame, false) // Boolean to track if factor is used or not
         elseif GetColumnSize() > 0 and GetFactorSize() = 1
             return CreateChart(frame, true)
+        elseif GetColumnSize() = 1 and GetFactorSize() = 2
+            return CreateChartWithFactors(frame, frame:GetColumn(GetFactor(0)), frame:GetColumn(GetFactor(1)), undefined)
+        elseif GetColumnSize() = 1 and GetFactorSize() = 3
+            return CreateChartWithFactors(frame, frame:GetColumn(GetFactor(0)), frame:GetColumn(GetFactor(1)), frame:GetColumn(GetFactor(2)))
         else
             alert("LineChartCreator does not support the number of column/factors that were selected.")
         end
@@ -368,6 +377,199 @@ class LineChartCreator is DataFrameChartCreator, ColumnInput, FactorInput
         chart:SetSeriesList(seriesList)
         SetScale(chart, yAxisMinimum, yAxisMaximum, xAxisMinimum, xAxisMaximum)
         return chart
+    end
+
+    /*
+        This action is used by Create to make a line chart from one column and two or three 
+        factors. The first factor gives the x positions: its numbers if it holds numbers, or 
+        evenly spaced positions labeled with its levels if not. The second factor gives one 
+        line, and one legend entry, for each of its levels. The third factor, if there is one, 
+        gives one panel for each of its levels, each holding its own copy of every line. A 
+        line with no values in a panel is left out. Regression lines are not made in this case.
+
+        Attribute: Parameter frame the data.
+        Attribute: Parameter factor1 the factor that gives the x positions.
+        Attribute: Parameter factor2 the factor that gives the lines.
+        Attribute: Parameter factor3 the factor that gives the panels, or undefined for no panels.
+    */
+    private action CreateChartWithFactors(DataFrame frame, DataFrameColumn factor1, DataFrameColumn factor2, DataFrameColumn factor3) returns Chart
+        DataFrameColumn column = frame:GetColumn(GetColumn(0))
+        if not column:IsNumberColumn()
+            alert("LineChartCreator does not support nonnumerical columns.")
+        end
+
+        LineChart chart
+        chart:SetTitle(column:GetHeader())
+        chart:SetXAxisTitle(factor1:GetHeader())
+        chart:SetYAxisTitle(column:GetHeader())
+        chart:SetLegendTitle(factor2:GetHeader())
+
+        boolean numericalX = factor1:IsNumberColumn()
+        Array<text> xLevels = GetFactorLevels(factor1)
+        Array<text> seriesNames = GetFactorLevels(factor2)
+        Array<text> panelNames
+        if factor3 not= undefined
+            panelNames = GetFactorLevels(factor3)
+        else
+            panelNames:Add("")
+        end
+
+        // The x position for each level of the first factor.
+        HashTable<text, number> xPositions
+        number xMin = 0
+        number xMax = 1
+        integer i = 0
+        repeat while i < xLevels:GetSize()
+            number position = i
+            if numericalX
+                position = cast(number, xLevels:Get(i))
+            end
+            xPositions:Add(xLevels:Get(i), position)
+            if i = 0
+                xMin = position
+                xMax = position
+            end
+            if position < xMin
+                xMin = position
+            end
+            if position > xMax
+                xMax = position
+            end
+            i = i + 1
+        end
+
+        // One series per line level, and one line per panel and line level.
+        text separator = ""
+        separator = separator:GetTab()
+        HashTable<text, Series> seriesFactor
+        Array<Series> seriesList
+        HashTable<text, ChartLine> lineFactor
+        i = 0
+        repeat while i < seriesNames:GetSize()
+            Series series
+            series:SetName(seriesNames:Get(i))
+            seriesFactor:Add(seriesNames:Get(i), series)
+            seriesList:Add(series)
+            integer j = 0
+            repeat while j < panelNames:GetSize()
+                ChartLine newLine
+                newLine:SetName(seriesNames:Get(i))
+                if factor3 not= undefined
+                    newLine:SetPanel(panelNames:Get(j))
+                end
+                lineFactor:Add(panelNames:Get(j) + separator + seriesNames:Get(i), newLine)
+                j = j + 1
+            end
+            i = i + 1
+        end
+
+        // Sum the column at each point.
+        HashTable<text, ChartPoint> pointFactor
+        i = 0
+        repeat while i < column:GetSize()
+            boolean skip = column:IsUndefined(i) or factor1:IsUndefined(i) or factor2:IsUndefined(i)
+            if factor3 not= undefined
+                if factor3:IsUndefined(i)
+                    skip = true
+                end
+            end
+            if not skip
+                text panelName = ""
+                if factor3 not= undefined
+                    panelName = factor3:GetAsText(i)
+                end
+                text xLevel = factor1:GetAsText(i)
+                text lineKey = panelName + separator + factor2:GetAsText(i)
+                text pointKey = lineKey + separator + xLevel
+                number value = column:GetAsNumber(i)
+                if pointFactor:HasKey(pointKey)
+                    ChartPoint existing = pointFactor:GetValue(pointKey)
+                    existing:SetValueY(existing:GetValueY() + value)
+                else
+                    ChartPoint point
+                    point:SetValueX(xPositions:GetValue(xLevel))
+                    point:SetValueY(value)
+                    point:SetName(xLevel + " " + factor2:GetAsText(i))
+                    if factor3 not= undefined
+                        point:SetPanel(panelName)
+                    end
+                    pointFactor:Add(pointKey, point)
+                    ChartLine pointLine = lineFactor:GetValue(lineKey)
+                    pointLine:Add(point)
+                end
+            end
+            i = i + 1
+        end
+
+        // Add the lines that have points, panel by panel.
+        boolean first = true
+        number yMin = 0
+        number yMax = 1
+        i = 0
+        repeat while i < panelNames:GetSize()
+            integer j = 0
+            repeat while j < seriesNames:GetSize()
+                ChartLine line = lineFactor:GetValue(panelNames:Get(i) + separator + seriesNames:Get(j))
+                if line:GetPoints():GetSize() > 0
+                    line:SortPoints()
+                    Series lineSeries = seriesFactor:GetValue(seriesNames:Get(j))
+                    lineSeries:AddItem(line)
+                    line:SetSeries(lineSeries)
+                    number lineMaxY = line:GetLineMax():GetValueY()
+                    number lineMinY = line:GetLineMin():GetValueY()
+                    if first
+                        yMax = lineMaxY
+                        yMin = lineMinY
+                        first = false
+                    end
+                    if lineMaxY > yMax
+                        yMax = lineMaxY
+                    end
+                    if lineMinY < yMin
+                        yMin = lineMinY
+                    end
+                    chart:AddChartLine(line)
+                end
+                j = j + 1
+            end
+            i = i + 1
+        end
+
+        if not numericalX
+            chart:OverrideXLabelsWithText(xLevels)
+        end
+        xAxisMinimum = xMin
+        xAxisMaximum = xMax
+        yAxisMinimum = yMin
+        yAxisMaximum = yMax
+        chart:SetSeriesList(seriesList)
+        SetScale(chart, yAxisMinimum, yAxisMaximum, xAxisMinimum, xAxisMaximum)
+        if factor3 not= undefined
+            chart:SeparateByPanel(panelNames, panelNames:GetSize())
+        end
+        return chart
+    end
+
+    /*
+        This action returns the levels of a factor, once each, in the order the 
+        column sorts them, leaving out undefined values.
+    */
+    private action GetFactorLevels(DataFrameColumn factor) returns Array<text>
+        Array<text> levels
+        HashTable<text, boolean> seen
+        DataFrameColumn labels = factor:Copy(true, true)
+        integer i = 0
+        repeat while i < labels:GetSize()
+            if not labels:IsUndefined(i)
+                text level = labels:GetAsText(i)
+                if not seen:HasKey(level)
+                    seen:Add(level, true)
+                    levels:Add(level)
+                end
+            end
+            i = i + 1
+        end
+        return levels
     end
 
     private action SetScale(LineChart chart, number ymin, number ymax, number xmin, number xmax)

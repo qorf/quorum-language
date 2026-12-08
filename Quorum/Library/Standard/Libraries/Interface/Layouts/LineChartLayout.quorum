@@ -101,33 +101,14 @@ class LineChartLayout is TwoVariableChartLayout
                 LineSegment line = lines:Get(i):GetLines():Get(j)
                 ChartPoint a = lines:Get(i):GetPoints():Get(j)
                 ChartPoint b = lines:Get(i):GetPoints():Get(j + 1)
-                Math math
 
-                integer x1 = cast(integer, a:GetX())
-                integer y1 = cast(integer, a:GetY())
-                integer x2 = cast(integer, b:GetX())
-                integer y2 = cast(integer, b:GetY())
+                // The points are placed by their lower left corners, so the line runs between their centers.
+                number x1 = a:GetX() + pointRadius
+                number y1 = a:GetY() + pointRadius
+                number x2 = b:GetX() + pointRadius
+                number y2 = b:GetY() + pointRadius
+                line:SetEnds(x1, y1, x2, y2, lineDensity, lines:Get(i):GetColor())
 
-                // Pythagorean Theorem
-                number sideA = math:AbsoluteValue(x2 - x1) * math:AbsoluteValue(x2 - x1)
-                number sideB = math:AbsoluteValue(y2 - y1) * math:AbsoluteValue(y2 - y1)
-                number sideC = math:SquareRoot((sideA + sideB))
-                number slope = math:Round(cast(number, (y2 - y1)) / cast(number, (x2 - x1)), 2)
-                number tanInverse = math:Round(math:RadiansToDegrees(math:InverseTangent(slope)), 2)
-
-                line:LoadFilledRectangle(cast(integer, sideC)+2, lineDensity, lines:Get(i):GetColor())
-
-                number angle = -1.0*tanInverse
-
-                line:SetPosition(x1+pointRadius, y1+pointRadius)
-                line:SetCenterX(x1+pointRadius + (cast(number, x2 - x1) / 2.0)) 
-                line:SetCenterY(y1+pointRadius + (cast(number, y2 - y1) / 2.0))
-                line:SetRotation(angle)
-                number offX = math:Cosine(math:DegreesToRadians(angle))
-                number offY = math:Sine(math:DegreesToRadians(angle))
-                line:SetCenterY(line:GetCenterY() + offY)
-                line:SetCenterX(line:GetCenterX() - offX)
-     
                 line:SetPoint1(a)
                 line:SetPoint2(b)
                 line:SetName("Line segment between " + a:GetName() + " and " + b:GetName())

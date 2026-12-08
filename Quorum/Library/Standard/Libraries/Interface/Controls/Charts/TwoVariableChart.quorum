@@ -144,7 +144,14 @@ selectionRing:SetSize(100,100)
             repeat while i < lines:GetSize()
                 ChartLine cline = lines:Get(i)
                 ChartAreaPanel chartArea
-                if IsSeparated()
+                if IsSeparatedByPanel()
+                    chartArea = GetSubChartArea(cline:GetPanel())
+                    if chartArea = undefined
+                        chartArea = GetChartArea()
+                    else
+                        chartArea:AddChartAreaItem(cline)
+                    end
+                elseif IsSeparated()
                     integer j = 0
                     repeat while j < GetNumberOfChartAreas()
                         if IsSeparatedBySeries()
@@ -262,7 +269,7 @@ selectionRing:SetSize(100,100)
                 if scatter:IsShowingSquaresOfResiduals()
                     squares = scatter:GetResidualSquares()
                     
-                    if scatter:HasMovableRegressionLine()
+                    if scatter:HasMovableRegressionLine() and not IsSeparatedByPanel()
                         if IsSeparated()
                             hasSeparatedMovableLines = true
                         else
@@ -282,7 +289,13 @@ selectionRing:SetSize(100,100)
                 GeneratePointSummary(point)
 
                 ChartAreaPanel chartArea = GetChartArea()
-                if IsSeparated()
+                if IsSeparatedByPanel()
+                    ChartAreaPanel panelArea = GetSubChartArea(point:GetPanel())
+                    if panelArea not= undefined
+                        chartArea = panelArea
+                        chartArea:AddChartAreaItem(point)
+                    end
+                elseif IsSeparated()
                     integer j = 0
                     repeat while j < GetNumberOfChartAreas()
                         if IsSeparatedBySeries()
@@ -358,8 +371,17 @@ selectionRing:SetSize(100,100)
                         ResidualSquare square = squares:Get(i)
                         ChartPoint point = square:GetPoint()
                         ChartAreaPanel chartArea = undefined
+                        if IsSeparatedByPanel()
+                            chartArea = GetSubChartArea(point:GetPanel())
+                            if chartArea = undefined
+                                chartArea = GetChartArea()
+                            end
+                        end
 
                         integer j = 0
+                        if chartArea not= undefined
+                            j = GetNumberOfChartAreas()
+                        end
                         repeat while j < GetNumberOfChartAreas()
                             if IsSeparatedBySeries()
                                 if point:GetSeries():GetName() = GetSubChartAreas():Get(j):GetName()
@@ -845,7 +867,9 @@ if selectionRing not= undefined and ringShowing
 
         // Generate Line Chart Info
         if lines:GetSize() > 0
-            if IsSeparated()
+            if IsSeparatedByPanel()
+                GeneratePanelLineInfoTree(summary)
+            elseif IsSeparated()
                 integer subAreaCount = GetNumberOfVisibleChartAreas()
                 if GetNumberOfChartAreas() > 0
                     ChartAreaPanel firstArea = GetSubChartAreas():Get(0)
@@ -933,7 +957,9 @@ if selectionRing not= undefined and ringShowing
             comparison:SetAscending(true)
             comparison:SetSortByX(true)
 
-            if IsSeparated()
+            if IsSeparatedByPanel()
+                GeneratePanelPointInfoTree(summary, comparison)
+            elseif IsSeparated()
                 integer subAreaCount = GetNumberOfVisibleChartAreas()
                 if GetNumberOfChartAreas() > 0
                     ChartAreaPanel firstArea = GetSubChartAreas():Get(0)
@@ -1167,7 +1193,7 @@ if selectionRing not= undefined and ringShowing
                     i = i + 1
                 end
 
-                if HasMovableRegressionLine()
+                if HasMovableRegressionLine() and not IsSeparatedByPanel()
                     if IsSeparated()
                         integer counter = 0
                         repeat while counter < GetNumberOfChartAreas()
@@ -1189,6 +1215,70 @@ if selectionRing not= undefined and ringShowing
         chartAreaItem = chartArea
         ChartSelection selection = GetSelection()
         selection:Set(chartArea)
+    end
+
+    /*
+        This action links the navigation for a line chart split into panels with 
+        SeparateByPanel: the chart area, then the panels, then the lines in each 
+        panel, then the points on each line.
+    */
+    private action GeneratePanelLineInfoTree(ChartItem summary)
+        integer i = 0
+        repeat while i < GetNumberOfChartAreas()
+            ChartAreaPanel area = GetSubChartAreas():Get(i)
+            Array<ChartItem> items = area:GetChartAreaItems()
+            integer j = 0
+            repeat while j < items:GetSize()
+                ChartItem item = items:Get(j)
+                if item is ChartLine
+                    ChartLine panelLine = cast(ChartLine, item)
+                    panelLine:SetDisplayName(panelLine:GetName())
+                    text lineDescription = panelLine:GetDescription() + " " + (j + 1) + " of " + items:GetSize() + " lines in " + area:GetName() + "."
+                    AddGroupPanelInstructions(panelLine, lineDescription)
+                end
+                j = j + 1
+            end
+            i = i + 1
+        end
+
+        LinkPanelNavigation(summary, "lines")
+
+        i = 0
+        repeat while i < GetNumberOfChartAreas()
+            Array<ChartItem> lineItems = GetSubChartAreas():Get(i):GetChartAreaItems()
+            integer j = 0
+            repeat while j < lineItems:GetSize()
+                ChartItem lineItem = lineItems:Get(j)
+                if lineItem is ChartLine
+                    ChartLine pointLine = cast(ChartLine, lineItem)
+                    AddPoints(summary, pointLine, pointLine:GetPoints(), pointLine:GetSeries())
+                end
+                j = j + 1
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        This action links the navigation for a scatter plot split into panels with 
+        SeparateByPanel: the chart area, then the panels, then the points in each 
+        panel, in order along the X axis.
+    */
+    private action GeneratePanelPointInfoTree(ChartItem summary, ChartPointComparison pointOrder)
+        LinkPanelNavigation(summary, "points")
+
+        integer i = 0
+        repeat while i < GetNumberOfChartAreas()
+            ChartAreaPanel area = GetSubChartAreas():Get(i)
+            if area:IsShowing()
+                Array<ChartPoint> panelPoints = CastToPoints(area:GetChartAreaItems())
+                if not panelPoints:IsEmpty()
+                    panelPoints:Sort(pointOrder)
+                    AddPoints(summary, area, panelPoints, panelPoints:Get(0):GetSeries())
+                end
+            end
+            i = i + 1
+        end
     end
 
     action CastToPoints(Array <Item> chartAreaItems) returns Array <ChartPoint>

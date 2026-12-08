@@ -72,6 +72,12 @@ class BoxPlotCreator is DataFrameChartCreator, InterQuartileRange, ColumnInput, 
             DataFrameColumn factor2 = frame:GetColumn(GetFactor(1))
             DataFrameColumn column = frame:GetColumn(GetColumn(0))
             return CreateChartWithTwoFactors(factor1, factor2, column)
+        elseif columns = 1 and factors = 3
+            DataFrameColumn factor1 = frame:GetColumn(GetFactor(0))
+            DataFrameColumn factor2 = frame:GetColumn(GetFactor(1))
+            DataFrameColumn factor3 = frame:GetColumn(GetFactor(2))
+            DataFrameColumn column = frame:GetColumn(GetColumn(0))
+            return CreateChartWithThreeFactors(factor1, factor2, factor3, column)
         else
             alert("BoxPlotCreator does not support the number of column/factors that were selected.")
             alert("Please include at least one numerical column. Box Plots can support at most one factor.")
@@ -509,6 +515,126 @@ class BoxPlotCreator is DataFrameChartCreator, InterQuartileRange, ColumnInput, 
         chart:SetSeriesList(seriesList)
         chart:GetHorizontalPanel():NumericalOverrideLabels(numericalFactor1)
         return chart
+    end
+
+    /*
+        Builds a chart with one panel per level of factor3 (see Chart:SeparateByPanel).
+        Each panel holds a group for every level of factor1 and, in each group, a
+        box plot for every level of factor2, so every panel has the same slots; a
+        combination with no rows is an empty plot.
+    */
+    private action CreateChartWithThreeFactors(DataFrameColumn factor1, DataFrameColumn factor2, DataFrameColumn factor3, DataFrameColumn column) returns BoxPlot
+        BoxPlot chart
+        if not column:IsNumberColumn()
+            alert("BoxPlotCreator does not support nonnumerical columns.")
+            return undefined
+        end
+
+        chart:SetLegendTitle(factor2:GetHeader())
+        chart:SetXAxisTitle(factor1:GetHeader())
+        chart:SetYAxisTitle(column:GetHeader())
+
+        Array<text> groupNames = GetFactorLevels(factor1)
+        Array<text> seriesNames = GetFactorLevels(factor2)
+        Array<text> panelNames = GetFactorLevels(factor3)
+
+        text separator = ""
+        separator = separator:GetTab()
+
+        HashTable<text, Series> seriesFactor
+        Array<Series> seriesList
+        integer s = 0
+        repeat while s < seriesNames:GetSize()
+            Series series
+            series:SetName(seriesNames:Get(s))
+            seriesFactor:Add(seriesNames:Get(s), series)
+            seriesList:Add(series)
+            s = s + 1
+        end
+
+        HashTable<text, NumberColumn> dataFactor
+        integer row = 0
+        repeat while row < column:GetSize()
+            if not column:IsUndefined(row) and not factor1:IsUndefined(row) and not factor2:IsUndefined(row) and not factor3:IsUndefined(row)
+                text name = factor3:GetAsText(row) + separator + factor1:GetAsText(row) + separator + factor2:GetAsText(row)
+                if dataFactor:HasKey(name)
+                    dataFactor:GetValue(name):Add(column:GetAsNumber(row))
+                else
+                    NumberColumn newCol
+                    newCol:Add(column:GetAsNumber(row))
+                    dataFactor:Add(name, newCol)
+                end
+            end
+            row = row + 1
+        end
+
+        number yMax = 0
+        number yMin = 0
+        boolean first = true
+        integer p = 0
+        repeat while p < panelNames:GetSize()
+            integer g = 0
+            repeat while g < groupNames:GetSize()
+                PlotGroup group
+                group:SetName(groupNames:Get(g))
+                group:SetPanel(panelNames:Get(p))
+                s = 0
+                repeat while s < seriesNames:GetSize()
+                    text dataKey = panelNames:Get(p) + separator + groupNames:Get(g) + separator + seriesNames:Get(s)
+                    Plot plot
+                    if dataFactor:HasKey(dataKey)
+                        NumberColumn col = dataFactor:GetValue(dataKey)
+                        Vector dataset = col:ConvertToVector()
+                        dataset:Sort()
+                        if first or yMin > dataset:Get(0)
+                            yMin = dataset:Get(0)
+                        end
+                        if first or yMax < dataset:Get(dataset:GetSize()-1)
+                            yMax = dataset:Get(dataset:GetSize()-1)
+                        end
+                        first = false
+                        plot:SetData(dataset)
+                        plot:SetInfo(Calculations(col, dataset))
+                    else
+                        Array<number> empty
+                        plot:SetInfo(empty)
+                    end
+                    plot:SetName(seriesNames:Get(s))
+                    seriesFactor:GetValue(seriesNames:Get(s)):AddItem(plot)
+                    group:AddPlot(plot)
+                    s = s + 1
+                end
+                chart:AddPlotGroup(group)
+                g = g + 1
+            end
+            p = p + 1
+        end
+
+        SetScale(chart, yMin, yMax, 0, groupNames:GetSize())
+        chart:OverrideXLabelsWithText(groupNames)
+        chart:SetSeriesList(seriesList)
+        chart:GetHorizontalPanel():NumericalOverrideLabels(factor1:IsNumberColumn())
+        chart:SeparateByPanel(panelNames, panelNames:GetSize())
+        return chart
+    end
+
+    /*
+        Returns the levels of a factor, once each, in the order the column sorts them.
+    */
+    private action GetFactorLevels(DataFrameColumn factor) returns Array<text>
+        Array<text> levels
+        DataFrameColumn sorted = factor:Copy(true, true)
+        integer i = 0
+        repeat while i < sorted:GetSize()
+            if not sorted:IsUndefined(i)
+                text level = sorted:GetAsText(i)
+                if not levels:Has(level)
+                    levels:Add(level)
+                end
+            end
+            i = i + 1
+        end
+        return levels
     end
 
     private action SetScale(BoxPlot chart, number ymin, number ymax, number xmin, number xmax)

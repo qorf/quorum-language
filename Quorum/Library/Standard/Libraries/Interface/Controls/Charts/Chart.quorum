@@ -128,12 +128,14 @@ class Chart is ChartItem
     private Array <ChartAreaPanel> subChartAreas
     private boolean separationCapable = true
     private boolean separateByFactor = false
+    private boolean separateByPanel = false
     private boolean separateBySeries = false
     private boolean defaultSeparateBySeries = false
     private boolean defaultSeparateByFactor = false
     private boolean overrideDefaultSeparation = false
     private boolean showSubChartAreaBorders = true
     private boolean showSubChartAreaTitles = true
+    private Color subChartTitleBackgroundColor = undefined
     private Array<text> factorList = undefined
 
     private integer tickDigits = 1
@@ -343,7 +345,9 @@ number blinkIdleTime = 1.0
 
         // Load sub chart areas and sub axis panels
         if numberOfChartAreas > 1
-            if separateByFactor
+            // Separated by panel keeps the axis labels it was given: each panel
+            // shows the same groups or positions, named on its own axis.
+            if separateByFactor and not separateByPanel
                 Array<text> newLabels 
                 integer size = GetSeriesList():GetSize()
                 integer j = 0
@@ -367,6 +371,9 @@ number blinkIdleTime = 1.0
                 if separateByFactor
                     if i < GetFactorList():GetSize()
                         subArea:SetName(GetFactorList():Get(i))
+                        Drawable titleStrip
+                        subArea:SetTitleStrip(titleStrip)
+                        subArea:Add(titleStrip)
                         ChartLabel newLabel
                         newLabel:SetText(subArea:GetName())
                         subArea:SetLabel(newLabel)
@@ -380,6 +387,9 @@ number blinkIdleTime = 1.0
                     if i < GetSeriesList():GetSize()
                         subArea:SetName(GetSeriesList():Get(i):GetName())
                         subArea:SetSeries(GetSeriesList():Get(i))
+                        Drawable titleStrip
+                        subArea:SetTitleStrip(titleStrip)
+                        subArea:Add(titleStrip)
                         ChartLabel newLabel
                         newLabel:SetText(subArea:GetName())
                         subArea:SetLabel(newLabel)
@@ -1696,6 +1706,7 @@ ControlShaderView panelView
             if numberOfChartAreas > 1
                 separateByFactor = true
                 separateBySeries = false
+                separateByPanel = false
             end
             overrideDefaultSeparation = true
         end
@@ -1705,6 +1716,168 @@ ControlShaderView panelView
     */
     action IsSeparatedByFactor returns boolean
         return separateByFactor
+    end
+
+    /*
+        SeparateByPanel splits the chart into panels (small multiples), one for
+        each name in the list, arranged in the requested number of columns. Each
+        item of the chart goes in the panel whose name matches the item's panel
+        name (see ChartDrawable:SetPanel), so a panel can hold several groups,
+        pies, lines or points. All panels share the chart's scale and legend.
+        Chart creators use this for a third factor, for example one panel per
+        campus, each holding a grouped bar chart of grades and methods.
+
+        Attribute: Parameter panels the names of the panels, in the order they are drawn.
+        Attribute: Parameter requestedColumns the number of columns of panels.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.Charts.BarChart
+        use Libraries.Interface.Controls.Charts.Graphics.BarGroup
+        use Libraries.Containers.Array
+
+        BarChart chart
+        BarGroup north
+        north:SetName("Grade 3")
+        north:SetPanel("North")
+        north:AddBar("Lecture", 52)
+        north:AddBar("Practice", 61)
+        chart:AddBarGroup(north)
+
+        BarGroup south
+        south:SetName("Grade 3")
+        south:SetPanel("South")
+        south:AddBar("Lecture", 45)
+        south:AddBar("Practice", 50)
+        chart:AddBarGroup(south)
+
+        Array<text> panels
+        panels:Add("North")
+        panels:Add("South")
+        chart:SeparateByPanel(panels, 2)
+    */
+    action SeparateByPanel(Array<text> panels, integer requestedColumns)
+        if separationCapable and requestedColumns > 0 and panels not= undefined
+            SetFactorList(panels)
+            integer numberOfFacets = panels:GetSize()
+            boolean singleRow = false
+            if numberOfFacets > 1
+                if requestedColumns > 1
+                    if requestedColumns > numberOfFacets
+                        horizontalPanel:SplitIntoSections(numberOfFacets)
+                        singleRow = true
+                    else
+                        horizontalPanel:SplitIntoSections(requestedColumns)
+                    end
+                end
+                if not singleRow
+                    verticalPanel:SplitIntoSections(cast(integer, math:Ceiling(cast(number, numberOfFacets)/requestedColumns)))
+                end
+            end
+            numberOfChartAreas = verticalPanel:GetNumberOfSections()*horizontalPanel:GetNumberOfSections()
+            if numberOfChartAreas > 1
+                separateByFactor = true
+                separateBySeries = false
+                separateByPanel = true
+            end
+            overrideDefaultSeparation = true
+        end
+    end
+
+    /*
+        This action returns true if the chart is separated by panel names, as set
+        by SeparateByPanel. A chart separated by panel is also separated by factor.
+
+        Attribute: Returns true if the chart is separated by panel names.
+    */
+    action IsSeparatedByPanel returns boolean
+        return separateByPanel
+    end
+
+    /*
+        This action links the navigation of a chart separated by panel: the chart
+        area enters the first panel, left and right move between panels, a panel
+        enters its first item (the items added with ChartAreaPanel:AddChartAreaItem,
+        such as groups or pies), left and right move between those items, and
+        exiting an item returns to its panel. Charts call this from
+        GenerateInfoTree and then link what is inside each item themselves.
+
+        Attribute: Parameter summary the chart area item that enters the panels.
+        Attribute: Parameter itemsText the plural name of a panel's items, for example "groups".
+    */
+    action LinkPanelNavigation(ChartItem summary, text itemsText)
+        Array<ChartAreaPanel> areas
+        integer i = 0
+        repeat while i < subChartAreas:GetSize()
+            ChartAreaPanel candidate = subChartAreas:Get(i)
+            if candidate:IsShowing()
+                areas:Add(candidate)
+            end
+            i = i + 1
+        end
+        if areas:IsEmpty()
+            return now
+        end
+
+        AddChartAreaInstructions(" with " + areas:GetSize() + " sub charts")
+        ChartItem firstArea = areas:Get(0)
+        summary:SetEnterItem(firstArea)
+        ChartItem previousArea = undefined
+        i = 0
+        repeat while i < areas:GetSize()
+            ChartAreaPanel area = areas:Get(i)
+            area:SetContainer(me)
+            area:SetEscapeItem(summary)
+            area:SetDisplayName(area:GetName())
+            Array<ChartItem> items = area:GetChartAreaItems()
+            AddSubChartAreaInstructions(area, " chart area with " + items:GetSize() + " " + itemsText + ", " + (i + 1) + " of " + areas:GetSize() + " sub charts.")
+            if previousArea not= undefined
+                previousArea:SetRightItem(area)
+                area:SetLeftItem(previousArea)
+            end
+            previousArea = area
+
+            if items:GetSize() > 0
+                area:SetEnterItem(items:Get(0))
+                ChartItem previousItem = undefined
+                integer j = 0
+                repeat while j < items:GetSize()
+                    ChartItem item = items:Get(j)
+                    item:SetContainer(me)
+                    item:SetEscapeItem(area)
+                    if previousItem not= undefined
+                        previousItem:SetRightItem(item)
+                        item:SetLeftItem(previousItem)
+                    end
+                    previousItem = item
+                    j = j + 1
+                end
+                previousItem:SetDescription(previousItem:GetDescription() + " End of list order.")
+                previousItem:SetRightItem(items:Get(0))
+                items:Get(0):SetLeftItem(previousItem)
+            end
+            i = i + 1
+        end
+        previousArea:SetDescription(previousArea:GetDescription() + " End of list order.")
+        previousArea:SetRightItem(firstArea)
+        firstArea:SetLeftItem(previousArea)
+    end
+
+    /*
+        This action returns the panel (sub chart area) with the given name, or
+        undefined if there is none.
+
+        Attribute: Parameter name the name of the panel.
+        Attribute: Returns the panel with that name.
+    */
+    action GetSubChartArea(text name) returns ChartAreaPanel
+        integer i = 0
+        repeat while i < subChartAreas:GetSize()
+            if subChartAreas:Get(i):GetName() = name
+                return subChartAreas:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
     end
 
     private action SeparateFactorByDefault(boolean flag)
@@ -1757,6 +1930,7 @@ ControlShaderView panelView
             if numberOfChartAreas > 1
                 separateBySeries = true
                 separateByFactor = false
+                separateByPanel = false
             end
             overrideDefaultSeparation = true
         end
@@ -2027,6 +2201,30 @@ ControlShaderView panelView
     */
     action IsShowingSubChartAreaTitles returns boolean
         return showSubChartAreaTitles
+    end
+
+    /*
+        This action sets the color of the band behind each sub chart's title. 
+        The default is a light grey.
+
+        Attribute: Parameter color the color of the band behind each sub chart title.
+    */
+    action SetSubChartTitleBackgroundColor(Color color)
+        subChartTitleBackgroundColor = color
+    end
+
+    /*
+        This action returns the color of the band behind each sub chart's title.
+
+        Attribute: Returns the color of the band behind each sub chart title.
+    */
+    action GetSubChartTitleBackgroundColor returns Color
+        if subChartTitleBackgroundColor = undefined
+            Color grey
+            grey:SetColor(0.898, 0.898, 0.898, 1)
+            subChartTitleBackgroundColor = grey
+        end
+        return subChartTitleBackgroundColor
     end
 
     /*
@@ -4141,7 +4339,11 @@ if selectionBox not= undefined and selectionBoxShowing
 
         
         description = description + " To navigate the list of sub charts, " + generalInstruction + " to move between sub charts in list order," 
-        description = description + " " + enterInstruction + " to move into the list of " + GetChartItemsText() + " for that sub chart, " + exitInstruction + " to return to the chart information."
+        if separateByPanel and HasGroups()
+            description = description + " " + enterInstruction + " to move into the list of " + GetGroupsText() + " for that sub chart, " + exitInstruction + " to return to the chart information."
+        else
+            description = description + " " + enterInstruction + " to move into the list of " + GetChartItemsText() + " for that sub chart, " + exitInstruction + " to return to the chart information."
+        end
         
         
         subChartArea:SetDescription(description)
@@ -4164,7 +4366,9 @@ if selectionBox not= undefined and selectionBoxShowing
             description = description + " " + valueOrderInstruction + " to move between " + GetChartItemsText() + " by value order,"
         end
 
-        if IsSeparated()
+        if separateByPanel and HasGroups()
+            description = description + " " + exitInstruction + " to return to the " + GetGroupText() + " list."
+        elseif IsSeparated()
             description = description + " " + exitInstruction + " to return to the sub chart list."
         elseif IsSeparatedBySeries() and not IsSeparatedByFactor()
             description = description + " " + exitInstruction + " to return to the " + GetSeriesText() + " list."
@@ -4185,7 +4389,11 @@ if selectionBox not= undefined and selectionBoxShowing
     action AddGroupPanelInstructions(ChartDrawable groupPanel, text description)
 
         description = description + " To navigate the list of " + GetGroupsText() + ", " + generalInstruction + " to move between " + GetGroupsText() + " in list order," 
-        description = description + " " + enterInstruction + " to move into the list of " + GetChartItemsText() + " for that " + GetGroupText() + ", " + exitInstruction + " to return to the chart information."
+        if separateByPanel
+            description = description + " " + enterInstruction + " to move into the list of " + GetChartItemsText() + " for that " + GetGroupText() + ", " + exitInstruction + " to return to the sub chart list."
+        else
+            description = description + " " + enterInstruction + " to move into the list of " + GetChartItemsText() + " for that " + GetGroupText() + ", " + exitInstruction + " to return to the chart information."
+        end
         
         groupPanel:SetDescription(description)
     end
