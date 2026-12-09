@@ -214,7 +214,7 @@ class LineChartWriter is ChartWriter
 
                     if HasAccessibility()
                         RegressionLine line = currentLine:GetSeries():GetRegressionLine()
-                        if line not= undefined
+                        if line not= undefined and line:IsShowing()
                             seriesFocus = seriesFocus + "gainFocus('" + canvas:GetID() + "_" + currentSeries:GetHashCode() + "_regression" + "'); "
                             seriesBlur = seriesBlur + "loseFocus('" + canvas:GetID() + "_" + currentSeries:GetHashCode() + "_regression" + "'); "
                         end
@@ -233,7 +233,9 @@ class LineChartWriter is ChartWriter
                         number radius = currentPoint:GetHeight()/2
 
                         // Add line segment
-                        if j < currentLine:GetLines():GetSize() 
+                        // A hidden segment (a gap on a log axis, or one entirely past a clamped
+                        // axis's end) is left out.
+                        if j < currentLine:GetLines():GetSize() and currentLine:GetLines():Get(j):IsShowing()
                             LineSegment currentSegment = currentLine:GetLines():Get(j)
                             ChartPoint firstPoint = currentSegment:GetPoint1()
                             ChartPoint secondPoint = currentSegment:GetPoint2()
@@ -242,11 +244,20 @@ class LineChartWriter is ChartWriter
                             Line segment
                             segment:SetFirstPoint(firstPoint:GetGlobalX() + radius, TranslatePositionY(firstPoint) - radius)
                             segment:SetSecondPoint(secondPoint:GetGlobalX() + radius, TranslatePositionY(secondPoint) - radius)
+                            number segmentThickness = currentSegment:GetHeight()
+                            // The segment's own ends, which a clamped axis cuts at its edge.
+                            if currentSegment:HasEnds()
+                                number offsetX = currentSegment:GetGlobalX() - currentSegment:GetX()
+                                number offsetY = TranslatePositionY(currentSegment) + currentSegment:GetY()
+                                segment:SetFirstPoint(offsetX + currentSegment:GetFirstEndX(), offsetY - currentSegment:GetFirstEndY())
+                                segment:SetSecondPoint(offsetX + currentSegment:GetSecondEndX(), offsetY - currentSegment:GetSecondEndY())
+                                segmentThickness = currentSegment:GetLineThickness()
+                            end
                             segment:SetFill(currentSegment:GetColor())
                             segment:SetFillOpacity(currentSegment:GetColor())
                             segment:SetStroke(currentSegment:GetColor())
                             segment:SetStrokeOpacity(currentSegment:GetColor())
-                            segment:SetStrokeWidth(currentSegment:GetHeight())
+                            segment:SetStrokeWidth(segmentThickness)
                             segment:SetTitle(currentSeries:GetName())
                             if HasAccessibility()
                                 segment:SetID(seriesSVG:GetID() + "_segment"+j)
@@ -290,6 +301,11 @@ class LineChartWriter is ChartWriter
                             point:SetStroke(cast(Color, currentPoint:GetBorderColor()))
                             point:SetStrokeOpacity(cast(Color, currentPoint:GetBorderColor()))
                             point:SetStrokeWidth(currentPoint:GetBorderThickness())
+                            // A value left out of the drawing (past a clamped axis's end, or one the
+                            // scale has no place for) stays in the file for its description, unseen.
+                            if not currentPoint:IsShowing()
+                                point:SetStyle("visibility:hidden")
+                            end
                             point:SetTitle(currentSeries:GetName() + ": " + currentPoint:GetName())
                             if HasAccessibility()
                                 point:SetID(pointSVG:GetID() + "_point")
@@ -408,7 +424,7 @@ class LineChartWriter is ChartWriter
 
                 if HasAccessibility()
                     RegressionLine line = chart:GetSubChartAreas():Get(i):GetSeries():GetRegressionLine()
-                    if line not= undefined
+                    if line not= undefined and line:IsShowing()
                         seriesFocus = seriesFocus + "gainFocus('" + canvas:GetID() + "_" + chart:GetSubChartAreas():Get(i):GetSeries():GetHashCode() + "_regression" + "'); "
                         seriesBlur = seriesBlur + "loseFocus('" + canvas:GetID() + "_" + chart:GetSubChartAreas():Get(i):GetSeries():GetHashCode() + "_regression" + "'); "
                     end
@@ -421,7 +437,7 @@ class LineChartWriter is ChartWriter
                         if currentLine:GetPoints():GetSize() > 0
                             if HasAccessibility()
                                 RegressionLine line = currentLine:GetSeries():GetRegressionLine()
-                                if line not= undefined
+                                if line not= undefined and line:IsShowing()
                                     seriesFocus = seriesFocus + "gainFocus('" + canvas:GetID() + "_" + currentLine:GetSeries():GetHashCode() + "_regression" + "'); "
                                     seriesBlur = seriesBlur + "loseFocus('" + canvas:GetID() + "_" + currentLine:GetSeries():GetHashCode() + "_regression" + "'); "
                                 end
@@ -467,6 +483,11 @@ class LineChartWriter is ChartWriter
                                         point:SetStroke(cast(Color, currentPoint:GetBorderColor()))
                                         point:SetStrokeOpacity(cast(Color, currentPoint:GetBorderColor()))
                                         point:SetStrokeWidth(currentPoint:GetBorderThickness())
+                                        // A value left out of the drawing (past a clamped axis's end, or one the
+                                        // scale has no place for) stays in the file for its description, unseen.
+                                        if not currentPoint:IsShowing()
+                                            point:SetStyle("visibility:hidden")
+                                        end
                                         point:SetTitle(currentLine:GetSeries():GetName() + ": " + currentPoint:GetName())
                                         if HasAccessibility()
                                             point:SetID(pointSVG:GetID() + "_point")
@@ -484,7 +505,9 @@ class LineChartWriter is ChartWriter
                                     end
 
                                     // Add line segment
-                                    if j < currentLine:GetLines():GetSize() 
+                                    // A hidden segment (a gap on a log axis, or one entirely past a clamped
+                                    // axis's end) is left out.
+                                    if j < currentLine:GetLines():GetSize() and currentLine:GetLines():Get(j):IsShowing()
                                         LineSegment currentSegment = currentLine:GetLines():Get(j)
                                         ChartPoint firstPoint = currentSegment:GetPoint1()
                                         ChartPoint secondPoint = currentSegment:GetPoint2()
@@ -493,11 +516,20 @@ class LineChartWriter is ChartWriter
                                         Line segment
                                         segment:SetFirstPoint(firstPoint:GetGlobalX() + radius, TranslatePositionY(firstPoint) - radius)
                                         segment:SetSecondPoint(secondPoint:GetGlobalX() + radius, TranslatePositionY(secondPoint) - radius)
+                                        number segmentThickness = currentSegment:GetHeight()
+                                        // The segment's own ends, which a clamped axis cuts at its edge.
+                                        if currentSegment:HasEnds()
+                                            number offsetX = currentSegment:GetGlobalX() - currentSegment:GetX()
+                                            number offsetY = TranslatePositionY(currentSegment) + currentSegment:GetY()
+                                            segment:SetFirstPoint(offsetX + currentSegment:GetFirstEndX(), offsetY - currentSegment:GetFirstEndY())
+                                            segment:SetSecondPoint(offsetX + currentSegment:GetSecondEndX(), offsetY - currentSegment:GetSecondEndY())
+                                            segmentThickness = currentSegment:GetLineThickness()
+                                        end
                                         segment:SetFill(currentSegment:GetColor())
                                         segment:SetFillOpacity(currentSegment:GetColor())
                                         segment:SetStroke(currentSegment:GetColor())
                                         segment:SetStrokeOpacity(currentSegment:GetColor())
-                                        segment:SetStrokeWidth(currentSegment:GetHeight())
+                                        segment:SetStrokeWidth(segmentThickness)
                                         segment:SetTitle(currentLine:GetSeries():GetName())
                                         if HasAccessibility()
                                             segment:SetID(subChartContent:GetID() + "_segment"+j)

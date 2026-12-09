@@ -29,6 +29,11 @@ use Libraries.Game.Graphics.Gradient
 use Libraries.Interface.Controls.Charts.ColorPalettes.all
 use Libraries.Interface.Layouts.FlowLayout
 use Libraries.Interface.Controls.ControlLabel
+use Libraries.Interface.Controls.Charts.Scales.AxisScale
+use Libraries.Interface.Controls.Charts.Scales.LogScale
+use Libraries.Interface.Controls.Charts.Scales.SquareRootScale
+use Libraries.Interface.Controls.Charts.Scales.SymlogScale
+use Libraries.Interface.Controls.Charts.Scales.AxisLabelFormat
 
 
 /*
@@ -139,6 +144,20 @@ class Chart is ChartItem
     private Array<text> factorList = undefined
 
     private integer tickDigits = 1
+    private boolean tickDigitsSet = false
+
+    /* Axis scales, for SetXAxisScale and SetYAxisScale. */
+    public constant integer LINEAR_SCALE = 0
+    public constant integer LOG_SCALE = 1
+    public constant integer SQUARE_ROOT_SCALE = 2
+    public constant integer SYMLOG_SCALE = 3
+
+    /* Axis label formats, for SetXAxisLabelFormat and SetYAxisLabelFormat. */
+    public constant integer PLAIN_LABELS = 0
+    public constant integer GROUPED_LABELS = 1
+    public constant integer SHORT_LABELS = 2
+    public constant integer PERCENT_LABELS = 3
+    public constant integer AUTOMATIC_LABELS = 4
     // X-Axis Components
     private HorizontalAxisPanel horizontalPanel
     private Array <HorizontalAxisPanel> subHorizontalPanels
@@ -616,6 +635,27 @@ ControlShaderView panelView
         horizontalPanel:SetTitleText(verticalPanel:GetTitleText())
         verticalPanel:SetTitleText(tempText)
 
+
+        // Scales and label formats
+        AxisScale tempScale = horizontalPanel:GetSetScale()
+        horizontalPanel:SetScale(verticalPanel:GetSetScale())
+        verticalPanel:SetScale(tempScale)
+
+        AxisLabelFormat tempFormat = horizontalPanel:GetLabelFormat()
+        horizontalPanel:SetLabelFormat(verticalPanel:GetLabelFormat())
+        verticalPanel:SetLabelFormat(tempFormat)
+
+        Array<number> tempTicks = horizontalPanel:GetChosenTickValues()
+        horizontalPanel:SetChosenTickValues(verticalPanel:GetChosenTickValues())
+        verticalPanel:SetChosenTickValues(tempTicks)
+
+        tempBool = horizontalPanel:IsReversed()
+        horizontalPanel:SetReversed(verticalPanel:IsReversed())
+        verticalPanel:SetReversed(tempBool)
+
+        tempBool = horizontalPanel:IsClamped()
+        horizontalPanel:SetClamped(verticalPanel:IsClamped())
+        verticalPanel:SetClamped(tempBool)
 
         // Number format
         tempText = horizontalPanel:GetNumberFormat()
@@ -1430,94 +1470,893 @@ ControlShaderView panelView
             verticalPanel:OverrideDefaultNumberFormat(true)
         end
     end
+
     /*
-        This action sets whether the Y axis uses percent values or not.
+        This action sets the scale of the X axis: how values are spread
+        along it and where its ticks go. Use LINEAR_SCALE (the default),
+        LOG_SCALE, SQUARE_ROOT_SCALE or SYMLOG_SCALE.
 
-        Attribute: Parameter bool is true if the values are percents and false if not.
+        A log scale has no place for 0 or negative values; they're left out
+        of the drawing and the axis summary says how many. On a log scale,
+        bars start at the smallest tick. A symlog scale has a place for
+        every value, 0 and negative values included.
 
+        Attribute: Parameter scaleType LINEAR_SCALE, LOG_SCALE, SQUARE_ROOT_SCALE or SYMLOG_SCALE.
         Attribute: Example
         use Libraries.Game.Game
         use Libraries.Interface.Controls.Charts.Chart
-        use Libraries.Interface.Controls.Charts.BarChart
+        use Libraries.Interface.Controls.Charts.ScatterPlot
         use Libraries.Compute.Statistics.DataFrame
-    
         class Main is Game
             action Main
                 StartGame()
             end
-    
             action CreateGame
                 DataFrame frame
-        
                 frame:Load("/Data/Cats.csv")
-                frame:AddSelectedFactors("Maximum Life Span")
-            
-                BarChart chart = frame:BarChart()
-                chart:SetTitle("Cat Lifespan")
-    
-                chart:SetYAxisUsePercent(true)
-    
-                chart:ShowLegend(false)
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetXAxisScale(chart:parent:Chart:LOG_SCALE)
                 chart:SetSize(800, 600)
                 Add(chart)
             end
         end
     */
-    action SetYAxisUsePercent(boolean bool)
-        verticalPanel:UsePercent(bool)
+    action SetXAxisScale(integer scaleType)
+        if scaleType = LOG_SCALE
+            LogScale logScale
+            horizontalPanel:SetScale(logScale)
+        elseif scaleType = SQUARE_ROOT_SCALE
+            SquareRootScale rootScale
+            horizontalPanel:SetScale(rootScale)
+        elseif scaleType = SYMLOG_SCALE
+            SymlogScale symlogScale
+            horizontalPanel:SetScale(symlogScale)
+        else
+            horizontalPanel:SetScale(undefined)
+        end
     end
-    /*
-        This action gets whether the y axis values are using percent format.
-        
-        Atrribute: Returns true if the y axis is in percent.
-    */
-    action GetYAxisUsePercent returns boolean
-        return verticalPanel:UsePercent()
-    end
-    /*
-        This action sets whether the X axis uses percent values or not.
 
-        Attribute: Parameter bool is true if the values are percents and false if not.
+    /*
+        This action sets the scale of the X axis to one made by the
+        program, such as a PowerScale with its own exponent or a LogScale
+        with another base.
 
+        Attribute: Parameter scale The scale.
         Attribute: Example
         use Libraries.Game.Game
-        use Libraries.Interface.Controls.Charts.Chart
-        use Libraries.Interface.Controls.Charts.BarChart
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Interface.Controls.Charts.Scales.PowerScale
         use Libraries.Compute.Statistics.DataFrame
-    
         class Main is Game
             action Main
                 StartGame()
             end
-    
             action CreateGame
                 DataFrame frame
-        
                 frame:Load("/Data/Cats.csv")
-                frame:AddSelectedFactors("Maximum Life Span")
-            
-                BarChart chart = frame:BarChart()
-                chart:SetTitle("Cat Lifespan")
-    
-                chart:FlipOrientation()
-                chart:SetXAxisUsePercent(true)
-    
-                chart:ShowLegend(false)
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                PowerScale scale
+                scale:SetExponent(2)
+                chart:SetXAxisScale(scale)
                 chart:SetSize(800, 600)
                 Add(chart)
             end
         end
     */
-    action SetXAxisUsePercent(boolean bool)
-        horizontalPanel:UsePercent(bool)
+    action SetXAxisScale(AxisScale scale)
+        horizontalPanel:SetScale(scale)
     end
+
     /*
-        This action gets whether the X axis uses percent values or not.
-        
-        Atrribute: Returns the boolean value of percent being used on the x axis.
+        This action gets the scale of the X axis.
+
+        Attribute: Returns The scale, linear unless another was set.
     */
-    action GetXAxisUsePercent returns boolean
-        return horizontalPanel:UsePercent()
+    action GetXAxisScale returns AxisScale
+        return horizontalPanel:GetScale()
+    end
+
+    /*
+        This action sets the X axis to a symmetric log scale with the given
+        constant. Values within about one constant of 0 are spread linearly;
+        a larger constant makes more of the axis linear. The default
+        constant is 1.
+
+        Attribute: Parameter value The constant, above 0.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.Chart
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetXAxisSymlogConstant(100)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetXAxisSymlogConstant(number value)
+        SymlogScale symlogScale
+        symlogScale:SetConstant(value)
+        horizontalPanel:SetScale(symlogScale)
+    end
+
+    /*
+        This action sets how the X axis writes its numbers:
+        AUTOMATIC_LABELS (the default: plain up to 4 digits, with commas from
+        10,000 up), PLAIN_LABELS (with the decimals the step needs), GROUPED_LABELS
+        (12,000), SHORT_LABELS (1.2k, 3.5M, 2B, with one unit for the whole
+        axis) or PERCENT_LABELS (0.15 as 15%; see SetXAxisPercentOf).
+
+        Attribute: Parameter format AUTOMATIC_LABELS, PLAIN_LABELS, GROUPED_LABELS, SHORT_LABELS or PERCENT_LABELS.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.Chart
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetXAxisLabelFormat(chart:parent:Chart:GROUPED_LABELS)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetXAxisLabelFormat(integer format)
+        horizontalPanel:GetLabelFormat():SetFormat(format)
+    end
+
+    /*
+        This action gives the X axis a label format of your own: an
+        AxisLabelFormat you've set up, or a class that inherits from it.
+        The axis calls the format's Prepare with its ticks, then Format for
+        each label. Labels drawn on the chart, such as the label on a
+        selected bar or point, call its FormatSelection. A class of your
+        own can change any of these; it keeps the rest from AxisLabelFormat.
+
+        Attribute: Parameter format The label format.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Interface.Controls.Charts.Scales.AxisLabelFormat
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                AxisLabelFormat format
+                format:SetFormat(format:SHORT)
+                format:SetDecimals(1)
+                chart:SetXAxisLabelFormat(format)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetXAxisLabelFormat(AxisLabelFormat format)
+        horizontalPanel:SetLabelFormat(format)
+    end
+
+    /*
+        This action gets how the X axis writes its numbers.
+
+        Attribute: Returns AUTOMATIC_LABELS, PLAIN_LABELS, GROUPED_LABELS, SHORT_LABELS or PERCENT_LABELS.
+    */
+    action GetXAxisLabelFormat returns integer
+        return horizontalPanel:GetLabelFormat():GetFormat()
+    end
+
+    /*
+        This action sets what 100% is on the X axis when it uses
+        PERCENT_LABELS: 1 when the values are fractions (0.15 is written 15%),
+        the default, or 100 when they're already percents (15 is written 15%).
+
+        Attribute: Parameter value What 100% is, usually 1 or 100.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.Chart
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetXAxisLabelFormat(chart:parent:Chart:PERCENT_LABELS)
+                chart:SetXAxisPercentOf(100)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetXAxisPercentOf(number value)
+        horizontalPanel:GetLabelFormat():SetPercentOf(value)
+    end
+
+    /*
+        This action gets what 100% is on the X axis.
+
+        Attribute: Returns What 100% is, 1 by default.
+    */
+    action GetXAxisPercentOf returns number
+        return horizontalPanel:GetLabelFormat():GetPercentOf()
+    end
+
+    /*
+        This action sets how many decimals every X axis label has. Use -1,
+        the default, for the decimals the step between ticks needs.
+
+        Attribute: Parameter places The number of decimals, or -1.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.Chart
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetXAxisDecimals(2)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetXAxisDecimals(integer places)
+        horizontalPanel:GetLabelFormat():SetDecimals(places)
+    end
+
+    /*
+        This action gets how many decimals every X axis label has, or -1
+        when they come from the step between ticks.
+
+        Attribute: Returns The number of decimals, or -1.
+    */
+    action GetXAxisDecimals returns integer
+        return horizontalPanel:GetLabelFormat():GetDecimals()
+    end
+
+    /*
+        This action sets the ticks the X axis draws, in place of the ones
+        it picks. The axis reaches from the lowest tick, or the data if it's
+        lower, to the highest tick, or the data if it's higher, unless
+        SetXAxisMinimum or SetXAxisMaximum sets an end. Ticks past a set
+        end are left out. Every tick gets a label, even if the labels
+        crowd. A date axis keeps its own ticks. Give undefined or an empty
+        array to go back to the axis's own ticks.
+
+        Attribute: Parameter values The tick values, in any order.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Containers.Array
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                Array<number> ticks
+                ticks:Add(0)
+                ticks:Add(5)
+                ticks:Add(12)
+                ticks:Add(20)
+                chart:SetXAxisTicks(ticks)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetXAxisTicks(Array<number> values)
+        horizontalPanel:SetChosenTickValues(values)
+    end
+
+    /*
+        This action gets the ticks the program chose for the X axis.
+
+        Attribute: Returns The ticks, sorted, or undefined when the axis picks its own.
+    */
+    action GetXAxisTicks returns Array<number>
+        return horizontalPanel:GetChosenTickValues()
+    end
+
+    /*
+        This action reverses the X axis: true puts its maximum at the
+        start (the left) and its minimum at the end. Bars grow from
+        the baseline toward the end. Moving through the axis with the
+        keyboard keeps the same order. An axis of text labels, such as a bar
+        chart's categories, isn't reversed. False by default.
+
+        Attribute: Parameter value True to reverse the axis.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetXAxisReversed(true)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetXAxisReversed(boolean value)
+        horizontalPanel:SetReversed(value)
+    end
+
+    /*
+        This action gets whether the X axis is reversed.
+
+        Attribute: Returns True if the maximum is at the start of the axis.
+    */
+    action IsXAxisReversed returns boolean
+        return horizontalPanel:IsReversed()
+    end
+
+    /*
+        This action keeps the chart's values inside the X axis, which
+        matters when SetXAxisMinimum or SetXAxisMaximum cuts the data
+        off. With true, points past either end are left out, lines stop at
+        the edge, and bars, boxes and violins are cut at the edge. With
+        false, the default, values past the ends are drawn past the axis.
+        What a screen reader says doesn't change. Box plots, violin plots,
+        line charts and scatter plots refuse a minimum or maximum inside
+        their data unless the axis is already clamped, so call this first.
+
+        Attribute: Parameter value True to keep values inside the axis.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetXAxisClamped(true)
+                chart:SetXAxisMaximum(10)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetXAxisClamped(boolean value)
+        horizontalPanel:SetClamped(value)
+    end
+
+    /*
+        This action gets whether values are kept inside the X axis.
+
+        Attribute: Returns True if values past the axis's ends are cut off.
+    */
+    action IsXAxisClamped returns boolean
+        return horizontalPanel:IsClamped()
+    end
+
+    /*
+        This action writes a value the way the X axis writes its labels,
+        for annotations and selection labels.
+
+        Attribute: Parameter value The value.
+        Attribute: Returns The value as text.
+    */
+    action FormatXAxisValue(number value) returns text
+        return horizontalPanel:GetLabelFormat():Format(value)
+    end
+
+    /*
+        This action writes a value for a label drawn on the chart, such as a
+        selection label, the way the axis writes its numbers: with commas
+        when the axis has them, or as plainText when the axis is plain.
+        What a screen reader says doesn't use it.
+
+        Attribute: Parameter xAxis true for the X axis, false for the Y axis.
+        Attribute: Parameter value The value.
+        Attribute: Parameter plainText The value as written without a format.
+        Attribute: Returns The value as text.
+    */
+    action FormatSelectionValue(boolean xAxis, number value, text plainText) returns text
+        AxisLabelFormat format = verticalPanel:GetLabelFormat()
+        if xAxis
+            format = horizontalPanel:GetLabelFormat()
+        end
+        return format:FormatSelection(value, plainText)
+    end
+
+    /*
+        This action sets the scale of the Y axis: how values are spread
+        along it and where its ticks go. Use LINEAR_SCALE (the default),
+        LOG_SCALE, SQUARE_ROOT_SCALE or SYMLOG_SCALE.
+
+        A log scale has no place for 0 or negative values; they're left out
+        of the drawing and the axis summary says how many. On a log scale,
+        bars start at the smallest tick. A symlog scale has a place for
+        every value, 0 and negative values included.
+
+        Attribute: Parameter scaleType LINEAR_SCALE, LOG_SCALE, SQUARE_ROOT_SCALE or SYMLOG_SCALE.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.Chart
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetYAxisScale(chart:parent:Chart:LOG_SCALE)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetYAxisScale(integer scaleType)
+        if scaleType = LOG_SCALE
+            LogScale logScale
+            verticalPanel:SetScale(logScale)
+        elseif scaleType = SQUARE_ROOT_SCALE
+            SquareRootScale rootScale
+            verticalPanel:SetScale(rootScale)
+        elseif scaleType = SYMLOG_SCALE
+            SymlogScale symlogScale
+            verticalPanel:SetScale(symlogScale)
+        else
+            verticalPanel:SetScale(undefined)
+        end
+    end
+
+    /*
+        This action sets the scale of the Y axis to one made by the
+        program, such as a PowerScale with its own exponent or a LogScale
+        with another base.
+
+        Attribute: Parameter scale The scale.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Interface.Controls.Charts.Scales.PowerScale
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                PowerScale scale
+                scale:SetExponent(2)
+                chart:SetYAxisScale(scale)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetYAxisScale(AxisScale scale)
+        verticalPanel:SetScale(scale)
+    end
+
+    /*
+        This action gets the scale of the Y axis.
+
+        Attribute: Returns The scale, linear unless another was set.
+    */
+    action GetYAxisScale returns AxisScale
+        return verticalPanel:GetScale()
+    end
+
+    /*
+        This action sets the Y axis to a symmetric log scale with the given
+        constant. Values within about one constant of 0 are spread linearly;
+        a larger constant makes more of the axis linear. The default
+        constant is 1.
+
+        Attribute: Parameter value The constant, above 0.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.Chart
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetYAxisSymlogConstant(100)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetYAxisSymlogConstant(number value)
+        SymlogScale symlogScale
+        symlogScale:SetConstant(value)
+        verticalPanel:SetScale(symlogScale)
+    end
+
+    /*
+        This action sets how the Y axis writes its numbers:
+        AUTOMATIC_LABELS (the default: plain up to 4 digits, with commas from
+        10,000 up), PLAIN_LABELS (with the decimals the step needs), GROUPED_LABELS
+        (12,000), SHORT_LABELS (1.2k, 3.5M, 2B, with one unit for the whole
+        axis) or PERCENT_LABELS (0.15 as 15%; see SetYAxisPercentOf).
+
+        Attribute: Parameter format AUTOMATIC_LABELS, PLAIN_LABELS, GROUPED_LABELS, SHORT_LABELS or PERCENT_LABELS.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.Chart
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetYAxisLabelFormat(chart:parent:Chart:GROUPED_LABELS)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetYAxisLabelFormat(integer format)
+        verticalPanel:GetLabelFormat():SetFormat(format)
+    end
+
+    /*
+        This action gives the Y axis a label format of your own: an
+        AxisLabelFormat you've set up, or a class that inherits from it.
+        The axis calls the format's Prepare with its ticks, then Format for
+        each label. Labels drawn on the chart, such as the label on a
+        selected bar or point, call its FormatSelection. A class of your
+        own can change any of these; it keeps the rest from AxisLabelFormat.
+
+        Attribute: Parameter format The label format.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Interface.Controls.Charts.Scales.AxisLabelFormat
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                AxisLabelFormat format
+                format:SetFormat(format:SHORT)
+                format:SetDecimals(1)
+                chart:SetYAxisLabelFormat(format)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetYAxisLabelFormat(AxisLabelFormat format)
+        verticalPanel:SetLabelFormat(format)
+    end
+
+    /*
+        This action gets how the Y axis writes its numbers.
+
+        Attribute: Returns AUTOMATIC_LABELS, PLAIN_LABELS, GROUPED_LABELS, SHORT_LABELS or PERCENT_LABELS.
+    */
+    action GetYAxisLabelFormat returns integer
+        return verticalPanel:GetLabelFormat():GetFormat()
+    end
+
+    /*
+        This action sets what 100% is on the Y axis when it uses
+        PERCENT_LABELS: 1 when the values are fractions (0.15 is written 15%),
+        the default, or 100 when they're already percents (15 is written 15%).
+
+        Attribute: Parameter value What 100% is, usually 1 or 100.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.Chart
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetYAxisLabelFormat(chart:parent:Chart:PERCENT_LABELS)
+                chart:SetYAxisPercentOf(100)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetYAxisPercentOf(number value)
+        verticalPanel:GetLabelFormat():SetPercentOf(value)
+    end
+
+    /*
+        This action gets what 100% is on the Y axis.
+
+        Attribute: Returns What 100% is, 1 by default.
+    */
+    action GetYAxisPercentOf returns number
+        return verticalPanel:GetLabelFormat():GetPercentOf()
+    end
+
+    /*
+        This action sets how many decimals every Y axis label has. Use -1,
+        the default, for the decimals the step between ticks needs.
+
+        Attribute: Parameter places The number of decimals, or -1.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.Chart
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetYAxisDecimals(2)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetYAxisDecimals(integer places)
+        verticalPanel:GetLabelFormat():SetDecimals(places)
+    end
+
+    /*
+        This action gets how many decimals every Y axis label has, or -1
+        when they come from the step between ticks.
+
+        Attribute: Returns The number of decimals, or -1.
+    */
+    action GetYAxisDecimals returns integer
+        return verticalPanel:GetLabelFormat():GetDecimals()
+    end
+
+    /*
+        This action sets the ticks the Y axis draws, in place of the ones
+        it picks. The axis reaches from the lowest tick, or the data if it's
+        lower, to the highest tick, or the data if it's higher, unless
+        SetYAxisMinimum or SetYAxisMaximum sets an end. Ticks past a set
+        end are left out. Every tick gets a label, even if the labels
+        crowd. A date axis keeps its own ticks. Give undefined or an empty
+        array to go back to the axis's own ticks.
+
+        Attribute: Parameter values The tick values, in any order.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Containers.Array
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                Array<number> ticks
+                ticks:Add(0)
+                ticks:Add(5)
+                ticks:Add(12)
+                ticks:Add(20)
+                chart:SetYAxisTicks(ticks)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetYAxisTicks(Array<number> values)
+        verticalPanel:SetChosenTickValues(values)
+    end
+
+    /*
+        This action gets the ticks the program chose for the Y axis.
+
+        Attribute: Returns The ticks, sorted, or undefined when the axis picks its own.
+    */
+    action GetYAxisTicks returns Array<number>
+        return verticalPanel:GetChosenTickValues()
+    end
+
+    /*
+        This action reverses the Y axis: true puts its maximum at the
+        start (the bottom) and its minimum at the end. Bars grow from
+        the baseline toward the end. Moving through the axis with the
+        keyboard keeps the same order. An axis of text labels, such as a bar
+        chart's categories, isn't reversed. False by default.
+
+        Attribute: Parameter value True to reverse the axis.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetYAxisReversed(true)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetYAxisReversed(boolean value)
+        verticalPanel:SetReversed(value)
+    end
+
+    /*
+        This action gets whether the Y axis is reversed.
+
+        Attribute: Returns True if the maximum is at the start of the axis.
+    */
+    action IsYAxisReversed returns boolean
+        return verticalPanel:IsReversed()
+    end
+
+    /*
+        This action keeps the chart's values inside the Y axis, which
+        matters when SetYAxisMinimum or SetYAxisMaximum cuts the data
+        off. With true, points past either end are left out, lines stop at
+        the edge, and bars, boxes and violins are cut at the edge. With
+        false, the default, values past the ends are drawn past the axis.
+        What a screen reader says doesn't change. Box plots, violin plots,
+        line charts and scatter plots refuse a minimum or maximum inside
+        their data unless the axis is already clamped, so call this first.
+
+        Attribute: Parameter value True to keep values inside the axis.
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.Charts.ScatterPlot
+        use Libraries.Compute.Statistics.DataFrame
+        class Main is Game
+            action Main
+                StartGame()
+            end
+            action CreateGame
+                DataFrame frame
+                frame:Load("/Data/Cats.csv")
+                frame:AddSelectedColumns("Weight")
+                frame:AddSelectedColumns("Maximum Life Span")
+                ScatterPlot chart = frame:ScatterPlot()
+                chart:SetYAxisClamped(true)
+                chart:SetYAxisMaximum(10)
+                chart:SetSize(800, 600)
+                Add(chart)
+            end
+        end
+    */
+    action SetYAxisClamped(boolean value)
+        verticalPanel:SetClamped(value)
+    end
+
+    /*
+        This action gets whether values are kept inside the Y axis.
+
+        Attribute: Returns True if values past the axis's ends are cut off.
+    */
+    action IsYAxisClamped returns boolean
+        return verticalPanel:IsClamped()
+    end
+
+    /*
+        This action writes a value the way the Y axis writes its labels,
+        for annotations and selection labels.
+
+        Attribute: Parameter value The value.
+        Attribute: Returns The value as text.
+    */
+    action FormatYAxisValue(number value) returns text
+        return verticalPanel:GetLabelFormat():Format(value)
+    end
+
+    /*
+        Adds the values a chart places along an axis to the array, so a scale
+        with no place for some of them (a log scale and 0) can count them.
+        Charts that place values override this; the default adds nothing.
+
+        Attribute: Parameter xAxis true for the x axis, false for the y axis.
+        Attribute: Parameter values The array to add to.
+    */
+    action CollectAxisValues(boolean xAxis, Array<number> values)
     end
 
     /*
@@ -4669,6 +5508,17 @@ if selectionBox not= undefined and selectionBoxShowing
     */
     action SetTickDigits(integer tickDigits)
         me:tickDigits = tickDigits
+        tickDigitsSet = true
+    end
+
+    /*
+        Whether SetTickDigits was called. Until it is, axis labels get the
+        decimals their step needs; after, at most that many.
+
+        Attribute: Returns true if the tick digits were set.
+    */
+    action IsTickDigitsSet returns boolean
+        return tickDigitsSet
     end
 
 /*

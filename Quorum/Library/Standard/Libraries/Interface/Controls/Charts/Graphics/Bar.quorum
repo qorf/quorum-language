@@ -49,6 +49,9 @@ end
 class Bar is ChartDrawable
     number value = 0 
     BitwiseOperations bits
+    // Which way the bar is drawn from its baseline, once a layout has said.
+    boolean backward = false
+    boolean directionSet = false
 
     /*
         This action returns the actual value associated with this bar.
@@ -81,6 +84,33 @@ class Bar is ChartDrawable
         return cast(BarGroup, GetGroup())
     end
 
+    /*
+        This action sets whether the bar is drawn back along its axis: down on
+        a vertical axis, or left on a horizontal one. Chart layouts set it, since
+        a positive bar goes back on a reversed axis. The far end of the bar is
+        the one with rounded corners.
+
+        Attribute: Parameter goesBack True if the bar is drawn back along its axis.
+    */
+    action SetGoesBackward(boolean goesBack)
+        backward = goesBack
+        directionSet = true
+    end
+
+    /*
+        This action returns whether the bar is drawn back along its axis: down
+        on a vertical axis, or left on a horizontal one. Until a layout sets it,
+        a bar goes back when its value is negative.
+
+        Attribute: Returns True if the bar is drawn back along its axis.
+    */
+    action GoesBackward returns boolean
+        if directionSet
+            return backward
+        end
+        return value < 0
+    end
+
     action LoadGraphics(LayoutProperties properties)
         // Render this Drawable with the Control Shader.
         boolean roundCorners = true
@@ -92,13 +122,14 @@ class Bar is ChartDrawable
         end
         if roundCorners
 if GetParentChart():GetVerticalFlag()
-            if value > 0
+            // The far end of the bar is rounded.
+            if not GoesBackward()
                 SetCornerPixelRounding(0,0,GetParentChart():GetCornerRadius(),GetParentChart():GetCornerRadius())
             else
                 SetCornerPixelRounding(GetParentChart():GetCornerRadius(),GetParentChart():GetCornerRadius(),0,0)
             end
         else
-            if value > 0
+            if not GoesBackward()
                 SetCornerPixelRounding(0,GetParentChart():GetCornerRadius(),0,GetParentChart():GetCornerRadius())
             else
                 SetCornerPixelRounding(GetParentChart():GetCornerRadius(),0,GetParentChart():GetCornerRadius(),0)
@@ -210,6 +241,7 @@ parentChart:ApplySelectionBar(me)
             if (cast(integer, GetValue()) = GetValue())
                 valueText = ""+cast(integer, GetValue())
             end
+            valueText = parentChart:FormatBarValue(GetValue(), valueText)
             if parentChart:GetHorizontalFlag()
 parentChart:ShowSelectionAnnotation(me,valueText, 10, GetHeight()/2 - 18)
             else

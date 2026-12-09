@@ -18,6 +18,18 @@ class LineSegment is ChartDrawable
     */
     BezierCurve curve
 
+    /*
+    The ends and thickness last given to SetEnds, in the coordinates of the
+    segment's parent. The SVG writer draws the segment from them, since on a
+    clamped axis the ends are cut at the edge instead of at the points.
+    */
+    boolean endsSet = false
+    number firstX = 0
+    number firstY = 0
+    number secondX = 0
+    number secondY = 0
+    number lineThickness = 1
+
     on create
         SetFocusable(true)
         SetAccessibilityCode(parent:Item:CHART_ITEM)
@@ -37,6 +49,12 @@ class LineSegment is ChartDrawable
     Attribute: Parameter lineColor The color to draw the segment in.
     */
     action SetEnds(number x1, number y1, number x2, number y2, number thickness, Color lineColor)
+        endsSet = true
+        firstX = x1
+        firstY = y1
+        secondX = x2
+        secondY = y2
+        lineThickness = thickness
         number padding = thickness
         number left = x1
         number right = x2
@@ -79,6 +97,64 @@ class LineSegment is ChartDrawable
     */
     action GetCurve returns BezierCurve
         return curve
+    end
+
+    /*
+    This action returns true once SetEnds has placed the segment.
+
+    Attribute: Returns True if SetEnds has been called.
+    */
+    action HasEnds returns boolean
+        return endsSet
+    end
+
+    /*
+    This action returns the x coordinate of the first end, in the coordinates
+    of the segment's parent.
+
+    Attribute: Returns The x coordinate of the first end.
+    */
+    action GetFirstEndX returns number
+        return firstX
+    end
+
+    /*
+    This action returns the y coordinate of the first end, in the coordinates
+    of the segment's parent.
+
+    Attribute: Returns The y coordinate of the first end.
+    */
+    action GetFirstEndY returns number
+        return firstY
+    end
+
+    /*
+    This action returns the x coordinate of the second end, in the coordinates
+    of the segment's parent.
+
+    Attribute: Returns The x coordinate of the second end.
+    */
+    action GetSecondEndX returns number
+        return secondX
+    end
+
+    /*
+    This action returns the y coordinate of the second end, in the coordinates
+    of the segment's parent.
+
+    Attribute: Returns The y coordinate of the second end.
+    */
+    action GetSecondEndY returns number
+        return secondY
+    end
+
+    /*
+    This action returns how thick the segment is drawn, in pixels.
+
+    Attribute: Returns The width of the line.
+    */
+    action GetLineThickness returns number
+        return lineThickness
     end
 
     action GetPoint1 returns ChartPoint

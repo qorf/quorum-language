@@ -175,12 +175,15 @@ text result = ""
             Iterator<BezierCurve> curves = rawPath:GetCurveIterator()
             repeat while curves:HasNext()
                 BezierCurve curve = curves:Next()
+                // A curve's points are relative to its own box inside the path.
+                number offsetX = rawPath:GetGlobalX() + curve:GetX()
+                number offsetY = rawPath:GetGlobalY() + curve:GetY()
                 Vector2 control1
-                control1:Set(curve:GetControlPoint1():GetX() + rawPath:GetGlobalX(), canvasHeight - (curve:GetControlPoint1():GetY() + rawPath:GetGlobalY()))
+                control1:Set(curve:GetControlPoint1():GetX() + offsetX, canvasHeight - (curve:GetControlPoint1():GetY() + offsetY))
                 Vector2 control2
-                control2:Set(curve:GetControlPoint2():GetX() + rawPath:GetGlobalX(), canvasHeight - (curve:GetControlPoint2():GetY() + rawPath:GetGlobalY()))
+                control2:Set(curve:GetControlPoint2():GetX() + offsetX, canvasHeight - (curve:GetControlPoint2():GetY() + offsetY))
                 Vector2 endPoint
-                endPoint:Set(curve:GetPoint2():GetX() + rawPath:GetGlobalX(), canvasHeight - (curve:GetPoint2():GetY() + rawPath:GetGlobalY()))
+                endPoint:Set(curve:GetPoint2():GetX() + offsetX, canvasHeight - (curve:GetPoint2():GetY() + offsetY))
                 result = result + " C " + control1:GetX() + " " + control1:GetY() + ", " + control2:GetX() + " " + control2:GetY() + ", " + endPoint:GetX() + " " + endPoint:GetY()
             end
         else

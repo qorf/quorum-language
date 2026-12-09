@@ -1,0 +1,301 @@
+package Libraries.Interface.Controls.Charts.Scales
+
+use Libraries.Compute.Math
+use Libraries.Containers.Array
+
+/*
+    AxisScale maps values on a chart axis to places along it: ToFraction
+    gives 0 at the start of the axis and 1 at its end, and FromFraction goes
+    the other way. It also picks the ticks. It has no graphics, so it can be
+    checked on its own.
+
+    This class is the linear scale, the default for every axis. LogScale,
+    PowerScale, SquareRootScale, SymlogScale and TimeScale change how values
+    are spread along the axis and where the ticks go.
+
+    Attribute: Example
+
+    use Libraries.Interface.Controls.Charts.Scales.AxisScale
+    use Libraries.Interface.Controls.Charts.Scales.AxisTicks
+
+    AxisTicks ticks
+    ticks:SetDataRange(3, 97)
+    AxisScale scale
+    scale:Calculate(ticks)
+    output scale:ToFraction(50)    // 0.5, on an axis from 0 to 100
+*/
+class AxisScale
+    Math math
+    private number minimum = 0
+    private number maximum = 1
+    private Array<number> ticks
+    private integer decimals = 0
+    private number smallestPositive = -1
+    private AxisTicks decimalRule
+    private boolean reversed = false
+    private boolean clamped = false
+
+    /* Sets where the axis starts and ends. */
+    action SetDomain(number low, number high)
+        minimum = low
+        maximum = high
+    end
+
+    action GetMinimum returns number
+        return minimum
+    end
+
+    action GetMaximum returns number
+        return maximum
+    end
+
+    /*
+        The value as the scale spreads it. Linear scales leave it alone; a
+        log scale takes its logarithm.
+    */
+    action Transform(number value) returns number
+        return value
+    end
+
+    /* Undoes Transform. */
+    action Invert(number value) returns number
+        return value
+    end
+
+    /*
+        Whether the scale has a place for the value. Every value fits a
+        linear scale; a log scale has no place for 0 or negative values.
+    */
+    action CanShow(number value) returns boolean
+        return true
+    end
+
+    /* True only for a linear scale, whose ticks are evenly spaced. */
+    action IsLinear returns boolean
+        return true
+    end
+
+    /* The scale's name, for the axis description. */
+    action GetName returns text
+        return "linear"
+    end
+
+    /*
+        Where the value falls: 0 at the start of the axis, 1 at its end. On a
+        reversed axis the maximum is at the start. On a clamped axis a value
+        past either end falls on that end.
+    */
+    action ToFraction(number value) returns number
+        number fraction = ToFractionPastEnds(value)
+        if clamped
+            if fraction < 0
+                fraction = 0
+            elseif fraction > 1
+                fraction = 1
+            end
+        end
+        return fraction
+    end
+
+    /*
+        Where the value falls, like ToFraction, but never clamped: below 0 or
+        above 1 for a value past the axis's ends. Lines use it to cut
+        themselves at the edge of a clamped axis.
+    */
+    action ToFractionPastEnds(number value) returns number
+        number low = Transform(minimum)
+        number high = Transform(maximum)
+        if high = low
+            return 0
+        end
+        number fraction = (Transform(value) - low) / (high - low)
+        if reversed
+            return 1 - fraction
+        end
+        return fraction
+    end
+
+    /* The value at a place on the axis: 0 is the start, 1 the end. */
+    action FromFraction(number fraction) returns number
+        number low = Transform(minimum)
+        number high = Transform(maximum)
+        number place = fraction
+        if reversed
+            place = 1 - fraction
+        end
+        return Invert(low + place * (high - low))
+    end
+
+    /*
+        The part of the axis between two values, as a fraction of its length.
+        Negative when the second value comes before the first along the axis:
+        when it's lower, or higher on a reversed axis.
+    */
+    action Span(number start, number finish) returns number
+        number low = Transform(minimum)
+        number high = Transform(maximum)
+        if high = low
+            return 0
+        end
+        return ToFraction(finish) - ToFraction(start)
+    end
+
+    /*
+        True puts the maximum at the start of the axis (the bottom of a
+        vertical axis, the left of a horizontal one) and the minimum at its
+        end. The ticks and their order don't change. False by default.
+    */
+    action SetReversed(boolean value)
+        reversed = value
+    end
+
+    /* True if the maximum is at the start of the axis. */
+    action IsReversed returns boolean
+        return reversed
+    end
+
+    /*
+        True keeps values inside the axis: ToFraction puts a value past
+        either end on that end, so bars and areas stop at the edge, and
+        HidesValue is true for it, so points are left out. False, the
+        default, lets values past the ends fall outside the axis.
+    */
+    action SetClamped(boolean value)
+        clamped = value
+    end
+
+    /* True if values are kept inside the axis. */
+    action IsClamped returns boolean
+        return clamped
+    end
+
+    /*
+        Whether the value is between the axis's minimum and maximum, the
+        ends included.
+    */
+    action IsInside(number value) returns boolean
+        number tolerance = (maximum - minimum) * 0.000000001
+        if tolerance < 0
+            tolerance = -tolerance
+        end
+        return value >= minimum - tolerance and value <= maximum + tolerance
+    end
+
+    /*
+        Whether a point at this value is left out of the drawing: when the
+        scale has no place for it (CanShow is false) or, on a clamped axis,
+        when it's past either end.
+    */
+    action HidesValue(number value) returns boolean
+        if not CanShow(value)
+            return true
+        end
+        return clamped and not IsInside(value)
+    end
+
+    /*
+        Where bars start: 0 on scales that have a place for it, otherwise the
+        start of the axis.
+    */
+    action GetBaseline returns number
+        return 0
+    end
+
+    /*
+        The smallest value above 0 in the data, for scales that can't show 0.
+        -1 means it isn't known.
+    */
+    action SetSmallestPositive(number value)
+        smallestPositive = value
+    end
+
+    action GetSmallestPositive returns number
+        return smallestPositive
+    end
+
+    /*
+        Works out the axis bounds and ticks from the data range and the
+        program's settings in the tick rule.
+    */
+    action Calculate(AxisTicks rule)
+        rule:Calculate()
+        SetDomain(rule:GetMinimum(), rule:GetMaximum())
+        Array<number> values = rule:GetTicks()
+        SetTicks(values)
+        decimals = rule:GetDecimals()
+    end
+
+    /* Sets the ticks, copying them. */
+    action SetTicks(Array<number> values)
+        ticks:Empty()
+        integer i = 0
+        repeat while i < values:GetSize()
+            ticks:Add(values:Get(i))
+            i = i + 1
+        end
+    end
+
+    action GetTicks returns Array<number>
+        return ticks
+    end
+
+    /*
+        Uses ticks chosen by the program in place of the ones Calculate
+        picked, after Calculate has set the axis's ends. A scale whose
+        minor grid lines depend on its own ticks (LogScale) changes this to
+        forget that.
+    */
+    action UseTicks(Array<number> values)
+        SetTicks(values)
+    end
+
+    /* The decimals a tick label needs. */
+    action GetDecimals(number value) returns integer
+        return decimals
+    end
+
+    /*
+        Whether labels need their own decimals, one tick at a time. True when
+        the ticks span many powers of 10, as on a log scale.
+    */
+    action UsesDecimalsPerTick returns boolean
+        return false
+    end
+
+    /* How many decimals a value needs, up to 10 (0.05 needs 2). */
+    action DecimalsFor(number value) returns integer
+        return decimalRule:DecimalsFor(value)
+    end
+
+    action SetDecimals(integer places)
+        decimals = places
+    end
+
+    /*
+        Whether the scale writes its own tick labels (dates do). If it does,
+        GetTickLabel gives them.
+    */
+    action HasOwnLabels returns boolean
+        return false
+    end
+
+    action GetTickLabel(integer index) returns text
+        return ""
+    end
+
+    /* How many minor grid lines to draw after each tick. */
+    action GetMinorCount(integer requested) returns integer
+        return requested
+    end
+
+    /*
+        The value of minor grid line k (1 to count) between two ticks. The
+        last one falls on the next tick.
+    */
+    action GetMinorValue(number start, number finish, integer k, integer count) returns number
+        if count <= 0
+            return finish
+        end
+        return start + (finish - start) * k / count
+    end
+end

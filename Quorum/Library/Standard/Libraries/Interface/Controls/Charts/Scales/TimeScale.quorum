@@ -1,0 +1,289 @@
+package Libraries.Interface.Controls.Charts.Scales
+
+use Libraries.Compute.Math
+use Libraries.Containers.Array
+
+/*
+    TimeScale is the scale of a date axis. Values on the axis count days
+    from a start date (SetStartDate). The scale picks a unit and step from
+    the span and the room on the axis (1, 2, 7 or 14 days; 1, 2, 3 or 6
+    months; 1, 2, 5, 10, 20, 50 or 100 years) and puts the ticks on the unit's
+    boundaries: weeks start on Monday, months on the 1st, years on January 1.
+
+    Labels are written for the unit: "Mar 4" for days, "Mar" for months and
+    "2026" for years. The first label, and the first after the year changes,
+    also has the year ("Mar 4, 2026", "Jan 2027").
+
+    Dates are counted with the Julian day number (Fliegel and Van Flandern,
+    "A machine algorithm for processing calendar dates", Communications of
+    the ACM 11(10), 1968), on the Gregorian calendar. Times within a day and
+    time zones aren't counted.
+
+    Attribute: Example
+
+    use Libraries.Interface.Controls.Charts.Scales.TimeScale
+    use Libraries.Interface.Controls.Charts.Scales.AxisTicks
+
+    TimeScale scale
+    scale:SetStartDate(2026, 3, 4)
+    AxisTicks ticks
+    ticks:SetDataRange(0, 2)
+    scale:Calculate(ticks)
+    output scale:GetTickLabel(0)   // Mar 4, 2026
+*/
+class TimeScale is AxisScale
+    public constant integer DAYS = 0
+    public constant integer MONTHS = 1
+    public constant integer YEARS = 2
+
+    private number startDay = 0
+    private integer unit = 0
+    private integer unitStep = 1
+    private Array<text> labels
+    Math timeMath
+
+    /* The date that value 0 on the axis stands for. */
+    action SetStartDate(integer year, integer month, integer day)
+        startDay = DayNumber(year, month, day)
+    end
+
+    /* The Julian day number of the start date. */
+    action GetStartDay returns number
+        return startDay
+    end
+
+    /* DAYS, MONTHS or YEARS, from the last Calculate. */
+    action GetUnit returns integer
+        return unit
+    end
+
+    /* How many units are between ticks, from the last Calculate. */
+    action GetUnitStep returns integer
+        return unitStep
+    end
+
+    action IsLinear returns boolean
+        return true
+    end
+
+    action GetName returns text
+        return "time"
+    end
+
+    action HasOwnLabels returns boolean
+        return true
+    end
+
+    action GetTickLabel(integer index) returns text
+        if index >= 0 and index < labels:GetSize()
+            return labels:Get(index)
+        end
+        return ""
+    end
+
+    /*
+        A date axis keeps the ticks it picks, on day, month and year
+        boundaries, so ticks chosen by the program aren't used.
+    */
+    action UseTicks(Array<number> values)
+    end
+
+    action Calculate(AxisTicks rule)
+        number low = rule:GetDataMinimum()
+        number high = rule:GetDataMaximum()
+        if rule:HasMinimum()
+            low = rule:GetSetMinimum()
+        end
+        if rule:HasMaximum()
+            high = rule:GetSetMaximum()
+        end
+        if high < low
+            number swap = low
+            low = high
+            high = swap
+        end
+        if high = low
+            high = low + 1
+        end
+        number span = high - low
+        integer most = rule:GetMaximumTicks()
+
+        // The first unit and step whose ticks fit.
+        Array<integer> units
+        Array<integer> steps
+        Array<number> lengths
+        AddChoice(units, steps, lengths, DAYS, 1, 1)
+        AddChoice(units, steps, lengths, DAYS, 2, 2)
+        AddChoice(units, steps, lengths, DAYS, 7, 7)
+        AddChoice(units, steps, lengths, DAYS, 14, 14)
+        AddChoice(units, steps, lengths, MONTHS, 1, 30.44)
+        AddChoice(units, steps, lengths, MONTHS, 2, 60.88)
+        AddChoice(units, steps, lengths, MONTHS, 3, 91.31)
+        AddChoice(units, steps, lengths, MONTHS, 6, 182.62)
+        AddChoice(units, steps, lengths, YEARS, 1, 365.25)
+        AddChoice(units, steps, lengths, YEARS, 2, 730.5)
+        AddChoice(units, steps, lengths, YEARS, 5, 1826.25)
+        AddChoice(units, steps, lengths, YEARS, 10, 3652.5)
+        AddChoice(units, steps, lengths, YEARS, 20, 7305)
+        AddChoice(units, steps, lengths, YEARS, 50, 18262.5)
+        AddChoice(units, steps, lengths, YEARS, 100, 36525)
+        AddChoice(units, steps, lengths, YEARS, 200, 73050)
+        AddChoice(units, steps, lengths, YEARS, 500, 182625)
+        AddChoice(units, steps, lengths, YEARS, 1000, 365250)
+        integer choice = units:GetSize() - 1
+        integer c = 0
+        repeat while c < units:GetSize()
+            if span / lengths:Get(c) + 2 <= most
+                choice = c
+                c = units:GetSize()
+            end
+            c = c + 1
+        end
+        unit = units:Get(choice)
+        unitStep = steps:Get(choice)
+
+        number lowDay = timeMath:Floor(startDay + low + 0.000001)
+        number highDay = timeMath:Ceiling(startDay + high - 0.000001)
+        number first = BoundaryAtOrBefore(lowDay)
+        number last = BoundaryAtOrBefore(highDay)
+        if last < highDay
+            last = NextBoundary(last)
+        end
+        if rule:HasMinimum()
+            first = startDay + low
+        end
+        if rule:HasMaximum()
+            last = startDay + high
+        end
+        SetDomain(first - startDay, last - startDay)
+
+        Array<number> values
+        labels:Empty()
+        integer previousYear = -100000
+        number day = BoundaryAtOrBefore(first)
+        if day < first
+            day = NextBoundary(day)
+        end
+        integer guard = 0
+        repeat while day <= last and guard < 1000
+            values:Add(day - startDay)
+            Array<integer> date = Civil(day)
+            integer year = date:Get(0)
+            labels:Add(Label(date, year not= previousYear))
+            previousYear = year
+            day = NextBoundary(day)
+            guard = guard + 1
+        end
+        SetTicks(values)
+        SetDecimals(0)
+    end
+
+    private action AddChoice(Array<integer> units, Array<integer> steps, Array<number> lengths, integer kind, integer count, number days)
+        units:Add(kind)
+        steps:Add(count)
+        lengths:Add(days)
+    end
+
+    /* The last tick boundary on or before a day. */
+    private action BoundaryAtOrBefore(number day) returns number
+        if unit = DAYS
+            return timeMath:Floor(day / unitStep) * unitStep
+        end
+        Array<integer> date = Civil(day)
+        if unit = MONTHS
+            integer months = date:Get(0) * 12 + date:Get(1) - 1
+            integer aligned = cast(integer, timeMath:Floor(cast(number, months) / unitStep)) * unitStep
+            return MonthStart(aligned)
+        end
+        integer years = cast(integer, timeMath:Floor(cast(number, date:Get(0)) / unitStep)) * unitStep
+        return DayNumber(years, 1, 1)
+    end
+
+    /* The tick boundary after a boundary. */
+    private action NextBoundary(number day) returns number
+        if unit = DAYS
+            return day + unitStep
+        end
+        Array<integer> date = Civil(day)
+        if unit = MONTHS
+            integer months = date:Get(0) * 12 + date:Get(1) - 1 + unitStep
+            return MonthStart(months)
+        end
+        return DayNumber(date:Get(0) + unitStep, 1, 1)
+    end
+
+    /* The day number of the 1st of a month counted as year * 12 + month - 1. */
+    private action MonthStart(integer months) returns number
+        integer year = cast(integer, timeMath:Floor(cast(number, months) / 12))
+        integer month = months - year * 12 + 1
+        return DayNumber(year, month, 1)
+    end
+
+    private action Label(Array<integer> date, boolean withYear) returns text
+        integer year = date:Get(0)
+        text month = GetMonthName(date:Get(1))
+        if unit = YEARS
+            return "" + year
+        elseif unit = MONTHS
+            if withYear
+                return month + " " + year
+            end
+            return month
+        end
+        if withYear
+            return month + " " + date:Get(2) + ", " + year
+        end
+        return month + " " + date:Get(2)
+    end
+
+    /* The short English name of a month, 1 to 12. */
+    action GetMonthName(integer month) returns text
+        if month = 1
+            return "Jan"
+        elseif month = 2
+            return "Feb"
+        elseif month = 3
+            return "Mar"
+        elseif month = 4
+            return "Apr"
+        elseif month = 5
+            return "May"
+        elseif month = 6
+            return "Jun"
+        elseif month = 7
+            return "Jul"
+        elseif month = 8
+            return "Aug"
+        elseif month = 9
+            return "Sep"
+        elseif month = 10
+            return "Oct"
+        elseif month = 11
+            return "Nov"
+        end
+        return "Dec"
+    end
+
+    /* The Julian day number of a Gregorian date. */
+    action DayNumber(integer year, integer month, integer day) returns number
+        number a = timeMath:Floor((14 - month) / 12.0)
+        number y = year + 4800 - a
+        number m = month + 12 * a - 3
+        return day + timeMath:Floor((153 * m + 2) / 5.0) + 365 * y + timeMath:Floor(y / 4.0) - timeMath:Floor(y / 100.0) + timeMath:Floor(y / 400.0) - 32045
+    end
+
+    /* The Gregorian date (year, month, day) of a Julian day number. */
+    action Civil(number dayNumber) returns Array<integer>
+        number a = dayNumber + 32044
+        number b = timeMath:Floor((4 * a + 3) / 146097.0)
+        number c = a - timeMath:Floor(146097 * b / 4.0)
+        number d = timeMath:Floor((4 * c + 3) / 1461.0)
+        number e = c - timeMath:Floor(1461 * d / 4.0)
+        number m = timeMath:Floor((5 * e + 2) / 153.0)
+        Array<integer> result
+        result:Add(cast(integer, 100 * b + d - 4800 + timeMath:Floor(m / 10.0)))
+        result:Add(cast(integer, m + 3 - 12 * timeMath:Floor(m / 10.0)))
+        result:Add(cast(integer, e - timeMath:Floor((153 * m + 2) / 5.0) + 1))
+        return result
+    end
+end

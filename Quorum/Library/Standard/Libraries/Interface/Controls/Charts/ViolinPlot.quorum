@@ -502,7 +502,7 @@ ApplySelectionBoxAroundItem(temp, 5)
             PlotItem plotItem = cast(PlotItem, item)
             ApplySelectionBoxAroundItem(item, 5)
 if not ShowAnnotations()
-                ShowSelectionAnnotation(item," " + plotItem:GetPlotValue()+" ",item:GetWidth() + 8, item:GetHeight()/2-20)
+                ShowSelectionAnnotation(item," " + FormatSelectionValue(GetHorizontalFlag(), plotItem:GetPlotValue(), "" + plotItem:GetPlotValue()) + " ",item:GetWidth() + 8, item:GetHeight()/2-20)
             end
         elseif item is ChartPoint
             ChartPoint medianPoint = cast(ChartPoint, item)
@@ -614,12 +614,15 @@ if not ShowAnnotations()
 
     /* 
         Max and min value will track the highest and lowest values and limit the axis controls to not pass that value.
+
+        On a clamped axis (call SetXAxisClamped(true) first) the maximum can
+        be inside the data, and the plots are cut there.
     */ 
     action SetXAxisMaximum(number max)
         if GetVerticalFlag()
             parent:Chart:SetXAxisMaximum(max)
         else
-            if max >= maxValue
+            if max >= maxValue or IsXAxisClamped()
                 parent:Chart:SetXAxisMaximum(max)
             else
                 output "X-axis maximum cannot be below the highest plot value: " + maxValue
@@ -628,13 +631,17 @@ if not ShowAnnotations()
     end
     /*
         Set the x axis minumum for the violin plot.
+
+        On a clamped axis (call SetXAxisClamped(true) first) the minimum can
+        be inside the data, and the plots are cut there.
+
         Attribute Parameter min the min value on the axis.
     */
     action SetXAxisMinimum(number min)
         if GetVerticalFlag()
             parent:Chart:SetXAxisMinimum(min)
         else
-            if min <= minValue
+            if min <= minValue or IsXAxisClamped()
                 parent:Chart:SetXAxisMinimum(min)
             else
                 output "X-axis minimum cannot be above the lowest plot value: " + minValue
@@ -643,13 +650,17 @@ if not ShowAnnotations()
     end
     /*
         Set the y axis maximum for the violin plot.
+
+        On a clamped axis (call SetYAxisClamped(true) first) the maximum can
+        be inside the data, and the plots are cut there.
+
         Attribute Parameter max the maximum value on the axis.
     */
     action SetYAxisMaximum(number max)
         if GetHorizontalFlag()
             parent:Chart:SetYAxisMaximum(max)
         else
-            if max >= maxValue
+            if max >= maxValue or IsYAxisClamped()
                 parent:Chart:SetYAxisMaximum(max)
             else
                 output "Y-axis maximum cannot be below highest plot maximum value: " + maxValue
@@ -658,13 +669,17 @@ if not ShowAnnotations()
     end
     /*
         Set the y axis minumum for the violin plot.
+
+        On a clamped axis (call SetYAxisClamped(true) first) the minimum can
+        be inside the data, and the plots are cut there.
+
         Attribute Parameter min the min value on the axis
     */
     action SetYAxisMinimum(number min)
         if GetHorizontalFlag()
             parent:Chart:SetYAxisMinimum(min)
         else
-            if min <= minValue
+            if min <= minValue or IsYAxisClamped()
                 parent:Chart:SetYAxisMinimum(min)
             else
                 output "Y-axis minimum cannot be above the lowest plot value: " + minValue

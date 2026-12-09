@@ -1,5 +1,6 @@
 package Libraries.Interface.Layouts
 
+use Libraries.Interface.Controls.Charts.Scales.AxisScale
 use Libraries.Interface.Controls.Control
 use Libraries.Interface.Controls.Charts.Chart
 use Libraries.Interface.Controls.Charts.ViolinPlot
@@ -115,6 +116,15 @@ class ViolinPlotLayout is ChartLayout
                 rangeMax = xMax
             end
             number dataScale = range/height
+            AxisScale valueScale = chart:GetYAxisScale()
+            if horizontal
+                valueScale = chart:GetXAxisScale()
+            end
+            // The plots are laid out before the axes work out their ranges,
+            // so a linear scale takes the range used here, as before.
+            if valueScale:IsLinear()
+                valueScale:SetDomain(rangeMin, rangeMin + range)
+            end
 
             integer i = 0
             repeat while i < plotGroups:GetSize()
@@ -221,45 +231,51 @@ class ViolinPlotLayout is ChartLayout
                             number maximum = plot:GetInfoAt(4)
 
                             //Minimum: index 1
-                            percent = (minimum - rangeMin)/range
+                            percent = valueScale:ToFraction(minimum)
                             item:Get(1):LoadFilledRectangle(line, line, darkColor)
                             item:Get(1):SetPosition(x, cast(integer, percent*height))
     
                             //Q1 (Lower Quartile): index 6
-                            percent = (lowerQuartile - rangeMin)/range
+                            percent = valueScale:ToFraction(lowerQuartile)
                             item:Get(6):LoadFilledRectangle(line*3, line, darkColor)
                             item:Get(6):SetPosition(x - line - shift, cast(integer, percent*height))
     
                             // Lower Whisker: index 2
-                            itemHeight = cast(integer, item:Get(6):GetY() - item:Get(1):GetY())
+                            itemHeight = cast(integer, math:AbsoluteValue(item:Get(6):GetY() - item:Get(1):GetY()))
                             if itemHeight < 0
                                 itemHeight = 0
+                            elseif itemHeight > height
+                                itemHeight = height
                             end
                             item:Get(2):LoadFilledRectangle(line, itemHeight, darkColor)
-                            item:Get(2):SetPosition(x, item:Get(1):GetY())
+                            item:Get(2):SetPosition(x, Nearer(item:Get(1), item:Get(6)))
     
                             //Q3 (Upper Quartile): index 8
-                            percent = (upperQuartile - rangeMin)/range 
+                            percent = valueScale:ToFraction(upperQuartile) 
                             item:Get(8):LoadFilledRectangle(line*3, line, darkColor)
                             item:Get(8):SetPosition(x - line - shift, cast(integer, percent*height))
 
                             //Max: index 10
-                            percent = (maximum - rangeMin)/range 
+                            percent = valueScale:ToFraction(maximum) 
                             item:Get(10):LoadFilledRectangle(line, line, darkColor)
                             item:Get(10):SetPosition(x, cast(integer, percent*height)-line)
     
                             //Upper Whisker: index 9 from q3 to max
-                            itemHeight = cast(integer, item:Get(10):GetY() - item:Get(8):GetY())
+                            itemHeight = cast(integer, math:AbsoluteValue(item:Get(10):GetY() - item:Get(8):GetY()))
                             if itemHeight < 0
                                 itemHeight = 0
+                            elseif itemHeight > height
+                                itemHeight = height
                             end
                             item:Get(9):LoadFilledRectangle(line, itemHeight, darkColor)
-                            item:Get(9):SetPosition(x, item:Get(8):GetY())
+                            item:Get(9):SetPosition(x, Nearer(item:Get(8), item:Get(10)))
     
                             //IQR Region: index 3
-                            itemHeight = cast(integer, item:Get(8):GetY() - item:Get(6):GetY() + item:Get(8):GetHeight())
+                            itemHeight = cast(integer, math:AbsoluteValue(item:Get(8):GetY() - item:Get(6):GetY()) + item:Get(8):GetHeight())
                             if itemHeight < 0
                                 itemHeight = 0
+                            elseif itemHeight > height
+                                itemHeight = height
                             end
                             ControlShaderView controlView
                             ChartDrawable iqrBox = item:Get(3)
@@ -271,15 +287,15 @@ class ViolinPlotLayout is ChartLayout
                             controlView:Initialize()
                             iqrBox:SetView2D(controlView)
                             //item:Get(3):LoadFilledRectangle(line*3, itemHeight, darkColor)
-                            iqrBox:SetPosition(item:Get(6):GetX(), item:Get(6):GetY())
+                            iqrBox:SetPosition(item:Get(6):GetX(), Nearer(item:Get(6), item:Get(8)))
 
                             // Median: index 7
-                            percent = (median - rangeMin)/range
+                            percent = valueScale:ToFraction(median)
                             item:Get(7):LoadFilledCircle(line, darkColor)
                             item:Get(7):SetPosition(item:Get(3):GetX() + midline - item:Get(7):GetBorderThickness() ,cast(integer, percent*height)) // center inside IQR
                             
                             // Outer Box
-integer plotAreaHeight = cast(integer, ((plot:GetMaxOutlierValue() - rangeMin)/range)*height)
+integer plotAreaHeight = AreaLength(valueScale, plot:GetMaxOutlierValue(), height)
                             plot:GetPlotArea():LoadRectangle(width,plotAreaHeight,transparent)
                             plot:GetPlotArea():SetPosition(startw + shift,0)
                             if horizontal 
@@ -298,45 +314,51 @@ integer plotAreaHeight = cast(integer, ((plot:GetMaxOutlierValue() - rangeMin)/r
                             maximum = plot2:GetInfoAt(4)
 
                             //Minimum: index 1
-                            percent = (minimum - rangeMin)/range
+                            percent = valueScale:ToFraction(minimum)
                             item2:Get(1):LoadFilledRectangle(line, line, darkColor)
                             item2:Get(1):SetPosition(x, cast(integer, percent*height))
     
                             //Q1 (Lower Quartile): index 6
-                            percent = (lowerQuartile - rangeMin)/range
+                            percent = valueScale:ToFraction(lowerQuartile)
                             item2:Get(6):LoadFilledRectangle(line*3, line, darkColor)
                             item2:Get(6):SetPosition(x - line + shift, cast(integer, percent*height))
     
                             // Lower Whisker: index 2
-                            itemHeight = cast(integer, item2:Get(6):GetY() - item2:Get(1):GetY())
+                            itemHeight = cast(integer, math:AbsoluteValue(item2:Get(6):GetY() - item2:Get(1):GetY()))
                             if itemHeight < 0
                                 itemHeight = 0
+                            elseif itemHeight > height
+                                itemHeight = height
                             end
                             item2:Get(2):LoadFilledRectangle(line, itemHeight, darkColor)
-                            item2:Get(2):SetPosition(x, item2:Get(1):GetY())
+                            item2:Get(2):SetPosition(x, Nearer(item2:Get(1), item2:Get(6)))
         
                             //Q3 (Upper Quartile): index 8
-                            percent = (upperQuartile - rangeMin)/range 
+                            percent = valueScale:ToFraction(upperQuartile) 
                             item2:Get(8):LoadFilledRectangle(line*3, line, darkColor)
                             item2:Get(8):SetPosition(x - line + shift,cast(integer, percent*height))
     
                             //Max: index 10
-                            percent = (maximum - rangeMin)/range 
+                            percent = valueScale:ToFraction(maximum) 
                             item2:Get(10):LoadFilledRectangle(line, line, darkColor)
                             item2:Get(10):SetPosition(x, cast(integer, percent*height)-line)
 
                             //Upper Whisker: index 9 from q3 to max
-                            itemHeight = cast(integer, item2:Get(10):GetY() - item2:Get(8):GetY())
+                            itemHeight = cast(integer, math:AbsoluteValue(item2:Get(10):GetY() - item2:Get(8):GetY()))
                             if itemHeight < 0
                                 itemHeight = 0
+                            elseif itemHeight > height
+                                itemHeight = height
                             end
                             item2:Get(9):LoadFilledRectangle(line, itemHeight, darkColor)
-                            item2:Get(9):SetPosition(x, item2:Get(8):GetY())
+                            item2:Get(9):SetPosition(x, Nearer(item2:Get(8), item2:Get(10)))
     
                             //IQR Region: index 3
-                            itemHeight = cast(integer, item2:Get(8):GetY() - item2:Get(6):GetY() + item2:Get(8):GetHeight())
+                            itemHeight = cast(integer, math:AbsoluteValue(item2:Get(8):GetY() - item2:Get(6):GetY()) + item2:Get(8):GetHeight())
                             if itemHeight < 0
                                 itemHeight = 0
+                            elseif itemHeight > height
+                                itemHeight = height
                             end
 ControlShaderView controlView
                             ChartDrawable iqrBox = item2:Get(3)
@@ -348,15 +370,15 @@ ControlShaderView controlView
                             controlView:Initialize()
                             iqrBox:SetView2D(controlView)
                             //item2:Get(3):LoadFilledRectangle(line*3, itemHeight, darkColor)
-                            iqrBox:SetPosition(item2:Get(6):GetX(), item2:Get(6):GetY())
+                            iqrBox:SetPosition(item2:Get(6):GetX(), Nearer(item2:Get(6), item2:Get(8)))
         
                             // Median: index 7
-                            percent = (median - rangeMin)/range
+                            percent = valueScale:ToFraction(median)
                             item2:Get(7):LoadFilledCircle(line, transparent:White())
                             item2:Get(7):SetPosition(item2:Get(3):GetX() + midline  - item:Get(7):GetBorderThickness(),cast(integer, percent*height)) // center inside IQR
 
                             //Outer box
-                            integer plotAreaHeight = cast(integer, ((plot2:GetMaxOutlierValue() - rangeMin)/range)*height)
+                            integer plotAreaHeight = AreaLength(valueScale, plot2:GetMaxOutlierValue(), height)
                             plot2:GetPlotArea():LoadRectangle(center,plotAreaHeight,transparent)
                             plot2:GetPlotArea():SetPosition(x ,0)
                             if horizontal 
@@ -388,7 +410,7 @@ ControlShaderView controlView
                         end
 
                         if split
-                            integer plotAreaHeight = cast(integer, ((plot:GetMaxOutlierValue() - rangeMin)/range)*height)
+                            integer plotAreaHeight = AreaLength(valueScale, plot:GetMaxOutlierValue(), height)
                             plot:GetPlotArea():LoadRectangle(center,plotAreaHeight,transparent)
                             plot:GetPlotArea():SetPosition(startw,0)
                             if horizontal
@@ -399,7 +421,7 @@ ControlShaderView controlView
                                 groupHeight = plotAreaHeight
                             end
                         else
-                            integer plotAreaHeight = cast(integer, ((plot:GetMaxOutlierValue() - rangeMin)/range)*height)
+                            integer plotAreaHeight = AreaLength(valueScale, plot:GetMaxOutlierValue(), height)
                             plot:GetPlotArea():LoadRectangle(width,plotAreaHeight,transparent)
                             plot:GetPlotArea():SetPosition(startw,0)
                             if horizontal
@@ -470,15 +492,24 @@ ControlShaderView controlView
                                     data2Max = dataMax
                                 end
     
-                                estimates2 = EstimateDensity(bandWidth, dataScale, data2, data2Min, data2Max, chart:GetWindowingAction())
+                                if valueScale:IsLinear()
+                                    estimates2 = EstimateDensity(bandWidth, dataScale, data2, data2Min, data2Max, chart:GetWindowingAction())
+                                else
+                                    estimates2 = EstimateDensityOnScale(bandWidth, valueScale, height, data2, data2Min, data2Max, chart:GetWindowingAction())
+                                end
                                 maxEstimate2 = estimates2:Get(estimates2:GetSize()-1)
                                 estimateScale2 = maxEstimate2/(center)       
                             end
 
-                            estimates = EstimateDensity(bandWidth, dataScale, data, dataMin, dataMax, chart:GetWindowingAction())
+                            if valueScale:IsLinear()
+                                estimates = EstimateDensity(bandWidth, dataScale, data, dataMin, dataMax, chart:GetWindowingAction())
+                            else
+                                estimates = EstimateDensityOnScale(bandWidth, valueScale, height, data, dataMin, dataMax, chart:GetWindowingAction())
+                            end
                             maxEstimate = estimates:Get(estimates:GetSize()-1)
                             estimateScale = maxEstimate/(center)
-                            percent = (dataMin - rangeMin)/range
+                            // Rows go up from the data's minimum; a reversed axis mirrors them.
+                            percent = ForwardFraction(valueScale, dataMin)
                             integer nextPixel = cast(integer, percent*height)
     
                             Array<Pair<integer>> points = plot:GetPoints() //Saved points will be used to draw the polygon shapes in svg
@@ -493,106 +524,113 @@ ControlShaderView controlView
                             repeat while index < estimates:GetSize()-1
                                 number estimate = estimates:Get(index)
                                 integer pixW = cast(integer, (estimate/estimateScale))
-                                integer pixH = height - nextPixel
-                                if horizontal
-                                    pixH = nextPixel
-    
-                                    // start point of first color
-                                    Pair<integer> pair1
-                                    integer y1 = cast(integer, center-pixW+startw)
-                                    integer x1 = cast(integer, pixH)   
-                                    pair1:Set(x1, y1)
-                                    points:AddToFront(pair1) 
-    
-                                    if split and not plot2:IsUndefined()
-                                        // end point of first color
-                                        Pair<integer> pair2
-                                        integer y2 = cast(integer, center+startw)
-                                        integer x2 = cast(integer, pixH)
-                                        pair2:Set(x2, y2)
-                                        if x1 = x2 and y1 = y2 // add 1 pixel spacer if the points are equal
-                                            pair2:Set(x2, y2+1)
-                                        end
-                                        points:AddToEnd(pair2)
-
-                                        // start point of second color
-                                        Pair<integer> pair3
-                                        integer y3 = cast(integer, center+startw)
-                                        integer x3 = cast(integer, pixH)
-                                        pair3:Set(x3, y3)
-                                        points2:AddToFront(pair3)
-    
-                                        estimate = estimates2:Get(index)
-                                        pixW = cast(integer, (estimate/estimateScale2)*0.75)
-    
-                                        // end point of second color
-                                        Pair<integer> pair4
-                                        integer y4 = cast(integer, center+pixW+startw)
-                                        integer x4 = cast(integer, pixH)
-                                        pair4:Set(x4, y4)
-                                        if x3 = x4 and y3 = y4 // add 1 pixel spacer if the points are equal
-                                            pair4:Set(x4, y4+1)
-                                        end
-                                        points2:AddToEnd(pair4)
-                                    else
-                                        // end point of first color
-                                        Pair<integer> pair2
-                                        integer y2 = cast(integer, center+pixW+startw)
-                                        integer x2 = cast(integer, pixH)
-                                        pair2:Set(x2, y2)
-                                        if x1 = x2 and y1 = y2 // add a 1 pixel spacer if the points are equal
-                                            pair2:Set(x2, y2+1)
-                                        end
-                                        points:AddToEnd(pair2)
+                                // A clamped axis cuts the shape at its ends.
+                                if not valueScale:IsClamped() or (nextPixel >= 0 and nextPixel <= height)
+                                    integer rowPixel = nextPixel
+                                    if valueScale:IsReversed()
+                                        rowPixel = height - nextPixel
                                     end
-                                else
-                                    // start point of first color
-                                    Pair<integer> pair1
-                                    integer x1 = cast(integer, center-pixW+startw)
-                                    integer y1 = cast(integer, pixH)   
-                                    pair1:Set(x1, y1)
-                                    points:AddToFront(pair1) 
-
-                                    if split and not plot2:IsUndefined()
-                                        // end point of first color
-                                        Pair<integer> pair2
-                                        integer x2 = cast(integer, center+startw)
-                                        integer y2 = cast(integer, pixH)
-                                        pair2:Set(x2, y2)
-                                        if x1 = x2 and y1 = y2 // add 1 pixel spacer if the points are equal
-                                            pair2:Set(x2+1, y2)
-                                        end
-                                        points:AddToEnd(pair2)
+                                    integer pixH = height - rowPixel
+                                    if horizontal
+                                        pixH = rowPixel
     
-                                        // start point of second color
-                                        Pair<integer> pair3
-                                        integer x3 = cast(integer, center+startw)
-                                        integer y3 = cast(integer, pixH)
-                                        pair3:Set(x3, y3)
-                                        points2:AddToFront(pair3)
+                                        // start point of first color
+                                        Pair<integer> pair1
+                                        integer y1 = cast(integer, center-pixW+startw)
+                                        integer x1 = cast(integer, pixH)   
+                                        pair1:Set(x1, y1)
+                                        points:AddToFront(pair1) 
     
-                                        estimate = estimates2:Get(index)
-                                        pixW = cast(integer, (estimate/estimateScale2)*0.75)
+                                        if split and not plot2:IsUndefined()
+                                            // end point of first color
+                                            Pair<integer> pair2
+                                            integer y2 = cast(integer, center+startw)
+                                            integer x2 = cast(integer, pixH)
+                                            pair2:Set(x2, y2)
+                                            if x1 = x2 and y1 = y2 // add 1 pixel spacer if the points are equal
+                                                pair2:Set(x2, y2+1)
+                                            end
+                                            points:AddToEnd(pair2)
 
-                                        // end point of second color
-                                        Pair<integer> pair4
-                                        integer x4 = cast(integer, center+pixW+startw)
-                                        integer y4 = cast(integer, pixH)
-                                        pair4:Set(x4, y4)
-                                        if x3 = x4 and y3 = y4 // add 1 pixel spacer if the points are equal
-                                            pair4:Set(x4+1, y4)
+                                            // start point of second color
+                                            Pair<integer> pair3
+                                            integer y3 = cast(integer, center+startw)
+                                            integer x3 = cast(integer, pixH)
+                                            pair3:Set(x3, y3)
+                                            points2:AddToFront(pair3)
+    
+                                            estimate = estimates2:Get(index)
+                                            pixW = cast(integer, (estimate/estimateScale2)*0.75)
+    
+                                            // end point of second color
+                                            Pair<integer> pair4
+                                            integer y4 = cast(integer, center+pixW+startw)
+                                            integer x4 = cast(integer, pixH)
+                                            pair4:Set(x4, y4)
+                                            if x3 = x4 and y3 = y4 // add 1 pixel spacer if the points are equal
+                                                pair4:Set(x4, y4+1)
+                                            end
+                                            points2:AddToEnd(pair4)
+                                        else
+                                            // end point of first color
+                                            Pair<integer> pair2
+                                            integer y2 = cast(integer, center+pixW+startw)
+                                            integer x2 = cast(integer, pixH)
+                                            pair2:Set(x2, y2)
+                                            if x1 = x2 and y1 = y2 // add a 1 pixel spacer if the points are equal
+                                                pair2:Set(x2, y2+1)
+                                            end
+                                            points:AddToEnd(pair2)
                                         end
-                                        points2:AddToEnd(pair4)
                                     else
-                                        // end point of first color
-                                        Pair<integer> pair2
-                                        integer x2 = cast(integer, center+pixW+startw)
-                                        integer y2 = cast(integer, pixH)
-                                        pair2:Set(x2, y2)
-                                        if x1 = x2 and y1 = y2 // add a 1 pixel spacer if the points are equal
-                                            pair2:Set(x2+1, y2)
+                                        // start point of first color
+                                        Pair<integer> pair1
+                                        integer x1 = cast(integer, center-pixW+startw)
+                                        integer y1 = cast(integer, pixH)   
+                                        pair1:Set(x1, y1)
+                                        points:AddToFront(pair1) 
+
+                                        if split and not plot2:IsUndefined()
+                                            // end point of first color
+                                            Pair<integer> pair2
+                                            integer x2 = cast(integer, center+startw)
+                                            integer y2 = cast(integer, pixH)
+                                            pair2:Set(x2, y2)
+                                            if x1 = x2 and y1 = y2 // add 1 pixel spacer if the points are equal
+                                                pair2:Set(x2+1, y2)
+                                            end
+                                            points:AddToEnd(pair2)
+    
+                                            // start point of second color
+                                            Pair<integer> pair3
+                                            integer x3 = cast(integer, center+startw)
+                                            integer y3 = cast(integer, pixH)
+                                            pair3:Set(x3, y3)
+                                            points2:AddToFront(pair3)
+    
+                                            estimate = estimates2:Get(index)
+                                            pixW = cast(integer, (estimate/estimateScale2)*0.75)
+
+                                            // end point of second color
+                                            Pair<integer> pair4
+                                            integer x4 = cast(integer, center+pixW+startw)
+                                            integer y4 = cast(integer, pixH)
+                                            pair4:Set(x4, y4)
+                                            if x3 = x4 and y3 = y4 // add 1 pixel spacer if the points are equal
+                                                pair4:Set(x4+1, y4)
+                                            end
+                                            points2:AddToEnd(pair4)
+                                        else
+                                            // end point of first color
+                                            Pair<integer> pair2
+                                            integer x2 = cast(integer, center+pixW+startw)
+                                            integer y2 = cast(integer, pixH)
+                                            pair2:Set(x2, y2)
+                                            if x1 = x2 and y1 = y2 // add a 1 pixel spacer if the points are equal
+                                                pair2:Set(x2+1, y2)
+                                            end
+                                            points:AddToEnd(pair2)
                                         end
-                                        points:AddToEnd(pair2)
                                     end
                                 end
                                 nextPixel = nextPixel + 1
@@ -713,5 +751,93 @@ ControlShaderView controlView
         end 
         estimates:Add(largest)
         return estimates
+    end
+
+    /*
+        The length in pixels from the start of the value axis to a value,
+        kept between 0 and the axis's length, so a value outside the axis's
+        range can't make a drawing larger than the chart, or negative: an
+        empty plot's largest value is 0, which can be below the axis. On a
+        reversed axis it's the whole length.
+    */
+    private action AreaLength(AxisScale scale, number value, integer length) returns integer
+        // A reversed axis starts at its maximum, so the plot can reach its far end.
+        if scale:IsReversed()
+            return length
+        end
+        number fraction = scale:ToFraction(value)
+        if fraction:IsNotANumber() or fraction < 0
+            return 0
+        end
+        if fraction > 1
+            return length
+        end
+        return cast(integer, fraction * length)
+    end
+
+    /*
+        Like EstimateDensity, but one estimate for each pixel row on an axis
+        whose scale isn't linear (a log axis), so the rows follow the scale.
+    */
+    action EstimateDensityOnScale(number bandWidth, AxisScale scale, integer height, Vector dataset, number min, number max, UnivariateAction window) returns Array<number>
+        number largest = 0.00000001
+        Array<number> estimates
+        if height <= 0
+            estimates:Add(largest)
+            return estimates
+        end
+        integer pixel = cast(integer, ForwardFraction(scale, min) * height)
+        number value = min
+        integer guard = 0
+        repeat while value <= max and guard <= height
+            integer index = 0
+            number sum = 0
+            repeat while index < dataset:GetSize()
+                number cal = (value - dataset:Get(index))/bandWidth
+                sum = sum + window:Calculate(cal)
+                index = index+1
+            end
+
+            number estimate = sum/(dataset:GetSize()*bandWidth)
+            if largest < estimate
+                largest = estimate
+            end 
+
+            estimates:Add(estimate)
+            pixel = pixel + 1
+            guard = guard + 1
+            value = ForwardValue(scale, cast(number, pixel) / height)
+        end 
+        estimates:Add(largest)
+        return estimates
+    end
+
+    /*
+        Where a value falls along the axis from its minimum, as a fraction,
+        whether or not the axis is reversed or clamped: the violin's rows are
+        worked out in this direction, then mirrored on a reversed axis.
+    */
+    private action ForwardFraction(AxisScale scale, number value) returns number
+        number low = scale:Transform(scale:GetMinimum())
+        number high = scale:Transform(scale:GetMaximum())
+        if high = low
+            return 0
+        end
+        return (scale:Transform(value) - low) / (high - low)
+    end
+
+    /* The value at a fraction of the axis from its minimum; undoes ForwardFraction. */
+    private action ForwardValue(AxisScale scale, number fraction) returns number
+        number low = scale:Transform(scale:GetMinimum())
+        number high = scale:Transform(scale:GetMaximum())
+        return scale:Invert(low + fraction * (high - low))
+    end
+
+    /* The position of whichever of two pieces is nearer the start of the axis. */
+    private action Nearer(ChartDrawable first, ChartDrawable second) returns number
+        if second:GetY() < first:GetY()
+            return second:GetY()
+        end
+        return first:GetY()
     end
 end

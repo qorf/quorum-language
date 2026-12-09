@@ -349,10 +349,19 @@ class ChartLayout is Layout
                 majorDivWidth = chartHeight
             end
         end
-        minorDivWidth = majorDivWidth/mainVerticalContainer:GetMinorGridlineCount()
+        integer minorPerTick = mainVerticalContainer:GetMinorLinesPerTick()
+        if minorPerTick < 1
+            minorPerTick = 1
+        end
+        minorDivWidth = majorDivWidth/minorPerTick
 
         integer tickX = originPointX - axisWidth - tickWidth
         number tickY = originPointY - cast(integer, tickHeight/2.0) // needs to be a number since rounding can throw off the result a lot
+        number tickStartY = tickY
+        // The first tick isn't at the start of the axis when it's reversed or its ticks were chosen.
+        if not usingGrouping
+            tickY = tickStartY + mainVerticalContainer:GetTickFraction(0) * chartHeight
+        end
         integer bracketY = 0
 
         integer labelX = 0
@@ -433,13 +442,22 @@ majorLine:SetView2D(majorShader)
                 if chart:IsShowingMinorYGridLines() and j < minorlines:GetSize() 
                     integer thinner = cast(integer, majorLine:GetHeight()/2)
                     number minorY = majorLine:GetY() + minorDivWidth
+                    integer minorK = 1
+                    if not usingGrouping
+                        minorY = MinorPlace(mainVerticalContainer:GetMinorFraction(i, minorK), tickStartY, chartHeight, axisHeight) + thin/2
+                    end
     
-                    repeat while j < ((startIndex)+1)*mainVerticalContainer:GetMinorGridlineCount() and minorY < (axisHeight - tickHeight)
+                    repeat while j < ((startIndex)+1)*minorPerTick and minorY < (axisHeight - tickHeight)
                         Drawable minorLine = minorlines:Get(j)
                         minorLine:SetPosition(0, cast(integer, minorY+thinner))
                         minorLine:LoadFilledRectangle(cast(integer, chartWidth), thinner, chart:GetAccentColor())
                         j = j + 1
-                        minorY = minorY + minorDivWidth
+                        minorK = minorK + 1
+                        if usingGrouping
+                            minorY = minorY + minorDivWidth
+                        else
+                            minorY = MinorPlace(mainVerticalContainer:GetMinorFraction(i, minorK), tickStartY, chartHeight, axisHeight) + thin/2
+                        end
                     end
                 end
                 k = k + 1
@@ -465,7 +483,11 @@ majorLine:SetView2D(majorShader)
             end
 
             tickX = originPointX - axisWidth - tickWidth
-            tickY = tickY + majorDivWidth
+            if usingGrouping
+                tickY = tickY + majorDivWidth
+            else
+                tickY = tickStartY + mainVerticalContainer:GetTickFraction(i + 1) * chartHeight
+            end
             i = i + 1
         end
        
@@ -557,9 +579,18 @@ axis:Hide()
                 majorDivWidth = chartWidth
             end
         end
-        minorDivWidth = majorDivWidth/mainHorizontalContainer:GetMinorGridlineCount()
+        integer minorPerTick = mainHorizontalContainer:GetMinorLinesPerTick()
+        if minorPerTick < 1
+            minorPerTick = 1
+        end
+        minorDivWidth = majorDivWidth/minorPerTick
 
         number tickX = originPointX// needs to be a number since rounding can throw off the result a lot
+        number tickStartX = tickX
+        // The first tick isn't at the start of the axis when it's reversed or its ticks were chosen.
+        if not usingGrouping
+            tickX = tickStartX + mainHorizontalContainer:GetTickFraction(0) * chartWidth
+        end
         integer tickY = originPointY - axisHeight - tickHeight 
         integer bracketX = 0
 
@@ -648,13 +679,22 @@ axis:Hide()
                 if chart:IsShowingMinorXGridLines() and j < minorlines:GetSize() 
                     integer thinner = cast(integer, majorLine:GetWidth()/2)
                     number minorX = majorLine:GetX() + minorDivWidth
+                    integer minorK = 1
+                    if not usingGrouping
+                        minorX = MinorPlace(mainHorizontalContainer:GetMinorFraction(i, minorK), tickStartX, chartWidth, axisWidth) + thin/2
+                    end
     
-                    repeat while j < (startIndex+1)*mainHorizontalContainer:GetMinorGridlineCount() and minorX < (axisWidth - tickWidth)
+                    repeat while j < (startIndex+1)*minorPerTick and minorX < (axisWidth - tickWidth)
                         Drawable minorLine = minorlines:Get(j)
                         minorLine:SetPosition(cast(integer, minorX+thinner), 0)
                         minorLine:LoadFilledRectangle(thinner, cast(integer, chartHeight), chart:GetAccentColor())
                         j = j + 1
-                        minorX = minorX + minorDivWidth
+                        minorK = minorK + 1
+                        if usingGrouping
+                            minorX = minorX + minorDivWidth
+                        else
+                            minorX = MinorPlace(mainHorizontalContainer:GetMinorFraction(i, minorK), tickStartX, chartWidth, axisWidth) + thin/2
+                        end
                     end
                 end
                 k = k + 1
@@ -746,7 +786,11 @@ axis:Hide()
                 end
             end
 
-            tickX = tickX + majorDivWidth
+            if usingGrouping
+                tickX = tickX + majorDivWidth
+            else
+                tickX = tickStartX + mainHorizontalContainer:GetTickFraction(i + 1) * chartWidth
+            end
             tickY = originPointY - axisHeight - tickHeight 
             i = i + 1
         end
@@ -785,6 +829,18 @@ axis:Hide()
             end
             i = i + 1 
         end
+    end
+
+    /*
+        The place of a minor grid line from its fraction along the axis, or
+        past the end of the axis when it has none (-1), which ends the loop
+        that draws them.
+    */
+    private action MinorPlace(number fraction, number start, number length, number axisLength) returns number
+        if fraction < 0
+            return axisLength + length
+        end
+        return start + fraction * length
     end
 
     action LayoutLegend(Chart chart, Control legendContainer, Legend legend)
@@ -1064,6 +1120,26 @@ if subAreas = undefined or subAreas:IsEmpty()
     end
 
     private action LayoutRegressionLines(Chart chart, Control chartAreaContainer)
+        // A straight fit is a curve on a scale that isn't linear. Until regression lines can be drawn
+        // as curves, they're hidden on those scales, and the chart summary says so.
+        if not chart:GetXAxisScale():IsLinear() or not chart:GetYAxisScale():IsLinear()
+            integer hidden = 0
+            repeat while hidden < chart:GetSeriesList():GetSize()
+                RegressionLine hiddenLine = chart:GetSeriesList():Get(hidden):GetRegressionLine()
+                if hiddenLine not= undefined
+                    hiddenLine:Hide()
+                end
+                hidden = hidden + 1
+            end
+            if chart:HasMovableRegressionLine() and chart:GetChartArea():GetMovableRegressionSeries() not= undefined
+                RegressionLine movableLine = chart:GetChartArea():GetMovableRegressionSeries():GetRegressionLine()
+                if movableLine not= undefined
+                    movableLine:Hide()
+                end
+            end
+            return now
+        end
+
         if chart:IsShowingLinearRegression()
             integer xAxisPaddingOffset = cast(integer, chart:GetHorizontalPanel():GetPaddingOffsetPercent()*chartAreaContainer:GetWidth())
             integer yAxisPaddingOffset = cast(integer, chart:GetVerticalPanel():GetPaddingOffsetPercent()*chartAreaContainer:GetHeight())
@@ -1086,6 +1162,8 @@ if subAreas = undefined or subAreas:IsEmpty()
 
                 RegressionLine line = chart:GetSeriesList():Get(i):GetRegressionLine()
                 if line not= undefined
+                    // Hidden above while an axis wasn't linear; nothing else hides it.
+                    line:Show()
                     number pointThickness = line:GetPointThickness()
     
                     // Calculate and add padding so the edges of points aren't cut off.
@@ -1100,7 +1178,20 @@ if subAreas = undefined or subAreas:IsEmpty()
                     if line not= undefined
                         line:SetSize(width + 2 * horizontalPixelPadding, height + 2 * verticalPixelPadding)
                         line:SetPosition(xAxisPaddingOffset - horizontalPixelPadding, yAxisPaddingOffset - verticalPixelPadding)
-                        line:MapToRegion(xMin - horizontalMapPadding, xMax + horizontalMapPadding, yMin - verticalMapPadding, yMax + verticalMapPadding)
+                        // A reversed axis runs from its maximum to its minimum.
+                        number regionLeft = xMin - horizontalMapPadding
+                        number regionRight = xMax + horizontalMapPadding
+                        if chart:GetXAxisScale():IsReversed()
+                            regionLeft = xMax + horizontalMapPadding
+                            regionRight = xMin - horizontalMapPadding
+                        end
+                        number regionBottom = yMin - verticalMapPadding
+                        number regionTop = yMax + verticalMapPadding
+                        if chart:GetYAxisScale():IsReversed()
+                            regionBottom = yMax + verticalMapPadding
+                            regionTop = yMin - verticalMapPadding
+                        end
+                        line:MapToRegion(regionLeft, regionRight, regionBottom, regionTop)
                         line:SetHorizontalOrientation(chart:GetHorizontalFlag())
                         line:SetHorizontalMapPadding(horizontalMapPadding)
                         line:SetVerticalMapPadding(verticalMapPadding)
@@ -1171,7 +1262,20 @@ if subAreas = undefined or subAreas:IsEmpty()
                 if line not= undefined
                     line:SetSize(width + 2 * horizontalPixelPadding, height + 2 * verticalPixelPadding)
                     line:SetPosition(xAxisPaddingOffset - horizontalPixelPadding, yAxisPaddingOffset - verticalPixelPadding)
-                    line:MapToRegion(xMin - horizontalMapPadding, xMax + horizontalMapPadding, yMin - verticalMapPadding, yMax + verticalMapPadding)
+                    // A reversed axis runs from its maximum to its minimum.
+                    number regionLeft = xMin - horizontalMapPadding
+                    number regionRight = xMax + horizontalMapPadding
+                    if chart:GetXAxisScale():IsReversed()
+                        regionLeft = xMax + horizontalMapPadding
+                        regionRight = xMin - horizontalMapPadding
+                    end
+                    number regionBottom = yMin - verticalMapPadding
+                    number regionTop = yMax + verticalMapPadding
+                    if chart:GetYAxisScale():IsReversed()
+                        regionBottom = yMax + verticalMapPadding
+                        regionTop = yMin - verticalMapPadding
+                    end
+                    line:MapToRegion(regionLeft, regionRight, regionBottom, regionTop)
                     line:SetHorizontalOrientation(chart:GetHorizontalFlag())
                     line:SetHorizontalMapPadding(horizontalMapPadding)
                     line:SetVerticalMapPadding(verticalMapPadding)

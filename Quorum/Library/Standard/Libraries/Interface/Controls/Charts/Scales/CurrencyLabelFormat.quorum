@@ -1,0 +1,99 @@
+package Libraries.Interface.Controls.Charts.Scales
+
+/*
+    CurrencyLabelFormat writes an axis's numbers as amounts of money: a
+    currency symbol, a dollar sign by default, before each label, with
+    commas between groups of three digits ($1,500,000). Labels drawn on the
+    chart, such as the label on a selected bar, get the symbol too. A screen
+    reader still hears the plain value.
+
+    Any format of AxisLabelFormat still works: with SetFormat(SHORT), large
+    amounts are written $1.5M. SetSymbol changes the symbol, for example to
+    the euro or pound sign, and SetSymbolAfter puts it after the number, as
+    in 1,500 kr; no space is added, so include one in the symbol if the
+    currency is written with one. A negative amount is written -$25, or
+    ($25) with SetNegativeInParentheses(true).
+
+    Attribute: Example
+
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Interface.Controls.Charts.BarChart
+    use Libraries.Interface.Controls.Charts.Scales.CurrencyLabelFormat
+
+    DataFrame frame
+    frame:Load("Data/Sales.csv")
+    frame:AddSelectedColumns("Revenue")
+    frame:AddSelectedFactors("Region")
+    BarChart chart = frame:BarChart()
+
+    CurrencyLabelFormat dollars
+    chart:SetYAxisLabelFormat(dollars)
+*/
+class CurrencyLabelFormat is AxisLabelFormat
+    private text symbol = "$"
+    private boolean symbolAfter = false
+
+    on create
+        SetFormat(parent:AxisLabelFormat:GROUPED)
+    end
+
+    /* The currency symbol, "$" by default. */
+    action SetSymbol(text value)
+        symbol = value
+    end
+
+    /* The currency symbol. */
+    action GetSymbol returns text
+        return symbol
+    end
+
+    /*
+        True puts the symbol after the number (1,500 kr), false, the
+        default, before it ($1,500). No space is added.
+    */
+    action SetSymbolAfter(boolean value)
+        symbolAfter = value
+    end
+
+    /* True if the symbol goes after the number. */
+    action IsSymbolAfter returns boolean
+        return symbolAfter
+    end
+
+    /* The label for a value, with the currency symbol. */
+    action Format(number value) returns text
+        return AddSymbol(parent:AxisLabelFormat:Format(value))
+    end
+
+    /* A single value in the axis's format, with the currency symbol. */
+    action FormatValue(number value) returns text
+        return AddSymbol(parent:AxisLabelFormat:FormatValue(value))
+    end
+
+    /*
+        A value written for a label drawn on the chart: always an amount
+        with the symbol, never the plain number.
+    */
+    action FormatSelection(number value, text plainText) returns text
+        return FormatValue(value)
+    end
+
+    /*
+        Puts the symbol on a number already written: after a sign or opening
+        parenthesis ($25, -$25, +$25, ($25)), or before a closing one when
+        it goes after the number (25 kr, (25 kr)).
+    */
+    private action AddSymbol(text amount) returns text
+        boolean parentheses = amount:StartsWith("(") and amount:EndsWith(")")
+        if symbolAfter
+            if parentheses
+                return amount:GetSubtext(0, amount:GetSize() - 1) + symbol + ")"
+            end
+            return amount + symbol
+        end
+        if parentheses or amount:StartsWith("-") or amount:StartsWith("+")
+            return amount:GetSubtext(0, 1) + symbol + amount:GetSubtext(1)
+        end
+        return symbol + amount
+    end
+end

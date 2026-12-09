@@ -170,7 +170,7 @@ class ScatterPlotWriter is ChartWriter
 
                     if HasAccessibility()
                         RegressionLine line = currentSeries:GetRegressionLine()
-                        if line not= undefined and chart:IsShowingLinearRegression()
+                        if line not= undefined and chart:IsShowingLinearRegression() and line:IsShowing()
                             text x1 = NumberToText(line:GetX1())
                             text y1 = NumberToText(line:GetY1())
                             text x2 = NumberToText(line:GetX2())
@@ -231,6 +231,11 @@ class ScatterPlotWriter is ChartWriter
                             point:SetStroke(cast(Color, currentPoint:GetBorderColor()))
                             point:SetStrokeOpacity(cast(Color, currentPoint:GetBorderColor()))
                             point:SetStrokeWidth(currentPoint:GetBorderThickness())
+                            // A value left out of the drawing (past a clamped axis's end, or one the
+                            // scale has no place for) stays in the file for its description, unseen.
+                            if not currentPoint:IsShowing()
+                                point:SetStyle("visibility:hidden")
+                            end
 
                             point:SetTitle(currentSeries:GetName() + ": " + currentPoint:GetName())
 
@@ -355,7 +360,7 @@ class ScatterPlotWriter is ChartWriter
                 // Panels made with SeparateByPanel hold several series and have no series of their own.
                 if HasAccessibility() and chart:GetSubChartAreas():Get(i):GetSeries() not= undefined
                     RegressionLine line = chart:GetSubChartAreas():Get(i):GetSeries():GetRegressionLine()
-                    if line not= undefined
+                    if line not= undefined and line:IsShowing()
                         seriesFocus = seriesFocus + "gainFocus('" + canvas:GetID() + "_" + chart:GetSubChartAreas():Get(i):GetSeries():GetHashCode() + "_regression" + "'); "
                         seriesBlur = seriesBlur + "loseFocus('" + canvas:GetID() + "_" + chart:GetSubChartAreas():Get(i):GetSeries():GetHashCode() + "_regression" + "'); "
                     end
@@ -395,6 +400,11 @@ class ScatterPlotWriter is ChartWriter
                         point:SetStroke(cast(Color, currentPoint:GetBorderColor()))
                         point:SetStrokeOpacity(cast(Color, currentPoint:GetBorderColor()))
                         point:SetStrokeWidth(currentPoint:GetBorderThickness())
+                        // A value left out of the drawing (past a clamped axis's end, or one the
+                        // scale has no place for) stays in the file for its description, unseen.
+                        if not currentPoint:IsShowing()
+                            point:SetStyle("visibility:hidden")
+                        end
                         point:SetTitle(currentPoint:GetSeries():GetName() + ": " + currentPoint:GetName())
                         if HasAccessibility()
                             point:SetID(pointSVG:GetID() + "_point")

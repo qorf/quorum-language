@@ -1,5 +1,6 @@
 package Libraries.Interface.Layouts
 
+use Libraries.Interface.Controls.Charts.Scales.AxisScale
 use Libraries.Interface.Controls.Control
 use Libraries.Interface.Controls.Charts.Chart
 use Libraries.Interface.Controls.Charts.BarChart
@@ -105,6 +106,12 @@ class BarChartLayout is SharedBarChartLayout
                 tickWidth = chart:GetHorizontalPanel():GetTickWidth()
             end
 
+            AxisScale valueScale = chart:GetYAxisScale()
+            if horizontal
+                valueScale = chart:GetXAxisScale()
+            end
+            number baseline = valueScale:GetBaseline()
+
             if width < 0 or width:IsNotANumber()
                 width = 0
             end
@@ -121,7 +128,7 @@ class BarChartLayout is SharedBarChartLayout
             groupWidth = width / numberOfGroups
 
             number currentXPosition = 0 // Must be a number since rounding can seriously affect it
-            integer currentYPosition = cast(integer, ((0-rangeMin)/(rangeMax-rangeMin)) * height) // Find the 0 position on axis
+            integer currentYPosition = cast(integer, valueScale:ToFraction(baseline) * height) // Find the 0 position on axis (the start, on a log axis)
             integer negativeYPosition = currentYPosition
             integer resetYPosition = currentYPosition
             integer resetXPosition = 0
@@ -161,9 +168,14 @@ class BarChartLayout is SharedBarChartLayout
             
                 currentXPosition = currentXPosition + betweenGroupPadding
                 if stacked
-                    currentYPosition = cast(integer, ((0-rangeMin)/(rangeMax-rangeMin)) * height) // Find the 0 position on axis
+                    currentYPosition = cast(integer, valueScale:ToFraction(baseline) * height) // Find the 0 position on axis
                     negativeCurrentYPosition = currentYPosition
                 end
+                // Stacked bars: the totals so far of the group's positive and negative values.
+                number positiveTotal = 0
+                number negativeTotal = 0
+                // The far end of the group's farthest bar, for a reversed axis.
+                integer farthest = cast(integer, valueScale:ToFraction(baseline) * height)
 
                 integer j = 0
                 repeat while j < currentGroup:GetSize()
@@ -176,8 +188,26 @@ class BarChartLayout is SharedBarChartLayout
                             currentBar = currentGroup:Get(currentGroup:GetSize()-1-j)
                         end
 
+                        // Each piece runs from the stack's total so far to the new total,
+                        // so a clamped axis cuts the stack at the edge. The piece goes
+                        // back along the axis when it's negative, or positive on a reversed axis.
+                        number stackStart = positiveTotal
                         if currentBar:GetValue() < 0
-                            barHeight = math:AbsoluteValue(cast(integer, (currentBar:GetValue()/(rangeMax-rangeMin)) * height))
+                            stackStart = negativeTotal
+                        end
+                        number stackEnd = stackStart + currentBar:GetValue()
+                        if currentBar:GetValue() < 0
+                            negativeTotal = stackEnd
+                        else
+                            positiveTotal = stackEnd
+                        end
+                        if stackStart = 0
+                            stackStart = baseline
+                        end
+                        number pieceLength = BarLength(valueScale, stackStart, stackEnd)
+                        currentBar:SetGoesBackward(pieceLength < 0)
+                        if pieceLength < 0
+                            barHeight = math:AbsoluteValue(cast(integer, pieceLength * height))
                             negativeYPosition = negativeYPosition - barHeight
                             if barHeight >= 0 
                                 if horizontal
@@ -189,7 +219,7 @@ class BarChartLayout is SharedBarChartLayout
                                 end
                             end                            
                         else
-                            barHeight = cast(integer, (currentBar:GetValue()/(rangeMax-rangeMin)) * height)
+                            barHeight = cast(integer, pieceLength * height)
                             if barHeight >= 0 
                                 if horizontal
                                     currentBar:LoadFilledRectangle(barHeight, cast(integer, barWidth), currentBar:GetColor())
@@ -212,12 +242,21 @@ class BarChartLayout is SharedBarChartLayout
                             currentBar = currentGroup:Get(j)
                         end
 
-                        currentYPosition = cast(integer, ((0 - rangeMin)/(rangeMax-rangeMin)) * height)
-                        if currentBar:GetValue() < 0
-                            barHeight = math:AbsoluteValue(cast(integer, ((currentBar:GetValue()-0)/(rangeMax-rangeMin)) * height))
+                        currentYPosition = cast(integer, valueScale:ToFraction(baseline) * height)
+                        // A bar goes back along the axis when its value is negative, or
+                        // positive on a reversed axis.
+                        number length = BarLength(valueScale, baseline, currentBar:GetValue())
+                        boolean backward = length < 0
+                        // The bar's far end is the rounded one.
+                        currentBar:SetGoesBackward(backward)
+                        if backward
+                            barHeight = math:AbsoluteValue(cast(integer, length * height))
                             currentYPosition = currentYPosition - barHeight
                         else
-                            barHeight = cast(integer, ((currentBar:GetValue() - 0)/(rangeMax-rangeMin)) * height)
+                            barHeight = cast(integer, length * height)
+                        end
+                        if currentYPosition + barHeight > farthest
+                            farthest = currentYPosition + barHeight
                         end
 
                         if barHeight >= 0 
@@ -234,14 +273,14 @@ class BarChartLayout is SharedBarChartLayout
                             if barLabel not= undefined
                                 if horizontal
                                     integer annotY = cast(integer, currentXPosition + (barWidth/2.0 - barLabel:GetHeight()/2.0))
-                                    if currentBar:GetValue() < 0
+                                    if backward
                                         barLabel:SetPosition(currentYPosition - barLabel:GetWidth() - barAnnotionPadding, annotY)
                                     else
                                         barLabel:SetPosition(currentYPosition + barHeight + barAnnotionPadding, annotY)
                                     end
                                 else
                                     integer annotX = cast(integer, currentXPosition + (barWidth/2.0 - barLabel:GetWidth()/2.0))
-                                    if currentBar:GetValue() < 0
+                                    if backward
                                         barLabel:SetPosition(annotX, currentYPosition - barLabel:GetHeight() - barAnnotionPadding)
                                     else
                                         barLabel:SetPosition(annotX, currentYPosition + barHeight + barAnnotionPadding)
@@ -273,7 +312,13 @@ class BarChartLayout is SharedBarChartLayout
                         currentGroup:SetPosition(groupX, groupY)
                     end
                 else
-                    groupHeight = cast(integer, ((currentGroup:GetMaxBarValue()-rangeMin)/(rangeMax-rangeMin)) * height)
+                    groupHeight = 0
+                    if valueScale:CanShow(currentGroup:GetMaxBarValue())
+                        groupHeight = cast(integer, valueScale:ToFraction(currentGroup:GetMaxBarValue()) * height)
+                    end
+                    if valueScale:IsReversed()
+                        groupHeight = farthest
+                    end
                     if horizontal
                         if chart:ShowAnnotations() and currentGroup:GetMaxBar():GetAnnotation() not= undefined
                             groupHeight = groupHeight + cast(integer, currentGroup:GetMaxBar():GetAnnotation():GetWidth()) + barAnnotionPadding
@@ -296,5 +341,17 @@ class BarChartLayout is SharedBarChartLayout
                 i = i + 1
             end
         end
+    end
+
+    /*
+        The length of a bar from the baseline, as a fraction of the axis:
+        negative when the bar goes back along the axis. A value the scale has
+        no place for (0 on a log axis) gets no length.
+    */
+    private action BarLength(AxisScale valueScale, number baseline, number value) returns number
+        if not valueScale:CanShow(value)
+            return 0
+        end
+        return valueScale:Span(baseline, value)
     end
 end

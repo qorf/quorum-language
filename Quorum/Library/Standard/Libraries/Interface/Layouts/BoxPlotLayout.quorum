@@ -1,5 +1,6 @@
 package Libraries.Interface.Layouts
 
+use Libraries.Interface.Controls.Charts.Scales.AxisScale
 use Libraries.Interface.Controls.Control
 use Libraries.Interface.Controls.Charts.Chart
 use Libraries.Interface.Controls.Charts.BoxPlot
@@ -122,6 +123,15 @@ class BoxPlotLayout is ChartLayout
                 rangeMin = xMin
             end
             number dataScale = range/height            
+            AxisScale valueScale = chart:GetYAxisScale()
+            if horizontal
+                valueScale = chart:GetXAxisScale()
+            end
+            // The plots are laid out before the axes work out their ranges,
+            // so a linear scale takes the range used here, as before.
+            if valueScale:IsLinear()
+                valueScale:SetDomain(rangeMin, rangeMin + range)
+            end
 
             integer i = 0
             repeat while i < plotGroups:GetSize()
@@ -202,7 +212,7 @@ class BoxPlotLayout is ChartLayout
                             number maximum = plot:GetInfoAt(4)
 
                             //Minimum
-                            percent = (minimum - rangeMin)/range // used for 1-2
+                            percent = valueScale:ToFraction(minimum) // used for 1-2
                             integer xPosition = startw+size
                             integer yPosition = cast(integer, percent*height)-halfline
                             item:Get(1):LoadFilledRectangle(center+line, line, darkColor)
@@ -221,32 +231,32 @@ class BoxPlotLayout is ChartLayout
                             end
                 
                             //Lower Whisker
-                            item:Get(2):LoadFilledRectangle(line, cast(integer,(lowerQuartile-minimum)/dataScale), darkColor)
-                            item:Get(2):SetPosition(startw+center-line/2, cast(integer, percent*height))
+                            item:Get(2):LoadFilledRectangle(line, cast(integer, SpanLength(valueScale, minimum, lowerQuartile) * height), darkColor)
+                            item:Get(2):SetPosition(startw+center-line/2, cast(integer, SpanStart(valueScale, minimum, lowerQuartile)*height))
                 
                             //IQR Region
-                            percent = (lowerQuartile - rangeMin)/range // used for 3-6
+                            percent = valueScale:ToFraction(lowerQuartile) // used for 3-6
                             ChartDrawable interQuartile = item:Get(3)
                             if chart:IsShowingPatterns()
                                 PatternControlShaderView view
                                 view:Initialize(plot:GetSeries():GetPattern())
                                 interQuartile:SetView2D(view)
-                                interQuartile:LoadFilledRectangle(center+line, cast(integer,(upperQuartile-lowerQuartile)/dataScale)+line, lightColor:CustomColor(0, 0, 0, 0))
+                                interQuartile:LoadFilledRectangle(center+line, cast(integer, SpanLength(valueScale, lowerQuartile, upperQuartile) * height)+line, lightColor:CustomColor(0, 0, 0, 0))
                                 interQuartile:SetBackgroundColor(lightColor)
                             else
-interQuartile:LoadFilledRectangle(center+line, cast(integer,(upperQuartile-lowerQuartile)/dataScale)+line, lightColor)
+interQuartile:LoadFilledRectangle(center+line, cast(integer, SpanLength(valueScale, lowerQuartile, upperQuartile) * height)+line, lightColor)
                             end
                             
-                            item:Get(3):SetPosition(startw+size, cast(integer, percent*height)-halfline)
+                            item:Get(3):SetPosition(startw+size, cast(integer, SpanStart(valueScale, lowerQuartile, upperQuartile)*height)-halfline)
                 
                             //Right IQR line
-                            item:Get(4):LoadFilledRectangle(line, cast(integer,(upperQuartile-lowerQuartile)/dataScale), darkColor)
-                            item:Get(4):SetPosition(startw+size+center, cast(integer, percent*height), -1)
+                            item:Get(4):LoadFilledRectangle(line, cast(integer, SpanLength(valueScale, lowerQuartile, upperQuartile) * height), darkColor)
+                            item:Get(4):SetPosition(startw+size+center, cast(integer, SpanStart(valueScale, lowerQuartile, upperQuartile)*height), -1)
                             item:Get(4):SetZ(-3)
                 
                             //Left IQR line
-                            item:Get(5):LoadFilledRectangle(line, cast(integer,(upperQuartile-lowerQuartile)/dataScale), darkColor)
-                            item:Get(5):SetPosition(startw+size, cast(integer, percent*height), -1)
+                            item:Get(5):LoadFilledRectangle(line, cast(integer, SpanLength(valueScale, lowerQuartile, upperQuartile) * height), darkColor)
+                            item:Get(5):SetPosition(startw+size, cast(integer, SpanStart(valueScale, lowerQuartile, upperQuartile)*height), -1)
                             item:Get(5):SetZ(-3)
                 
                             //Q1
@@ -269,7 +279,7 @@ interQuartile:LoadFilledRectangle(center+line, cast(integer,(upperQuartile-lower
                             item:Get(6):SetPosition(startw+size, yPosition, -1)     
                 
                             //Median
-                            percent = (median - rangeMin)/range // used for 7
+                            percent = valueScale:ToFraction(median) // used for 7
                             yPosition = cast(integer, percent*height)-halfline
                             if lightColor:IsBestContrastWhite()
                                 item:Get(7):LoadFilledRectangle(center+line, line, lightColor:White())
@@ -292,7 +302,7 @@ item:Get(7):LoadFilledRectangle(center+line, line, lightColor:Black())
                             end
                 
                             //Q3
-                            percent = (upperQuartile - rangeMin)/range // used for 8-9
+                            percent = valueScale:ToFraction(upperQuartile) // used for 8-9
                             yPosition = cast(integer, percent*height)-halfline
                             item:Get(8):LoadFilledRectangle(center+line, line, darkColor)
                             item:Get(8):SetPosition(startw+size, yPosition, -1)
@@ -310,11 +320,11 @@ item:Get(7):LoadFilledRectangle(center+line, line, lightColor:Black())
                             end
                 
                             //Upper Whisker
-                            item:Get(9):LoadFilledRectangle(line, cast(integer,(maximum-upperQuartile)/dataScale), darkColor)
-                            item:Get(9):SetPosition(startw+center-line/2, cast(integer, percent*height))
+                            item:Get(9):LoadFilledRectangle(line, cast(integer, SpanLength(valueScale, upperQuartile, maximum) * height), darkColor)
+                            item:Get(9):SetPosition(startw+center-line/2, cast(integer, SpanStart(valueScale, upperQuartile, maximum)*height))
                 
                             //Max
-                            percent = (maximum - rangeMin)/range // used for 10
+                            percent = valueScale:ToFraction(maximum) // used for 10
                             yPosition = cast(integer, percent*height)-halfline
                             item:Get(10):LoadFilledRectangle(center+line, line, darkColor)
                             item:Get(10):SetPosition(startw+size, yPosition)
@@ -331,6 +341,10 @@ item:Get(7):LoadFilledRectangle(center+line, line, lightColor:Black())
                             end
 
                             integer plotAreaHeight = cast(integer, item:Get(10):GetY()+item:Get(10):GetHeight())
+                            // On a reversed axis the minimum is the farthest piece.
+                            if valueScale:IsReversed()
+                                plotAreaHeight = cast(integer, item:Get(1):GetY()+item:Get(1):GetHeight())
+                            end
                             if separateByFactor and chart:HasGroups()
                                 if plot:GetPlotArea() not= undefined
                                     if horizontal
@@ -382,13 +396,19 @@ item:Get(7):LoadFilledRectangle(center+line, line, lightColor:Black())
                             integer j = 11
                             repeat while outlierIndex < outliers:GetSize() and j < item:GetSize()
                                 number y = outliers:Get(outlierIndex)
-                                percent = (y - rangeMin)/range
+                                percent = valueScale:ToFraction(y)
                                 integer radius = line
                                 item:Get(j):SetSize(radius * 4, radius * 4)
                                 item:Get(j):SetColor(lightColor)
                                 item:Get(j):SetPosition(startw+center-item:Get(j):GetWidth()/2, cast(integer, percent*height)-line * 2)
                                 if horizontal
                                     item:Get(j):SetPosition(cast(integer, percent*height)-line * 2, startw+center-item:Get(j):GetWidth()/2)
+                                end
+                                // A clamped axis leaves out outliers past its ends.
+                                if valueScale:HidesValue(y)
+                                    item:Get(j):Hide()
+                                elseif valueScale:IsClamped()
+                                    item:Get(j):Show()
                                 end
 
                                 integer arrowSize = line*4
@@ -410,5 +430,28 @@ item:Get(7):LoadFilledRectangle(center+line, line, lightColor:Black())
                 i = i + 1
             end
         end
+    end
+
+    /*
+        Where the part of the axis between two values starts, as a fraction:
+        the nearer of the two to the start of the axis, so a reversed axis
+        works too.
+    */
+    private action SpanStart(AxisScale scale, number first, number second) returns number
+        number a = scale:ToFraction(first)
+        number b = scale:ToFraction(second)
+        if b < a
+            return b
+        end
+        return a
+    end
+
+    /* The length of the part of the axis between two values, as a fraction. */
+    private action SpanLength(AxisScale scale, number first, number second) returns number
+        number length = scale:Span(first, second)
+        if length < 0
+            return -length
+        end
+        return length
     end
 end

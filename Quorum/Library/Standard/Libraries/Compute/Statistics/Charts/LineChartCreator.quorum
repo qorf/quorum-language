@@ -121,9 +121,9 @@ class LineChartCreator is DataFrameChartCreator, ColumnInput, FactorInput
                 DateTimeColumn dates = cast(DateTimeColumn, frame:GetColumn(factor:GetHeader()):Copy(true, true))
                 if dates:GetSize() > 0
                     xMin = 0 
-                    xMax = dates:Get(dates:GetSize()-1):GetDayDifference(dates:Get(0))
-                    xdateMin = dates:Get(0)
-                    xdateMax = dates:Get(dates:GetSize()-1)
+                    xdateMin = EarliestDate(dates)
+                    xdateMax = LatestDate(dates)
+                    xMax = xdateMax:GetDayDifference(xdateMin)
                     chart:GetHorizontalPanel():SetMinimumDate(xdateMin)
                     chart:GetHorizontalPanel():SetMaximumDate(xdateMax)  
                 end          
@@ -577,5 +577,42 @@ class LineChartCreator is DataFrameChartCreator, ColumnInput, FactorInput
         chart:GetVerticalPanel():SetMaximum(ymax)
         chart:GetHorizontalPanel():SetMinimum(xmin)
         chart:GetHorizontalPanel():SetMaximum(xmax)
+    end
+    /*
+        The earliest date in a date column, leaving out undefined values. The
+        rows may be in any order.
+    */
+    private action EarliestDate(DataFrameColumn column) returns DateTime
+        DateTime result = undefined
+        integer i = 0
+        repeat while i < column:GetSize()
+            if not column:IsUndefined(i)
+                DateTime value = column:GetAsDateTime(i)
+                if value not= undefined and (result = undefined or value:IsBefore(result))
+                    result = value
+                end
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        The latest date in a date column, leaving out undefined values. The
+        rows may be in any order.
+    */
+    private action LatestDate(DataFrameColumn column) returns DateTime
+        DateTime result = undefined
+        integer i = 0
+        repeat while i < column:GetSize()
+            if not column:IsUndefined(i)
+                DateTime value = column:GetAsDateTime(i)
+                if value not= undefined and (result = undefined or value:IsAfter(result))
+                    result = value
+                end
+            end
+            i = i + 1
+        end
+        return result
     end
 end

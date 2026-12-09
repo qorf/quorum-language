@@ -1,5 +1,6 @@
 package Libraries.Interface.Controls.Charts
 
+use Libraries.Interface.Controls.Charts.Scales.AxisLabelFormat
 use Libraries.Interface.Selections.ChartSelection
 use Libraries.Interface.Controls.Icon
 use Libraries.Interface.Layouts.LayoutProperties
@@ -193,10 +194,10 @@ number blinkIdleTime = 1.0
                     if IsSeparated()
                         placement = ""
                     end
-                    temp:SetDescription(valueText + ", " + placement)
+                    temp:SetDescription(GetValueWords(temp, valueText) + ", " + placement)
                 else
                     temp:SetName(barname + " " + GetBarLabel(temp) + ", ")
-                    temp:SetDescription(valueText + ", " + (i + 1) + " of " + barGroups:GetSize() + " " + GetItemWord(true) + ".")
+                    temp:SetDescription(GetValueWords(temp, valueText) + ", " + (i + 1) + " of " + barGroups:GetSize() + " " + GetItemWord(true) + ".")
                 end
                 temp:SetInputGroup("Chart")
                 temp:SetFocusable(true)
@@ -206,7 +207,7 @@ number blinkIdleTime = 1.0
 
                 if temp:ShowAnnotation() or ShowAnnotations() and not GetStackedFlag() //not sure how we will show annotations for stacked bars
                     ChartLabel barLabel
-                    barLabel:SetText(valueText)
+                    barLabel:SetText(FormatBarValue(temp:GetValue(), valueText))
                     if annotationFontSizeOverride
                             barLabel:SetFontSize(annotationFontSize)
                     end
@@ -296,7 +297,7 @@ number blinkIdleTime = 1.0
 
                     if temp:ShowAnnotation() or ShowAnnotations() and not GetStackedFlag()
                         ChartLabel barLabel
-                        barLabel:SetText(valueText)
+                        barLabel:SetText(FormatBarValue(temp:GetValue(), valueText))
                         if annotationFontSizeOverride
                             barLabel:SetFontSize(annotationFontSize)
                         end
@@ -465,6 +466,19 @@ number blinkIdleTime = 1.0
         return GetItemWord(false)
     end
 
+    /*
+        This action returns what a screen reader says for a bar's value, given the
+        value written as text. Bar charts say the number alone; histograms say what
+        it counts, such as "23 values".
+
+        Attribute: Parameter bar The bar whose value is said.
+        Attribute: Parameter valueText The bar's value, rounded and written as text.
+        Attribute: Returns The words said for the bar's value.
+    */
+    action GetValueWords(Bar bar, text valueText) returns text
+        return valueText
+    end
+
     private action CheckIfInteger(number value) returns boolean
         return (cast(integer, value) = value)
     end
@@ -493,18 +507,19 @@ number blinkIdleTime = 1.0
             i = i + 1
         end
 
+        // An end the program set stays, even inside the stacks, so a clamped axis can cut them.
         if GetHorizontalFlag()
-            if maxBarValue > GetXAxisMaximum()
+            if maxBarValue > GetXAxisMaximum() and not GetHorizontalPanel():OverrideDefaultMax()
                 GetHorizontalPanel():SetMaximum(maxBarValue)
             end
-            if minBarValue < GetXAxisMinimum()
+            if minBarValue < GetXAxisMinimum() and not GetHorizontalPanel():OverrideDefaultMin()
                 GetHorizontalPanel():SetMinimum(minBarValue)
             end
         else
-            if maxBarValue > GetYAxisMaximum()
+            if maxBarValue > GetYAxisMaximum() and not GetVerticalPanel():OverrideDefaultMax()
                 GetVerticalPanel():SetMaximum(maxBarValue)
             end
-            if minBarValue < GetYAxisMinimum()
+            if minBarValue < GetYAxisMinimum() and not GetVerticalPanel():OverrideDefaultMin()
                 GetVerticalPanel():SetMinimum(minBarValue)
             end
         end
@@ -568,6 +583,7 @@ item:Focus()
                 if CheckIfInteger(barValue)
                     valueText = ""+cast(integer, barValue)
                 end
+            valueText = FormatBarValue(bar:GetValue(), valueText)
             
             ApplySelectionBar(bar)
             if not ShowAnnotations()
@@ -797,6 +813,43 @@ if selectionBar not= undefined and barShowing
     /*
         Returns an array of all the bar groups
     */
+    /*
+        A bar's value written the way its value axis writes labels, for
+        annotations and the selection label. With the default plain format,
+        the text given is used, as before.
+
+        Attribute: Parameter value The bar's value.
+        Attribute: Parameter plainText The text to use with the plain format.
+        Attribute: Returns The value as text.
+    */
+    action FormatBarValue(number value, text plainText) returns text
+        return FormatSelectionValue(GetHorizontalFlag(), value, plainText)
+    end
+
+    /*
+        Adds the values of the bars along the value axis, so a log scale can
+        count the values it has no place for.
+
+        Attribute: Parameter xAxis true for the x axis, false for the y axis.
+        Attribute: Parameter values The array to add to.
+    */
+    action CollectAxisValues(boolean xAxis, Array<number> values)
+        if xAxis not= GetHorizontalFlag()
+            return now
+        end
+        Array<BarGroup> groups = GetBarGroups()
+        integer i = 0
+        repeat while i < groups:GetSize()
+            BarGroup group = groups:Get(i)
+            integer j = 0
+            repeat while j < group:GetSize()
+                values:Add(group:Get(j):GetValue())
+                j = j + 1
+            end
+            i = i + 1
+        end
+    end
+
     action GetBarGroups returns Array<BarGroup>
         return barGroups
     end

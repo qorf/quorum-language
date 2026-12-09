@@ -1,4 +1,5 @@
 package Libraries.Interface.Layouts
+use Libraries.Interface.Controls.Charts.Scales.AxisScale
 use Libraries.Interface.Controls.Charts.Chart
 use Libraries.Interface.Controls.Control
 use Libraries.Interface.Controls.Charts.ScatterPlot
@@ -34,6 +35,9 @@ class ScatterPlotLayout is TwoVariableChartLayout
         number xMax = chart:GetXAxisMaximum()
         number yMin = chart:GetYAxisMinimum()
         number yMax = chart:GetYAxisMaximum()
+        AxisScale xScale = chart:GetXAxisScale()
+        AxisScale yScale = chart:GetYAxisScale()
+        boolean linearAxes = xScale:IsLinear() and yScale:IsLinear()
 
         // Set default point density
         integer pointRadius = chart:GetPointDensity()
@@ -52,6 +56,16 @@ class ScatterPlotLayout is TwoVariableChartLayout
         if chart:IsShowingLinearRegression() and scatterPlot:IsShowingSquaresOfResiduals()
             squares = scatterPlot:GetResidualSquares()
 
+            // Residual squares aren't square on a scale that isn't linear, so they're hidden there.
+            if not linearAxes and squares not= undefined
+                integer h = 0
+                repeat while h < squares:GetSize()
+                    squares:Get(h):Hide()
+                    h = h + 1
+                end
+                squares = undefined
+            end
+
             if chart:HasMovableRegressionLine()
                 hasMovableResidualSquares = true
             end
@@ -63,8 +77,15 @@ class ScatterPlotLayout is TwoVariableChartLayout
             
             point:SetSize(2 * pointRadius, 2 * pointRadius)
 
-            point:SetPercentX((point:GetValueX() - xMin) / (xMax - xMin))
-            point:SetPercentY((point:GetValueY() - yMin) / (yMax - yMin))
+            // Past a clamped axis's end the point is hidden, but keeps its true place,
+            // which its description is read from.
+            point:SetPercentX(xScale:ToFractionPastEnds(point:GetValueX()))
+            point:SetPercentY(yScale:ToFractionPastEnds(point:GetValueY()))
+            // A value the scale has no place for (0 on a log axis), or one past the end
+            // of a clamped axis, is left out of the drawing.
+            if xScale:HidesValue(point:GetValueX()) or yScale:HidesValue(point:GetValueY())
+                point:Hide()
+            end
             number x = (point:GetPercentX() * width - pointRadius) + xAxisPaddingOffset + point:GetBorderThickness()
             number y = (point:GetPercentY() * height - pointRadius) + yAxisPaddingOffset + point:GetBorderThickness()
             point:SetPosition(x, y)
@@ -123,19 +144,31 @@ class ScatterPlotLayout is TwoVariableChartLayout
                     number pointX = point:GetX() + point:GetWidth() / 2.0
                     number pointY = point:GetY() + point:GetHeight() / 2.0
     
-                    if positiveSlope
-                        if residual < 0
-                            square:SetPosition(pointX, pointY)
-                        else
-                            square:SetPosition(pointX - realSize, pointY - realSize)
-                        end
-                    else
-                        if residual < 0
-                            square:SetPosition(pointX - realSize, pointY)
-                        else
-                            square:SetPosition(pointX, pointY - realSize)
-                        end
+                    // The square reaches from the point toward the line. A reversed
+                    // axis flips which way that is on the screen.
+                    integer towardLineY = -1
+                    if residual < 0
+                        towardLineY = 1
                     end
+                    if yScale:IsReversed()
+                        towardLineY = -towardLineY
+                    end
+                    integer slopeOnScreen = -1
+                    if positiveSlope
+                        slopeOnScreen = 1
+                    end
+                    if xScale:IsReversed() not= yScale:IsReversed()
+                        slopeOnScreen = -slopeOnScreen
+                    end
+                    number squareX = pointX
+                    if towardLineY * slopeOnScreen < 0
+                        squareX = pointX - realSize
+                    end
+                    number squareY = pointY
+                    if towardLineY < 0
+                        squareY = pointY - realSize
+                    end
+                    square:SetPosition(squareX, squareY)
                 else
                     square:Hide()
                 end

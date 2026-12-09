@@ -237,8 +237,8 @@ class ScatterPlotCreator is DataFrameChartCreator, ColumnInput, FactorInput
         elseif dateXData
             DateTimeColumn column = cast(DateTimeColumn, frame:GetColumn(dfx:GetHeader()):Copy(true, true))
             if column:GetSize() > 0
-                xdateMin = column:GetAsDateTime(0)
-                xdateMax = column:GetAsDateTime(column:GetSize()-1)
+                xdateMin = EarliestDate(column)
+                xdateMax = LatestDate(column)
             end
             if xdateMin not= undefined and xdateMax not= undefined
                 xMin = 0
@@ -292,18 +292,20 @@ class ScatterPlotCreator is DataFrameChartCreator, ColumnInput, FactorInput
         elseif dateYData
             DateTimeColumn column = cast(DateTimeColumn, frame:GetColumn(frame:GetColumn(GetColumn(1)):GetHeader()):Copy(true, true))
             if column:GetSize() > 0
-                ydateMin = column:GetAsDateTime(0)
-                ydateMax = column:GetAsDateTime(column:GetSize()-1)
+                ydateMin = EarliestDate(column)
+                ydateMax = LatestDate(column)
             end
             i = 1 
             repeat while i < columns
                 column = cast(DateTimeColumn, frame:GetColumn(frame:GetColumn(GetColumn(i)):GetHeader()):Copy(true, true))
                 if column:GetSize() > 0
-                    if column:GetAsDateTime(0):IsBefore(ydateMin)
-                        ydateMin = column:GetAsDateTime(0)
+                    DateTime earliest = EarliestDate(column)
+                    DateTime latest = LatestDate(column)
+                    if earliest not= undefined and (ydateMin = undefined or earliest:IsBefore(ydateMin))
+                        ydateMin = earliest
                     end
-                    if column:GetAsDateTime(column:GetSize()-1):IsAfter(ydateMax)
-                        ydateMax = column:GetAsDateTime(column:GetSize()-1)
+                    if latest not= undefined and (ydateMax = undefined or latest:IsAfter(ydateMax))
+                        ydateMax = latest
                     end
                 end
                 i = i + 1
@@ -644,5 +646,42 @@ class ScatterPlotCreator is DataFrameChartCreator, ColumnInput, FactorInput
         chart:GetVerticalPanel():SetMaximum(ymax)
         chart:GetHorizontalPanel():SetMinimum(xmin)
         chart:GetHorizontalPanel():SetMaximum(xmax)
+    end
+    /*
+        The earliest date in a date column, leaving out undefined values. The
+        rows may be in any order.
+    */
+    private action EarliestDate(DataFrameColumn column) returns DateTime
+        DateTime result = undefined
+        integer i = 0
+        repeat while i < column:GetSize()
+            if not column:IsUndefined(i)
+                DateTime value = column:GetAsDateTime(i)
+                if value not= undefined and (result = undefined or value:IsBefore(result))
+                    result = value
+                end
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        The latest date in a date column, leaving out undefined values. The
+        rows may be in any order.
+    */
+    private action LatestDate(DataFrameColumn column) returns DateTime
+        DateTime result = undefined
+        integer i = 0
+        repeat while i < column:GetSize()
+            if not column:IsUndefined(i)
+                DateTime value = column:GetAsDateTime(i)
+                if value not= undefined and (result = undefined or value:IsAfter(result))
+                    result = value
+                end
+            end
+            i = i + 1
+        end
+        return result
     end
 end

@@ -1,5 +1,6 @@
 package Libraries.Interface.Layouts
 
+use Libraries.Interface.Controls.Charts.Scales.AxisScale
 use Libraries.Interface.Controls.Control
 use Libraries.Interface.Controls.Charts.Chart
 use Libraries.Interface.Controls.Charts.Histogram
@@ -96,6 +97,11 @@ class HistogramLayout is SharedBarChartLayout
                 tickWidth = chart:GetHorizontalPanel():GetTickWidth()
             end
             resetYPosition = currentYPosition
+
+            AxisScale valueScale = chart:GetYAxisScale()
+            if horizontal
+                valueScale = chart:GetXAxisScale()
+            end
             
             if stacked
                 numberOfBars = numberOfGroups
@@ -153,7 +159,28 @@ class HistogramLayout is SharedBarChartLayout
                         end
                     end
 
-                    barHeight = cast(integer, ((currentBar:GetValue()-rangeMin)/(rangeMax-rangeMin)) * height)
+                    // A bin the scale has no place for (an empty bin on a log axis) draws nothing.
+                    // Bars grow from the axis's minimum, which is at its end on a reversed axis,
+                    // so there they go back along the axis.
+                    barHeight = 0
+                    // On a reversed axis every bar, even an empty one, starts at the far end.
+                    boolean backward = valueScale:IsReversed()
+                    if valueScale:CanShow(currentBar:GetValue())
+                        number length = valueScale:ToFraction(currentBar:GetValue()) - valueScale:ToFraction(valueScale:GetMinimum())
+                        if length < 0
+                            backward = true
+                            barHeight = math:AbsoluteValue(cast(integer, length * height))
+                        else
+                            barHeight = cast(integer, length * height)
+                        end
+                    end
+                    // The bar's far end is the rounded one.
+                    currentBar:SetGoesBackward(backward)
+                    // Where the bar starts: stacked bars on a reversed axis go down from its far end.
+                    integer place = currentYPosition
+                    if backward
+                        place = resetYPosition + cast(integer, height) - (currentYPosition - resetYPosition) - barHeight
+                    end
                     if barHeight >= 0 
     
                         //Find max height for barGroup Icon
@@ -168,7 +195,7 @@ class HistogramLayout is SharedBarChartLayout
                             else
                                 currentBar:LoadFilledRectangle(barHeight, barWidth, currentBar:GetColor())
                             end
-                            currentBar:SetPosition(currentYPosition, cast(integer, currentXPosition + betweenGroupPadding))
+                            currentBar:SetPosition(place, cast(integer, currentXPosition + betweenGroupPadding))
                             if seriesTrendLinePoints:HasKey(currentBar:GetSeries())
                                 seriesTrendLinePoints:GetValue(currentBar:GetSeries()):Add(currentBar:GetValue())
                                 seriesTrendLinePoints:GetValue(currentBar:GetSeries()):Add(currentBar:GetY() + barWidth / 2.0)
@@ -185,7 +212,7 @@ class HistogramLayout is SharedBarChartLayout
                             else
                                 currentBar:LoadFilledRectangle(barWidth, barHeight, currentBar:GetColor())
                             end
-                            currentBar:SetPosition(cast(integer, currentXPosition + betweenGroupPadding), currentYPosition)
+                            currentBar:SetPosition(cast(integer, currentXPosition + betweenGroupPadding), place)
                             if seriesTrendLinePoints:HasKey(currentBar:GetSeries())
                                 seriesTrendLinePoints:GetValue(currentBar:GetSeries()):Add(currentBar:GetX() + barWidth / 2.0)
                                 seriesTrendLinePoints:GetValue(currentBar:GetSeries()):Add(currentBar:GetValue())
@@ -202,10 +229,18 @@ class HistogramLayout is SharedBarChartLayout
                             if barLabel not= undefined
                                 if horizontal
                                     integer annotY = cast(integer, currentXPosition + betweenGroupPadding+ (barWidth/2.0 - barLabel:GetHeight()/2.0))
-                                    barLabel:SetPosition(currentYPosition + barHeight + barAnnotionPadding, annotY)
+                                    if backward
+                                        barLabel:SetPosition(place - barLabel:GetWidth() - barAnnotionPadding, annotY)
+                                    else
+                                        barLabel:SetPosition(currentYPosition + barHeight + barAnnotionPadding, annotY)
+                                    end
                                 else
                                     integer annotX = cast(integer, currentXPosition + betweenGroupPadding + (barWidth/2.0 - barLabel:GetWidth()/2.0))
-                                    barLabel:SetPosition(annotX, currentYPosition + barHeight  + barAnnotionPadding)
+                                    if backward
+                                        barLabel:SetPosition(annotX, place - barLabel:GetHeight() - barAnnotionPadding)
+                                    else
+                                        barLabel:SetPosition(annotX, currentYPosition + barHeight  + barAnnotionPadding)
+                                    end
                                 end
                             end
                         end
@@ -228,22 +263,30 @@ class HistogramLayout is SharedBarChartLayout
                     j = j + 1
                 end
 
-                // Creating Bar Group Icon
+                // Creating Bar Group Icon. On a reversed axis the bars hang from its far end.
                 if stacked or separateBySeries
+                    integer groupStart = 0
+                    if valueScale:IsReversed()
+                        groupStart = cast(integer, height) - currentYPosition - 2
+                    end
                     if horizontal 
                         currentGroup:LoadRectangle(currentYPosition+2, groupWidth, transparent)
-                        currentGroup:SetPosition(0, groupX-cast(integer, betweenGroupPadding/2))
+                        currentGroup:SetPosition(groupStart, groupX-cast(integer, betweenGroupPadding/2))
                     else
                         currentGroup:LoadRectangle(groupWidth, currentYPosition+2, transparent)
-                        currentGroup:SetPosition(groupX-cast(integer, betweenGroupPadding/2), 0)
+                        currentGroup:SetPosition(groupX-cast(integer, betweenGroupPadding/2), groupStart)
                     end
                 else
+                    integer groupStart = groupY
+                    if valueScale:IsReversed()
+                        groupStart = cast(integer, height) - groupHeight - 2
+                    end
                     if horizontal
                         currentGroup:LoadRectangle(groupHeight+2, groupWidth, transparent)
-                        currentGroup:SetPosition(groupY, groupX-cast(integer, betweenGroupPadding/2))
+                        currentGroup:SetPosition(groupStart, groupX-cast(integer, betweenGroupPadding/2))
                     else
                         currentGroup:LoadRectangle(groupWidth, groupHeight+2, transparent)
-                        currentGroup:SetPosition(groupX-cast(integer, betweenGroupPadding/2) , groupY)
+                        currentGroup:SetPosition(groupX-cast(integer, betweenGroupPadding/2) , groupStart)
                     end
                 end
 
@@ -264,6 +307,10 @@ class HistogramLayout is SharedBarChartLayout
 
         if chart:IsShowingTrendLine()
             Array<Series> seriesList = chart:GetSeriesList()
+            AxisScale trendScale = chart:GetYAxisScale()
+            if horizontal
+                trendScale = chart:GetXAxisScale()
+            end
             s = 0
             repeat while s < seriesList:GetSize()
                 Array<number> seriesPoints = seriesTrendLinePoints:GetValue(seriesList:Get(s))
@@ -278,10 +325,20 @@ class HistogramLayout is SharedBarChartLayout
                     trendLine:SetPosition(chartAreaContainer:GetWidth() * trendLine:GetPercentageX() + trendLine:GetPixelX() * trendLine:GetInterfaceScale(), chartAreaContainer:GetHeight() * trendLine:GetPercentageY() + trendLine:GetPixelY() * trendLine:GetInterfaceScale())
                     
                     // Set values to render the line where we want it.
+                    // Frequencies are placed through the value axis's scale, so the line follows a log axis too.
+                    number valueStart = trendScale:Transform(trendScale:GetMinimum())
+                    number valueEnd = trendScale:Transform(trendScale:GetMaximum())
+                    number lowestFrequency = valueStart
+                    number highestFrequency = valueEnd
+                    // A reversed axis has its maximum at the start.
+                    if trendScale:IsReversed()
+                        valueStart = highestFrequency
+                        valueEnd = lowestFrequency
+                    end
                     if horizontal
-                        trendLine:MapToRegion(chart:GetXAxisMinimum(), chart:GetXAxisMaximum(), 0, chartAreaContainer:GetHeight())
+                        trendLine:MapToRegion(valueStart, valueEnd, 0, chartAreaContainer:GetHeight())
                     else
-                        trendLine:MapToRegion(0, chartAreaContainer:GetWidth(), chart:GetYAxisMinimum(), chart:GetYAxisMaximum())
+                        trendLine:MapToRegion(0, chartAreaContainer:GetWidth(), valueStart, valueEnd)
                     end
 
                     // The bars give the middle of each bar's end, as pairs in drawing order. The chart works out 
@@ -306,16 +363,32 @@ class HistogramLayout is SharedBarChartLayout
                     p = 0
                     repeat while p + 1 < linePoints:GetSize()
                         number along = firstMiddle + linePoints:Get(p) * binSpacing
+                        number frequency = linePoints:Get(p + 1)
+                        if trendScale:CanShow(frequency)
+                            frequency = trendScale:Transform(frequency)
+                        else
+                            frequency = lowestFrequency
+                        end
+                        // A clamped axis keeps the line inside it, along the edge.
+                        if trendScale:IsClamped()
+                            if frequency < lowestFrequency
+                                frequency = lowestFrequency
+                            elseif frequency > highestFrequency
+                                frequency = highestFrequency
+                            end
+                        end
                         if horizontal
-                            mappedPoints:Add(linePoints:Get(p + 1))
+                            mappedPoints:Add(frequency)
                             mappedPoints:Add(along)
                         else
                             mappedPoints:Add(along)
-                            mappedPoints:Add(linePoints:Get(p + 1))
+                            mappedPoints:Add(frequency)
                         end
                         p = p + 2
                     end
                     trendLine:SetSmooth(chart:GetTrendLineType() not= chart:FREQUENCY_POLYGON)
+                    // On a clamped axis the smooth curve doesn't bend past the edge.
+                    trendLine:SetKeptInside(trendScale:IsClamped())
                     trendLine:SetPoints(mappedPoints)
                 end
                 s = s + 1

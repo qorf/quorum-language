@@ -105,6 +105,9 @@ class LinePath is Control
     // When false, the path draws straight lines between its points instead of a curve.
     boolean smooth = true
 
+    // When true, a smooth curve stays inside the path's rectangle.
+    boolean keptInside = false
+
     // The two extra points needed for the Catmull-Rom spline, one at the beginning and one at the end.
     Vector2 catmullRomStart
     Vector2 catmullRomEnd
@@ -605,6 +608,9 @@ painter2D:Flush()
                 c1:Subtract(p0)
                 c1:Scale(1.0 / (6.0 * tension))
                 c1:Add(p1)
+                if keptInside
+                    KeepInside(c1)
+                end
                 curve:SetControlPoint1(c1)
 
                 Vector2 c2
@@ -614,6 +620,9 @@ painter2D:Flush()
                 temp:Subtract(p1)
                 temp:Scale(1.0 / (6.0 * tension))
                 c2:Subtract(temp)
+                if keptInside
+                    KeepInside(c2)
+                end
                 curve:SetControlPoint2(c2)
             else
                 // Control points a third and two thirds of the way along make a straight line.
@@ -638,13 +647,86 @@ painter2D:Flush()
             curve:SetLineThickness(lineThickness * GetInterfaceScale())
             curve:SetPointThickness(pointThickness * GetInterfaceScale())
             curve:SetDrawPoints(drawPoints)
-            // Setting the size to match the path's is easy and makes it responsive to resizing, but is less performant than setting a more specific size and position.
-            curve:SetSize(GetWidth(), GetHeight())
+            // Each curve covers only its own box, not the whole path. The shader works on
+            // every pixel a curve covers, so a curve as big as the path made every frame
+            // slow when the path had many curves.
+            PlaceCurve(curve)
 
             i = i + 1
         end
 
         shouldRecalculate = false
+    end
+
+    /*
+    Places a curve over the box around its end and control points, which holds the
+    whole curve, with room for the line, its border and its points, cut to the
+    path's rectangle. The curve's points are moved to be relative to the box.
+    */
+    private action PlaceCurve(BezierCurve curve)
+        Vector2 a = curve:GetPoint1()
+        Vector2 b = curve:GetControlPoint1()
+        Vector2 c = curve:GetControlPoint2()
+        Vector2 d = curve:GetPoint2()
+
+        number left = a:GetX()
+        number right = a:GetX()
+        number bottom = a:GetY()
+        number top = a:GetY()
+        Array<Vector2> corners
+        corners:Add(b)
+        corners:Add(c)
+        corners:Add(d)
+        integer i = 0
+        repeat while i < corners:GetSize()
+            Vector2 corner = corners:Get(i)
+            if corner:GetX() < left
+                left = corner:GetX()
+            end
+            if corner:GetX() > right
+                right = corner:GetX()
+            end
+            if corner:GetY() < bottom
+                bottom = corner:GetY()
+            end
+            if corner:GetY() > top
+                top = corner:GetY()
+            end
+            i = i + 1
+        end
+
+        number widest = lineThickness
+        if drawPoints and pointThickness > widest
+            widest = pointThickness
+        end
+        number padding = (widest + GetBorderThickness() * 2) * GetInterfaceScale() + 2
+        left = left - padding
+        bottom = bottom - padding
+        right = right + padding
+        top = top + padding
+        // As before, nothing is drawn outside the path's rectangle.
+        if left < 0
+            left = 0
+        end
+        if bottom < 0
+            bottom = 0
+        end
+        if right > GetWidth()
+            right = GetWidth()
+        end
+        if top > GetHeight()
+            top = GetHeight()
+        end
+        if right <= left or top <= bottom
+            // The curve lies entirely outside the rectangle: a tiny box draws nothing visible.
+            right = left + 1
+            top = bottom + 1
+        end
+
+        curve:SetPosition(left, bottom)
+        curve:SetSize(right - left, top - bottom)
+        curve:Set(a:GetX() - left, a:GetY() - bottom, b:GetX() - left, b:GetY() - bottom,
+            c:GetX() - left, c:GetY() - bottom, d:GetX() - left, d:GetY() - bottom)
     end
 
     /*
@@ -968,6 +1050,83 @@ end
     */
     action IsSmooth returns boolean
         return smooth
+    end
+
+    /*
+    This action sets whether a smooth LinePath stays inside its own rectangle. A smooth
+    curve can bend past its points, so a curve through points on the edge of the
+    rectangle can cross the edge. Kept inside, the bends are flattened where they
+    would cross. By default, the curve isn't kept inside.
+
+    Attribute: Parameter inside True to keep the curve inside the path's rectangle.
+
+    Attribute: Example
+use Libraries.Game.Game
+use Libraries.Game.Graphics.LinePath
+
+class Main is Game
+    action Main
+        StartGame()
+    end
+
+    action CreateGame
+        LinePath path
+        path:SetSize(400, 400)
+        path:Add(50, 50)
+        path:Add(200, 400)
+        path:Add(350, 400)
+        path:Add(390, 50)
+
+        // The curve through the two points on the top edge doesn't rise above it.
+        path:SetKeptInside(true)
+        Add(path)
+    end
+end
+    */
+    action SetKeptInside(boolean inside)
+        keptInside = inside
+        shouldRecalculate = true
+    end
+
+    /*
+    This action returns whether a smooth LinePath stays inside its own rectangle.
+
+    Attribute: Returns True if the curve is kept inside the path's rectangle.
+
+    Attribute: Example
+use Libraries.Game.Graphics.LinePath
+
+class Main
+    action Main
+        LinePath path
+        path:SetKeptInside(true)
+        boolean inside = path:IsKeptInside()
+    end
+end
+    */
+    action IsKeptInside returns boolean
+        return keptInside
+    end
+
+    /*
+    Moves a control point inside the path's rectangle. A Bezier curve stays within
+    the shape its end and control points make, so with its ends inside too, the
+    whole curve stays inside.
+    */
+    private action KeepInside(Vector2 point)
+        number x = point:GetX()
+        number y = point:GetY()
+        if x < 0
+            x = 0
+        elseif x > GetWidth()
+            x = GetWidth()
+        end
+        if y < 0
+            y = 0
+        elseif y > GetHeight()
+            y = GetHeight()
+        end
+        point:Set(x, y)
     end
 
     /*

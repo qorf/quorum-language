@@ -1,0 +1,190 @@
+package Libraries.Interface.Controls.Charts.Scales
+
+use Libraries.Compute.Math
+use Libraries.Containers.Array
+
+/*
+    LogScale spreads values by their logarithm, so each power of the base
+    (1, 10, 100 ... with base 10) takes the same room on the axis. It suits
+    data spanning many orders of magnitude.
+
+    A log scale has no place for 0 or negative values. Charts leave those
+    out of the drawing and say how many they left out in their summary; a
+    SymlogScale has a place for every value. Bars start at the start of the
+    axis, since there is no 0.
+
+    Ticks fall on the powers of the base. With few powers in the range, 2
+    and 5 times each power are added; with many, only every second, third
+    (and so on) power is labeled.
+
+    Attribute: Example
+
+    use Libraries.Interface.Controls.Charts.Scales.LogScale
+
+    LogScale scale
+    scale:SetDomain(1, 1000)
+    output scale:ToFraction(10)    // 0.333...
+*/
+class LogScale is AxisScale
+    private number base = 10
+    private boolean decades = true
+    Math logMath
+
+    /* The base of the logarithm, 10 by default. */
+    action SetBase(number value)
+        if value > 1
+            base = value
+        end
+    end
+
+    action GetBase returns number
+        return base
+    end
+
+    action Transform(number value) returns number
+        if value <= 0
+            number low = GetMinimum()
+            if low > 0
+                return logMath:NaturalLogarithm(low) / logMath:NaturalLogarithm(base)
+            end
+            return 0
+        end
+        return logMath:NaturalLogarithm(value) / logMath:NaturalLogarithm(base)
+    end
+
+    action Invert(number value) returns number
+        return logMath:RaiseToPower(base, value)
+    end
+
+    action CanShow(number value) returns boolean
+        return value > 0
+    end
+
+    action IsLinear returns boolean
+        return false
+    end
+
+    action GetName returns text
+        return "logarithmic"
+    end
+
+    action GetBaseline returns number
+        return GetMinimum()
+    end
+
+    action Calculate(AxisTicks rule)
+        number low = rule:GetDataMinimum()
+        number high = rule:GetDataMaximum()
+        boolean lowSet = false
+        boolean highSet = false
+        if rule:HasMinimum() and rule:GetSetMinimum() > 0
+            low = rule:GetSetMinimum()
+            lowSet = true
+        end
+        if rule:HasMaximum() and rule:GetSetMaximum() > 0
+            high = rule:GetSetMaximum()
+            highSet = true
+        end
+        if high <= 0
+            high = base
+        end
+        if low <= 0
+            number smallest = GetSmallestPositive()
+            if smallest > 0 and smallest <= high
+                low = smallest
+            else
+                low = high / (base * base * base)
+            end
+        end
+        if high <= low
+            high = low * base
+        end
+
+        number lowPower = logMath:Floor(Transform(low) + 0.000000001)
+        number highPower = logMath:Ceiling(Transform(high) - 0.000000001)
+        if highPower <= lowPower
+            highPower = lowPower + 1
+        end
+
+        number start = Power(lowPower)
+        number finish = Power(highPower)
+        if lowSet
+            start = low
+        end
+        if highSet
+            finish = high
+        end
+        SetDomain(start, finish)
+
+        integer most = rule:GetMaximumTicks()
+        integer powers = cast(integer, highPower - lowPower)
+        integer every = 1
+        repeat while powers / every + 1 > most
+            every = every + 1
+        end
+        boolean multiples = base = 10 and every = 1 and powers * 3 + 1 <= most
+        decades = every = 1 and not multiples
+
+        Array<number> values
+        number p = lowPower
+        repeat while p <= highPower
+            number value = Power(p)
+            AddInside(values, value, start, finish)
+            if multiples and p < highPower
+                AddInside(values, value * 2, start, finish)
+                AddInside(values, value * 5, start, finish)
+            end
+            p = p + every
+        end
+        SetTicks(values)
+    end
+
+    private action AddInside(Array<number> values, number value, number start, number finish)
+        if value >= start * 0.999999999 and value <= finish * 1.000000001
+            values:Add(value)
+        end
+    end
+
+    /* The base to a whole power, exact for small powers of 10 (0.001, not 0.0010000000000000002). */
+    private action Power(number exponent) returns number
+        if base = 10 and exponent < 0
+            return 1.0 / logMath:RaiseToPower(10, -exponent)
+        end
+        return logMath:RaiseToPower(base, exponent)
+    end
+
+    action GetDecimals(number value) returns integer
+        return DecimalsFor(value)
+    end
+
+    action UsesDecimalsPerTick returns boolean
+        return true
+    end
+
+    /*
+        Uses ticks chosen by the program. They needn't be powers, so the
+        minor lines no longer assume they are.
+    */
+    action UseTicks(Array<number> values)
+        decades = false
+        parent:AxisScale:UseTicks(values)
+    end
+
+    /* Between powers of 10, the minor lines fall on 2, 3 ... 9 times the power. */
+    action GetMinorCount(integer requested) returns integer
+        if decades and base = 10
+            return 9
+        end
+        return requested
+    end
+
+    action GetMinorValue(number start, number finish, integer k, integer count) returns number
+        if count <= 0 or start <= 0
+            return finish
+        end
+        if count = 9 and decades and base = 10
+            return start * (k + 1)
+        end
+        return start * logMath:RaiseToPower(finish / start, cast(number, k) / count)
+    end
+end

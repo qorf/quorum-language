@@ -1,5 +1,6 @@
 package Libraries.Interface.Controls.Charts
 
+use Libraries.Interface.Controls.Charts.Scales.AxisLabelFormat
 use Libraries.Interface.Layouts.HistogramLayout
 use Libraries.Interface.Layouts.LayoutProperties
 use Libraries.Game.Graphics.Font
@@ -375,7 +376,13 @@ class Histogram is SharedBarChartParent
                 else
                     bar:SetValue(amount)
                 end
-                bar:SetName(column:GetHeader() + " " + valueDisplay)
+                // The bin's range comes first; the column's name is added after the
+                // word "bin" only when the chart has more than one column.
+                text spokenRange = cast(integer, floor) + " to " + cast(integer, floor+binWidth)
+                if(decimalScale)
+                    spokenRange = math:Round(floor, 2) + " to " + math:Round(floor+binWidth, 2)
+                end
+                bar:SetName(spokenRange)
                 // If bar is part of a group
                 if(groupFactor:HasKey(valueDisplay))
                     groupFactor:GetValue(valueDisplay):AddBar(bar)
@@ -418,18 +425,16 @@ class Histogram is SharedBarChartParent
         end
 
         if GetHorizontalFlag() // Default is vertical
+            // A maximum the program set wins, even below the tallest bar, so a clamped axis can cut it.
             if GetHorizontalPanel():OverrideDefaultMax()
-                if maxFrequency < GetHorizontalPanel():GetMaximum()
-                    maxFrequency = GetHorizontalPanel():GetMaximum()
-                end
+                maxFrequency = GetHorizontalPanel():GetMaximum()
             end
             SetScale(min, max, 0, maxFrequency)
             SetYTickInterval(binWidth)
         else
+            // A maximum the program set wins, even below the tallest bar, so a clamped axis can cut it.
             if GetVerticalPanel():OverrideDefaultMax()
-                if maxFrequency < GetVerticalPanel():GetMaximum()
-                    maxFrequency = GetVerticalPanel():GetMaximum()
-                end
+                maxFrequency = GetVerticalPanel():GetMaximum()
             end
             SetScale(0, maxFrequency, min, max)
             SetXTickInterval(binWidth)
@@ -438,6 +443,17 @@ class Histogram is SharedBarChartParent
     end
 
     private action SetScale(number ymin, number ymax, number xmin, number xmax)
+        // Frequencies as percents are fractions, written as percents on the frequency axis.
+        if me:frequencyIsPercent
+            AxisLabelFormat frequencyFormat = GetVerticalPanel():GetLabelFormat()
+            if GetHorizontalFlag()
+                frequencyFormat = GetHorizontalPanel():GetLabelFormat()
+            end
+            if frequencyFormat:GetFormat() = frequencyFormat:AUTOMATIC
+                frequencyFormat:SetFormat(frequencyFormat:PERCENT)
+                frequencyFormat:SetPercentOf(1)
+            end
+        end
         if GetHorizontalFlag()
             if me:frequencyIsPercent
                 parent:SharedBarChartParent:maxBarValue = xmax
@@ -705,18 +721,48 @@ class Histogram is SharedBarChartParent
     end
 
     /*
-        This action returns the word a screen reader says after a bar's name: "bin", or 
-        "empty bin" when nothing falls in it. It is part of the name, so it is always 
-        heard, even when a screen reader doesn't read the description.
+        This action returns the words a screen reader says after a bar's name, its bin's
+        range: "bin", or "empty bin" when nothing falls in it. With more than one column,
+        the column's name follows, as in "bin, Column2". It is part of the name, so it is
+        always heard, even when a screen reader doesn't read the description.
 
         Attribute: Parameter bar The bar being named.
-        Attribute: Returns The word said after the bar's name.
+        Attribute: Returns The words said after the bar's name.
     */
     action GetBarLabel(Bar bar) returns text
+        text label = GetItemWord(false)
         if bar:GetValue() = 0
-            return "empty " + GetItemWord(false)
+            label = "empty " + label
         end
-        return GetItemWord(false)
+        if GetSeriesList():GetSize() > 1 and bar:GetSeries() not= undefined
+            label = label + ", " + bar:GetSeries():GetName()
+        end
+        return label
+    end
+
+    /*
+        This action returns what a screen reader says for a bin's value: how many values
+        fall in it, as in "23 values" or "1 value", or the percent of all values when
+        frequencies are shown as percents, as in "12.5% of values".
+
+        Attribute: Parameter bar The bin whose value is said.
+        Attribute: Parameter valueText The bin's value, rounded and written as text.
+        Attribute: Returns The words said for the bin's value.
+    */
+    action GetValueWords(Bar bar, text valueText) returns text
+        if frequencyIsPercent
+            // Percent bins hold a fraction of all values, such as 0.125.
+            number percent = math:Round(bar:GetValue() * 100, 1)
+            text percentText = "" + percent
+            if cast(integer, percent) = percent
+                percentText = "" + cast(integer, percent)
+            end
+            return percentText + "% of values"
+        end
+        if bar:GetValue() = 1
+            return valueText + " value"
+        end
+        return valueText + " values"
     end
 
     /*
@@ -1075,7 +1121,7 @@ if item is Bar and isOverlayed
             item:Focus()
             Bar bar = cast(Bar, item)
             ApplySelectionBoxAroundItem(item, 3)
-ShowSelectionAnnotation(item,""+bar:GetValue(), bar:GetWidth()/2, bar:GetHeight()/2)
+ShowSelectionAnnotation(item,FormatBarValue(bar:GetValue(), ""+bar:GetValue()), bar:GetWidth()/2, bar:GetHeight()/2)
         else
             parent:SharedBarChartParent:OnSelectionChange(item)
 end

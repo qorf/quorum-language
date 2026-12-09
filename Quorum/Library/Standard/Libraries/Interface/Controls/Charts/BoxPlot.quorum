@@ -639,14 +639,14 @@ ApplySelectionBoxAroundItem(temp, 5)
             PlotItem plotItem = cast(PlotItem, item)
             ApplySelectionBoxAroundItem(item, 5)
             if not ShowAnnotations()
-                ShowSelectionAnnotation(item," " + plotItem:GetPlotValue()+" ",item:GetWidth() + 2, item:GetHeight()/2-20)
+                ShowSelectionAnnotation(item," " + FormatSelectionValue(GetHorizontalFlag(), plotItem:GetPlotValue(), "" + plotItem:GetPlotValue()) + " ",item:GetWidth() + 2, item:GetHeight()/2-20)
             end
         elseif item is ChartPoint
             // outliers
             ChartPoint outlierPoint = cast(ChartPoint, item)
 ApplySelectionBoxAroundItem(item, 6)
             if not ShowAnnotations()
-                ShowSelectionAnnotation(item," " + outlierPoint:GetOutlierValue()+" ",15,15)
+                ShowSelectionAnnotation(item," " + FormatSelectionValue(GetHorizontalFlag(), outlierPoint:GetOutlierValue(), "" + outlierPoint:GetOutlierValue()) + " ",15,15)
             end
             else
                 parent:Chart:OnSelectionChange(item)
@@ -799,6 +799,9 @@ ApplySelectionBoxAroundItem(item, 6)
         Sets the x axis maximum for the box plot. Max and min value will track the highest 
         and lowest values and limit the axis controls to not pass that value.
 
+        On a clamped axis (call SetXAxisClamped(true) first) the maximum can
+        be inside the data, and the plots are cut there.
+
         Attribute: Parameter max the value of the x axis maximum.
     */ 
     action SetXAxisMaximum(number max)
@@ -809,7 +812,7 @@ ApplySelectionBoxAroundItem(item, 6)
             if showOutliers
                 currXmax = maxOutlierValue
             end
-            if max >= currXmax
+            if max >= currXmax or IsXAxisClamped()
                 parent:Chart:SetXAxisMaximum(max)
             else
                 output "X-axis maximum cannot be below the highest plot value: " + currXmax
@@ -819,6 +822,9 @@ ApplySelectionBoxAroundItem(item, 6)
     /* 
         Sets the x axis minimum for the box plot. Max and min value will track the highest 
         and lowest values and limit the axis controls to not pass that value.
+
+        On a clamped axis (call SetXAxisClamped(true) first) the minimum can
+        be inside the data, and the plots are cut there.
 
         Attribute: Parameter min the value of the x axis minimum.
     */
@@ -830,7 +836,7 @@ ApplySelectionBoxAroundItem(item, 6)
             if showOutliers
                 currXmin = minOutlierValue
             end
-            if min <= currXmin
+            if min <= currXmin or IsXAxisClamped()
                 parent:Chart:SetXAxisMinimum(min)
             else
                 output "X-axis minimum cannot be above the lowest plot value: " + currXmin
@@ -840,6 +846,9 @@ ApplySelectionBoxAroundItem(item, 6)
     /* 
         Sets the y axis maximum for the box plot. Max and min value will track the highest 
         and lowest values and limit the axis controls to not pass that value.
+
+        On a clamped axis (call SetYAxisClamped(true) first) the maximum can
+        be inside the data, and the plots are cut there.
 
         Attribute: Parameter max the value of the y axis maximum.
     */
@@ -851,7 +860,7 @@ ApplySelectionBoxAroundItem(item, 6)
             if showOutliers
                 currYmax = maxOutlierValue
             end
-            if max >= currYmax
+            if max >= currYmax or IsYAxisClamped()
                 parent:Chart:SetYAxisMaximum(max)
             else
                 output "Y-axis maximum cannot be below highest plot maximum value: " + currYmax
@@ -861,6 +870,9 @@ ApplySelectionBoxAroundItem(item, 6)
     /* 
         Sets the y axis minimum for the box plot. Max and min value will track the highest 
         and lowest values and limit the axis controls to not pass that value.
+
+        On a clamped axis (call SetYAxisClamped(true) first) the minimum can
+        be inside the data, and the plots are cut there.
 
         Attribute: Parameter min the value of the y axis minimum.
     */
@@ -872,7 +884,7 @@ ApplySelectionBoxAroundItem(item, 6)
             if showOutliers
                 currYmin = minOutlierValue
             end
-            if min <= currYmin
+            if min <= currYmin or IsYAxisClamped()
                 parent:Chart:SetYAxisMinimum(min)
             else
                 output "Y-axis minimum cannot be above the lowest plot value: " + currYmin

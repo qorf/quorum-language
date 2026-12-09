@@ -558,7 +558,8 @@ parent:Chart:LostSelection(item)
             end
         elseif item is ChartPoint
 if not ShowAnnotations()
-                ShowSelectionAnnotation(item, 15, 15)
+                ChartPoint selectedPoint = cast(ChartPoint, item)
+                ShowSelectionAnnotation(item, GetPointOverlay(selectedPoint), 15, 15)
         end
             ApplySelectionRing(item)
             else
@@ -661,6 +662,47 @@ if selectionRing not= undefined and ringShowing
     */
     action GetChartPoints returns Array<ChartPoint> 
         return points
+    end
+
+    /*
+        Adds the values of the chart's points along an axis, from scatter
+        plots and from the lines of line charts, so a log scale can count the
+        values it has no place for.
+
+        Attribute: Parameter xAxis true for the x axis, false for the y axis.
+        Attribute: Parameter values The array to add to.
+    */
+    action CollectAxisValues(boolean xAxis, Array<number> values)
+        if points not= undefined
+            integer i = 0
+            repeat while i < points:GetSize()
+                AddPointValue(points:Get(i), xAxis, values)
+                i = i + 1
+            end
+        end
+        Array<ChartLine> lines = GetAllLines()
+        if lines not= undefined
+            integer j = 0
+            repeat while j < lines:GetSize()
+                Array<ChartPoint> linePoints = lines:Get(j):GetPoints()
+                if linePoints not= undefined
+                    integer k = 0
+                    repeat while k < linePoints:GetSize()
+                        AddPointValue(linePoints:Get(k), xAxis, values)
+                        k = k + 1
+                    end
+                end
+                j = j + 1
+            end
+        end
+    end
+
+    private action AddPointValue(ChartPoint point, boolean xAxis, Array<number> values)
+        if xAxis
+            values:Add(point:GetValueX())
+        else
+            values:Add(point:GetValueY())
+        end
     end
 
     /*
@@ -1313,6 +1355,40 @@ if selectionRing not= undefined and ringShowing
         end
     end
     /*
+        The text of a point's selection label: its name, with the numbers
+        written the way their axes write them (commas when an axis has
+        them). An empty text means the name is used as it is. What a screen
+        reader says, the name, doesn't change.
+    */
+    private action GetPointOverlay(ChartPoint point) returns text
+        boolean numericalX = (GetHorizontalPanel():NumericalOverrideLabels() or not GetHorizontalPanel():UseTextLabelOverride())
+        boolean numericalY = (GetVerticalPanel():NumericalOverrideLabels() or not GetVerticalPanel():UseTextLabelOverride())
+        text pointX = point:GetXNameOverride()
+        if pointX = undefined
+            if not numericalX
+                return ""
+            end
+            pointX = FormatSelectionValue(true, point:GetValueX(), PlainPointValue(point:GetValueX()))
+        end
+        text pointY = point:GetYNameOverride()
+        if pointY = undefined
+            if not numericalY
+                return ""
+            end
+            pointY = FormatSelectionValue(false, point:GetValueY(), PlainPointValue(point:GetValueY()))
+        end
+        return "(" + pointX + ", " + pointY + ")"
+    end
+
+    /* A point's value as its name writes it: up to 5 decimals, none for a whole number. */
+    private action PlainPointValue(number value) returns text
+        if CheckIfInteger(value)
+            return cast(text, cast(integer, value))
+        end
+        return cast(text, math:Round(value, 5))
+    end
+
+    /*
         This is called to generate the summary that is heard when
         you first focus on the chart points. 
     */
@@ -1442,10 +1518,10 @@ if selectionRing not= undefined and ringShowing
     This is then called recursively on the new quadrants, if any.
     */
     private action SubdivideQuadrant(ChartAreaPanel chartArea, ChartItem item, ChartDrawable region, Array<ChartPoint> points, integer currentLevel)
-        number x1 = math:Round(region:GetPercentageX() * GetXAxisMaximum(), GetTickDigits())
-        number x2 = math:Round((region:GetPercentageX() + region:GetPercentageWidth()) * GetXAxisMaximum(), GetTickDigits())
-        number y1 = math:Round(region:GetPercentageY() * GetYAxisMaximum(), GetTickDigits())
-        number y2 = math:Round((region:GetPercentageY() + region:GetPercentageHeight()) * GetYAxisMaximum(), GetTickDigits())
+        number x1 = math:Round(GetXAxisScale():FromFraction(region:GetPercentageX()), GetTickDigits())
+        number x2 = math:Round(GetXAxisScale():FromFraction(region:GetPercentageX() + region:GetPercentageWidth()), GetTickDigits())
+        number y1 = math:Round(GetYAxisScale():FromFraction(region:GetPercentageY()), GetTickDigits())
+        number y2 = math:Round(GetYAxisScale():FromFraction(region:GetPercentageY() + region:GetPercentageHeight()), GetTickDigits())
 
         text pointsText = ""
         if points:GetSize() = 1
@@ -1466,7 +1542,7 @@ if selectionRing not= undefined and ringShowing
                 ChartItem firstPointItem = firstPoint
                 
                 firstPointItem:SetContainer(me)
-                firstPointItem:SetDisplayName(GetXAxisTitle() + " " + math:Round(firstPoint:GetPercentX() * GetXAxisMaximum(), GetTickDigits()) + ", " + GetYAxisTitle() + " " + math:Round(firstPoint:GetPercentY() * GetYAxisMaximum(), GetTickDigits())
+                firstPointItem:SetDisplayName(GetXAxisTitle() + " " + math:Round(GetXAxisScale():FromFraction(firstPoint:GetPercentX()), GetTickDigits()) + ", " + GetYAxisTitle() + " " + math:Round(GetYAxisScale():FromFraction(firstPoint:GetPercentY()), GetTickDigits())
                     + ", 1 of " + points:GetSize())
                 firstPoint:SetName(firstPointItem:GetDisplayName())
                 firstPoint:SetParentRegion(region)
@@ -1480,7 +1556,7 @@ if selectionRing not= undefined and ringShowing
                     ChartItem pointItem = point
 
                     pointItem:SetContainer(me)
-                    pointItem:SetDisplayName(GetXAxisTitle() + " " + math:Round(point:GetPercentX() * GetXAxisMaximum(), GetTickDigits()) + ", " + GetYAxisTitle() + " " + math:Round(point:GetPercentY() * GetYAxisMaximum(), GetTickDigits())
+                    pointItem:SetDisplayName(GetXAxisTitle() + " " + math:Round(GetXAxisScale():FromFraction(point:GetPercentX()), GetTickDigits()) + ", " + GetYAxisTitle() + " " + math:Round(GetYAxisScale():FromFraction(point:GetPercentY()), GetTickDigits())
                         + ", " + (i + 1) + " of " + points:GetSize())
                     point:SetName(pointItem:GetDisplayName())
                     point:SetParentRegion(region)
@@ -1914,6 +1990,9 @@ if selectionRing not= undefined and ringShowing
         This action sets the X axis maximum value. Max and min point values will track the highest 
         and lowest points and limit the axis controls to not pass that value.
         
+        On a clamped axis (call SetXAxisClamped(true) first) the maximum can
+        be inside the data, and the chart is cut there.
+
         Atrribute: Parameter max the number for the x axis maximum.
     */
     action SetXAxisMaximum(number max)
@@ -1921,7 +2000,7 @@ if selectionRing not= undefined and ringShowing
         if GetVerticalFlag()
             pointMax = maxPointHeightValue
         end
-        if max >= pointMax
+        if max >= pointMax or IsXAxisClamped()
             parent:Chart:SetXAxisMaximum(max)
         else
             output "X-axis maximum cannot be below highest point value: " + pointMax
@@ -1931,6 +2010,9 @@ if selectionRing not= undefined and ringShowing
         This action sets the X axis minimum value. Max and min point values will track the highest 
         and lowest points and limit the axis controls to not pass that value.
         
+        On a clamped axis (call SetXAxisClamped(true) first) the minimum can
+        be inside the data, and the chart is cut there.
+
         Atrribute: Parameter min the number for the x axis minimum.
     */
     action SetXAxisMinimum(number min)
@@ -1938,7 +2020,7 @@ if selectionRing not= undefined and ringShowing
         if GetVerticalFlag()
             pointMin = minPointHeightValue
         end
-        if min <= pointMin
+        if min <= pointMin or IsXAxisClamped()
             parent:Chart:SetXAxisMinimum(min)
         else
             output "X-axis minimum cannot be above lowest point value: " + pointMin
@@ -1948,6 +2030,9 @@ if selectionRing not= undefined and ringShowing
         This action sets the Y axis maximum value. Max and min point values will track the highest 
         and lowest points and limit the axis controls to not pass that value.
         
+        On a clamped axis (call SetYAxisClamped(true) first) the maximum can
+        be inside the data, and the chart is cut there.
+
         Atrribute: Parameter max the number for the Y axis maximum.
     */
     action SetYAxisMaximum(number max)
@@ -1955,7 +2040,7 @@ if selectionRing not= undefined and ringShowing
         if GetVerticalFlag()
             pointMax = maxPointWidthValue
         end
-        if max >= pointMax
+        if max >= pointMax or IsYAxisClamped()
             parent:Chart:SetYAxisMaximum(max)
         else
             output "Y-axis maximum cannot be below highest point value: " + pointMax
@@ -1965,6 +2050,9 @@ if selectionRing not= undefined and ringShowing
         This action sets the X axis minimum value. Max and min point values will track the highest 
         and lowest points and limit the axis controls to not pass that value.
         
+        On a clamped axis (call SetYAxisClamped(true) first) the minimum can
+        be inside the data, and the chart is cut there.
+
         Atrribute: Parameter min the number for the x axis minimum.
     */
     action SetYAxisMinimum(number min)
@@ -1972,7 +2060,7 @@ if selectionRing not= undefined and ringShowing
         if GetVerticalFlag()
             pointMin = minPointWidthValue
         end
-        if min <= pointMin
+        if min <= pointMin or IsYAxisClamped()
             parent:Chart:SetYAxisMinimum(min)
         else
             output "Y-axis minimum cannot be above lowest point value: " + pointMin
