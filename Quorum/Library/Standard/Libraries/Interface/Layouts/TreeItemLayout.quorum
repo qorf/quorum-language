@@ -31,8 +31,13 @@ class TreeItemLayout is Layout
                 TreePanel panel = cast(TreePanel, items:Get(counter))
                 panel:Resize()
 
+                // An empty panel (a row left open with no children) has no
+                // first item to measure, so it takes no room.
                 Iterator<TreeItem> iterator = panel:GetTreeItems()
-                number height = iterator:Next():GetHeight()
+                number height = 0
+                if iterator:HasNext()
+                    height = iterator:Next():GetHeight()
+                end
                 panel:SetPosition(panel:GetPixelX() * container:GetInterfaceScale(), -height)
             end
 
