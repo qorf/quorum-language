@@ -19,6 +19,45 @@ shared class WebLocations
     constant text SEPARATOR = "/"
     constant text PARENT_FOLDER = ".."
 
+    // Where the top of the site is on its server: "/" unless the site
+    // lives in a folder, such as "/stefika/".
+    text siteTop = SEPARATOR
+
+    /*
+        Sets where the top of the site is on its server, for a site that
+        lives in a folder of someone else's server, such as
+        "/stefika/" for "https://web.cs.unlv.edu/stefika/". Addresses from
+        the top of the site then start with it. A missing slash at either
+        end is added. The default is "/".
+
+        Attribute: Parameter value The folder, such as "/stefika/".
+
+        Attribute: Example
+        use Libraries.Web.WebLocations
+
+        WebLocations locations
+        locations:SetSiteTop("/stefika/")
+        output locations:FromSiteTop("style/site.css")
+    */
+    action SetSiteTop(text value)
+        if not value:StartsWith(SEPARATOR)
+            value = SEPARATOR + value
+        end
+        if not value:EndsWith(SEPARATOR)
+            value = value + SEPARATOR
+        end
+        siteTop = value
+    end
+
+    /*
+        Returns where the top of the site is on its server, such as "/".
+
+        Attribute: Returns The site's top, starting and ending with a slash.
+    */
+    action GetSiteTop returns text
+        return siteTop
+    end
+
     /*
         Stops the build with a clear message if a location breaks the rule:
         it starts with a slash, or uses ".." to leave its folder.
@@ -54,13 +93,14 @@ shared class WebLocations
 
     /*
         Returns a location as a browser asks for it, from the top of the
-        site: "style/site.css" becomes "/style/site.css". Only the site
-        adds this slash; people never write it.
+        site: "style/site.css" becomes "/style/site.css", or
+        "/stefika/style/site.css" for a site whose top is "/stefika/"
+        (see SetSiteTop). Only the site adds this; people never write it.
 
         Attribute: Parameter location A location, such as "style/site.css".
-        Attribute: Returns The location with one leading slash.
+        Attribute: Returns The location from the top of the site.
     */
     action FromSiteTop(text location) returns text
-        return SEPARATOR + location
+        return siteTop + location
     end
 end
