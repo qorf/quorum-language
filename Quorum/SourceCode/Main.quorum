@@ -770,6 +770,10 @@ class Main is NetworkExchangeListener
                 libraryPath:SetPath("Standard")
                 compiler:SetStandardLibraryFolder(libraryPath)
                 library:SetLocation(libraryPath)
+                //the precompiled library (Python files) beside Standard
+                outputLocation:SetWorkingDirectory(path)
+                outputLocation:SetPath("Compiled")
+                library:SetOutputFolder(outputLocation)
             end
         else 
             File standardLibraryFolder = compiler:GetStandardLibraryFolder()
@@ -781,12 +785,12 @@ class Main is NetworkExchangeListener
         boolean javascript = false
         if flagValues:HasKey(JAVASCRIPT_FLAG)
             compiler:SetOutputType(compiler:JAVASCRIPT)
-            compiler:SetWritingJavaScriptToDisk(true)
             request:SetOutputType(request:JAVASCRIPT)
+            request:writeJavaScriptToDisk = true
         elseif flagValues:HasKey(PYTHON_FLAG)
             compiler:SetOutputType(compiler:PYTHON)
-            compiler:SetWritingJavaScriptToDisk(true)
             request:SetOutputType(request:PYTHON)
+            request:writePythonToDisk = true
         end
         
         if not errorsOnly

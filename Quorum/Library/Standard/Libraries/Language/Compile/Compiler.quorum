@@ -72,7 +72,7 @@ class Compiler
     end
 
     action SetWritingJavaScriptToDisk(boolean write)
-        writePythonToDisk = write
+        writeJavaScriptToDisk = write
     end
 
     action IsWritingPythonToDisk returns boolean
@@ -654,6 +654,10 @@ class Compiler
                     elseif not cache
                         ReadPythonFile(library, errorClass, builder)
                     end
+                elseif not cache
+                    //without a library scan, the table only holds classes
+                    //the program's source reaches
+                    ReadPythonFile(library, "Libraries.Language.Errors.Error", builder)
                 end
              
                 HashTable<text, Class> transitiveDependencies = MiniTransitiveDependency(classOpcodes)
@@ -663,6 +667,10 @@ class Compiler
                 Class divideByZeroClass = table:GetClass("Libraries.Language.Errors.DivideByZeroError")
                 if divideByZeroClass not= undefined
                     MiniTransitiveDependency(divideByZeroClass, transitiveDependencies)
+                elseif not cache
+                    //only Object.py's helpers use it, so without a library
+                    //scan it isn't in the table
+                    ReadPythonFile(library, "Libraries.Language.Errors.DivideByZeroError", builder)
                 end
                 Iterator<Class> iterator = transitiveDependencies:GetValueIterator()
                 repeat while iterator:HasNext()
@@ -735,8 +743,12 @@ class Compiler
     end
 
     private action ReadPythonFile(Library library, Class cl, TextBuilder builder)
+        ReadPythonFile(library, cl:GetStaticKey(), builder)
+    end
+
+    private action ReadPythonFile(Library library, text staticKey, TextBuilder builder)
         text path = library:GetPythonPath()
-        text pythonPath = cl:GetStaticKey():Replace(".", "/") + ".py"
+        text pythonPath = staticKey:Replace(".", "/") + ".py"
         File pythonReadFile
         pythonReadFile:SetWorkingDirectory(path)
         pythonReadFile:SetPath(pythonPath)
