@@ -223,6 +223,24 @@ class CompareCounts is StatisticalTest
         result:SetGroupsFrame(design:GetGroupsFrame())
         result:SetSources(sources)
         result:SetObserved(observed)
+        // the measurements, first to last, and for two measurements the table's categories, so a
+        // one-sided test can read each change (GetChangeCount)
+        Array<text> measurementNames
+        integer measurement = 0
+        repeat while measurement < design:GetGroupsFrame():GetSize()
+            measurementNames:Add(design:GetGroupsFrame():GetColumn(measurement):GetHeader())
+            measurement = measurement + 1
+        end
+        result:SetMeasurements(measurementNames)
+        if observed not= undefined and observed:GetSize() > 1
+            Array<text> categoryNames
+            integer category = 0
+            repeat while category < observed:GetColumn(0):GetSize()
+                categoryNames:Add(observed:GetColumn(0):GetAsText(category))
+                category = category + 1
+            end
+            result:SetCategories(categoryNames)
+        end
         result:SetTestStatistic(source, "X2", x2)
         result:SetDegreesOfFreedom(source, "X2", df)
         result:SetProbabilityValue(source, "X2", p)

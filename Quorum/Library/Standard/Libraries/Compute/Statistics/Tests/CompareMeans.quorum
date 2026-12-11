@@ -537,6 +537,7 @@ class CompareMeans is StatisticalTest
                     result:SetInformation("difference","variance", diffVar)
                     result:SetInformation("difference","sd", math:SquareRoot(diffVar))
                     result:SetInformation("proposed","mean", userMean)
+                    result:SetDifferenceLevels(group1Text, group2Text)
                     result:SetFormalTestName("Paired t-test")
                     result:SetGroupsFrame(groupFrame)
                     result:SetExperimentalDesign(design)
@@ -2020,6 +2021,9 @@ class CompareMeans is StatisticalTest
                 result:SetInformation("proposed","used", n)
                 result:SetInformation("proposed","positive rank sum", sumPos)
                 result:SetInformation("proposed","negative rank sum", sumNeg)
+                // what a one-sided test needs: the variance is n(n + 1)(2n + 1) / 24 minus this sum / 48
+                result:SetInformation("proposed","tie correction sum", tieCorrectionSum)
+                result:SetInformation("proposed","continuity correction", correction)
                 result:SetFormalTestName("Wilcoxon Signed-Rank Test")
                 result:SetGroupsFrame(groupFrame)
                 result:SetExperimentalDesign(design)
@@ -2154,6 +2158,11 @@ class CompareMeans is StatisticalTest
                     result:SetInformation("difference","used", signedRanks:GetValue("used"))
                     result:SetInformation("difference","positive rank sum", signedRanks:GetValue("positive rank sum"))
                     result:SetInformation("difference","negative rank sum", signedRanks:GetValue("negative rank sum"))
+                    // what a one-sided test needs: the ties among the differences' ranks, the continuity
+                    // correction, and which group was subtracted from which
+                    result:SetInformation("difference","tie correction sum", signedRanks:GetValue("tie correction sum"))
+                    result:SetInformation("difference","continuity correction", signedRanks:GetValue("continuity correction"))
+                    result:SetDifferenceLevels(group1Text, group2Text)
                     result:SetInformation("proposed","median", userMedian)
                     result:SetFormalTestName("Paired Wilcoxon Signed-Rank Test")
                     result:SetGroupsFrame(groupFrame)
@@ -2293,6 +2302,24 @@ class CompareMeans is StatisticalTest
             result:SetInformation(group1Text,"size", n1)
             result:SetInformation(group2Text,"median", groupSummaries:Get(1):GetMedian())
             result:SetInformation(group2Text,"size", n2)
+            // what a one-sided test needs: each group's rank sum and its own U (the number of pairs in
+            // which its value is the larger, ties counting a half: its rank sum minus n(n + 1) / 2, R's W
+            // when it is the first group; U above is the smaller of the two), the tie correction, and
+            // the continuity correction's size
+            integer rankedColumn = 0
+            repeat while rankedColumn < 2
+                text rankedHeader = rankedGroupsFrame:GetColumn(rankedColumn):GetHeader()
+                number rankSum = rankSummaries:Get(rankedColumn):GetSum()
+                number ownSize = n1
+                if rankedHeader = group2Text
+                    ownSize = n2
+                end
+                result:SetInformation(rankedHeader, "rank sum", rankSum)
+                result:SetInformation(rankedHeader, "U", rankSum - (ownSize * (ownSize + 1) / 2.0))
+                rankedColumn = rankedColumn + 1
+            end
+            result:SetInformation(combo, "tie correction sum", tieCorrectionSum)
+            result:SetInformation(combo, "continuity correction", math:AbsoluteValue(correction))
             result:SetFormalTestName("Mann-Whitney U Test")
             result:SetGroupsFrame(groupFrame)
             result:SetExperimentalDesign(design)
