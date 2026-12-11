@@ -1,0 +1,104 @@
+package Libraries.Compute.Statistics.Decisions.Results.Models
+
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareMeansTableResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+
+/*
+    The CompareSeveralRelatedMeansWithControlResult class is the result of
+    the repeated measures analysis of covariance (repeated measures ANCOVA).
+
+    The repeated measures analysis of covariance: one numerical output
+    measured at every level of the repeated inputs, between-subjects
+    inputs, and control variables measured once per subject, each effect
+    tested with the control variables held constant (Type II, as afex and
+    car in R), with Mauchly's test and the Greenhouse-Geisser and
+    Huynh-Feldt corrections for each within-subjects row and generalized
+    eta squared. From the Models package's RepeatedMeasuresModel, which
+    also gives repeated measures ANOVAs with no control variable.
+    GetObservations is the number of subjects used.
+
+    The model's significance: none: each effect is tested against its own
+    error stratum and there is no single overall test, so
+    HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareSeveralRelatedMeansWithControl.
+
+    How a design leads here:
+        - the variables: repeated inputs (with SetSubjectIdentifier),
+          control variables measured once per subject and one numerical
+          output, so Choose picks a repeated measures ANCOVA
+          (REPEATED_ANCOVA);
+        - the options: UseMixedModel not set (with it, a linear mixed
+          model);
+        - the models: fitted by the Models package's RepeatedMeasuresModel.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Models.CompareSeveralRelatedMeansWithControlResult
+
+    // an imaginary study's data: each Person measured in every Session, with an Age measured once; Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddNumericalControl("Age")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareSeveralRelatedMeansWithControlResult ancova = cast(CompareSeveralRelatedMeansWithControlResult, result)
+    output "Session F = " + ancova:GetRow("Session"):GetF() + ", " + ancova:GetSubjects() + " subjects"
+*/
+class CompareSeveralRelatedMeansWithControlResult is CompareMeansTableResult
+    integer leftOut = 0
+
+    /* Sets the output's name and how many subjects were used and left out. RepeatedMeasuresModel calls this. */
+    action SetSubjects(text header, integer used, integer omitted)
+        number notANumber = 0
+        SetResiduals(header, notANumber:GetNotANumberValue(), 0, used)
+        leftOut = omitted
+    end
+
+    /* Returns how many subjects were used. */
+    action GetSubjects returns integer
+        return GetObservations()
+    end
+
+    /* Returns how many subjects were left out for a missing value or measurement. */
+    action GetSubjectsLeftOut returns integer
+        return leftOut
+    end
+
+    /* Returns the result in words: each effect's F test, with the Greenhouse-Geisser correction where sphericity can fail. */
+    action GetSummary returns text
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        Array<EffectTest> rows = GetRows()
+        text result = "Repeated measures analysis of " + GetOutputHeader() + " (Type II sums of squares, " + GetObservations() + " subjects"
+        if leftOut > 0
+            result = result + ", " + leftOut + " left out for a missing value or measurement"
+        end
+        result = result + ")" + lineFeed
+        integer i = 0
+        repeat while i < rows:GetSize()
+            result = result + rows:Get(i):ToText() + lineFeed
+            i = i + 1
+        end
+        return result
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "repeated measures analysis of covariance (ANCOVA)"
+    end
+
+    /* Calls the listener's VisitCompareSeveralRelatedMeansWithControl. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareSeveralRelatedMeansWithControl(me)
+    end
+end

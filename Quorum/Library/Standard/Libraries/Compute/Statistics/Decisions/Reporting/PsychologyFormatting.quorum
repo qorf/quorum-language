@@ -1,0 +1,264 @@
+package Libraries.Compute.Statistics.Decisions.Reporting
+
+use Libraries.Containers.Array
+use Libraries.Compute.Math
+
+/*
+    The PsychologyFormatting class writes numbers and lists the way APA Style reports
+    statistics, for the formal summaries of test results (GetFormalSummary).
+    It follows APA Style's Numbers and Statistics Guide (7th ed., 2024):
+        - statistics such as F, t, means and standard deviations to two
+          decimals (Fixed), keeping trailing zeros (0.10, not 0.1);
+        - p values to three decimals with no zero before the decimal point,
+          or "p < .001" (Probability);
+        - no leading zero for values that can't exceed 1, such as p, partial
+          eta squared and correlations (NoLeadingZero);
+        - counts below 10 that aren't statistics in words (NumberWords);
+        - degrees of freedom without decimals when they're whole (Whole).
+    Statistical symbols are italic in print; plain text can't show that.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+
+    PsychologyFormatting apa
+    output "F(2, 41) = " + apa:Fixed(218.629, 2) + ", " + apa:Probability(0.0000012)
+*/
+class PsychologyFormatting
+    // the largest value, times 10 to the places, that Fixed writes digit by digit (below the largest integer)
+    private constant number LARGEST_SCALED = 2000000000
+    Math math
+
+    /*
+        Returns a p value as APA writes it: "p = .043", to three decimals,
+        or "p < .001".
+
+        Attribute: Parameter p The p value.
+
+        Attribute: Returns The phrase.
+    */
+    action Probability(number p) returns text
+        if p < 0.001
+            return "p < .001"
+        end
+        return "p = " + NoLeadingZero(Fixed(p, 3))
+    end
+
+    /*
+        Returns a number that can't exceed 1 without its leading zero: 0.043
+        becomes .043.
+
+        Attribute: Parameter value The number, already written.
+
+        Attribute: Returns The number without its leading zero.
+    */
+    action NoLeadingZero(text value) returns text
+        if value:StartsWith("0.")
+            return value:GetSubtext(1)
+        elseif value:StartsWith("-0.")
+            return "-" + value:GetSubtext(2)
+        end
+        return value
+    end
+
+    /*
+        Returns degrees of freedom: whole numbers without decimals, others
+        (such as Welch's) to two places.
+
+        Attribute: Parameter value The degrees of freedom.
+
+        Attribute: Returns The number, as text.
+    */
+    action Whole(number value) returns text
+        number rounded = math:Round(value, 0)
+        if math:AbsoluteValue(value - rounded) < 0.000001
+            integer whole = cast(integer, rounded)
+            return "" + whole
+        end
+        return Fixed(value, 2)
+    end
+
+    /*
+        Returns a number to a fixed number of decimal places, keeping
+        trailing zeros: 0.1 to two places is "0.10".
+
+        Attribute: Parameter value The number.
+
+        Attribute: Parameter places How many decimal places.
+
+        Attribute: Returns The number, as text.
+    */
+    action Fixed(number value, integer places) returns text
+        if value not= value
+            return "NaN"
+        end
+        if value:IsInfinite()
+            return "" + value
+        end
+        integer scale = 1
+        integer i = 0
+        repeat while i < places
+            scale = scale * 10
+            i = i + 1
+        end
+        // too large to count in whole units of the last place: round instead (trailing zeros may drop)
+        if math:AbsoluteValue(value) * scale >= LARGEST_SCALED
+            return "" + math:Round(value, places)
+        end
+        number scaled = math:Round(math:AbsoluteValue(value) * scale, 0)
+        integer units = cast(integer, scaled)
+        integer fraction = units mod scale
+        integer whole = cast(integer, (units - fraction) / scale)
+        text fractionText = "" + fraction
+        repeat while fractionText:GetSize() < places
+            fractionText = "0" + fractionText
+        end
+        text sign = ""
+        if value < 0 and units > 0
+            sign = "-"
+        end
+        if places = 0
+            return sign + whole
+        end
+        return sign + whole + "." + fractionText
+    end
+
+    /*
+        Returns words joined as a list: "a", "a and b", "a, b and c".
+
+        Attribute: Parameter words The words.
+
+        Attribute: Returns The list.
+    */
+    action JoinWords(Array<text> words) returns text
+        text result = ""
+        integer i = 0
+        repeat while i < words:GetSize()
+            if i > 0 and i = words:GetSize() - 1
+                result = result + " and "
+            elseif i > 0
+                result = result + ", "
+            end
+            result = result + words:Get(i)
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns clauses that have commas inside them joined with
+        semicolons, the last with "; and".
+
+        Attribute: Parameter clauses The clauses.
+
+        Attribute: Returns The list.
+    */
+    action JoinClauses(Array<text> clauses) returns text
+        text result = ""
+        integer i = 0
+        repeat while i < clauses:GetSize()
+            if i > 0 and i = clauses:GetSize() - 1
+                result = result + "; and "
+            elseif i > 0
+                result = result + "; "
+            end
+            result = result + clauses:Get(i)
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns a count in words with its noun: "one categorical input",
+        "two control variables".
+
+        Attribute: Parameter count The count.
+
+        Attribute: Parameter singular The noun for one.
+
+        Attribute: Parameter plural The noun for any other count.
+
+        Attribute: Returns The phrase.
+    */
+    action Count(integer count, text singular, text plural) returns text
+        return NumberWords(count) + " " + Plural(count, singular, plural)
+    end
+
+    /* Returns the singular for a count of one, the plural otherwise. */
+    action Plural(integer count, text singular, text plural) returns text
+        if count = 1
+            return singular
+        end
+        return plural
+    end
+
+    /* Returns a count below 10 in words, as APA Style writes counts that aren't statistics; others as numerals. */
+    action NumberWords(integer value) returns text
+        text names = "zero,one,two,three,four,five,six,seven,eight,nine"
+        Array<text> words = names:Split(",")
+        if value >= 0 and value < 10
+            return words:Get(value)
+        end
+        return "" + value
+    end
+
+    /* Returns the text with its first letter capitalized, to begin a sentence. */
+    action Capitalized(text value) returns text
+        if value:IsEmpty()
+            return value
+        end
+        return value:GetSubtext(0, 1):ToUpperCase() + value:GetSubtext(1)
+    end
+
+    /* Returns an interaction's name as APA writes it: group:level becomes group × level. */
+    action Interaction(text name) returns text
+        return name:Replace(":", " × ")
+    end
+
+    /* Returns true if a p value is below .05, the level the formal summaries call significant. */
+    action IsSignificant(number p) returns boolean
+        return p < 0.05
+    end
+
+    /*
+        Returns ", 95% CI [lower, upper]" with two decimals, without leading
+        zeros when the statistic can't exceed 1, or "" when there is no
+        interval (an empty array or NaN bounds).
+
+        Attribute: Parameter bounds The lower and upper bounds.
+        Attribute: Parameter noLeadingZero True for statistics that can't exceed 1, such as eta squared or r.
+    */
+    action Interval(Array<number> bounds, boolean noLeadingZero) returns text
+        if bounds = undefined or bounds:GetSize() < 2
+            return ""
+        end
+        number lower = bounds:Get(0)
+        number upper = bounds:Get(1)
+        if lower not= lower or upper not= upper
+            return ""
+        end
+        text low = Fixed(lower, 2)
+        text high = Fixed(upper, 2)
+        if noLeadingZero
+            low = NoLeadingZero(low)
+            high = NoLeadingZero(high)
+        end
+        return ", 95% CI [" + low + ", " + high + "]"
+    end
+
+    /* Returns a value that can't exceed 1 to two decimals without its leading zero, such as .43. */
+    action Proportion(number value) returns text
+        return NoLeadingZero(Fixed(value, 2))
+    end
+
+    /* Returns "a" or "an" for the word that follows: "an analysis", "a one-way ANOVA". */
+    action Article(text name) returns text
+        text lower = name:ToLowerCase()
+        if lower:StartsWith("one") or lower:StartsWith("uni")
+            return "a"
+        end
+        if lower:StartsWith("a") or lower:StartsWith("e") or lower:StartsWith("i") or lower:StartsWith("o") or lower:StartsWith("u")
+            return "an"
+        end
+        return "a"
+    end
+end

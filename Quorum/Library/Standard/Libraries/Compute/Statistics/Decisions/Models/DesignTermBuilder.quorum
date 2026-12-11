@@ -1,0 +1,390 @@
+package Libraries.Compute.Statistics.Decisions.Models
+
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.ModelDesign
+use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+use Libraries.Compute.Statistics.Decisions.Variables.InteractionTerm
+
+/*
+    The DesignTermBuilder class turns a design's variables into a linear
+    model's terms, for GeneralLinearModel and RepeatedMeasuresModel. It
+    sorts the variables by role and builds the terms in the order R gives a
+    factorial model's terms: the numerical control variables (covariates),
+    then the categorical controls (each a main effect), then the inputs'
+    terms, smallest first. Without an interaction in the design, the
+    inputs' terms are every combination of the inputs (the full
+    factorial). With one, they are exactly the design's terms, as in an R
+    formula: each input added directly (ModelDesign's IsInteractionOnly is
+    false), and each interaction, with every lower term when it asks for
+    them (A * B) or alone (A : B). A design with a repeated input always
+    gets the full factorial. For a check of equal slopes, it also builds
+    each numerical control's interaction with each of the inputs' terms,
+    kept apart from the others so the model can test them together.
+    Repeated inputs are only
+    sorted out, for RepeatedMeasuresModel's within-subjects factors; they
+    get no terms here.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Models.DesignTermBuilder
+
+    ModelDesign design
+    design:AddCategoricalInput("group")
+    design:AddNumericalControl("pretest")
+    design:AddNumericalOutput("posttest")
+
+    DesignTermBuilder builder
+    builder:Build(design, false)
+    output builder:GetBaseTerms():GetSize()
+*/
+class DesignTermBuilder
+    Array<text> outputHeaders
+    Array<text> covariateHeaders
+    Array<ModelVariable> controlFactors
+    Array<ModelVariable> inputFactors
+    Array<ModelVariable> repeatedFactors
+    Array<ModelTerm> baseTerms
+    Array<ModelTerm> slopeTerms
+
+    /*
+        This action sorts a design's variables by role and builds its terms.
+        Anything built before is replaced. Variables with other roles, such
+        as random effects and repeated controls, aren't used.
+
+        Attribute: Parameter design The design.
+
+        Attribute: Parameter slopes True to also build the slope terms of a check of equal slopes.
+    */
+    action Build(ModelDesign design, boolean slopes)
+        outputHeaders:Empty()
+        covariateHeaders:Empty()
+        controlFactors:Empty()
+        inputFactors:Empty()
+        repeatedFactors:Empty()
+        baseTerms:Empty()
+        slopeTerms:Empty()
+
+        Array<text> blocks
+        Array<text> factors
+        Array<ModelVariable> designVariables = design:GetVariables()
+        integer i = 0
+        repeat while i < designVariables:GetSize()
+            ModelVariable variable = designVariables:Get(i)
+            if variable:IsOutput()
+                outputHeaders:Add(variable:GetHeader())
+            elseif variable:IsControl() and variable:IsNumerical()
+                covariateHeaders:Add(variable:GetHeader())
+            elseif variable:IsControl()
+                controlFactors:Add(variable)
+                blocks:Add(variable:GetHeader())
+            elseif variable:IsInput()
+                inputFactors:Add(variable)
+                factors:Add(variable:GetHeader())
+            elseif variable:IsRepeated()
+                repeatedFactors:Add(variable)
+            end
+            i = i + 1
+        end
+
+        i = 0
+        repeat while i < covariateHeaders:GetSize()
+            ModelTerm covariate
+            covariate:AddCovariate(covariateHeaders:Get(i))
+            baseTerms:Add(covariate)
+            i = i + 1
+        end
+        i = 0
+        repeat while i < blocks:GetSize()
+            ModelTerm block
+            block:AddFactor(blocks:Get(i))
+            baseTerms:Add(block)
+            i = i + 1
+        end
+        Array<Array<text>> combinations = InputTerms(design, factors)
+        i = 0
+        repeat while i < combinations:GetSize()
+            baseTerms:Add(FactorTerm(combinations:Get(i), ""))
+            i = i + 1
+        end
+        if slopes
+            integer c = 0
+            repeat while c < covariateHeaders:GetSize()
+                i = 0
+                repeat while i < combinations:GetSize()
+                    slopeTerms:Add(FactorTerm(combinations:Get(i), covariateHeaders:Get(c)))
+                    i = i + 1
+                end
+                c = c + 1
+            end
+        end
+    end
+
+    /*
+        This action returns the outputs' columns.
+
+        Attribute: Returns The columns, in the design's order.
+    */
+    action GetOutputs returns Array<text>
+        return outputHeaders
+    end
+
+    /*
+        This action returns the numerical control variables' columns.
+
+        Attribute: Returns The columns, in the design's order.
+    */
+    action GetCovariates returns Array<text>
+        return covariateHeaders
+    end
+
+    /*
+        This action returns the categorical control variables.
+
+        Attribute: Returns The variables, in the design's order.
+    */
+    action GetControlFactors returns Array<ModelVariable>
+        return controlFactors
+    end
+
+    /*
+        This action returns the inputs, which are measured once per subject.
+
+        Attribute: Returns The variables, in the design's order.
+    */
+    action GetInputFactors returns Array<ModelVariable>
+        return inputFactors
+    end
+
+    /*
+        This action returns the repeated inputs, measured several times per
+        subject.
+
+        Attribute: Returns The variables, in the design's order.
+    */
+    action GetRepeatedFactors returns Array<ModelVariable>
+        return repeatedFactors
+    end
+
+    /*
+        This action returns the model's terms without the slope terms: the
+        covariates, the categorical controls and the inputs' terms.
+
+        Attribute: Returns The terms, in order.
+    */
+    action GetBaseTerms returns Array<ModelTerm>
+        return baseTerms
+    end
+
+    /*
+        This action returns a check of equal slopes' added terms: each
+        covariate crossed with each of the inputs' terms. It is empty
+        unless Build was asked for them.
+
+        Attribute: Returns The terms, in order.
+    */
+    action GetSlopeTerms returns Array<ModelTerm>
+        return slopeTerms
+    end
+
+    /*
+        This action makes a term of some categorical variables and,
+        optionally, a covariate.
+
+        Attribute: Parameter headers The categorical variables' headers.
+
+        Attribute: Parameter covariate The covariate's header, or "".
+
+        Attribute: Returns The term.
+    */
+    private action FactorTerm(Array<text> headers, text covariate) returns ModelTerm
+        ModelTerm term
+        if covariate not= ""
+            term:AddCovariate(covariate)
+        end
+        integer i = 0
+        repeat while i < headers:GetSize()
+            term:AddFactor(headers:Get(i))
+            i = i + 1
+        end
+        return term
+    end
+
+    /*
+        This action returns the inputs' terms, each as its inputs' headers
+        in the design's order: every combination of the inputs without an
+        interaction in the design, or with a repeated input or an
+        interaction of variables that aren't inputs; otherwise each input
+        added directly, then each interaction's term and, when it asks for
+        them, its lower terms. Terms are listed once, smallest first,
+        otherwise in the order they first appear.
+
+        Attribute: Parameter design The design.
+
+        Attribute: Parameter factors The inputs' headers, in the design's order.
+
+        Attribute: Returns The terms.
+    */
+    private action InputTerms(ModelDesign design, Array<text> factors) returns Array<Array<text>>
+        Array<InteractionTerm> interactions = design:GetInteractions()
+        if interactions:IsEmpty() or not repeatedFactors:IsEmpty()
+            return Combinations(factors)
+        end
+        Array<Array<text>> found
+        integer i = 0
+        repeat while i < inputFactors:GetSize()
+            ModelVariable inputVariable = inputFactors:Get(i)
+            if not design:IsInteractionOnly(inputVariable)
+                Array<text> single
+                single:Add(inputVariable:GetHeader())
+                found:Add(single)
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < interactions:GetSize()
+            InteractionTerm interaction = interactions:Get(i)
+            Array<ModelVariable> members = interaction:GetVariables()
+            // the interaction's headers in the design's order
+            Array<text> headers
+            integer k = 0
+            repeat while k < factors:GetSize()
+                integer m = 0
+                repeat while m < members:GetSize()
+                    if members:Get(m):GetHeader() = factors:Get(k)
+                        headers:Add(factors:Get(k))
+                        m = members:GetSize()
+                    else
+                        m = m + 1
+                    end
+                end
+                k = k + 1
+            end
+            if headers:GetSize() not= members:GetSize()
+                // an interaction with a variable that isn't an input: the full factorial, as before
+                return Combinations(factors)
+            end
+            if interaction:IncludesLowerTerms()
+                Array<Array<text>> lower = Combinations(headers)
+                k = 0
+                repeat while k < lower:GetSize()
+                    found:Add(lower:Get(k))
+                    k = k + 1
+                end
+            else
+                found:Add(headers)
+            end
+            i = i + 1
+        end
+
+        // once each, smallest first, otherwise in the order found
+        Array<Array<text>> result
+        integer size = 1
+        repeat while size <= factors:GetSize()
+            i = 0
+            repeat while i < found:GetSize()
+                Array<text> term = found:Get(i)
+                if term:GetSize() = size and not HasTerm(result, term)
+                    result:Add(term)
+                end
+                i = i + 1
+            end
+            size = size + 1
+        end
+        return result
+    end
+
+    /*
+        This action returns true if a list of terms has one with the same
+        headers in the same order. Both come in the design's order, so the
+        same variables give the same order.
+    */
+    private action HasTerm(Array<Array<text>> terms, Array<text> term) returns boolean
+        integer i = 0
+        repeat while i < terms:GetSize()
+            Array<text> other = terms:Get(i)
+            if other:GetSize() = term:GetSize()
+                boolean same = true
+                integer k = 0
+                repeat while k < term:GetSize() and same
+                    if other:Get(k) not= term:Get(k)
+                        same = false
+                    end
+                    k = k + 1
+                end
+                if same
+                    return true
+                end
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        This action returns every combination of one or more headers,
+        smallest first and otherwise in the order given, as R orders a
+        factorial model's terms: for A, B and C, the combinations A, B, C,
+        A B, A C, B C and A B C.
+
+        Attribute: Parameter headers The headers.
+
+        Attribute: Returns The combinations.
+    */
+    private action Combinations(Array<text> headers) returns Array<Array<text>>
+        Array<Array<text>> result
+        integer size = 1
+        repeat while size <= headers:GetSize()
+            Array<integer> picks
+            integer i = 0
+            repeat while i < size
+                picks:Add(i)
+                i = i + 1
+            end
+            boolean more = true
+            repeat while more
+                Array<text> combination
+                i = 0
+                repeat while i < size
+                    combination:Add(headers:Get(picks:Get(i)))
+                    i = i + 1
+                end
+                result:Add(combination)
+                more = NextPicks(picks, headers:GetSize())
+            end
+            size = size + 1
+        end
+        return result
+    end
+
+    /*
+        This action moves a combination of positions to the next one in
+        order, such as 0 1 to 0 2 when choosing two of three.
+
+        Attribute: Parameter picks The positions, in increasing order.
+
+        Attribute: Parameter count How many there are to choose from.
+
+        Attribute: Returns False when there is no next combination.
+    */
+    private action NextPicks(Array<integer> picks, integer count) returns boolean
+        integer size = picks:GetSize()
+        integer i = size - 1
+        boolean searching = true
+        repeat while searching
+            if i < 0
+                return false
+            elseif picks:Get(i) = count - size + i
+                i = i - 1
+            else
+                searching = false
+            end
+        end
+        picks:Set(i, picks:Get(i) + 1)
+        integer k = i + 1
+        repeat while k < size
+            picks:Set(k, picks:Get(k - 1) + 1)
+            k = k + 1
+        end
+        return true
+    end
+end

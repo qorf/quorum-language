@@ -1,0 +1,68 @@
+package Libraries.Compute.Statistics.Decisions.Results.Pairwise
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareMeansEachPairSeparatelyUnequalVariancesResult class is the
+    result of pairwise Welch's t-tests with Bonferroni's correction.
+
+    Welch's t-test for each pair of groups (TestEachPairSeparately, unequal
+    variances), with Bonferroni's correction. From
+    CompareMeansPairwise.
+
+    The model's significance: none: pairwise comparisons are many tests with
+    no overall one, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareMeansEachPairSeparatelyUnequalVariances.
+
+    How a design leads here:
+        - the design: categorical inputs (or repeated inputs) with three
+          or more groups, and a numerical output;
+        - the kind: GetPairwiseTest (PreparedTest's COMPARE_PAIRWISE),
+          or the comparison's own sequence, where the pairwise comparisons
+          run after it (its GetAfter) unless IncludePairwise(false);
+        - the options: TestEachPairSeparately(true) and
+          AssumeEqualVariances(false): Welch's t-test for each pair, with
+          Bonferroni's correction.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.PreparedTest
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareMeansEachPairSeparatelyUnequalVariancesResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+
+    // an imaginary study's data: Group has three groups (Reading, Video and Tutor), Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    PreparedTest test = design:GetPairwiseTest(frame)
+    test:TestEachPairSeparately(true)
+    test:AssumeEqualVariances(false)
+    TestResult result = test:Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareMeansEachPairSeparatelyUnequalVariancesResult pairs = cast(CompareMeansEachPairSeparatelyUnequalVariancesResult, result)
+    PairwiseComparison pair = pairs:GetPairs():Get(0)
+    output pair:GetFirst() + " and " + pair:GetSecond() + ": " + pair:GetStatistic()
+*/
+class CompareMeansEachPairSeparatelyUnequalVariancesResult is ComparePairwiseResult
+
+    /* Returns "t", the symbol of each pair's statistic. */
+    action GetStatisticSymbol returns text
+        return "t"
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Welch's t-tests"
+    end
+
+    /* Calls the listener's VisitCompareMeansEachPairSeparatelyUnequalVariances. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareMeansEachPairSeparatelyUnequalVariances(me)
+    end
+end

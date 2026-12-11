@@ -1,0 +1,778 @@
+package Libraries.Compute.Statistics.Decisions.Models
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Integer32BitArray
+use Libraries.Compute.Matrix
+use Libraries.Compute.Vector
+
+/*
+    The DesignMatrixBuilder class builds a linear model's design matrix X
+    from its terms, and keeps a map from each term to the columns of X it
+    occupies, and from each column back to its term. Every model in the
+    Models package builds X through one: GeneralLinearModel (an ANCOVA, a
+    MANCOVA, the slopes checks), and through it MixedModel's fixed effects
+    (with its random-effects matrix Z, a block for each group:
+    GroupRows and BuildRandomBlock) and RepeatedMeasuresModel's
+    between-subjects model.
+
+    X has a column of 1s for the intercept, then each term's columns in the
+    order of the terms. A term is a categorical variable, a numerical
+    covariate, or a product of them (an interaction, such as age:treatment;
+    see ModelTerm). A categorical variable is coded by indicator columns,
+    one for each level but its reference level (treatment, or dummy,
+    coding); a term's columns are the products of its categorical
+    variables' indicator columns and its covariates' values. Its columns
+    are named in R's style: Intercept, a covariate's header, a categorical
+    variable's header followed by the level (such as treatmentBtheB), and
+    interactions joined by colons.
+
+    Each term is coded the same way whichever other terms a matrix holds,
+    so the matrices for Type II tests (the model with and without a term)
+    share their columns' meaning, and GetColumnsForTerm finds a term's
+    columns in any of them. A test can take the columns of one term, or of
+    a term and the terms it contains, from the map, without knowing how
+    the matrix was made.
+
+    A term whose lower terms aren't all in the model, such as an
+    interaction asked for without its main effects, is coded as R codes it
+    (Chambers and Hastie, Statistical Models in S, 1992, section 2.4.1):
+    each of its categorical variables gets one column for each level but
+    the reference when the term without that variable is in the model (the
+    intercept counts as the term with no variables), and one column for
+    every level when it isn't. SetModelTerms sets this from the model's
+    terms; without it, every variable gets the reference coding. Coding
+    every level can give columns that repeat others (A:B alone has one
+    for every cell, whose sum is the intercept's column); LeaveOutColumns
+    leaves them out, as R's lm does (it gives them NA coefficients).
+
+    The rows are kept as columns: the numerical values in one Matrix, and
+    each categorical variable's values as text, which SetLevels turns into
+    level codes (each value's place among the levels). Build fills X a
+    column at a time from those codes and numbers, so no row is copied
+    into a list of its own.
+
+    Attribute: Example
+    use Libraries.Containers.Array
+    use Libraries.Containers.HashTable
+    use Libraries.Compute.Matrix
+    use Libraries.Compute.Statistics.Decisions.Models.DesignMatrixBuilder
+    use Libraries.Compute.Statistics.Decisions.Models.ModelTerm
+
+    // two rows of data: a group and an age
+    Array<text> textHeaders
+    textHeaders:Add("group")
+    Array<text> groupValues
+    groupValues:Add("A")
+    groupValues:Add("B")
+    Array<Array<text>> textColumns
+    textColumns:Add(groupValues)
+    Array<text> numberHeaders
+    numberHeaders:Add("age")
+    Matrix numbers
+    numbers:Fill(2, 1, 0)
+    numbers:Set(0, 0, 20)
+    numbers:Set(1, 0, 30)
+
+    Array<text> groups
+    groups:Add("A")
+    groups:Add("B")
+    DesignMatrixBuilder builder
+    builder:SetRows(textHeaders, textColumns, numberHeaders, numbers)
+    builder:SetLevels("group", groups, 0)
+
+    ModelTerm group
+    group:AddFactor("group")
+    ModelTerm age
+    age:AddCovariate("age")
+    Array<ModelTerm> terms
+    terms:Add(group)
+    terms:Add(age)
+    Matrix x = builder:Build(terms)
+    output builder:GetColumnsForTerm("group"):Get(0)
+*/
+class DesignMatrixBuilder
+    // The place of a categorical variable's reference level when none was set: the first level.
+    private constant integer FIRST_LEVEL = 0
+    // The level code of a value that isn't one of its variable's levels.
+    private constant integer NO_LEVEL = -1
+
+    // the rows: how many, each categorical column's values, and the numerical columns
+    integer rowCount = 0
+    HashTable<text, Array<text>> textColumns
+    HashTable<text, integer> numberPlaces
+    Matrix numberValues
+    // each categorical variable's level code in every row: the value's place among its levels, or -1
+    HashTable<text, Integer32BitArray> levelCodes
+    HashTable<text, Array<text>> levels
+    HashTable<text, integer> referencePlaces
+
+    // for each of the model's terms (by name), whether each of its categorical variables gets every level
+    HashTable<text, Array<boolean>> everyLevel
+    // the columns left out because they repeat others, by name
+    HashTable<text, boolean> leftOut
+    // the map of the last matrix built
+    HashTable<text, Array<integer>> termColumns
+    Array<text> columnTerms
+    Array<text> columnNames
+
+    /*
+        This action sets the rows the matrix is built from, as columns: each
+        categorical column's values, as text, and the numerical columns'
+        values, one Matrix column each. GeneralLinearModel calls this with
+        the rows it keeps (those with no missing value). Levels set before
+        are removed; set them again with SetLevels.
+
+        Attribute: Parameter textHeaders The categorical columns' headers.
+        Attribute: Parameter texts Each categorical column's values, one for each row, in the order of the headers.
+        Attribute: Parameter numberHeaders The numerical columns' headers.
+        Attribute: Parameter numbers The numerical values: one row for each row, one column for each header.
+    */
+    action SetRows(Array<text> textHeaders, Array<Array<text>> texts, Array<text> numberHeaders, Matrix numbers)
+        textColumns:Empty()
+        numberPlaces:Empty()
+        levelCodes:Empty()
+        levels:Empty()
+        referencePlaces:Empty()
+        rowCount = numbers:GetRows()
+        if not texts:IsEmpty()
+            rowCount = texts:Get(0):GetSize()
+        end
+        integer i = 0
+        repeat while i < textHeaders:GetSize()
+            textColumns:Add(textHeaders:Get(i), texts:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < numberHeaders:GetSize()
+            numberPlaces:Add(numberHeaders:Get(i), i)
+            i = i + 1
+        end
+        numberValues = numbers
+    end
+
+    /* This action returns how many rows were set with SetRows. */
+    action GetRowCount returns integer
+        return rowCount
+    end
+
+    /*
+        This action sets a categorical variable's levels, in order, and
+        where its reference level is among them (the level with no column).
+
+        Attribute: Parameter header The variable's column.
+        Attribute: Parameter levelList Its levels, in order.
+        Attribute: Parameter referencePlace The reference level's place in the list, from 0.
+    */
+    action SetLevels(text header, Array<text> levelList, integer referencePlace)
+        if levels:HasKey(header)
+            levels:Set(header, levelList)
+            referencePlaces:Set(header, referencePlace)
+        else
+            levels:Add(header, levelList)
+            referencePlaces:Add(header, referencePlace)
+        end
+        if textColumns:HasKey(header)
+            HashTable<text, integer> places
+            integer i = 0
+            repeat while i < levelList:GetSize()
+                places:Add(levelList:Get(i), i)
+                i = i + 1
+            end
+            Array<text> values = textColumns:GetValue(header)
+            Integer32BitArray codes
+            codes:SetSize(values:GetSize())
+            i = 0
+            repeat while i < values:GetSize()
+                text value = values:Get(i)
+                if places:HasKey(value)
+                    codes:Set(i, places:GetValue(value))
+                else
+                    codes:Set(i, NO_LEVEL)
+                end
+                i = i + 1
+            end
+            if levelCodes:HasKey(header)
+                levelCodes:Set(header, codes)
+            else
+                levelCodes:Add(header, codes)
+            end
+        end
+    end
+
+    /* This action removes the rows and levels, to set them again. */
+    action Empty
+        // a new matrix, since SetRows keeps the caller's matrix rather than a copy
+        Matrix noNumbers
+        numberValues = noNumbers
+        rowCount = 0
+        textColumns:Empty()
+        numberPlaces:Empty()
+        levelCodes:Empty()
+        levels:Empty()
+        referencePlaces:Empty()
+        everyLevel:Empty()
+        leftOut:Empty()
+        termColumns:Empty()
+        columnTerms:Empty()
+        columnNames:Empty()
+    end
+
+    /*
+        This action sets how each of a model's terms is coded, by R's rule:
+        a categorical variable in a term gets a column for every level but
+        the reference when the term without it is in the model (or is the
+        intercept, for a term of one variable), and a column for every level
+        when it isn't. Terms not in the list keep the reference coding.
+        Columns left out before (LeaveOutColumns) are put back.
+
+        Attribute: Parameter termList The model's terms.
+    */
+    action SetModelTerms(Array<ModelTerm> termList)
+        everyLevel:Empty()
+        leftOut:Empty()
+        HashTable<text, boolean> present
+        integer t = 0
+        repeat while t < termList:GetSize()
+            present:Add(TermKey(termList:Get(t), ""), true)
+            t = t + 1
+        end
+        t = 0
+        repeat while t < termList:GetSize()
+            ModelTerm term = termList:Get(t)
+            Array<text> factors = term:GetFactors()
+            Array<boolean> coding
+            boolean any = false
+            integer i = 0
+            repeat while i < factors:GetSize()
+                text margin = TermKey(term, factors:Get(i))
+                boolean every = (margin not= "") and (not present:HasKey(margin))
+                coding:Add(every)
+                if every
+                    any = true
+                end
+                i = i + 1
+            end
+            if any and not everyLevel:HasKey(term:GetName())
+                everyLevel:Add(term:GetName(), coding)
+            end
+            t = t + 1
+        end
+    end
+
+    /*
+        This action returns true if some term of the model set with
+        SetModelTerms has a categorical variable coded with every level, so
+        its matrix may have columns that repeat others.
+    */
+    action HasEveryLevelCoding returns boolean
+        return not everyLevel:IsEmpty()
+    end
+
+    /*
+        This action returns true if a term has a categorical variable coded
+        with every level (see SetModelTerms).
+
+        Attribute: Parameter name The term's name.
+    */
+    action HasEveryLevelCoding(text name) returns boolean
+        return everyLevel:HasKey(name)
+    end
+
+    /*
+        This action leaves some columns out of every matrix built from now
+        on, until SetModelTerms: columns that repeat others, which a model
+        can't estimate (R's lm gives them NA coefficients). The map, the
+        column names and each term's number of columns leave them out too.
+
+        Attribute: Parameter names The columns' names (GetColumnNames).
+    */
+    action LeaveOutColumns(Array<text> names)
+        integer i = 0
+        repeat while i < names:GetSize()
+            if not leftOut:HasKey(names:Get(i))
+                leftOut:Add(names:Get(i), true)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        This action returns a categorical variable's level code in every
+        row: the value's place among its levels (SetLevels), or -1 for a
+        value that isn't one of them.
+
+        Attribute: Parameter header The variable's column.
+
+        Attribute: Returns The codes, one for each row.
+    */
+    action GetLevelCodes(text header) returns Integer32BitArray
+        return levelCodes:GetValue(header)
+    end
+
+    /* This action returns a categorical variable's levels, in order. */
+    action GetLevels(text header) returns Array<text>
+        return levels:GetValue(header)
+    end
+
+    /* This action returns where a categorical variable's reference level is among its levels. */
+    action GetReferencePlace(text header) returns integer
+        if referencePlaces:HasKey(header)
+            return referencePlaces:GetValue(header)
+        end
+        return FIRST_LEVEL
+    end
+
+    /*
+        This action builds the design matrix for some terms, one row for
+        each row set with SetRows, and keeps its map: GetColumnsForTerm,
+        GetTermForColumn and GetColumnNames then describe this matrix.
+
+        Attribute: Parameter termList The terms, in order.
+
+        Attribute: Returns The design matrix.
+    */
+    action Build(Array<ModelTerm> termList) returns Matrix
+        Array<Array<Array<text>>> combosList = CombosList(termList)
+        integer columns = ColumnCount(combosList)
+        Matrix x
+        // the intercept's column stays 1
+        x:Fill(rowCount, columns, 1)
+        integer column = 1
+        integer t = 0
+        repeat while t < termList:GetSize()
+            ModelTerm term = termList:Get(t)
+            Array<text> factors = term:GetFactors()
+            Array<text> covariates = term:GetCovariates()
+            Array<Integer32BitArray> codeColumns
+            integer i = 0
+            repeat while i < factors:GetSize()
+                codeColumns:Add(levelCodes:GetValue(factors:Get(i)))
+                i = i + 1
+            end
+            Integer32BitArray covariatePlaces
+            covariatePlaces:SetSize(covariates:GetSize())
+            i = 0
+            repeat while i < covariates:GetSize()
+                covariatePlaces:Set(i, numberPlaces:GetValue(covariates:Get(i)))
+                i = i + 1
+            end
+            integer factorCount = factors:GetSize()
+            integer covariateCount = covariates:GetSize()
+
+            Array<Array<text>> combos = combosList:Get(t)
+            integer c = 0
+            repeat while c < combos:GetSize()
+                Integer32BitArray wanted = ComboCodes(factors, combos:Get(c))
+                integer r = 0
+                repeat while r < rowCount
+                    number value = 1
+                    i = 0
+                    repeat while i < factorCount
+                        if codeColumns:Get(i):Get(r) not= wanted:Get(i)
+                            value = 0
+                            i = factorCount
+                        else
+                            i = i + 1
+                        end
+                    end
+                    if value not= 0
+                        i = 0
+                        repeat while i < covariateCount
+                            value = value * numberValues:Get(r, covariatePlaces:Get(i))
+                            i = i + 1
+                        end
+                    end
+                    x:Set(r, column, value)
+                    r = r + 1
+                end
+                column = column + 1
+                c = c + 1
+            end
+            t = t + 1
+        end
+        MakeMap(termList, combosList)
+        return x
+    end
+
+    /*
+        This action returns the columns a term occupies in the last matrix
+        built, from 0 (the intercept, "Intercept", is column 0), or an empty
+        array if the term isn't in it.
+
+        Attribute: Parameter name The term's name (ModelTerm's GetName), or "Intercept".
+
+        Attribute: Returns The columns.
+    */
+    action GetColumnsForTerm(text name) returns Array<integer>
+        if termColumns:HasKey(name)
+            return termColumns:GetValue(name)
+        end
+        Array<integer> none
+        return none
+    end
+
+    /*
+        This action returns the term a column of the last matrix built
+        belongs to: "Intercept" for column 0, otherwise the term's name.
+
+        Attribute: Parameter column The column, from 0.
+
+        Attribute: Returns The term's name.
+    */
+    action GetTermForColumn(integer column) returns text
+        return columnTerms:Get(column)
+    end
+
+    /* This action returns the column names of the last matrix built. */
+    action GetColumnNames returns Array<text>
+        return columnNames
+    end
+
+    /*
+        This action returns the column names a matrix of some terms would
+        have, without building it.
+
+        Attribute: Parameter termList The terms.
+
+        Attribute: Returns The column names.
+    */
+    action ColumnNames(Array<ModelTerm> termList) returns Array<text>
+        Array<text> names
+        names:Add("Intercept")
+        integer t = 0
+        repeat while t < termList:GetSize()
+            ModelTerm term = termList:Get(t)
+            Array<Array<text>> combos = Combinations(term, false)
+            integer c = 0
+            repeat while c < combos:GetSize()
+                names:Add(ColumnName(term, combos:Get(c)))
+                c = c + 1
+            end
+            t = t + 1
+        end
+        return names
+    end
+
+    /* This action returns how many columns a term has: its degrees of freedom. */
+    action GetColumnCount(ModelTerm term) returns integer
+        return Combinations(term, false):GetSize()
+    end
+
+    /*
+        This action splits the rows into the groups of a random effect, in
+        the order the groups first appear: for each group, its rows' places
+        among the rows set with SetRows. A mixed model takes one block of
+        its random-effects matrix Z from each group (BuildRandomBlock).
+
+        Attribute: Parameter groupHeader The random effect's column, such as classroom.
+
+        Attribute: Returns Each group's rows.
+    */
+    action GroupRows(text groupHeader) returns Array<Array<integer>>
+        HashTable<text, integer> groupIndex
+        Array<Array<integer>> members
+        Array<text> values = textColumns:GetValue(groupHeader)
+        integer r = 0
+        repeat while r < values:GetSize()
+            text name = values:Get(r)
+            if not groupIndex:HasKey(name)
+                groupIndex:Add(name, members:GetSize())
+                Array<integer> rows
+                members:Add(rows)
+            end
+            members:Get(groupIndex:GetValue(name)):Add(r)
+            r = r + 1
+        end
+        return members
+    end
+
+    /*
+        This action builds one group's block of a mixed model's random-
+        effects matrix Z: a column of 1s for the random intercept and, with
+        a random slope, a column of the slope variable's values.
+
+        Attribute: Parameter rows The group's rows (from GroupRows).
+        Attribute: Parameter slopeHeader The random slope's column, or an empty text for intercepts only.
+
+        Attribute: Returns The block, one row for each of the group's rows.
+    */
+    action BuildRandomBlock(Array<integer> rows, text slopeHeader) returns Matrix
+        integer randomCount = 1
+        if slopeHeader not= ""
+            randomCount = 2
+        end
+        Matrix z
+        z:Fill(rows:GetSize(), randomCount, 1)
+        if randomCount > 1
+            integer place = numberPlaces:GetValue(slopeHeader)
+            integer i = 0
+            repeat while i < rows:GetSize()
+                z:Set(i, 1, numberValues:Get(rows:Get(i), place))
+                i = i + 1
+            end
+        end
+        return z
+    end
+
+    /*
+        This action returns a term's level combinations: one for each of its
+        columns (with allLevels false), a level of each of its categorical
+        variables, leaving out the reference level of each variable with the
+        reference coding (see SetModelTerms) and the columns left out
+        (LeaveOutColumns); or every combination of every level (with
+        allLevels true). A term with no categorical variables has one empty
+        combination.
+
+        Attribute: Parameter term The term.
+        Attribute: Parameter allLevels True to include the reference levels.
+
+        Attribute: Returns The combinations.
+    */
+    action Combinations(ModelTerm term, boolean allLevels) returns Array<Array<text>>
+        Array<Array<text>> result
+        Array<text> empty
+        result:Add(empty)
+        Array<boolean> coding = undefined
+        if everyLevel:HasKey(term:GetName())
+            coding = everyLevel:GetValue(term:GetName())
+        end
+        integer f = 0
+        repeat while f < term:GetFactors():GetSize()
+            text factorHeader = term:GetFactors():Get(f)
+            Array<text> levelList = levels:GetValue(factorHeader)
+            // the reference level gets no column unless every level is asked for, or R's rule codes every level
+            integer skipped = GetReferencePlace(factorHeader)
+            if coding not= undefined
+                if coding:Get(f)
+                    skipped = NO_LEVEL
+                end
+            end
+            Array<Array<text>> next
+            integer p = 0
+            repeat while p < result:GetSize()
+                integer k = 0
+                repeat while k < levelList:GetSize()
+                    if allLevels or k not= skipped
+                        Array<text> extended
+                        integer e = 0
+                        repeat while e < result:Get(p):GetSize()
+                            extended:Add(result:Get(p):Get(e))
+                            e = e + 1
+                        end
+                        extended:Add(levelList:Get(k))
+                        next:Add(extended)
+                    end
+                    k = k + 1
+                end
+                p = p + 1
+            end
+            result = next
+            f = f + 1
+        end
+        if allLevels or leftOut:IsEmpty()
+            return result
+        end
+        Array<Array<text>> kept
+        integer c = 0
+        repeat while c < result:GetSize()
+            if not leftOut:HasKey(ColumnName(term, result:Get(c)))
+                kept:Add(result:Get(c))
+            end
+            c = c + 1
+        end
+        return kept
+    end
+
+    /*
+        A term's variables, leaving one out (or none, for ""), as one text:
+        the headers sorted and joined by colons, so the same variables give
+        the same text in any order. The intercept, with no variables, is "".
+    */
+    private action TermKey(ModelTerm term, text without) returns text
+        Array<text> headers
+        integer i = 0
+        repeat while i < term:GetCovariates():GetSize()
+            if term:GetCovariates():Get(i) not= without
+                headers:Add(term:GetCovariates():Get(i))
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < term:GetFactors():GetSize()
+            if term:GetFactors():Get(i) not= without
+                headers:Add(term:GetFactors():Get(i))
+            end
+            i = i + 1
+        end
+        headers:Sort()
+        text key = ""
+        i = 0
+        repeat while i < headers:GetSize()
+            if i > 0
+                key = key + ":"
+            end
+            key = key + headers:Get(i)
+            i = i + 1
+        end
+        return key
+    end
+
+    /*
+        This action returns every combination of every level of some
+        categorical variables, such as each cell of a factorial design.
+
+        Attribute: Parameter headers The variables' columns.
+
+        Attribute: Returns The combinations.
+    */
+    action Grid(Array<text> headers) returns Array<Array<text>>
+        ModelTerm term
+        integer i = 0
+        repeat while i < headers:GetSize()
+            term:AddFactor(headers:Get(i))
+            i = i + 1
+        end
+        return Combinations(term, true)
+    end
+
+    /*
+        This action returns one row of the design matrix for some terms,
+        from a row's values, or a made-up row's (such as one with the
+        covariates at their means, for adjusted means).
+
+        Attribute: Parameter termList The terms.
+        Attribute: Parameter texts The row's categorical values by header.
+        Attribute: Parameter numbers The row's numerical values by header.
+
+        Attribute: Returns The row, the intercept's 1 first.
+    */
+    action RowValues(Array<ModelTerm> termList, HashTable<text, text> texts, HashTable<text, number> numbers) returns Vector
+        Array<Array<Array<text>>> combosList = CombosList(termList)
+        Vector values
+        values:SetSize(ColumnCount(combosList))
+        values:Set(0, 1)
+        integer column = 1
+        integer t = 0
+        repeat while t < termList:GetSize()
+            ModelTerm term = termList:Get(t)
+            Array<Array<text>> combos = combosList:Get(t)
+            integer c = 0
+            repeat while c < combos:GetSize()
+                Array<text> combo = combos:Get(c)
+                number value = 1
+                integer i = 0
+                repeat while i < term:GetFactors():GetSize()
+                    if texts:GetValue(term:GetFactors():Get(i)) not= combo:Get(i)
+                        value = 0
+                    end
+                    i = i + 1
+                end
+                i = 0
+                repeat while i < term:GetCovariates():GetSize()
+                    value = value * numbers:GetValue(term:GetCovariates():Get(i))
+                    i = i + 1
+                end
+                values:Set(column, value)
+                column = column + 1
+                c = c + 1
+            end
+            t = t + 1
+        end
+        return values
+    end
+
+    // the map from each term to its columns, and back, for the matrix just built
+    private action MakeMap(Array<ModelTerm> termList, Array<Array<Array<text>>> combosList)
+        termColumns:Empty()
+        columnTerms:Empty()
+        columnNames:Empty()
+        Array<integer> intercept
+        intercept:Add(0)
+        termColumns:Add("Intercept", intercept)
+        columnTerms:Add("Intercept")
+        columnNames:Add("Intercept")
+        integer column = 1
+        integer t = 0
+        repeat while t < termList:GetSize()
+            ModelTerm term = termList:Get(t)
+            Array<integer> owned
+            Array<Array<text>> combos = combosList:Get(t)
+            integer c = 0
+            repeat while c < combos:GetSize()
+                owned:Add(column)
+                columnTerms:Add(term:GetName())
+                columnNames:Add(ColumnName(term, combos:Get(c)))
+                column = column + 1
+                c = c + 1
+            end
+            termColumns:Add(term:GetName(), owned)
+            t = t + 1
+        end
+    end
+
+    // a combination of levels as level codes, one for each of the term's categorical variables
+    private action ComboCodes(Array<text> factors, Array<text> combo) returns Integer32BitArray
+        Integer32BitArray codes
+        codes:SetSize(factors:GetSize())
+        integer i = 0
+        repeat while i < factors:GetSize()
+            Array<text> levelList = levels:GetValue(factors:Get(i))
+            integer code = NO_LEVEL
+            integer k = 0
+            repeat while k < levelList:GetSize()
+                if levelList:Get(k) = combo:Get(i)
+                    code = k
+                    k = levelList:GetSize()
+                else
+                    k = k + 1
+                end
+            end
+            codes:Set(i, code)
+            i = i + 1
+        end
+        return codes
+    end
+
+    private action ColumnName(ModelTerm term, Array<text> combo) returns text
+        text name = ""
+        integer i = 0
+        repeat while i < term:GetCovariates():GetSize()
+            name = JoinName(name, term:GetCovariates():Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < term:GetFactors():GetSize()
+            name = JoinName(name, term:GetFactors():Get(i) + combo:Get(i))
+            i = i + 1
+        end
+        return name
+    end
+
+    private action CombosList(Array<ModelTerm> termList) returns Array<Array<Array<text>>>
+        Array<Array<Array<text>>> result
+        integer t = 0
+        repeat while t < termList:GetSize()
+            result:Add(Combinations(termList:Get(t), false))
+            t = t + 1
+        end
+        return result
+    end
+
+    private action ColumnCount(Array<Array<Array<text>>> combosList) returns integer
+        integer total = 1
+        integer t = 0
+        repeat while t < combosList:GetSize()
+            total = total + combosList:Get(t):GetSize()
+            t = t + 1
+        end
+        return total
+    end
+
+    private action JoinName(text first, text second) returns text
+        if first = ""
+            return second
+        end
+        return first + ":" + second
+    end
+end

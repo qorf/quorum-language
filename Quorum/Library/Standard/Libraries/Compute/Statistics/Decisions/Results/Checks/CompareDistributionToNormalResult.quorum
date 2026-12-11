@@ -1,0 +1,110 @@
+package Libraries.Compute.Statistics.Decisions.Results.Checks
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Parts.NormalityCheck
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareDistributionToNormalResult class is the result of the
+    Shapiro-Wilk test of normality.
+
+    The Shapiro-Wilk test: whether a numerical output (or each output, or
+    the output in each group of a categorical or repeated input) comes from
+    a normal distribution, with a NormalityCheck for each. From the
+    standard library's CompareDistributions. It runs before the parametric
+    comparisons in their sequences.
+
+    The model's significance: with one test (one output, no groups), its W
+    and p-value; with several, none, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareDistributionToNormal.
+
+    How a design leads here:
+        - the kind: GetNormalityCheck (PreparedTest's CHECK_NORMALITY),
+          or the first step before a t-test or ANOVA (its GetBefore),
+          unless IncludeAssumptionChecks(false);
+        - the design: a numerical output, tested in each group of the
+          categorical and repeated inputs.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareDistributionToNormalResult
+
+    // an imaginary study's data: Group has three groups (Reading, Video and Tutor), Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:GetNormalityCheck(frame):Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareDistributionToNormalResult normality = cast(CompareDistributionToNormalResult, result)
+    output normality:GetChecks():GetSize() + " groups checked"
+*/
+class CompareDistributionToNormalResult is TestResult
+    Array<NormalityCheck> checks
+
+    action AddCheck(NormalityCheck normalityCheck)
+        checks:Add(normalityCheck)
+    end
+
+    /* Returns each test: one for each output, or for each group. */
+    action GetChecks returns Array<NormalityCheck>
+        return checks
+    end
+
+    /* Returns a group's test by name, or undefined. */
+    action GetCheck(text group) returns NormalityCheck
+        integer i = 0
+        repeat while i < checks:GetSize()
+            if checks:Get(i):GetGroup() = group
+                return checks:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /* Returns the normality checks in APA style: W and p for each output or group, and where normality was rejected. */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if checks:IsEmpty()
+            return ""
+        end
+        if checks:GetSize() = 1
+            NormalityCheck only = checks:Get(0)
+            text verdict = " did not differ significantly from a normal distribution"
+            if apa:IsSignificant(only:GetProbability())
+                verdict = " differed significantly from a normal distribution"
+            end
+            return "A Shapiro-Wilk test found that " + only:GetGroup() + verdict + ", W = " + apa:Proportion(only:GetW()) + ", " +
+                apa:Probability(only:GetProbability()) + "."
+        end
+        Array<text> parts
+        Array<text> rejected
+        integer i = 0
+        repeat while i < checks:GetSize()
+            NormalityCheck normality = checks:Get(i)
+            parts:Add("W = " + apa:Proportion(normality:GetW()) + ", " + apa:Probability(normality:GetProbability()) + ", for " + normality:GetGroup())
+            if apa:IsSignificant(normality:GetProbability())
+                rejected:Add(normality:GetGroup())
+            end
+            i = i + 1
+        end
+        text result = "Shapiro-Wilk tests of normality gave " + apa:JoinClauses(parts) + "."
+        if rejected:IsEmpty()
+            return result + " No group differed significantly from a normal distribution."
+        end
+        return result + " The distribution differed significantly from normal for " + apa:JoinWords(rejected) + "."
+    end
+
+    /* Calls the listener's VisitCompareDistributionToNormal. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareDistributionToNormal(me)
+    end
+end

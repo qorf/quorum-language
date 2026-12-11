@@ -1,0 +1,119 @@
+package Libraries.Compute.Statistics.Decisions.Results.Means
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Analysis.EffectSizeInterval
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+
+/*
+    The CompareMeansAcrossFactorsResult class is the result of the factorial
+    analysis of variance (factorial or n-way ANOVA).
+
+    The factorial analysis of variance: two or more categorical inputs and
+    all their interactions (Type II sums of squares, as car's Anova in R).
+    From CompareMeans:CompareSeveralMeans. A design with an interaction
+    whose terms aren't every combination of its inputs (such as A + B +
+    A:B for three inputs, or A:B alone) is fitted instead by the Models
+    package's GeneralLinearModel (AnalyzeTable), with the same Type II
+    tests of exactly its terms; its summary is then written from the
+    table.
+
+    The model's significance: the whole-model F: every effect together
+    against the residual. Its sum of squares is the total sum of squares
+    minus the residual sum of squares, and its degrees of freedom the sum of
+    the effects' (a full factorial model); computed by TestRunner,
+    since the standard library doesn't.
+
+    A TestResultListener receives it in VisitCompareMeansAcrossFactors.
+
+    How a design leads here:
+        - the variables: categorical or repeated inputs and one numerical
+          output, so Choose picks a comparison of means (TestChoice
+          COMPARE_MEANS);
+        - the design: two or more categorical inputs, so every main effect
+          and interaction is tested (the standard library's factorial
+          ANOVA, Type II);
+        - the model's significance: the whole-model F, computed by
+          TestRunner.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Means.CompareMeansAcrossFactorsResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+
+    // an imaginary study's data: Group and Level are categorical, Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddCategoricalInput("Level")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareMeansAcrossFactorsResult anova = cast(CompareMeansAcrossFactorsResult, result)
+    EffectTest row = anova:GetRow("Group:Level")
+    output "interaction F = " + row:GetF() + ", whole model p = " + anova:GetModelSignificance()
+*/
+class CompareMeansAcrossFactorsResult is CompareMeansTableResult
+
+    /*
+        Returns the summary the test was described with: the standard
+        library's. For an ANOVA fitted by GeneralLinearModel, which has
+        none, one written from the table: each effect's F test, the
+        residual, and the model as a whole.
+    */
+    action GetSummary returns text
+        text described = parent:CompareMeansTableResult:GetSummary()
+        if described not= ""
+            return described
+        end
+        PsychologyFormatting apa
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        Array<EffectTest> rows = GetRows()
+        text result = "Analysis of variance of " + GetOutputHeader() + " (Type II sums of squares, " + GetObservations() + " rows)" + lineFeed
+        integer i = 0
+        repeat while i < rows:GetSize()
+            result = result + rows:Get(i):ToText() + lineFeed
+            i = i + 1
+        end
+        result = result + "Residual: sum of squares " + apa:Fixed(GetResidualSumOfSquares(), 3) + " on " + GetResidualDegreesOfFreedom() + " degrees of freedom" + lineFeed
+        if HasModelSignificance()
+            result = result + "Model: F(" + apa:Whole(GetDegreesOfFreedom()) + ", " + apa:Whole(GetDenominatorDegreesOfFreedom()) + ") = " +
+                apa:Fixed(GetStatistic(), 3) + ", " + apa:Probability(GetModelSignificance()) + lineFeed
+        end
+        return result
+    end
+
+    /* Returns each effect's sentence, then the whole model's F with R squared and its 95% confidence interval. */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        EffectSizeInterval interval
+        text result = parent:CompareMeansTableResult:ReportTest()
+        if HasModelSignificance()
+            text verdict = " was not significant"
+            if apa:IsSignificant(GetModelSignificance())
+                verdict = " was significant"
+            end
+            result = result + " The model as a whole" + verdict + ", F(" + apa:Whole(GetDegreesOfFreedom()) + ", " +
+                apa:Whole(GetDenominatorDegreesOfFreedom()) + ") = " + apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance()) +
+                ", R² = " + apa:Proportion(GetEffectSize()) +
+                apa:Interval(interval:PartialEtaSquared(GetStatistic(), GetDegreesOfFreedom(), GetDenominatorDegreesOfFreedom(), 0.95), true) + "."
+        end
+        return result
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "factorial analysis of variance (ANOVA)"
+    end
+
+    /* Calls the listener's VisitCompareMeansAcrossFactors. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareMeansAcrossFactors(me)
+    end
+end

@@ -1,0 +1,133 @@
+package Libraries.Compute.Statistics.Decisions.Results.Pairwise
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The ComparePairwiseResult class is what the pairwise comparisons (post
+    hoc tests, with their corrections for multiple comparisons) share: a
+    PairwiseComparison for each pair of groups (for a factorial design, for
+    each effect), and the correction for the number of comparisons. Pairwise
+    comparisons are many tests with no overall one, so there is no model
+    significance. Its subclasses are one for each pairwise test
+    (CompareMeansPairwiseResult,
+    CompareRankedMeansForChosenPairsResult, ...).
+*/
+class ComparePairwiseResult is TestResult
+    Array<PairwiseComparison> pairs
+    text correction = ""
+
+    action AddPair(PairwiseComparison pair)
+        pairs:Add(pair)
+    end
+
+    /* Returns every pair. */
+    action GetPairs returns Array<PairwiseComparison>
+        return pairs
+    end
+
+    /* Returns the pair of two groups, in either order (in the first effect that has it), or undefined. */
+    action GetPair(text first, text second) returns PairwiseComparison
+        integer i = 0
+        repeat while i < pairs:GetSize()
+            PairwiseComparison pair = pairs:Get(i)
+            if (pair:GetFirst() = first and pair:GetSecond() = second) or (pair:GetFirst() = second and pair:GetSecond() = first)
+                return pair
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    action SetCorrection(text value)
+        correction = value
+    end
+
+    /* Returns the correction for the number of comparisons, such as "Bonferroni", or "none". */
+    action GetCorrection returns text
+        return correction
+    end
+    /* Returns the symbol of each pair's statistic for the formal summary, such as "t", or "" to leave the statistic out. */
+    action GetStatisticSymbol returns text
+        return ""
+    end
+
+    /* Returns the symbol of each pair's effect size for the formal summary, such as "r", or "" to leave it out. */
+    action GetEffectSizeSymbol returns text
+        return ""
+    end
+
+    /*
+        Returns the comparisons in APA style: the method and its correction,
+        then each pair: whether it differed significantly, the difference,
+        the statistic with its degrees of freedom, and the p value (adjusted
+        for the number of comparisons where the method adjusts it).
+    */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if pairs:IsEmpty()
+            return ""
+        end
+        text method = GetReportName()
+        if correction not= "" and correction not= "studentized range" and not method:Contains(correction)
+            method = method + " with a " + correction + " correction"
+        end
+        text symbol = GetStatisticSymbol()
+        // name each pair's effect only when the comparisons cover several effects
+        boolean severalSources = false
+        integer k = 1
+        repeat while k < pairs:GetSize()
+            if pairs:Get(k):GetSource() not= pairs:Get(0):GetSource()
+                severalSources = true
+            end
+            k = k + 1
+        end
+        Array<text> parts
+        integer i = 0
+        repeat while i < pairs:GetSize()
+            PairwiseComparison pair = pairs:Get(i)
+            number p = pair:GetProbability()
+            if pair:HasAdjustedProbability()
+                p = pair:GetAdjustedProbability()
+            end
+            text verdict = " did not differ significantly"
+            if apa:IsSignificant(p)
+                verdict = " differed significantly"
+            end
+            text statistics = ""
+            number difference = pair:GetDifference()
+            if difference = difference
+                statistics = "difference = " + apa:Fixed(difference, 2) + ", "
+            end
+            number statistic = pair:GetStatistic()
+            if symbol not= "" and statistic = statistic
+                statistics = statistics + symbol
+                number df = pair:GetDegreesOfFreedom()
+                // z and U have no degrees of freedom, whatever the library stored
+                if df = df and symbol not= "z" and symbol not= "U"
+                    statistics = statistics + "(" + apa:Whole(df) + ")"
+                end
+                statistics = statistics + " = " + apa:Fixed(statistic, 2) + ", "
+            end
+            statistics = statistics + apa:Probability(p)
+            number effect = pair:GetEffectSize()
+            text effectSymbol = GetEffectSizeSymbol()
+            if effectSymbol not= "" and effect = effect
+                if effect < 0
+                    effect = -effect
+                end
+                statistics = statistics + ", " + effectSymbol + " = " + apa:Proportion(effect)
+            end
+            text where = ""
+            if severalSources and pair:GetSource() not= ""
+                where = " (" + pair:GetSource() + ")"
+            end
+            parts:Add(pair:GetFirst() + " and " + pair:GetSecond() + where + verdict + " (" + statistics + ")")
+            i = i + 1
+        end
+        return "Pairwise comparisons with " + method + " showed that " + apa:JoinClauses(parts) + "."
+    end
+
+end

@@ -1,0 +1,72 @@
+package Libraries.Compute.Statistics.Decisions.Results.Pairwise
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareRankedMeansEachPairSeparatelyResult class is the result of
+    pairwise Mann-Whitney U tests with Bonferroni's correction.
+
+    The Mann-Whitney U test for each pair of groups (TestEachPairSeparately,
+    ranked), with Bonferroni's correction. From
+    CompareMeansPairwise with Ranked.
+
+    The model's significance: none: pairwise comparisons are many tests with
+    no overall one, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareRankedMeansEachPairSeparately.
+
+    How a design leads here:
+        - the design: a ranked output (or a numerical output with
+          Nonparametric), and a categorical input with three or more
+          groups;
+        - the kind: GetPairwiseTest (PreparedTest's COMPARE_PAIRWISE),
+          or the comparison's own sequence, where the pairwise comparisons
+          run after it (its GetAfter) unless IncludePairwise(false);
+        - the options: TestEachPairSeparately(true): the Mann-Whitney U
+          test for each pair, with Bonferroni's correction.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.PreparedTest
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRankedMeansEachPairSeparatelyResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+
+    // an imaginary study's data: Group has three groups; Rating is ranked
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddRankedOutput("Rating")
+    PreparedTest test = design:GetPairwiseTest(frame)
+    test:TestEachPairSeparately(true)
+    TestResult result = test:Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareRankedMeansEachPairSeparatelyResult pairs = cast(CompareRankedMeansEachPairSeparatelyResult, result)
+    PairwiseComparison pair = pairs:GetPairs():Get(0)
+    output pair:GetFirst() + " and " + pair:GetSecond() + ": " + pair:GetStatistic()
+*/
+class CompareRankedMeansEachPairSeparatelyResult is ComparePairwiseResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Mann-Whitney U tests"
+    end
+
+    /* Returns the symbol of each pair's statistic, U (the smaller of the two groups' U). */
+    action GetStatisticSymbol returns text
+        return "U"
+    end
+
+    /* Returns the symbol of each pair's effect size, Rosenthal's r. */
+    action GetEffectSizeSymbol returns text
+        return "r"
+    end
+
+    /* Calls the listener's VisitCompareRankedMeansEachPairSeparately. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareRankedMeansEachPairSeparately(me)
+    end
+end

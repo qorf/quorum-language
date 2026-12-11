@@ -1,0 +1,93 @@
+package Libraries.Compute.Statistics.Decisions.Results.Multivariate
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateEffectTest
+use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateStatistic
+
+/*
+    The CompareMeansOfSeveralOutputsAcrossFactorsResult class is the result
+    of the factorial multivariate analysis of variance (factorial MANOVA).
+
+    The factorial multivariate analysis of variance: several numerical
+    outputs, two or more categorical inputs. From
+    CompareMeans:CompareSeveralMeans. A design with an interaction whose
+    terms aren't every combination of its inputs is fitted instead by the
+    Models package's GeneralLinearModel (AnalyzeMultivariate), with Type II
+    tests of exactly its terms; its summary is then written from the table.
+
+    The model's significance: none: it has no single overall test, so
+    HasModelSignificance is false (one test for each effect).
+
+    A TestResultListener receives it in VisitCompareMeansOfSeveralOutputsAcrossFactors.
+
+    How a design leads here:
+        - the variables: categorical inputs and two or more numerical
+          outputs, so Choose picks a comparison of means of the outputs
+          together (COMPARE_MEANS, multivariate);
+        - the design: two or more categorical inputs: a MANOVA of every
+          main effect and interaction.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareMeansOfSeveralOutputsAcrossFactorsResult
+
+    // an imaginary study's data: Group and Level are categorical, Score and Hours are numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddCategoricalInput("Level")
+    design:AddNumericalOutput("Score")
+    design:AddNumericalOutput("Hours")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareMeansOfSeveralOutputsAcrossFactorsResult manova = cast(CompareMeansOfSeveralOutputsAcrossFactorsResult, result)
+    output manova:GetRows():GetSize() + " effects tested"
+*/
+class CompareMeansOfSeveralOutputsAcrossFactorsResult is CompareMultivariateMeansResult
+
+    /*
+        Returns the summary the test was described with: the standard
+        library's. For a MANOVA fitted by GeneralLinearModel, which has
+        none, one written from the table: each effect's four multivariate
+        statistics.
+    */
+    action GetSummary returns text
+        text described = parent:CompareMultivariateMeansResult:GetSummary()
+        if described not= ""
+            return described
+        end
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        Array<MultivariateEffectTest> rows = GetRows()
+        text result = "Multivariate analysis of variance of " + GetOutputCount() + " outputs (Type II, " + GetObservations() + " rows, " +
+            GetResidualDegreesOfFreedom() + " residual degrees of freedom)" + lineFeed
+        integer i = 0
+        repeat while i < rows:GetSize()
+            MultivariateEffectTest row = rows:Get(i)
+            result = result + row:GetName() + " (" + row:GetDegreesOfFreedom() + " degrees of freedom):" + lineFeed
+            Array<MultivariateStatistic> statistics = row:GetStatistics()
+            integer k = 0
+            repeat while k < statistics:GetSize()
+                result = result + "    " + statistics:Get(k):ToText() + lineFeed
+                k = k + 1
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "factorial multivariate analysis of variance (MANOVA)"
+    end
+
+    /* Calls the listener's VisitCompareMeansOfSeveralOutputsAcrossFactors. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareMeansOfSeveralOutputsAcrossFactors(me)
+    end
+end

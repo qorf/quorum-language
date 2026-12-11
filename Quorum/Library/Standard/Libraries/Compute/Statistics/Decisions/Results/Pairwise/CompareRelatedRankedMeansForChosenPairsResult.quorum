@@ -1,0 +1,67 @@
+package Libraries.Compute.Statistics.Decisions.Results.Pairwise
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareRelatedRankedMeansForChosenPairsResult class is the
+    result of Dunn's test after a Friedman test.
+
+    Dunn's test after a Friedman test (CorrectForChosenPairs, repeated
+    measures). From CompareMeansPairwise with Ranked.
+
+    The model's significance: none: pairwise comparisons are many tests with
+    no overall one, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareRelatedRankedMeansForChosenPairs.
+
+    How a design leads here:
+        - the design: a ranked output (or a numerical output with
+          Nonparametric), and a repeated input (with SetSubjectIdentifier)
+          with three or more levels;
+        - the kind: GetPairwiseTest (PreparedTest's COMPARE_PAIRWISE),
+          or the comparison's own sequence, where the pairwise comparisons
+          run after it (its GetAfter) unless IncludePairwise(false);
+        - the options: CorrectForChosenPairs(true): Dunn's test after a Friedman test,
+          with Bonferroni's correction.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.PreparedTest
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedRankedMeansForChosenPairsResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+
+    // an imaginary study's data: each Person rated in three Sessions; Rating is ranked
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddRankedOutput("Rating")
+    PreparedTest test = design:GetPairwiseTest(frame)
+    test:CorrectForChosenPairs(true)
+    TestResult result = test:Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareRelatedRankedMeansForChosenPairsResult pairs = cast(CompareRelatedRankedMeansForChosenPairsResult, result)
+    PairwiseComparison pair = pairs:GetPairs():Get(0)
+    output pair:GetFirst() + " and " + pair:GetSecond() + ": " + pair:GetStatistic()
+*/
+class CompareRelatedRankedMeansForChosenPairsResult is ComparePairwiseResult
+
+    /* Returns "z", the symbol of each pair's statistic. */
+    action GetStatisticSymbol returns text
+        return "z"
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Dunn's test"
+    end
+
+    /* Calls the listener's VisitCompareRelatedRankedMeansForChosenPairs. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareRelatedRankedMeansForChosenPairs(me)
+    end
+end

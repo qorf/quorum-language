@@ -1,0 +1,71 @@
+package Libraries.Compute.Statistics.Decisions.Results.Categories
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareSeveralRelatedCategoriesResult class is the result of Cochran's Q
+    test.
+
+    Cochran's Q test: whether a two-category output's proportions differ
+    across three or more measurements of the same subjects. From
+    CompareCounts:CompareSeveralRelatedCounts.
+
+    The model's significance: Q, with (measurements - 1) degrees of freedom,
+    and its p-value from the chi-squared distribution.
+
+    A TestResultListener receives it in VisitCompareSeveralRelatedCategories.
+
+    How a design leads here:
+        - the variables: a repeated input (with SetSubjectIdentifier) and
+          a categorical output, so Choose picks a comparison of related
+          counts (COMPARE_COUNTS);
+        - the data: three or more measurements and two categories:
+          Cochran's Q test.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareSeveralRelatedCategoriesResult
+
+    // an imaginary study's data: each Person answered in three Sessions; Passed is categorical (Yes or No)
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddCategoricalOutput("Passed")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareSeveralRelatedCategoriesResult cochran = cast(CompareSeveralRelatedCategoriesResult, result)
+    output "Q = " + cochran:GetStatistic() + ", p = " + cochran:GetModelSignificance()
+*/
+class CompareSeveralRelatedCategoriesResult is TestResult
+
+    /* Returns the test in APA style: its statistic with the degrees of freedom, and p. */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if not HasModelSignificance()
+            return ""
+        end
+        text verdict = " did not change significantly"
+        if apa:IsSignificant(GetModelSignificance())
+            verdict = " changed significantly"
+        end
+        return "The categories of " + GetOutcome() + verdict + " across the measurements, Q(" + apa:Whole(GetDegreesOfFreedom()) + ") = " +
+            apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance()) + "."
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Cochran's Q test"
+    end
+
+    /* Calls the listener's VisitCompareSeveralRelatedCategories. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareSeveralRelatedCategories(me)
+    end
+end

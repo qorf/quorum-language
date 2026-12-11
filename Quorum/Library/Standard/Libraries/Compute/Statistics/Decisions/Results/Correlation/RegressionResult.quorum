@@ -1,0 +1,219 @@
+package Libraries.Compute.Statistics.Decisions.Results.Correlation
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Parts.RegressionCoefficient
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+use Libraries.Compute.Statistics.Analysis.EffectSizeInterval
+use Libraries.Compute.Statistics.Distributions.HeavyTailNormalDistribution
+
+/*
+    The RegressionResult class is the result of multiple linear regression
+    by ordinary least squares.
+
+    Multiple linear regression by least squares: one numerical output and
+    one or more numerical inputs, with each coefficient's estimate,
+    standard error, t and p-value, R squared and adjusted R squared.
+    TestRunner fits it with the Models package's GeneralLinearModel
+    (AnalyzeRegression), from the QR decomposition.
+
+    The model's significance: the overall F, every input together against
+    the intercept-only model, with (inputs) and (n - inputs - 1) degrees of
+    freedom, and its p-value.
+
+    A TestResultListener receives it in VisitRegression.
+
+    How a design leads here:
+        - the variables: two or more numerical inputs and one numerical
+          output, so Choose picks a linear regression (REGRESSION).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Correlation.RegressionResult
+
+    // an imaginary study's data: Hours, Age and Score are numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddNumericalInput("Hours")
+    design:AddNumericalInput("Age")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    RegressionResult regression = cast(RegressionResult, result)
+    output "Hours: " + regression:GetCoefficient("Hours"):GetEstimate() + ", R squared " + regression:GetRSquared()
+*/
+class RegressionResult is TestResult
+    Array<RegressionCoefficient> coefficients
+    number rSquared = 0
+    number adjustedRSquared = 0
+    number residualStandardError = 0
+
+    on create
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        rSquared = notANumber
+        adjustedRSquared = notANumber
+        residualStandardError = notANumber
+    end
+
+    action AddCoefficient(RegressionCoefficient coefficient)
+        coefficients:Add(coefficient)
+    end
+
+    /* Returns the coefficients: the intercept, then each input in the design's order. */
+    action GetCoefficients returns Array<RegressionCoefficient>
+        return coefficients
+    end
+
+    /* Returns a coefficient by name (Intercept or an input's header), or undefined. */
+    action GetCoefficient(text name) returns RegressionCoefficient
+        integer i = 0
+        repeat while i < coefficients:GetSize()
+            if coefficients:Get(i):GetName() = name
+                return coefficients:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    action SetRSquared(number value)
+        rSquared = value
+    end
+
+    /* Returns R squared. */
+    action GetRSquared returns number
+        return rSquared
+    end
+
+    action SetAdjustedRSquared(number value)
+        adjustedRSquared = value
+    end
+
+    /* Returns the adjusted R squared. */
+    action GetAdjustedRSquared returns number
+        return adjustedRSquared
+    end
+
+    action SetResidualStandardError(number value)
+        residualStandardError = value
+    end
+
+    /* Returns the residual standard error, or NaN. */
+    action GetResidualStandardError returns number
+        return residualStandardError
+    end
+
+    /*
+        Returns the regression in APA style: the overall F with its degrees
+        of freedom and p, R squared with its 95% confidence interval
+        (Steiger, 2004) and adjusted R squared; then each predictor's B with
+        its standard error, 95% confidence interval, t and p.
+    */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        EffectSizeInterval interval
+        if not HasModelSignificance()
+            return ""
+        end
+        Array<text> predictors
+        Array<text> parts
+        number df = GetDenominatorDegreesOfFreedom()
+        number critical = CriticalT(0.95, df)
+        integer i = 0
+        repeat while i < coefficients:GetSize()
+            RegressionCoefficient coefficient = coefficients:Get(i)
+            if coefficient:GetName() not= "Intercept"
+                predictors:Add(coefficient:GetName())
+                number estimate = coefficient:GetEstimate()
+                number se = coefficient:GetStandardError()
+                parts:Add("B = " + apa:Fixed(estimate, 2) + ", SE = " + apa:Fixed(se, 2) + ", 95% CI [" + apa:Fixed(estimate - critical * se, 2) +
+                    ", " + apa:Fixed(estimate + critical * se, 2) + "], t(" + apa:Whole(df) + ") = " + apa:Fixed(coefficient:GetStatistic(), 2) +
+                    ", " + apa:Probability(coefficient:GetProbability()) + ", for " + coefficient:GetName())
+            end
+            i = i + 1
+        end
+        text verdict = " did not significantly predict "
+        if apa:IsSignificant(GetModelSignificance())
+            verdict = " significantly predicted "
+        end
+        text result = "Together, " + apa:JoinWords(predictors) + verdict + GetOutcome() + ", F(" + apa:Whole(GetDegreesOfFreedom()) + ", " +
+            apa:Whole(df) + ") = " + apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance()) + ", R² = " +
+            apa:Proportion(rSquared) + apa:Interval(interval:PartialEtaSquared(GetStatistic(), GetDegreesOfFreedom(), df, 0.95), true) +
+            ", adjusted R² = " + apa:Proportion(adjustedRSquared) + "."
+        if not parts:IsEmpty()
+            result = result + " The coefficients were " + apa:JoinClauses(parts) + "."
+        end
+        return result
+    end
+
+    /*
+        Returns the regression as plain text, a line each: the output, the
+        inputs and the number of rows; the overall F and its p-value; R
+        squared, adjusted R squared and the residual standard error; then
+        each coefficient's estimate, standard error, t and p-value.
+    */
+    action GetSummary returns text
+        PsychologyFormatting apa
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        Array<text> predictors
+        integer i = 0
+        repeat while i < coefficients:GetSize()
+            text name = coefficients:Get(i):GetName()
+            if name not= "Intercept"
+                predictors:Add(name)
+            end
+            i = i + 1
+        end
+        text result = "Multiple linear regression of " + GetOutcome() + " on " + apa:JoinWords(predictors)
+        if GetSampleSize() >= 0
+            result = result + " (" + GetSampleSize() + " rows)"
+        end
+        result = result + lineFeed
+        number df = GetDenominatorDegreesOfFreedom()
+        if HasModelSignificance()
+            result = result + "F(" + apa:Whole(GetDegreesOfFreedom()) + ", " + apa:Whole(df) + ") = " + apa:Fixed(GetStatistic(), 3) +
+                ", " + apa:Probability(GetModelSignificance()) + lineFeed
+        end
+        result = result + "R squared = " + apa:Fixed(rSquared, 3) + ", adjusted R squared = " + apa:Fixed(adjustedRSquared, 3) +
+            ", residual standard error = " + apa:Fixed(residualStandardError, 3) + lineFeed
+        i = 0
+        repeat while i < coefficients:GetSize()
+            RegressionCoefficient coefficient = coefficients:Get(i)
+            result = result + coefficient:GetName() + ": estimate = " + apa:Fixed(coefficient:GetEstimate(), 3) + ", standard error = " +
+                apa:Fixed(coefficient:GetStandardError(), 3) + ", t(" + apa:Whole(df) + ") = " + apa:Fixed(coefficient:GetStatistic(), 3) +
+                ", " + apa:Probability(coefficient:GetProbability()) + lineFeed
+            i = i + 1
+        end
+        return result
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "multiple linear regression"
+    end
+
+    /* Calls the listener's VisitRegression. */
+    action Visit(TestResultListener listener)
+        listener:VisitRegression(me)
+    end
+
+    /*
+        The critical t value for a two-sided interval at a confidence level,
+        or not a number without degrees of freedom.
+    */
+    private action CriticalT(number confidence, number degreesOfFreedom) returns number
+        if not (degreesOfFreedom > 0)
+            return confidence:GetNotANumberValue()
+        end
+        HeavyTailNormalDistribution distribution
+        distribution:Setup(degreesOfFreedom)
+        return distribution:InverseCumulativeDistribution((1 + confidence) / 2)
+    end
+end

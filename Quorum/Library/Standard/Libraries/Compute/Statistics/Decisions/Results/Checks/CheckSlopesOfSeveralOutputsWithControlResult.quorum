@@ -1,0 +1,103 @@
+package Libraries.Compute.Statistics.Decisions.Results.Checks
+
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Models.CompareMeansOfSeveralOutputsWithControlResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateEffectTest
+use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateStatistic
+
+/*
+    The CheckSlopesOfSeveralOutputsWithControlResult class is the result of
+    the test of homogeneity of regression slopes for a MANCOVA.
+
+    The check of equal regression slopes for a MANCOVA: the MANCOVA with
+    each numerical control variable's interactions with the categorical
+    inputs added, each tested with the four multivariate statistics. From
+    the Models package's GeneralLinearModel.
+
+    The model's significance: none (one multivariate test for each added
+    interaction), so HasModelSignificance is false. It runs before a
+    MANCOVA in its sequence.
+
+    A TestResultListener receives it in VisitCheckSlopesOfSeveralOutputsWithControl.
+
+    How a design leads here:
+        - the kind: GetSlopesCheck (PreparedTest's CHECK_SLOPES), or
+          the step before a MANCOVA (its GetBefore);
+        - the design: categorical inputs, numerical control variables and
+          two or more numerical outputs.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Checks.CheckSlopesOfSeveralOutputsWithControlResult
+
+    // an imaginary study's data: Group is categorical; Pretest, Score and Hours are numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalControl("Pretest")
+    design:AddNumericalOutput("Score")
+    design:AddNumericalOutput("Hours")
+    TestResult result = design:GetSlopesCheck(frame):Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CheckSlopesOfSeveralOutputsWithControlResult slopes = cast(CheckSlopesOfSeveralOutputsWithControlResult, result)
+    output slopes:GetRows():GetSize() + " effects tested"
+*/
+class CheckSlopesOfSeveralOutputsWithControlResult is CompareMeansOfSeveralOutputsWithControlResult
+    /*
+        Returns the check in APA style, as the sentences of a Results section
+        that come before the MANCOVA's (a CompareMeansOfSeveralOutputsWithControlResult's
+        formal summary includes them): why homogeneity of regression slopes
+        matters, the interaction terms tested, each one's Pillai's trace with
+        its F approximation and p, and the conclusion. Only the added
+        interactions are reported, not the slopes model's other effects. The
+        terms are called significant at p < .05.
+
+        Attribute: Returns The summary.
+    */
+    action GetFormalSummary returns text
+        PsychologyFormatting apa
+        MultivariateStatistic names
+        Array<text> interactions
+        text tests = ""
+        boolean differed = false
+        Array<MultivariateEffectTest> effects = GetRows()
+        integer i = 0
+        repeat while i < effects:GetSize()
+            MultivariateEffectTest row = effects:Get(i)
+            if row:GetName():Contains(":")
+                interactions:Add(apa:Interaction(row:GetName()))
+                tests = tests + ReportRow(row)
+                MultivariateStatistic pillai = row:GetStatistic(names:PILLAI)
+                if pillai not= undefined
+                    if apa:IsSignificant(pillai:GetProbability())
+                        differed = true
+                    end
+                end
+            end
+            i = i + 1
+        end
+        text summary = "Before the multivariate analysis of covariance, we analyzed the homogeneity of regression slopes, to check that " +
+            "the relationship between each control variable and the outputs was the same in every group, as the MANCOVA assumes: if it " +
+            "differed, the difference between the groups would depend on the value of the control variable, and a single adjusted " +
+            "comparison could mislead. We tested this with the " + apa:JoinWords(interactions) +
+            apa:Plural(interactions:GetSize(), " interaction", " interactions") + ". " + tests
+        if differed
+            summary = summary + "The regression slopes therefore differed across groups and the assumption was not met; the adjusted " +
+                "comparison holds only at the mean of the control variables and should be interpreted with caution."
+        else
+            summary = summary + "The regression slopes were therefore treated as equal across groups."
+        end
+        return summary
+    end
+
+    /* Calls the listener's VisitCheckSlopesOfSeveralOutputsWithControl. */
+    action Visit(TestResultListener listener)
+        listener:VisitCheckSlopesOfSeveralOutputsWithControl(me)
+    end
+end

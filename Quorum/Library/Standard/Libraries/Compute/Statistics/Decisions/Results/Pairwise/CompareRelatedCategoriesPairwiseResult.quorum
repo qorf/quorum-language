@@ -1,0 +1,64 @@
+package Libraries.Compute.Statistics.Decisions.Results.Pairwise
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareRelatedCategoriesPairwiseResult class is the result of pairwise
+    McNemar's tests.
+
+    McNemar's (or McNemar-Bowker's) test for each pair of measurements of
+    the same subjects, with Bonferroni's correction. From CompareCountsPairwise.
+
+    The model's significance: none: pairwise comparisons are many tests with
+    no overall one, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareRelatedCategoriesPairwise.
+
+    How a design leads here:
+        - the design: a repeated input (with SetSubjectIdentifier) with
+          three or more levels and a categorical output (after Cochran's Q
+          in its sequence);
+        - the kind: GetPairwiseTest (PreparedTest's COMPARE_PAIRWISE),
+          or the comparison's own sequence, where the pairwise comparisons
+          run after it (its GetAfter) unless IncludePairwise(false);
+        - the library: McNemar's test for each pair of levels (the
+          standard library's CompareCountsPairwise).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedCategoriesPairwiseResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+
+    // an imaginary study's data: each Person answered in three Sessions; Passed is categorical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddCategoricalOutput("Passed")
+    TestResult result = design:GetPairwiseTest(frame):Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareRelatedCategoriesPairwiseResult pairs = cast(CompareRelatedCategoriesPairwiseResult, result)
+    PairwiseComparison pair = pairs:GetPairs():Get(0)
+    output pair:GetFirst() + " and " + pair:GetSecond() + ": " + pair:GetStatistic()
+*/
+class CompareRelatedCategoriesPairwiseResult is ComparePairwiseResult
+
+    /* Returns "χ²", the symbol of each pair's statistic. */
+    action GetStatisticSymbol returns text
+        return "χ²"
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "McNemar's tests"
+    end
+
+    /* Calls the listener's VisitCompareRelatedCategoriesPairwise. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareRelatedCategoriesPairwise(me)
+    end
+end

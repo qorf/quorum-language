@@ -1,0 +1,117 @@
+package Libraries.Compute.Statistics.Decisions.Results.Categories
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareTwoRelatedCategoriesResult class is the result of McNemar's test.
+
+    McNemar's test: whether a two-category output changes between two
+    measurements of the same subjects. From
+    CompareCounts:CompareSeveralRelatedCounts.
+
+    The model's significance: chi-squared (b - c)^2 / (b + c), with 1 degree
+    of freedom, and its p-value.
+
+    A TestResultListener receives it in VisitCompareTwoRelatedCategories.
+
+    How a design leads here:
+        - the variables: a repeated input (with SetSubjectIdentifier) and
+          a categorical output, so Choose picks a comparison of related
+          counts (COMPARE_COUNTS);
+        - the data: two measurements and two categories: McNemar's test.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareTwoRelatedCategoriesResult
+
+    // an imaginary study's data: each Person answered in two Sessions; Passed is categorical (Yes or No)
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddCategoricalOutput("Passed")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareTwoRelatedCategoriesResult mcnemar = cast(CompareTwoRelatedCategoriesResult, result)
+    output "chi-squared = " + mcnemar:GetStatistic() + ", p = " + mcnemar:GetModelSignificance()
+*/
+class CompareTwoRelatedCategoriesResult is TestResult
+    text firstMeasurement = ""
+    text secondMeasurement = ""
+    text firstCategory = ""
+    text secondCategory = ""
+    number firstToSecond = 0
+    number secondToFirst = 0
+
+    /*
+        Sets the two changes, from the standard library's table: how many
+        subjects were in firstCategoryName at the first measurement and
+        secondCategoryName at the second (toSecond), and the reverse
+        (toFirst). A one-sided test needs them. TestRunner calls this.
+    */
+    action SetChanges(text firstMeasurementName, text secondMeasurementName, text firstCategoryName, text secondCategoryName, number toSecond, number toFirst)
+        firstMeasurement = firstMeasurementName
+        secondMeasurement = secondMeasurementName
+        firstCategory = firstCategoryName
+        secondCategory = secondCategoryName
+        firstToSecond = toSecond
+        secondToFirst = toFirst
+    end
+
+    /* Returns the first measurement, such as Before, or an empty text. */
+    action GetFirstMeasurement returns text
+        return firstMeasurement
+    end
+
+    /* Returns the second measurement, such as After, or an empty text. */
+    action GetSecondMeasurement returns text
+        return secondMeasurement
+    end
+
+    /*
+        Returns how many subjects were in one category at the first
+        measurement and the other at the second, or -1 if the categories
+        aren't the test's two.
+
+        Attribute: Parameter fromCategory The category at the first measurement.
+        Attribute: Parameter toCategory The category at the second measurement.
+    */
+    action GetChangeCount(text fromCategory, text toCategory) returns number
+        if fromCategory = firstCategory and toCategory = secondCategory
+            return firstToSecond
+        elseif fromCategory = secondCategory and toCategory = firstCategory
+            return secondToFirst
+        end
+        return -1
+    end
+
+    /* Returns the test in APA style: its statistic with the degrees of freedom, and p. */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if not HasModelSignificance()
+            return ""
+        end
+        text verdict = " did not change significantly"
+        if apa:IsSignificant(GetModelSignificance())
+            verdict = " changed significantly"
+        end
+        return "The categories of " + GetOutcome() + verdict + " across the measurements, χ²(" + apa:Whole(GetDegreesOfFreedom()) + ") = " +
+            apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance()) + "."
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "McNemar's test"
+    end
+
+    /* Calls the listener's VisitCompareTwoRelatedCategories. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareTwoRelatedCategories(me)
+    end
+end

@@ -1,0 +1,98 @@
+package Libraries.Compute.Statistics.Decisions.Results.Parts
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+
+/*
+    The MultivariateStatistic class is one of the four statistics for a
+    term in a MANCOVA or MANOVA: Wilks' lambda, Pillai's trace, the
+    Hotelling-Lawley trace or Roy's greatest root, with its F approximation,
+    degrees of freedom and p-value. The F approximations follow statsmodels'
+    multivariate_stats (Rao's F for Wilks' lambda, McKeon's for the
+    Hotelling-Lawley trace).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateStatistic
+
+    MultivariateStatistic statistic
+    statistic:Set("Pillai's trace", 0.108649, 6, 1186, 11.354963, 0.0)
+    output statistic:ToText()
+*/
+class MultivariateStatistic
+    public constant text WILKS = "Wilks' lambda"
+    public constant text PILLAI = "Pillai's trace"
+    public constant text HOTELLING_LAWLEY = "Hotelling-Lawley trace"
+    public constant text ROY = "Roy's greatest root"
+
+    text name = ""
+    number value = 0
+    number numeratorDegreesOfFreedom = 0
+    number denominatorDegreesOfFreedom = 0
+    number fValue = 0
+    number probability = 0
+
+    /*
+        This action sets the statistic. GeneralLinearModel calls this.
+
+        Attribute: Parameter statisticName WILKS, PILLAI, HOTELLING_LAWLEY or ROY.
+
+        Attribute: Parameter statisticValue The statistic.
+
+        Attribute: Parameter numerator The F approximation's numerator degrees of freedom.
+
+        Attribute: Parameter denominator Its denominator degrees of freedom (not always a whole number).
+
+        Attribute: Parameter f The F value.
+
+        Attribute: Parameter p The p-value.
+    */
+    action Set(text statisticName, number statisticValue, number numerator, number denominator, number f, number p)
+        name = statisticName
+        value = statisticValue
+        numeratorDegreesOfFreedom = numerator
+        denominatorDegreesOfFreedom = denominator
+        fValue = f
+        probability = p
+    end
+
+    /* This action returns the statistic's name, such as Pillai's trace. */
+    action GetName returns text
+        return name
+    end
+
+    /* This action returns the statistic's value. */
+    action GetValue returns number
+        return value
+    end
+
+    /* This action returns the F approximation's numerator degrees of freedom. */
+    action GetNumeratorDegreesOfFreedom returns number
+        return numeratorDegreesOfFreedom
+    end
+
+    /* This action returns the F approximation's denominator degrees of freedom. */
+    action GetDenominatorDegreesOfFreedom returns number
+        return denominatorDegreesOfFreedom
+    end
+
+    /* This action returns the F value. */
+    action GetF returns number
+        return fValue
+    end
+
+    /* This action returns the p-value. */
+    action GetProbability returns number
+        return probability
+    end
+
+    /*
+        This action returns the statistic in words, such as
+        "Pillai's trace = 0.109, F(6, 1186) = 11.355, p < 0.001".
+
+        Attribute: Returns The statistic in words.
+    */
+    action ToText returns text
+        PsychologyFormatting apa
+        return name + " = " + apa:Fixed(value, 4) + ", F(" + apa:Fixed(numeratorDegreesOfFreedom, 2) + ", " +
+            apa:Fixed(denominatorDegreesOfFreedom, 2) + ") = " + apa:Fixed(fValue, 3) + ", " + apa:Probability(probability)
+    end
+end

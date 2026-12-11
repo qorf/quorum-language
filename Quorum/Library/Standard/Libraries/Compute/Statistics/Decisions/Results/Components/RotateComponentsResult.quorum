@@ -1,0 +1,92 @@
+package Libraries.Compute.Statistics.Decisions.Results.Components
+
+use Libraries.Compute.Matrix
+use Libraries.Compute.Statistics.DataFrame
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The RotateComponentsResult class is the result of the varimax rotation
+    of a principal component analysis's loadings.
+
+    The rotation of a principal component analysis's loadings, the last
+    step of its sequence: varimax by default (an orthogonal rotation, the
+    standard library's UncorrelatedComponentRotation), so each component
+    loads strongly on fewer variables; oblimin (CorrelatedComponentRotation,
+    an oblique rotation) when the test asks for correlated components.
+    It is a transformation, not a test: it has the rotated loadings and the
+    rotation matrix. From the standard library's PrincipalComponentAnalysis
+    with a rotation.
+
+    The model's significance: none (a rotation isn't a test), so
+    HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitRotateComponents.
+
+    How a design leads here:
+        - the variables: two or more numerical inputs and no output, so
+          Choose picks a principal component analysis
+          (PRINCIPAL_COMPONENTS);
+        - the sequence: the varimax rotation runs after the analysis,
+          unless IncludeRotation(false) (GetAfter).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Components.RotateComponentsResult
+
+    // an imaginary study's data: Reading, Writing, Math and Science are numerical scores
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddNumericalInput("Reading")
+    design:AddNumericalInput("Writing")
+    design:AddNumericalInput("Math")
+    design:AddNumericalInput("Science")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    TestResult after = result:GetAfter():Get(0)
+    RotateComponentsResult rotation = cast(RotateComponentsResult, after)
+    output rotation:GetRotation()
+*/
+class RotateComponentsResult is TestResult
+    text rotation = ""
+    DataFrame loadings = undefined
+    Matrix rotationMatrix = undefined
+
+    action SetRotation(text name, DataFrame rotatedLoadings, Matrix matrix)
+        rotation = name
+        loadings = rotatedLoadings
+        rotationMatrix = matrix
+    end
+
+    /* Returns the rotation's name, as the standard library gives it. */
+    action GetRotation returns text
+        return rotation
+    end
+
+    /* Returns the rotated loadings, a row for each variable and a column for each component. */
+    action GetLoadings returns DataFrame
+        return loadings
+    end
+
+    /* Returns the rotation matrix, or undefined. */
+    action GetRotationMatrix returns Matrix
+        return rotationMatrix
+    end
+
+    /* Returns the rotation in APA style. */
+    action ReportTest returns text
+        if GetRotation() = ""
+            return ""
+        end
+        return "The loadings were then rotated (" + GetRotation() + ")."
+    end
+
+    /* Calls the listener's VisitRotateComponents. */
+    action Visit(TestResultListener listener)
+        listener:VisitRotateComponents(me)
+    end
+end

@@ -1,0 +1,136 @@
+package Libraries.Compute.Statistics.Decisions.Results.Parts
+
+/*
+    The PairwiseComparison class is one comparison of a pairwise (post hoc)
+    test: the two groups (for a factorial design, cells named by their
+    levels joined with periods), the difference between them where the test
+    computes one (the first's mean or mean rank minus the second's), its
+    standard error, the statistic, its degrees of freedom and the p-values.
+
+    GetProbability is the p-value before any correction for the number of
+    comparisons, and GetAdjustedProbability the p-value corrected for them
+    (Tukey's and Games-Howell's studentized range, Nemenyi's, or
+    Bonferroni's). A pairwise test gives one or both; the one it doesn't is
+    NaN. HasAdjustedProbability says which.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+
+    PairwiseComparison pair
+    pair:SetGroups("ctrl", "trt1")
+    pair:SetStatistic(1.12, 27)
+    pair:SetAdjustedProbability(0.39)
+    output pair:GetFirst() + " and " + pair:GetSecond() + ": " + pair:GetAdjustedProbability()
+*/
+class PairwiseComparison
+    text source = ""
+    text first = ""
+    text second = ""
+    number difference = 0
+    number standardError = 0
+    number statistic = 0
+    number degreesOfFreedom = 0
+    number probability = 0
+    number adjustedProbability = 0
+    number effectSize = 0
+
+    on create
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        difference = notANumber
+        standardError = notANumber
+        statistic = notANumber
+        degreesOfFreedom = notANumber
+        probability = notANumber
+        adjustedProbability = notANumber
+        effectSize = notANumber
+    end
+
+    /* Sets the pair's effect size, such as Rosenthal's r for a rank test. */
+    action SetEffectSize(number value)
+        effectSize = value
+    end
+
+    /* Returns the pair's effect size (Rosenthal's r for the pairwise Wilcoxon and Mann-Whitney tests), or NaN. */
+    action GetEffectSize returns number
+        return effectSize
+    end
+
+    /* Sets the effect the pair belongs to, for a factorial design: a factor, or factors joined by colons. */
+    action SetSource(text value)
+        source = value
+    end
+
+    /* Returns the effect the pair belongs to, or an empty text for a single factor. */
+    action GetSource returns text
+        return source
+    end
+
+    action SetGroups(text firstGroup, text secondGroup)
+        first = firstGroup
+        second = secondGroup
+    end
+
+    action SetDifference(number value, number error)
+        difference = value
+        standardError = error
+    end
+
+    action SetStatistic(number value, number df)
+        statistic = value
+        degreesOfFreedom = df
+    end
+
+    action SetProbability(number value)
+        probability = value
+    end
+
+    action SetAdjustedProbability(number value)
+        adjustedProbability = value
+    end
+
+    /* Returns the first group. */
+    action GetFirst returns text
+        return first
+    end
+
+    /* Returns the second group. */
+    action GetSecond returns text
+        return second
+    end
+
+    /* Returns the difference, the first minus the second, or NaN. */
+    action GetDifference returns number
+        return difference
+    end
+
+    /* Returns the difference's standard error, or NaN. */
+    action GetStandardError returns number
+        return standardError
+    end
+
+    /* Returns the statistic (t, q, z, U or chi-squared, as the test computes it). */
+    action GetStatistic returns number
+        return statistic
+    end
+
+    /* Returns the statistic's degrees of freedom, or NaN. */
+    action GetDegreesOfFreedom returns number
+        return degreesOfFreedom
+    end
+
+    /* Returns the p-value before correcting for the number of comparisons, or NaN. */
+    action GetProbability returns number
+        return probability
+    end
+
+    /* Returns the p-value corrected for the number of comparisons, or NaN. */
+    action GetAdjustedProbability returns number
+        return adjustedProbability
+    end
+
+    /* Returns true if the test gives a corrected p-value. */
+    action HasAdjustedProbability returns boolean
+        return adjustedProbability = adjustedProbability
+    end
+end

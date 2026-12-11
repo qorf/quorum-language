@@ -1,0 +1,77 @@
+package Libraries.Compute.Statistics.Decisions.Results.Parts
+
+use Libraries.Containers.Array
+
+/*
+    The MultivariateEffectTest class is one term's row in a MANCOVA or
+    MANOVA: its degrees of freedom and the four multivariate statistics
+    (Wilks' lambda, Pillai's trace, the Hotelling-Lawley trace and Roy's
+    greatest root), from its Type II hypothesis matrix.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.Models.MultivariateEffectTest
+    
+    MultivariateEffectTest test
+    MultivariateStatistic pillai
+    pillai:Set(pillai:PILLAI, 0.379, 3, 60, 12.18, 0.0000025)
+    test:SetName("SES", 1)
+    test:Add(pillai)
+    output test:GetStatistic(pillai:PILLAI):GetF()
+*/
+class MultivariateEffectTest
+    text name = ""
+    integer degreesOfFreedom = 0
+    Array<MultivariateStatistic> statistics
+
+    /*
+        This action sets the term's name and degrees of freedom.
+        GeneralLinearModel calls this.
+
+        Attribute: Parameter termName The term's name.
+
+        Attribute: Parameter df The term's degrees of freedom.
+    */
+    action SetName(text termName, integer df)
+        name = termName
+        degreesOfFreedom = df
+    end
+
+    /* This action adds one of the four statistics. GeneralLinearModel calls this. */
+    action Add(MultivariateStatistic statistic)
+        statistics:Add(statistic)
+    end
+
+    /* This action returns the term's name. */
+    action GetName returns text
+        return name
+    end
+
+    /* This action returns the term's degrees of freedom. */
+    action GetDegreesOfFreedom returns integer
+        return degreesOfFreedom
+    end
+
+    /* This action returns the four statistics. */
+    action GetStatistics returns Array<MultivariateStatistic>
+        return statistics
+    end
+
+    /*
+        This action returns one statistic by name, or undefined: one of
+        MultivariateStatistic's WILKS, PILLAI, HOTELLING_LAWLEY or ROY.
+
+        Attribute: Parameter statisticName The statistic's name.
+
+        Attribute: Returns The statistic.
+    */
+    action GetStatistic(text statisticName) returns MultivariateStatistic
+        integer i = 0
+        repeat while i < statistics:GetSize()
+            if statistics:Get(i):GetName() = statisticName
+                return statistics:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+end

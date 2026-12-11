@@ -1,0 +1,66 @@
+package Libraries.Compute.Statistics.Decisions.Results.Pairwise
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareMeansPairwiseUnequalVariancesResult class is the result of
+    the Games-Howell test.
+
+    The Games-Howell test: Tukey's comparisons without assuming equal
+    variances, each with Welch's degrees of freedom (CorrectForEveryPair,
+    AssumeEqualVariances(false)). From CompareMeansPairwise.
+
+    The model's significance: none: pairwise comparisons are many tests with
+    no overall one, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareMeansPairwiseUnequalVariances.
+
+    How a design leads here:
+        - the design: categorical inputs (or repeated inputs) with three
+          or more groups, and a numerical output;
+        - the kind: GetPairwiseTest (PreparedTest's COMPARE_PAIRWISE),
+          or the comparison's own sequence, where the pairwise comparisons
+          run after it (its GetAfter) unless IncludePairwise(false);
+        - the options: CorrectForEveryPair (the default) with
+          AssumeEqualVariances(false): the Games-Howell test.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.PreparedTest
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareMeansPairwiseUnequalVariancesResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+
+    // an imaginary study's data: Group has three groups (Reading, Video and Tutor), Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    PreparedTest test = design:GetPairwiseTest(frame)
+    test:AssumeEqualVariances(false)
+    TestResult result = test:Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareMeansPairwiseUnequalVariancesResult pairs = cast(CompareMeansPairwiseUnequalVariancesResult, result)
+    PairwiseComparison pair = pairs:GetPairs():Get(0)
+    output pair:GetFirst() + " and " + pair:GetSecond() + ": " + pair:GetStatistic()
+*/
+class CompareMeansPairwiseUnequalVariancesResult is ComparePairwiseResult
+
+    /* Returns "t", the symbol of each pair's statistic. */
+    action GetStatisticSymbol returns text
+        return "t"
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "the Games-Howell test"
+    end
+
+    /* Calls the listener's VisitCompareMeansPairwiseUnequalVariances. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareMeansPairwiseUnequalVariances(me)
+    end
+end

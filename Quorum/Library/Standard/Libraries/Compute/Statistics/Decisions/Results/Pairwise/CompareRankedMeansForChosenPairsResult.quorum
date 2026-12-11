@@ -1,0 +1,70 @@
+package Libraries.Compute.Statistics.Decisions.Results.Pairwise
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareRankedMeansForChosenPairsResult class is the result
+    of Dunn's test (after a Kruskal-Wallis test).
+
+    Dunn's test after a Kruskal-Wallis test: each pair's mean ranks compared
+    with the normal distribution, tie corrected, with Bonferroni's
+    correction (CorrectForChosenPairs). From
+    CompareMeansPairwise with Ranked.
+
+    The model's significance: none: pairwise comparisons are many tests with
+    no overall one, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareRankedMeansForChosenPairs.
+
+    How a design leads here:
+        - the design: a ranked output (or a numerical output with
+          Nonparametric), and a categorical input with three or more
+          groups;
+        - the kind: GetPairwiseTest (PreparedTest's COMPARE_PAIRWISE),
+          or the comparison's own sequence, where the pairwise comparisons
+          run after it (its GetAfter) unless IncludePairwise(false);
+        - the options: CorrectForChosenPairs(true): Dunn's test, with Bonferroni's
+          correction. Despite the class's name, Dunn's test doesn't assume
+          or correct for unequal variances; AssumeEqualVariances doesn't
+          choose it.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.PreparedTest
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRankedMeansForChosenPairsResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+
+    // an imaginary study's data: Group has three groups; Rating is ranked
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddRankedOutput("Rating")
+    PreparedTest test = design:GetPairwiseTest(frame)
+    test:CorrectForChosenPairs(true)
+    TestResult result = test:Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareRankedMeansForChosenPairsResult pairs = cast(CompareRankedMeansForChosenPairsResult, result)
+    PairwiseComparison pair = pairs:GetPairs():Get(0)
+    output pair:GetFirst() + " and " + pair:GetSecond() + ": " + pair:GetStatistic()
+*/
+class CompareRankedMeansForChosenPairsResult is ComparePairwiseResult
+
+    /* Returns "z", the symbol of each pair's statistic. */
+    action GetStatisticSymbol returns text
+        return "z"
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Dunn's test"
+    end
+
+    /* Calls the listener's VisitCompareRankedMeansForChosenPairs. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareRankedMeansForChosenPairs(me)
+    end
+end

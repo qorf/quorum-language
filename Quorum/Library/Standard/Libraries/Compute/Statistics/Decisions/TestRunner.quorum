@@ -1,0 +1,3470 @@
+package Libraries.Compute.Statistics.Decisions
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Integer32BitArray
+use Libraries.Containers.Iterator
+use Libraries.Compute.Vector
+use Libraries.Compute.Matrix
+use Libraries.Compute.Statistics.DataFrame
+use Libraries.Compute.Statistics.DataFrameColumn
+use Libraries.Compute.Statistics.DataFrameSelection
+use Libraries.Compute.Statistics.Tests.ExperimentalDesign
+use Libraries.Compute.Statistics.Tests.CompareMeans
+use Libraries.Compute.Statistics.Tests.CompareCounts
+use Libraries.Compute.Statistics.Tests.CorrelateGroups
+use Libraries.Compute.Statistics.Tests.PrincipalComponentAnalysis
+use Libraries.Compute.Statistics.Tests.CompareDistributions
+use Libraries.Compute.Statistics.Tests.CompareVariances
+use Libraries.Compute.Statistics.Tests.CompareMeansPairwise
+use Libraries.Compute.Statistics.Tests.CompareCountsPairwise
+use Libraries.Compute.Statistics.Tests.CheckReducibility
+use Libraries.Compute.Statistics.Tests.CheckReducibilityStrength
+use Libraries.Compute.Statistics.Reporting.StatisticalTestResult
+use Libraries.Compute.Statistics.Reporting.CompareMeansResult
+use Libraries.Compute.Statistics.Reporting.CompareCountsResult
+use Libraries.Compute.Statistics.Reporting.CompareVariancesResult
+use Libraries.Compute.Statistics.Reporting.CompareDistributionsResult
+use Libraries.Compute.Statistics.Reporting.CorrelateGroupsResult
+use Libraries.Compute.Statistics.Decisions.Models.GeneralLinearModel
+use Libraries.Compute.Statistics.Decisions.Models.DesignTermBuilder
+use Libraries.Compute.Statistics.Decisions.Models.MixedModel
+use Libraries.Compute.Statistics.Decisions.Models.ModelTerm
+use Libraries.Compute.Statistics.Decisions.Models.RepeatedMeasuresModel
+use Libraries.Compute.Statistics.Decisions.Models.CountTable
+use Libraries.Compute.Statistics.Decisions.Models.LikelihoodRatioTest
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.Results.Models.CompareMeansWithControlResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareMeansTableResult
+use Libraries.Compute.Statistics.Decisions.Results.Components.CheckReducibilityResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareSeveralCovariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareSeveralVariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareSeveralRelatedCategoriesResult
+use Libraries.Compute.Statistics.Decisions.Results.Components.RotateComponentsResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRankedMeansPairwiseBuiltOnSignificantTestResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseCorrelation
+use Libraries.Compute.Statistics.Decisions.Results.Correlation.CorrelationResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRankedMeansForChosenPairsResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareMeansAcrossFactorsResult
+use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareMeansOfSeveralOutputsAcrossFactorsResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralRelatedMeansFactorialResult
+use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareSeveralRelatedRankedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareMeansPairwiseUnequalVariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Categories.GoodnessOfFitResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.NormalityCheck
+use Libraries.Compute.Statistics.Decisions.Results.Parts.Descriptives
+use Libraries.Compute.Statistics.Decisions.Results.Parts.CategoryFrequency
+use Libraries.Compute.Math
+use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareSeveralCategoriesResult
+use Libraries.Compute.Statistics.Decisions.Results.Components.CheckReducibilityStrengthResult
+use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareSeveralRankedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareSeveralVariancesAroundMeanResult
+use Libraries.Compute.Statistics.Decisions.Results.Models.MixedModelResult
+use Libraries.Compute.Statistics.Decisions.Results.Models.CompareMeansOfSeveralOutputsWithControlResult
+use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareTwoRankedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareMeansForChosenPairsResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareSeveralRelatedVariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareTwoRelatedCategoriesSeveralLevelsResult
+use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareTwoRelatedCategoriesResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareMixedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareRelatedMeansOfSeveralOutputsAcrossFactorsResult
+use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareMultivariateMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateEffectTest
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CheckSlopesOfSeveralOutputsWithControlResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateStatistic
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRankedMeansPairwiseResult
+use Libraries.Compute.Statistics.Decisions.Results.NoTestResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareToMeanResult
+use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareToRankedMeanResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareMeansOfSeveralOutputsResult
+use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareRelatedMeansOfSeveralOutputsResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralRelatedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareTwoRelatedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareTwoRelatedRankedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareCategoriesPairwiseResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRankedMeansEachPairSeparatelyResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedCategoriesPairwiseResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedMeansEachPairSeparatelyResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.ComparePairwiseResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareMeansEachPairSeparatelyResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareMeansEachPairSeparatelyUnequalVariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedRankedMeansEachPairSeparatelyResult
+use Libraries.Compute.Statistics.Decisions.Results.Correlation.CorrelateResult
+use Libraries.Compute.Statistics.Decisions.Results.Components.PrincipalComponentAnalysisResult
+use Libraries.Compute.Statistics.Decisions.Results.Correlation.RegressionResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedRankedMeansPairwiseBuiltOnSignificantTestResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedRankedMeansForChosenPairsResult
+use Libraries.Compute.Statistics.Decisions.Results.Models.CompareSeveralRelatedMeansWithControlResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedRankedMeansPairwiseResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareDistributionToNormalResult
+use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareSignedRanksResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CheckEqualSlopesResult
+use Libraries.Compute.Statistics.Decisions.Results.Correlation.CorrelateRankedResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareTwoMeansEqualVariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareTwoResult
+use Libraries.Compute.Statistics.Distributions.HeavyTailNormalDistribution
+use Libraries.Compute.Statistics.Distributions.IndependentSuccessCountDistribution
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareMeansPairwiseResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralMeansUnequalVariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareTwoMeansResult
+use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+use Libraries.Compute.Statistics.Decisions.Variables.InteractionTerm
+use Libraries.Compute.Statistics.Distributions.ClassificationDistribution
+use Libraries.Compute.Statistics.Distributions.NormalDistribution
+
+/*
+    TestRunner runs the test a design leads to and builds its result.
+    ModelDesign's RunWith makes one for each run, after TestChooser has
+    chosen the family of test; a program uses ModelDesign or PreparedTest
+    rather than this class.
+
+    Running resolves the exact test and builds its own result class: the
+    standard library decides some details from the data (two groups or
+    more, one factor or several, ties), and the runner reads which test the
+    library ran from its formal name ("Welch Two Sample t-test", "One-Way
+    Analysis of Variance", ...) and copies the library's values, kept by
+    name, into the typed fields of that test's result (a
+    CompareTwoMeansResult for Welch's t-test, a CompareSeveralMeansResult
+    for the one-way ANOVA, ...). The Decisions.Models package's models
+    (GeneralLinearModel, RepeatedMeasuresModel, MixedModel, CountTable) build
+    their results directly. It also applies a PreparedTest's one-sided and
+    expected-value hypotheses, describes the data for the formal summary,
+    and notes options that didn't apply.
+
+    For a comparison (PreparedTest's COMPARE kind) it runs the test's
+    sequence around it, each step its own result in the main result's
+    children, in this order:
+        - before: the assumption checks (IncludeAssumptionChecks):
+          Shapiro-Wilk and, for independent groups, Brown-Forsythe (or
+          Levene with UseMeanAsCenter) before a t-test or ANOVA; Box's M
+          before a MANOVA; Bartlett's test of sphericity and the
+          Kaiser-Meyer-Olkin measure before a principal component analysis;
+          the check of equal slopes before an ANCOVA or MANCOVA;
+        - after: the pairwise comparisons (IncludePairwise), when there are
+          more than two groups: after a one-way, factorial, repeated
+          measures or mixed ANOVA (Tukey's test by default), a
+          Kruskal-Wallis or Friedman test (Nemenyi's by default), a
+          chi-squared test of independence with three or more groups of the
+          input (pairwise chi-squared) and Cochran's Q (pairwise McNemar);
+          the varimax rotation after a principal component analysis
+          (IncludeRotation).
+    Every step runs whether or not the test before it was significant. A
+    step that can't run (too few values, say) is left out, and the main
+    result's notes say why. The other kinds of test (a normality check run
+    on its own, say) have no sequence.
+
+    Where a test has no model significance in the standard library, the
+    runner computes it (see each result class's description):
+        - a factorial ANOVA: the whole-model F, from the same factorial
+          model fitted by the Models package's GeneralLinearModel (the residual is the same as
+          the library's; the model's sum of squares is the total minus the
+          residual);
+        - the check of equal slopes: the F test of the added interaction
+          terms together;
+        - a linear mixed model: a likelihood ratio test against the
+          intercept-only model, both fitted by maximum likelihood;
+        - a principal component analysis: Bartlett's test of sphericity, its
+          first step.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    // ModelDesign's Run uses a TestRunner
+    TestResult result = design:Run(frame)
+    output result:GetFormalSummary()
+*/
+class TestRunner
+    // IndexOf's result when a column isn't found
+    private constant integer NOT_FOUND = -1
+
+    // an interaction needs at least two variables
+    private constant integer FEWEST_INTERACTION_TERMS = 2
+
+    // chooses each step of a sequence, and describes the design
+    TestChooser chooser
+    // the design, for the Models package's GeneralLinearModel
+    ModelDesign modelDesign = undefined
+    Array<ModelVariable> variables
+    Array<InteractionTerm> interactions
+    text subjectIdentifier = ""
+    number comparisonValue = 0
+    number notANumber = 0
+
+    // notes from the sequence's steps, and whether the last result built wants pairwise comparisons after it
+    text sequenceNotes = ""
+    boolean pairwiseWanted = false
+    // the number of fixed terms BuildMixedModel added
+    integer mixedTermCount = 0
+    // whether the run's test assumes equal variances (AssumeEqualVariances(true)), for the formal summary's decision
+    boolean equalVariancesAssumed = false
+    // for OptionNotes: whether any step of the run read the pairwise approach, and whether a pairwise
+    // comparison of ranks built on the overall test (BuildOnSignificantTest)
+    boolean pairwiseApproachUsed = false
+    boolean rankErrorBuilt = false
+    // for OptionNotes: whether a check of equal variances (Brown-Forsythe's or Levene's) ran, which UseMeanAsCenter changes
+    boolean centerUsed = false
+    // whether ExpectGreaterThan, ExpectLessThan, SetExpectedDifference and the expected values applied
+    boolean hypothesisUsed = false
+    boolean expectedValuesUsed = false
+
+    on create
+        notANumber = notANumber:GetNotANumberValue()
+    end
+
+    /*
+        This action copies the design's variables, interactions, subject
+        identifier and comparison value, for the runner and its chooser.
+        ModelDesign calls this.
+
+        Attribute: Parameter design The design.
+    */
+    action SetDesign(ModelDesign design)
+        modelDesign = design
+        variables = design:GetVariables()
+        interactions = design:GetInteractions()
+        subjectIdentifier = design:GetSubjectIdentifier()
+        comparisonValue = design:GetComparisonValue()
+        chooser:SetDesign(design)
+    end
+
+    /*
+        This action runs a chosen test on a data frame, with its sequence
+        for a comparison, and returns its result. ModelDesign's RunWith
+        calls this after checking the frame's columns and values, and puts
+        the frame's selection back afterward.
+
+        Attribute: Parameter choice The supported test, from TestChooser's Choose.
+
+        Attribute: Parameter frame The data.
+
+        Attribute: Parameter settings The PreparedTest, for its options.
+
+        Attribute: Returns The result.
+    */
+    action Run(TestChoice choice, DataFrame frame, PreparedTest settings) returns TestResult
+        sequenceNotes = ""
+        pairwiseApproachUsed = false
+        rankErrorBuilt = false
+        centerUsed = false
+        equalVariancesAssumed = (settings:GetVarianceAssumption() = settings:EQUAL_VARIANCES)
+        hypothesisUsed = false
+        expectedValuesUsed = false
+        // for one sample, an expected difference is the value compared with
+        boolean oneSample = (choice:GetTest() = choice:COMPARE_TO_VALUE) or (choice:GetTest() = choice:COMPARE_RANKED_TO_VALUE)
+        if oneSample and settings:HasExpectedDifference() and settings:GetKind() = settings:COMPARE
+            comparisonValue = settings:GetExpectedDifference()
+        end
+        TestResult result = RunStep(choice, frame, settings, true)
+        boolean wantsPairwise = pairwiseWanted
+        if settings:GetKind() = settings:COMPARE or settings:GetKind() = settings:CORRELATE
+            Describe(choice, frame, result)
+        end
+        if settings:GetKind() = settings:COMPARE
+            ApplyHypothesis(settings, result, oneSample)
+        end
+        if settings:GetKind() = settings:COMPARE
+            AddSequence(choice, frame, settings, result, wantsPairwise)
+        end
+        text notes = OptionNotes(choice, settings)
+        if sequenceNotes not= ""
+            notes = AddNote(notes, sequenceNotes)
+        end
+        result:SetNotes(notes)
+        return result
+    end
+
+    // ----------------------------------------------------------------
+    // Directional and expected-value hypotheses
+    // ----------------------------------------------------------------
+
+    /*
+        This action applies PreparedTest's ExpectGreaterThan,
+        ExpectLessThan, SetExpectedDifference, SetExpectedProportions and
+        SetExpectedCounts to a comparison's result, where they fit: a t-test
+        gets t, p, the mean difference and d for the hypothesis; a
+        goodness-of-fit test is computed against the expected proportions.
+        For one sample, the expected difference was already used as the
+        comparison value. Options that don't fit are noted by OptionNotes.
+
+        Attribute: Parameter settings The PreparedTest, for its options.
+        Attribute: Parameter result The comparison's result.
+        Attribute: Parameter oneSample True for a comparison with a value.
+    */
+    private action ApplyHypothesis(PreparedTest settings, TestResult result, boolean oneSample)
+        PreparedTest options
+        if oneSample and settings:HasExpectedDifference()
+            hypothesisUsed = true
+        end
+        if result is CompareTwoResult
+            if (settings:GetAlternative() not= options:DIFFERENT) or settings:HasExpectedDifference()
+                CompareTwoResult two = cast(CompareTwoResult, result)
+                ApplyToTTest(settings, two, oneSample)
+            end
+        elseif result is CompareSignedRanksResult
+            if settings:GetAlternative() not= options:DIFFERENT
+                CompareSignedRanksResult signed = cast(CompareSignedRanksResult, result)
+                ApplyToSignedRanks(settings, signed, oneSample)
+            end
+        elseif result is CompareTwoRankedMeansResult
+            if settings:GetAlternative() not= options:DIFFERENT
+                CompareTwoRankedMeansResult rankSums = cast(CompareTwoRankedMeansResult, result)
+                ApplyToRankSums(settings, rankSums)
+            end
+        elseif result is CompareTwoRelatedCategoriesResult
+            if settings:GetAlternative() not= options:DIFFERENT
+                CompareTwoRelatedCategoriesResult changes = cast(CompareTwoRelatedCategoriesResult, result)
+                ApplyToChanges(settings, changes)
+            end
+        elseif result is GoodnessOfFitResult
+            if (settings:GetExpectedProportions() not= "") or (settings:GetExpectedCounts() not= "")
+                GoodnessOfFitResult fit = cast(GoodnessOfFitResult, result)
+                ApplyExpectedValues(settings, fit)
+            end
+        end
+    end
+
+    /*
+        This action recomputes a t-test for a one-sided or shifted
+        hypothesis. The standard library's t-tests are two-sided with no
+        difference expected; from their t and the groups' means, the
+        standard error is the difference over t, and then t = (difference -
+        expected) / standard error, with the same degrees of freedom. The
+        difference is the first level minus the second: the reference level
+        second if one was chosen, otherwise the level order or alphabetical
+        order decides. Cohen's d becomes (difference - expected) over the
+        same standard deviation.
+    */
+    private action ApplyToTTest(PreparedTest settings, CompareTwoResult result, boolean oneSample)
+        PreparedTest options
+        number t = result:GetT()
+        number df = result:GetDegreesOfFreedom()
+        if t not= t or t = 0
+            sequenceNotes = AddNote(sequenceNotes, "The one-sided or expected-difference test couldn't be computed, because t was 0.")
+            return now
+        end
+        text firstName = ""
+        text secondName = ""
+        number difference = 0
+        number expected = 0
+        Array<Descriptives> groups = result:GetGroups()
+        if oneSample
+            if groups:GetSize() not= 1
+                return now
+            end
+            // the comparison value: the design's, or the expected difference that replaced it
+            difference = groups:Get(0):GetMean() - comparisonValue
+            result:SetProposedMean(comparisonValue)
+        else
+            if groups:GetSize() not= 2
+                return now
+            end
+            Array<text> order = OrderOfTwo(GroupingVariable(), groups:Get(0):GetName(), groups:Get(1):GetName())
+            firstName = order:Get(0)
+            secondName = order:Get(1)
+            difference = result:GetGroup(firstName):GetMean() - result:GetGroup(secondName):GetMean()
+            if settings:HasExpectedDifference()
+                expected = settings:GetExpectedDifference()
+            end
+        end
+        if difference not= difference or difference = 0
+            sequenceNotes = AddNote(sequenceNotes, "The one-sided or expected-difference test couldn't be computed, because the difference was 0.")
+            return now
+        end
+        number standardError = difference / t
+        if standardError < 0
+            standardError = -standardError
+        end
+        number shiftedT = (difference - expected) / standardError
+        HeavyTailNormalDistribution distribution
+        distribution:Setup(df)
+        number p = 0
+        if settings:GetAlternative() = options:GREATER
+            p = distribution:CumulativeDistribution(-shiftedT)
+        elseif settings:GetAlternative() = options:LESS
+            p = distribution:CumulativeDistribution(shiftedT)
+        else
+            number magnitude = shiftedT
+            if magnitude > 0
+                magnitude = -magnitude
+            end
+            p = 2.0 * distribution:CumulativeDistribution(magnitude)
+        end
+        number d = result:GetCohensD()
+        if d = d
+            if d < 0
+                d = -d
+            end
+            number absoluteDifference = difference
+            if absoluteDifference < 0
+                absoluteDifference = -absoluteDifference
+            end
+            d = d * (difference - expected) / absoluteDifference
+        end
+        result:SetModelSignificance("t", shiftedT, df, notANumber, p)
+        result:SetMeanDifference(difference)
+        result:SetCohensD(d)
+        // the effect size the result reports is the same d
+        if result:GetEffectSizeName() not= ""
+            result:SetEffectSize(result:GetEffectSizeName(), d)
+        end
+        result:SetHypothesis(settings:GetAlternative(), expected, firstName, secondName)
+        hypothesisUsed = true
+    end
+
+    /*
+        This action returns two levels of a variable in the order a
+        difference takes them, first minus second: the reference level
+        second if one was chosen; otherwise the level order if there is one;
+        otherwise alphabetical order (as R orders a factor's levels).
+    */
+    private action OrderOfTwo(ModelVariable variable, text one, text two) returns Array<text>
+        Array<text> order
+        boolean swap = false
+        if variable not= undefined and variable:HasReferenceLevel()
+            swap = (variable:GetReferenceLevel() = one)
+        elseif variable not= undefined and variable:HasLevelOrder()
+            swap = variable:GetLevelPosition(two) < variable:GetLevelPosition(one)
+        else
+            // alphabetical, as SortedCopy and the models order levels
+            Array<text> pair
+            pair:Add(one)
+            pair:Add(two)
+            pair:Sort()
+            swap = (pair:Get(0) = two) and (one not= two)
+        end
+        if swap
+            order:Add(two)
+            order:Add(one)
+        else
+            order:Add(one)
+            order:Add(two)
+        end
+        return order
+    end
+
+    // The design's categorical or repeated input, or undefined.
+    private action GroupingVariable returns ModelVariable
+        ModelVariable grouping = undefined
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:IsCategorical() and (variable:IsInput() or variable:IsRepeated())
+                grouping = variable
+            end
+            i = i + 1
+        end
+        return grouping
+    end
+
+    // The design's (first) output, or undefined.
+    private action OutputVariable returns ModelVariable
+        integer i = 0
+        repeat while i < variables:GetSize()
+            if variables:Get(i):IsOutput()
+                return variables:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        This action recomputes a Wilcoxon signed-rank test as one-sided, as
+        R's wilcox.test does with exact = FALSE: from the positive rank sum
+        V of n values (or differences), mean n(n + 1) / 4, variance
+        n(n + 1)(2n + 1) / 24 minus the tie correction sum / 48, and the
+        continuity correction c, z = (V - mean - c) / sd and p = P(Z >= z)
+        for greater, or z = (V - mean + c) / sd and p = P(Z <= z) for less.
+        For a paired test, the differences are the first level minus the
+        second (see OrderOfTwo); if the standard library subtracted the
+        other way, V becomes n(n + 1) / 2 - V.
+    */
+    private action ApplyToSignedRanks(PreparedTest settings, CompareSignedRanksResult result, boolean oneSample)
+        PreparedTest options
+        number n = result:GetUsedCount()
+        number positive = result:GetPositiveRankSum()
+        number tieSum = result:GetTieCorrectionSum()
+        number correction = result:GetContinuityCorrection()
+        if n not= n or positive not= positive or n < 1
+            sequenceNotes = AddNote(sequenceNotes, "The one-sided signed-rank test couldn't be computed: the standard library didn't give its rank sums.")
+            return now
+        end
+        if tieSum not= tieSum
+            tieSum = 0
+        end
+        if correction not= correction
+            correction = 0.5
+        end
+        text sentence = ""
+        boolean greater = settings:GetAlternative() = options:GREATER
+        text direction = "lower"
+        text side = "below"
+        if greater
+            direction = "higher"
+            side = "above"
+        end
+        if oneSample
+            sentence = "The test was one-sided: whether values of " + OutcomeName() + " tended to fall " + side + " " + FormatValue(comparisonValue) + "."
+        else
+            Array<Descriptives> groups = result:GetGroups()
+            if groups:GetSize() not= 2
+                return now
+            end
+            Array<text> order = OrderOfTwo(GroupingVariable(), groups:Get(0):GetName(), groups:Get(1):GetName())
+            if result:GetFirstGroup() not= "" and result:GetFirstGroup() not= order:Get(0)
+                positive = n * (n + 1) / 2.0 - positive
+            end
+            sentence = "The test was one-sided: whether " + OutcomeName() + " tended to be " + direction + " for " + order:Get(0) + " than for " + order:Get(1) + "."
+        end
+        number mean = n * (n + 1) / 4.0
+        number variance = n * (n + 1) * (2 * n + 1) / 24.0 - tieSum / 48.0
+        Math math
+        number sd = math:SquareRoot(variance)
+        NormalDistribution normal
+        number z = 0
+        number p = 0
+        if greater
+            z = (positive - mean - correction) / sd
+            p = normal:CumulativeDistribution(-z)
+        else
+            z = (positive - mean + correction) / sd
+            p = normal:CumulativeDistribution(z)
+        end
+        result:SetModelSignificance("Z", z, notANumber, notANumber, p)
+        result:SetHypothesisText(sentence)
+        hypothesisUsed = true
+    end
+
+    /*
+        This action recomputes a Mann-Whitney U test as one-sided, as R's
+        wilcox.test(first, second, exact = FALSE) does: W is the first
+        group's U (see OrderOfTwo), with mean n1 n2 / 2 and variance
+        n1 n2 / 12 times ((N + 1) - the tie correction sum / (N (N - 1))),
+        and the continuity correction c: z = (W - mean - c) / sd and
+        p = P(Z >= z) for greater, or z = (W - mean + c) / sd and
+        p = P(Z <= z) for less.
+    */
+    private action ApplyToRankSums(PreparedTest settings, CompareTwoRankedMeansResult result)
+        PreparedTest options
+        text named = result:GetUGroup()
+        Array<Descriptives> groups = result:GetGroups()
+        if named = "" or groups:GetSize() not= 2
+            sequenceNotes = AddNote(sequenceNotes, "The one-sided Mann-Whitney test couldn't be computed: the standard library didn't give each group's U.")
+            return now
+        end
+        Array<text> order = OrderOfTwo(GroupingVariable(), groups:Get(0):GetName(), groups:Get(1):GetName())
+        number n1 = result:GetUGroupSize()
+        number n2 = result:GetOtherGroupSize()
+        number u = result:GetGroupU()
+        if named not= order:Get(0)
+            u = n1 * n2 - u
+        end
+        number tieSum = result:GetTieCorrectionSum()
+        if tieSum not= tieSum
+            tieSum = 0
+        end
+        number correction = result:GetContinuityCorrection()
+        if correction not= correction
+            correction = 0.5
+        end
+        number total = n1 + n2
+        number mean = n1 * n2 / 2.0
+        number variance = (n1 * n2 / 12.0) * ((total + 1) - tieSum / (total * (total - 1)))
+        Math math
+        number sd = math:SquareRoot(variance)
+        NormalDistribution normal
+        boolean greater = settings:GetAlternative() = options:GREATER
+        number z = 0
+        number p = 0
+        text direction = "lower"
+        if greater
+            z = (u - mean - correction) / sd
+            p = normal:CumulativeDistribution(-z)
+            direction = "higher"
+        else
+            z = (u - mean + correction) / sd
+            p = normal:CumulativeDistribution(z)
+        end
+        result:SetModelSignificance("U", u, notANumber, notANumber, p)
+        result:SetHypothesisText("The test was one-sided: whether " + OutcomeName() + " tended to be " + direction + " for " + order:Get(0) + " than for " +
+            order:Get(1) + "; U is " + order:Get(0) + "'s, z = " + FormatValue(z) + ".")
+        hypothesisUsed = true
+    end
+
+    /*
+        This action recomputes McNemar's test as one-sided, with the exact
+        binomial test of the changes (R: binom.test(x, x + y, 0.5,
+        alternative)). The category of interest is the output's first level
+        (see OrderOfTwo: not the reference level), and the measurements are
+        the repeated input's first and second. x is how many subjects had
+        the category at the first measurement but not the second, y the
+        reverse; greater asks whether the category was more common at the
+        first measurement: p = P(X >= x) for X with x + y tries and chance
+        1/2; less, p = P(X <= x).
+    */
+    private action ApplyToChanges(PreparedTest settings, CompareTwoRelatedCategoriesResult result)
+        PreparedTest options
+        if result:GetFirstMeasurement() = ""
+            sequenceNotes = AddNote(sequenceNotes, "The one-sided McNemar test couldn't be computed: the standard library didn't give its table of changes.")
+            return now
+        end
+        // the output's two categories, from the counts
+        Array<text> categories
+        Array<CategoryFrequency> cells = result:GetCategoryCounts()
+        integer i = 0
+        repeat while i < cells:GetSize()
+            if not Has(categories, cells:Get(i):GetCategory())
+                categories:Add(cells:Get(i):GetCategory())
+            end
+            i = i + 1
+        end
+        if categories:GetSize() not= 2
+            return now
+        end
+        Array<text> categoryOrder = OrderOfTwo(OutputVariable(), categories:Get(0), categories:Get(1))
+        text interest = categoryOrder:Get(0)
+        text other = categoryOrder:Get(1)
+        Array<text> measurementOrder = OrderOfTwo(GroupingVariable(), result:GetFirstMeasurement(), result:GetSecondMeasurement())
+        number x = result:GetChangeCount(interest, other)
+        number y = result:GetChangeCount(other, interest)
+        if measurementOrder:Get(0) not= result:GetFirstMeasurement()
+            x = result:GetChangeCount(other, interest)
+            y = result:GetChangeCount(interest, other)
+        end
+        if x < 0 or y < 0
+            return now
+        end
+        integer changed = cast(integer, x + y)
+        integer successes = cast(integer, x)
+        number p = 1
+        boolean greater = settings:GetAlternative() = options:GREATER
+        text direction = "less"
+        if changed > 0
+            IndependentSuccessCountDistribution changes
+            changes:Setup(changed, 0.5)
+            if greater
+                p = changes:Survival(successes - 1)
+                direction = "more"
+            else
+                p = changes:CumulativeDistribution(successes)
+            end
+        elseif greater
+            direction = "more"
+        end
+        result:SetModelSignificance(result:GetStatisticName(), result:GetStatistic(), result:GetDegreesOfFreedom(), notANumber, p)
+        result:SetHypothesisText("The test was one-sided: whether " + interest + " was " + direction + " common at " + measurementOrder:Get(0) + " than at " +
+            measurementOrder:Get(1) + ". Its p-value is the exact binomial probability over the " + changed + " subjects who changed category (" + successes +
+            " from " + interest + " at " + measurementOrder:Get(0) + " to " + other + " at " + measurementOrder:Get(1) + ").")
+        hypothesisUsed = true
+    end
+
+    // The design's output, by name, for the hypothesis sentences.
+    private action OutcomeName returns text
+        ModelVariable outcome = OutputVariable()
+        if outcome = undefined
+            return "the output"
+        end
+        return outcome:GetHeader()
+    end
+
+    // A number with two decimals, as the summaries write it.
+    private action FormatValue(number value) returns text
+        PsychologyFormatting apa
+        return apa:Fixed(value, 2)
+    end
+
+    /*
+        This action recomputes a goodness-of-fit test against expected
+        proportions or counts: chi-squared is the sum over the categories of
+        (observed - expected) squared over expected, with (categories - 1)
+        degrees of freedom. The values are in the output's level order, or
+        alphabetical order without one. It stops with a message if their
+        number doesn't match the categories, or if proportions don't add up
+        to 1 or counts to the rows used.
+    */
+    private action ApplyExpectedValues(PreparedTest settings, GoodnessOfFitResult result)
+        Array<CategoryFrequency> cells = result:GetCategoryCounts()
+        ModelVariable outputVariable = undefined
+        integer i = 0
+        repeat while i < variables:GetSize()
+            if variables:Get(i):IsOutput()
+                outputVariable = variables:Get(i)
+            end
+            i = i + 1
+        end
+        // the categories, in the level order if there is one
+        Array<text> categories
+        if outputVariable not= undefined and outputVariable:HasLevelOrder()
+            Array<text> ordered = outputVariable:GetLevelOrder()
+            i = 0
+            repeat while i < ordered:GetSize()
+                categories:Add(ordered:Get(i))
+                i = i + 1
+            end
+        else
+            i = 0
+            repeat while i < cells:GetSize()
+                if not Has(categories, cells:Get(i):GetCategory())
+                    categories:Add(cells:Get(i):GetCategory())
+                end
+                i = i + 1
+            end
+            categories = SortedCopy(categories)
+        end
+        Array<number> observed
+        number total = 0
+        i = 0
+        repeat while i < categories:GetSize()
+            number count = 0
+            integer c = 0
+            repeat while c < cells:GetSize()
+                if cells:Get(c):GetCategory() = categories:Get(i)
+                    count = count + cells:Get(c):GetCount()
+                end
+                c = c + 1
+            end
+            observed:Add(count)
+            total = total + count
+            i = i + 1
+        end
+        boolean proportions = settings:GetExpectedProportions() not= ""
+        text values = settings:GetExpectedCounts()
+        if proportions
+            values = settings:GetExpectedProportions()
+        end
+        Array<text> parts = values:Split(",")
+        if parts:GetSize() not= categories:GetSize()
+            alert("The expected values (" + values + ") need one value for each of the " + categories:GetSize() + " categories of the output, in order: " + JoinComma(categories) + ".")
+        end
+        Array<number> expected
+        number sum = 0
+        i = 0
+        repeat while i < parts:GetSize()
+            number value = cast(number, parts:Get(i):Trim())
+            expected:Add(value)
+            sum = sum + value
+            i = i + 1
+        end
+        if proportions and (sum < 0.999999 or sum > 1.000001)
+            alert("The expected proportions (" + values + ") add up to " + sum + ", not 1.")
+        end
+        if (not proportions) and (sum < total - 0.000001 or sum > total + 0.000001)
+            alert("The expected counts (" + values + ") add up to " + sum + ", not " + total + ", the number of rows used.")
+        end
+        number chiSquared = 0
+        text words = ""
+        PsychologyFormatting apa
+        i = 0
+        repeat while i < categories:GetSize()
+            number expectedCount = expected:Get(i)
+            if proportions
+                expectedCount = expected:Get(i) * total
+            end
+            if expectedCount <= 0
+                alert("The expected value for " + categories:Get(i) + " must be above 0.")
+            end
+            number gap = observed:Get(i) - expectedCount
+            chiSquared = chiSquared + gap * gap / expectedCount
+            if i > 0
+                words = words + ", "
+            end
+            words = words + categories:Get(i) + " " + apa:Proportion(expectedCount / total)
+            i = i + 1
+        end
+        integer df = categories:GetSize() - 1
+        Math math
+        result:SetModelSignificance("chi-squared", chiSquared, df, notANumber, UpperChiSquared(chiSquared, df))
+        result:SetEffectSize("Cramer's V", math:SquareRoot(chiSquared / (total * df)))
+        result:SetExpectedText(words)
+        if proportions
+            result:SetDecision("With no groups, the categories were compared with the expected proportions given (SetExpectedProportions).")
+        else
+            result:SetDecision("With no groups, the categories were compared with the expected counts given (SetExpectedCounts).")
+        end
+        expectedValuesUsed = true
+    end
+
+    // Texts joined with ", ".
+    private action JoinComma(Array<text> values) returns text
+        text result = ""
+        integer i = 0
+        repeat while i < values:GetSize()
+            if i > 0
+                result = result + ", "
+            end
+            result = result + values:Get(i)
+            i = i + 1
+        end
+        return result
+    end
+
+    // ----------------------------------------------------------------
+    // The sequence
+    // ----------------------------------------------------------------
+
+    /*
+        This action runs the steps before and after a comparison (see the
+        class description) and adds each step's result to the comparison's.
+
+        Attribute: Parameter choice The comparison that ran.
+        Attribute: Parameter frame The data.
+        Attribute: Parameter settings The PreparedTest, for its options.
+        Attribute: Parameter result The comparison's result.
+        Attribute: Parameter wantsPairwise True if the comparison had more than two groups to compare in pairs.
+    */
+    private action AddSequence(TestChoice choice, DataFrame frame, PreparedTest settings, TestResult result, boolean wantsPairwise)
+        PreparedTest options
+        ModelVariable roles
+        integer test = choice:GetTest()
+        integer outputs = chooser:CountAny(roles:OUTPUT)
+        integer repeated = chooser:CountAny(roles:REPEATED)
+        boolean checks = settings:IncludesAssumptionChecks()
+        boolean pairwise = settings:IncludesPairwise()
+
+        if test = choice:COMPARE_TO_VALUE or test = choice:COMPARE_MEANS
+            if checks and outputs = 1
+                AddStep(result, true, options:CHECK_NORMALITY, "the normality check (Shapiro-Wilk)", frame, settings)
+                if test = choice:COMPARE_MEANS and repeated = 0
+                    AddStep(result, true, options:CHECK_VARIANCES, "the check of equal variances", frame, settings)
+                end
+            elseif checks and test = choice:COMPARE_MEANS and repeated = 0
+                // several outputs: Box's M
+                AddStep(result, true, options:CHECK_VARIANCES, "Box's M test", frame, settings)
+            end
+            if pairwise and wantsPairwise
+                AddStep(result, false, options:COMPARE_PAIRWISE, "the pairwise comparisons", frame, settings)
+            end
+        elseif test = choice:COMPARE_RANKED_MEANS or test = choice:COMPARE_COUNTS
+            if pairwise and wantsPairwise
+                AddStep(result, false, options:COMPARE_PAIRWISE, "the pairwise comparisons", frame, settings)
+            end
+        elseif test = choice:PRINCIPAL_COMPONENTS
+            if checks
+                AddReducibilityChecks(result, frame)
+            end
+            if settings:IncludesRotation()
+                AddRotation(result, frame)
+            end
+        elseif test = choice:ANCOVA or test = choice:MANCOVA
+            if checks
+                AddStep(result, true, options:CHECK_SLOPES, "the check of equal slopes", frame, settings)
+                if test = choice:ANCOVA
+                    LinkSlopesCheck(result)
+                end
+            end
+        end
+    end
+
+    /*
+        This action gives an ANCOVA the check of equal slopes that just ran
+        before it, so its formal summary can report the check. If the check
+        couldn't run, there is nothing to give.
+    */
+    private action LinkSlopesCheck(TestResult result)
+        Array<TestResult> before = result:GetBefore()
+        if before:IsEmpty()
+            return now
+        end
+        TestResult last = before:Get(before:GetSize() - 1)
+        CompareMeansWithControlResult ancova = cast(CompareMeansWithControlResult, result)
+        CheckEqualSlopesResult slopes = cast(CheckEqualSlopesResult, last)
+        ancova:SetSlopesCheck(slopes)
+    end
+
+    /*
+        This action runs one step of the sequence, a test of another kind
+        for the same design and options, and adds its result before or
+        after the comparison's. A step no test fits, or that stops, adds a
+        note instead.
+    */
+    private action AddStep(TestResult result, boolean before, integer kind, text name, DataFrame frame, PreparedTest settings)
+        TestChoice stepChoice = chooser:Choose(kind, settings:IsNonparametric(), settings:GetVarianceAssumption(), settings:IsMixedModel(), settings:GetPairwiseApproach())
+        if not stepChoice:IsSupported()
+            return now
+        end
+        check
+            TestResult step = RunStep(stepChoice, frame, settings, false)
+            if before
+                result:AddBefore(step)
+            else
+                result:AddAfter(step)
+            end
+        detect problem
+            sequenceNotes = AddNote(sequenceNotes, "The sequence left out " + name + ": " + problem:GetErrorMessage())
+        end
+    end
+
+    /*
+        This action runs a principal component analysis's checks before it:
+        Bartlett's test of sphericity, whose p-value becomes the analysis's
+        model significance, and the Kaiser-Meyer-Olkin measure.
+    */
+    private action AddReducibilityChecks(TestResult result, DataFrame frame)
+        ModelVariable roles
+        TestChoice choice
+        choice:Set(choice:PRINCIPAL_COMPONENTS, "Bartlett's test of sphericity", "")
+        check
+            NewSelection(frame)
+            AddSelectedColumns(frame:GetSelection(), frame, roles:INPUT)
+            CheckReducibility bartlett = frame:CheckReducibility()
+            CheckReducibilityResult sphericity
+            sphericity:SetDescription(choice, "Bartlett's test of sphericity", bartlett:GetSummary(), bartlett:GetFormalSummary())
+            sphericity:SetModelSignificance("chi-squared", bartlett:GetTestStatistic(), bartlett:GetDegreesOfFreedom(), notANumber, bartlett:GetProbabilityValue())
+            result:AddBefore(sphericity)
+            result:SetModelSignificance("chi-squared", bartlett:GetTestStatistic(), bartlett:GetDegreesOfFreedom(), notANumber, bartlett:GetProbabilityValue())
+        detect problem
+            sequenceNotes = AddNote(sequenceNotes, "The sequence left out Bartlett's test of sphericity: " + problem:GetErrorMessage())
+        end
+        TestChoice strengthChoice
+        strengthChoice:Set(strengthChoice:PRINCIPAL_COMPONENTS, "Kaiser-Meyer-Olkin measure of sampling adequacy", "")
+        check
+            NewSelection(frame)
+            AddSelectedColumns(frame:GetSelection(), frame, roles:INPUT)
+            CheckReducibilityStrength strength = frame:CheckReducibilityStrength()
+            CheckReducibilityStrengthResult adequacy
+            adequacy:SetDescription(strengthChoice, "Kaiser-Meyer-Olkin measure of sampling adequacy", strength:GetSummary(), strength:GetFormalSummary())
+            adequacy:SetOverallMeasure(strength:GetTestStatistic())
+            result:AddBefore(adequacy)
+        detect problem
+            sequenceNotes = AddNote(sequenceNotes, "The sequence left out the Kaiser-Meyer-Olkin measure: " + problem:GetErrorMessage())
+        end
+    end
+
+    /*
+        This action runs the varimax rotation after a principal component
+        analysis: the analysis again with the standard library's
+        uncorrelated (varimax) rotation, keeping its rotated loadings and
+        rotation matrix.
+    */
+    private action AddRotation(TestResult result, DataFrame frame)
+        ModelVariable roles
+        TestChoice choice
+        choice:Set(choice:PRINCIPAL_COMPONENTS, "varimax rotation", "")
+        check
+            NewSelection(frame)
+            AddSelectedColumns(frame:GetSelection(), frame, roles:INPUT)
+            PrincipalComponentAnalysis rotated
+            rotated:UseUncorrelatedRotation()
+            rotated:Calculate(frame)
+            // the library's own result is read through calls, not a variable: its class has the same name as
+            // Results.PrincipalComponentAnalysisResult, and a file can't use both
+
+            RotateComponentsResult rotation
+            rotation:SetDescription(choice, "varimax rotation", rotated:GetSummary(), rotated:GetFormalSummary())
+            rotation:SetRotation(rotated:GetResult():GetRotation(), rotated:GetFactorLoadings(), rotated:GetResult():GetRotationMatrix())
+            result:AddAfter(rotation)
+        detect problem
+            sequenceNotes = AddNote(sequenceNotes, "The sequence left out the rotation: " + problem:GetErrorMessage())
+        end
+    end
+
+    /*
+        This action gives the frame a new, empty selection for one step, so
+        that the columns one step selects don't carry into the next.
+        ModelDesign puts the program's own selection back after the run.
+
+        Attribute: Parameter frame The data.
+    */
+    private action NewSelection(DataFrame frame)
+        DataFrameSelection working
+        working:SetFrame(frame)
+        frame:SetSelection(working)
+    end
+
+    // ----------------------------------------------------------------
+    // What the formal summary reports about the design and the data
+    // ----------------------------------------------------------------
+
+    /*
+        This action gives a design's main result what its formal summary
+        reports besides the test (TestResult:GetFormalSummary): the design
+        in words, the output's name, N (subjects when a subject identifier
+        groups the rows), how many rows were left out for a missing value
+        in one of the design's columns, and the descriptive statistics the
+        reporting standards ask for (JARS-Quant, Table 1): each group's
+        (or cell's) M, SD and n for a numerical output, its median and
+        interquartile range for ranks, each variable's for a correlation,
+        regression or principal component analysis, and each group's
+        counts and percentages for a categorical output. Descriptives that
+        can't be read (a ranked column of text levels, say) are left out.
+    */
+    private action Describe(TestChoice choice, DataFrame frame, TestResult result)
+        ModelVariable roles
+        PsychologyFormatting apa
+        Array<text> headers
+        Array<text> outputs
+        Array<text> groupHeaders
+        Array<text> numericalHeaders
+        text categoricalOutput = ""
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            headers:Add(variable:GetHeader())
+            if variable:IsOutput()
+                outputs:Add(variable:GetHeader())
+                if variable:IsCategorical() and categoricalOutput = ""
+                    categoricalOutput = variable:GetHeader()
+                end
+            end
+            if (variable:IsInput() and variable:IsCategorical()) or variable:IsRepeated()
+                groupHeaders:Add(variable:GetHeader())
+            end
+            if (variable:IsInput() or variable:IsOutput()) and not variable:IsCategorical()
+                numericalHeaders:Add(variable:GetHeader())
+            end
+            i = i + 1
+        end
+        if subjectIdentifier not= ""
+            headers:Add(subjectIdentifier)
+        end
+        result:SetOutcome(apa:JoinWords(outputs))
+        result:SetDesignText(DesignWords())
+
+        // the rows with every design column, and N
+        Integer32BitArray complete
+        integer size = 0
+        check
+            Array<DataFrameColumn> columns
+            integer h = 0
+            repeat while h < headers:GetSize()
+                columns:Add(frame:GetColumn(headers:Get(h)))
+                h = h + 1
+            end
+            if not columns:IsEmpty()
+                size = columns:Get(0):GetSize()
+            end
+            Integer32BitArray found
+            found:SetSize(size)
+            integer count = 0
+            integer row = 0
+            repeat while row < size
+                boolean usable = true
+                h = 0
+                repeat while h < columns:GetSize() and usable
+                    if columns:Get(h):IsUndefined(row)
+                        usable = false
+                    end
+                    h = h + 1
+                end
+                if usable
+                    found:Set(count, row)
+                    count = count + 1
+                end
+                row = row + 1
+            end
+            complete:SetSize(count)
+            row = 0
+            repeat while row < count
+                complete:Set(row, found:Get(row))
+                row = row + 1
+            end
+        detect problem
+            return now
+        end
+        result:SetLeftOut(size - complete:GetSize())
+        if subjectIdentifier not= "" and (chooser:CountAny(roles:REPEATED) > 0 or chooser:CountAny(roles:REPEATED_CONTROL) > 0)
+            HashTable<text, boolean> subjects
+            DataFrameColumn subjectColumn = frame:GetColumn(subjectIdentifier)
+            i = 0
+            repeat while i < complete:GetSize()
+                text subject = subjectColumn:GetAsText(complete:Get(i))
+                if not subjects:HasKey(subject)
+                    subjects:Add(subject, true)
+                end
+                i = i + 1
+            end
+            result:SetSample(subjects:GetSize(), "subjects")
+        else
+            result:SetSample(complete:GetSize(), "")
+        end
+
+        integer test = choice:GetTest()
+        check
+            if test = choice:COMPARE_COUNTS or test = choice:CORRELATE_COUNTS
+                if categoricalOutput not= ""
+                    result:SetDescriptives(categoricalOutput, false)
+                    AddCategoryCounts(frame, complete, categoricalOutput, groupHeaders, result)
+                end
+            elseif test = choice:CORRELATE or test = choice:CORRELATE_RANKED or test = choice:REGRESSION or test = choice:PRINCIPAL_COMPONENTS or
+                test = choice:COMPARE_TO_VALUE or test = choice:COMPARE_RANKED_TO_VALUE
+                boolean ranked = (test = choice:CORRELATE_RANKED or test = choice:COMPARE_RANKED_TO_VALUE)
+                result:SetDescriptives("", ranked)
+                i = 0
+                repeat while i < numericalHeaders:GetSize()
+                    result:AddDescriptive(Summarize(numericalHeaders:Get(i), frame, numericalHeaders:Get(i), complete))
+                    i = i + 1
+                end
+            elseif test = choice:COMPARE_MEANS or test = choice:COMPARE_RANKED_MEANS or test = choice:REPEATED_ANCOVA or test = choice:MIXED_MODEL or
+                test = choice:MANCOVA
+                boolean rankedGroups = (test = choice:COMPARE_RANKED_MEANS)
+                // each row's cell (its levels of the grouping variables, joined), then each cell's rows
+                Array<DataFrameColumn> groupColumns
+                integer g = 0
+                repeat while g < groupHeaders:GetSize()
+                    groupColumns:Add(frame:GetColumn(groupHeaders:Get(g)))
+                    g = g + 1
+                end
+                Array<text> cells
+                HashTable<text, integer> cellPlaces
+                Integer32BitArray cellOfRow
+                cellOfRow:SetSize(complete:GetSize())
+                Integer32BitArray cellSizes
+                cellSizes:SetSize(complete:GetSize())
+                cellSizes:Fill(0)
+                i = 0
+                repeat while i < complete:GetSize()
+                    integer cellRow = complete:Get(i)
+                    text key = ""
+                    g = 0
+                    repeat while g < groupColumns:GetSize()
+                        if g > 0
+                            key = key + ", "
+                        end
+                        key = key + groupColumns:Get(g):GetAsText(cellRow)
+                        g = g + 1
+                    end
+                    if not cellPlaces:HasKey(key)
+                        cellPlaces:Add(key, cells:GetSize())
+                        cells:Add(key)
+                    end
+                    integer index = cellPlaces:GetValue(key)
+                    cellOfRow:Set(i, index)
+                    cellSizes:Set(index, cellSizes:Get(index) + 1)
+                    i = i + 1
+                end
+                Array<Integer32BitArray> cellRows
+                Integer32BitArray filledCounts
+                filledCounts:SetSize(cells:GetSize())
+                filledCounts:Fill(0)
+                integer cellIndex = 0
+                repeat while cellIndex < cells:GetSize()
+                    Integer32BitArray rowsOfCell
+                    rowsOfCell:SetSize(cellSizes:Get(cellIndex))
+                    cellRows:Add(rowsOfCell)
+                    cellIndex = cellIndex + 1
+                end
+                i = 0
+                repeat while i < complete:GetSize()
+                    integer owner = cellOfRow:Get(i)
+                    cellRows:Get(owner):Set(filledCounts:Get(owner), complete:Get(i))
+                    filledCounts:Set(owner, filledCounts:Get(owner) + 1)
+                    i = i + 1
+                end
+                if outputs:GetSize() = 1
+                    result:SetDescriptives(outputs:Get(0), rankedGroups)
+                else
+                    result:SetDescriptives("", rankedGroups)
+                end
+                integer o = 0
+                repeat while o < outputs:GetSize()
+                    Array<text> order = SortedCopy(cells)
+                    integer c = 0
+                    repeat while c < order:GetSize()
+                        integer cell = cellPlaces:GetValue(order:Get(c))
+                        text name = order:Get(c)
+                        if outputs:GetSize() > 1
+                            name = outputs:Get(o) + " (" + order:Get(c) + ")"
+                        end
+                        if name = ""
+                            name = outputs:Get(o)
+                        end
+                        result:AddDescriptive(Summarize(name, frame, outputs:Get(o), cellRows:Get(cell)))
+                        c = c + 1
+                    end
+                    o = o + 1
+                end
+            end
+        detect problem
+        end
+    end
+
+    // The design's variables in words: "Our model had one numerical output (Score) and one categorical input (Group)."
+    private action DesignWords returns text
+        PsychologyFormatting apa
+        ModelVariable roles
+        Array<text> parts
+        AddRolePart(parts, true, false, false, false, false, false, "output", "outputs")
+        AddRolePart(parts, false, true, false, false, false, false, "input", "inputs")
+        AddRolePart(parts, false, false, true, false, false, false, "repeated input", "repeated inputs")
+        AddRolePart(parts, false, false, false, true, false, false, "control variable", "control variables")
+        AddRolePart(parts, false, false, false, false, true, false, "repeated control variable", "repeated control variables")
+        AddRolePart(parts, false, false, false, false, false, true, "random effect", "random effects")
+        text result = "Our model had " + apa:JoinWords(parts)
+        if subjectIdentifier not= "" and (chooser:CountAny(roles:REPEATED) > 0 or chooser:CountAny(roles:REPEATED_CONTROL) > 0)
+            result = result + ", with each " + subjectIdentifier + " measured repeatedly"
+        end
+        return result + "."
+    end
+
+    // Adds "one numerical output (Score)" and the like for one role, by kind.
+    private action AddRolePart(Array<text> parts, boolean outputRole, boolean inputRole, boolean repeated, boolean control, boolean repeatedControl, boolean random,
+        text singular, text plural)
+        PsychologyFormatting apa
+        Array<text> kinds
+        kinds:Add("numerical")
+        kinds:Add("categorical")
+        kinds:Add("ranked")
+        integer k = 0
+        repeat while k < kinds:GetSize()
+            Array<text> names
+            integer i = 0
+            repeat while i < variables:GetSize()
+                ModelVariable variable = variables:Get(i)
+                boolean roleMatches = (outputRole and variable:IsOutput()) or (inputRole and variable:IsInput()) or (repeated and variable:IsRepeated()) or
+                    (control and variable:IsControl()) or (repeatedControl and variable:IsRepeatedControl()) or (random and variable:IsRandom())
+                boolean kindMatches = (k = 0 and variable:IsNumerical()) or (k = 1 and variable:IsCategorical()) or (k = 2 and variable:IsRanked())
+                if roleMatches and kindMatches
+                    names:Add(variable:GetHeader())
+                end
+                i = i + 1
+            end
+            if not names:IsEmpty()
+                text noun = singular
+                if names:GetSize() > 1
+                    noun = plural
+                end
+                text kind = kinds:Get(k)
+                if repeated
+                    kind = ""
+                end
+                text phrase = apa:NumberWords(names:GetSize()) + " "
+                if kind not= ""
+                    phrase = phrase + kind + " "
+                end
+                parts:Add(phrase + noun + " (" + apa:JoinWords(names) + ")")
+            end
+            k = k + 1
+        end
+    end
+
+    // One group's (or variable's) M, SD, median, quartiles (R's type 7) and n, over some rows.
+    private action Summarize(text name, DataFrame frame, text header, Integer32BitArray rows) returns Descriptives
+        DataFrameColumn column = frame:GetColumn(header)
+        Vector values
+        values:SetSize(rows:GetSize())
+        integer i = 0
+        repeat while i < rows:GetSize()
+            values:Set(i, column:GetAsNumber(rows:Get(i)))
+            i = i + 1
+        end
+        Descriptives summary
+        summary:Calculate(name, values)
+        if values:GetSize() = 0
+            return summary
+        end
+        values:Sort()
+        summary:SetMedian(Quantile(values, 0.5))
+        summary:SetQuartiles(Quantile(values, 0.25), Quantile(values, 0.75))
+        return summary
+    end
+
+    // R's type 7 quantile of sorted values.
+    private action Quantile(Vector sorted, number probability) returns number
+        Math math
+        number position = (sorted:GetSize() - 1) * probability
+        integer below = cast(integer, math:Floor(position))
+        if below + 1 >= sorted:GetSize()
+            return sorted:Get(sorted:GetSize() - 1)
+        end
+        number fraction = position - below
+        return sorted:Get(below) + fraction * (sorted:Get(below + 1) - sorted:Get(below))
+    end
+
+    // Each category's count and percentage of the output, in each group of the first grouping variable (or the whole sample).
+    private action AddCategoryCounts(DataFrame frame, Integer32BitArray rows, text outputHeader, Array<text> groupHeaders, TestResult result)
+        DataFrameColumn outputColumn = frame:GetColumn(outputHeader)
+        DataFrameColumn groupColumn = undefined
+        if not groupHeaders:IsEmpty()
+            groupColumn = frame:GetColumn(groupHeaders:Get(0))
+        end
+        // each row's group and category, read once
+        Array<text> rowGroups
+        Array<text> rowCategories
+        HashTable<text, boolean> seenGroups
+        HashTable<text, boolean> seenCategories
+        Array<text> groups
+        Array<text> categories
+        integer i = 0
+        repeat while i < rows:GetSize()
+            text group = ""
+            if groupColumn not= undefined
+                group = groupColumn:GetAsText(rows:Get(i))
+            end
+            text category = outputColumn:GetAsText(rows:Get(i))
+            rowGroups:Add(group)
+            rowCategories:Add(category)
+            if not seenGroups:HasKey(group)
+                seenGroups:Add(group, true)
+                groups:Add(group)
+            end
+            if not seenCategories:HasKey(category)
+                seenCategories:Add(category, true)
+                categories:Add(category)
+            end
+            i = i + 1
+        end
+        groups:Sort()
+        categories:Sort()
+        HashTable<text, integer> groupPlaces = Places(groups)
+        HashTable<text, integer> categoryPlaces = Places(categories)
+
+        // the counts in one pass: a row for each group, a column for each category
+        Matrix counts
+        counts:Fill(groups:GetSize(), categories:GetSize(), 0)
+        i = 0
+        repeat while i < rows:GetSize()
+            integer groupPlace = groupPlaces:GetValue(rowGroups:Get(i))
+            integer categoryPlace = categoryPlaces:GetValue(rowCategories:Get(i))
+            counts:Set(groupPlace, categoryPlace, counts:Get(groupPlace, categoryPlace) + 1)
+            i = i + 1
+        end
+        Matrix groupTotals = counts:SumByRow()
+
+        integer g = 0
+        repeat while g < groups:GetSize()
+            number groupTotal = groupTotals:Get(g, 0)
+            integer c = 0
+            repeat while c < categories:GetSize()
+                CategoryFrequency cell
+                number percent = 0
+                if groupTotal > 0
+                    percent = 100.0 * counts:Get(g, c) / groupTotal
+                end
+                cell:Set(groups:Get(g), categories:Get(c), cast(integer, counts:Get(g, c)), percent)
+                result:AddCategoryCount(cell)
+                c = c + 1
+            end
+            g = g + 1
+        end
+    end
+
+    // Each text's place in a list.
+    private action Places(Array<text> values) returns HashTable<text, integer>
+        HashTable<text, integer> places
+        integer i = 0
+        repeat while i < values:GetSize()
+            places:Add(values:Get(i), i)
+            i = i + 1
+        end
+        return places
+    end
+
+    private action SortedCopy(Array<text> values) returns Array<text>
+        Array<text> copy = values:CopyToArray()
+        copy:Sort()
+        return copy
+    end
+
+    /*
+        This action says what the data decided about a comparison of means
+        or ranks, by the test the standard library ran, for the formal
+        summary: such as "Because Group had two groups, the two means were
+        compared with Welch's t-test, which doesn't assume equal variances
+        (the default for two groups)."
+    */
+    private action MeansDecision(text name) returns text
+        ModelVariable roles
+        PsychologyFormatting apa
+        Array<text> inputs
+        Array<text> repeated
+        boolean rankedOutput = false
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:IsInput() and variable:IsCategorical()
+                inputs:Add(variable:GetHeader())
+            elseif variable:IsRepeated()
+                repeated:Add(variable:GetHeader())
+            elseif variable:IsOutput() and variable:IsRanked()
+                rankedOutput = true
+            end
+            i = i + 1
+        end
+        text inputList = apa:JoinWords(inputs)
+        text repeatedList = apa:JoinWords(repeated)
+        text subject = subjectIdentifier
+        if subject = ""
+            subject = "subject"
+        end
+        text byRanks = "the test was set to compare ranks (Nonparametric)"
+        if rankedOutput
+            byRanks = "the output is ranked"
+        end
+        if name = "One Sample t-test"
+            return "With no groups to compare, the mean was compared with " + apa:Fixed(comparisonValue, 2) + ", the design's comparison value."
+        elseif name = "Two Sample t-test"
+            return "Because " + inputList + " had two groups and equal variances were assumed (AssumeEqualVariances), the two means were compared with Student's t-test."
+        elseif name = "Welch Two Sample t-test"
+            return "Because " + inputList + " had two groups, the two means were compared with Welch's t-test, which doesn't assume equal variances (the default for two groups)."
+        elseif name = "Paired t-test"
+            return "Because each " + subject + " was measured at both levels of " + repeatedList + ", the two measurements were compared with a paired t-test."
+        elseif name = "One-Way Analysis of Variance"
+            return "Because " + inputList + " had more than two groups and equal variances were assumed (the default for more than two groups), the means were compared with a one-way ANOVA."
+        elseif name = "Analysis of Variance"
+            return "Because there were " + apa:NumberWords(inputs:GetSize()) + " categorical inputs, every main effect and interaction was tested in a factorial ANOVA with Type II sums of squares."
+        elseif name = "Welch's One-Way Analysis of Variance"
+            return "Because " + inputList + " had more than two groups and equal variances were not assumed (AssumeEqualVariances(false)), the means were compared with Welch's ANOVA."
+        elseif name = "One-Way Repeated Measures Analysis of Variance"
+            return "Because each " + subject + " was measured at every level of " + repeatedList + ", which had more than two levels, the measurements were compared with a one-way repeated measures ANOVA."
+        elseif name = "Repeated Measures Analysis of Variance"
+            return "Because each " + subject + " was measured at every combination of " + repeatedList + ", every within-subjects effect and interaction was tested in a repeated measures ANOVA."
+        elseif name = "Mixed-Design Analysis of Variance"
+            return "Because " + inputList + " varied between subjects and " + repeatedList + " within each " + subject + ", the means were compared with a mixed-design ANOVA."
+        elseif name:Contains("Multivariate")
+            return "Because there were several numerical outputs, they were compared together, so that testing each one separately wouldn't inflate the chance of a false positive."
+        elseif name = "Wilcoxon Signed-Rank Test"
+            return "Because " + byRanks + " and there were no groups, the values were compared with " + apa:Fixed(comparisonValue, 2) + " by a one-sample Wilcoxon signed-rank test."
+        elseif name = "Paired Wilcoxon Signed-Rank Test"
+            return "Because " + byRanks + " and each " + subject + " was measured at both levels of " + repeatedList + ", the measurements were compared with a Wilcoxon signed-rank test."
+        elseif name = "Mann-Whitney U Test"
+            return "Because " + byRanks + " and " + inputList + " had two groups, the groups were compared with a Mann-Whitney U test."
+        elseif name:StartsWith("Kruskal-Wallis Test")
+            return "Because " + byRanks + " and " + inputList + " had more than two groups, the groups were compared with a Kruskal-Wallis test."
+        elseif name:StartsWith("Friedman Test")
+            return "Because " + byRanks + " and each " + subject + " was measured at more than two levels of " + repeatedList + ", the measurements were compared with a Friedman test."
+        end
+        return ""
+    end
+
+    /* What the data decided about a comparison of related counts, by the library's test. */
+    private action CountsDecision(text name) returns text
+        PsychologyFormatting apa
+        text subject = subjectIdentifier
+        if subject = ""
+            subject = "subject"
+        end
+        if name = "McNemar's Test For Symmetry"
+            return "Because each " + subject + " was measured twice and the output had two categories, the measurements were compared with McNemar's test."
+        elseif name = "McNemar-Bowker's Test Of Symmetry"
+            return "Because each " + subject + " was measured twice and the output had more than two categories, the measurements were compared with the McNemar-Bowker test."
+        elseif name = "Cochran's Q Test"
+            return "Because each " + subject + " was measured more than twice and the output had two categories, the measurements were compared with Cochran's Q test."
+        end
+        return "With no groups, the categories were compared with equal frequencies."
+    end
+
+    // ----------------------------------------------------------------
+    // Running one test
+    // ----------------------------------------------------------------
+
+    /*
+        This action runs one chosen test with the standard library or
+        the Models package's models and builds its result. Tests on groups of a
+        repeated input, every comparison of means, and the checks of
+        variances and pairwise tests use an ExperimentalDesign and the
+        library's test object, so options can be set on it. The rest use the
+        frame's own actions on a selection made for the step.
+
+        Attribute: Parameter choice The test to run.
+        Attribute: Parameter frame The data.
+        Attribute: Parameter settings The PreparedTest, for its options.
+        Attribute: Parameter main True for the comparison itself, false for a step of its sequence.
+
+        Attribute: Returns The result.
+    */
+    private action RunStep(TestChoice choice, DataFrame frame, PreparedTest settings, boolean main) returns TestResult
+        NewSelection(frame)
+        DataFrameSelection working = frame:GetSelection()
+        ModelVariable roles
+        PreparedTest options
+        pairwiseWanted = false
+        integer varianceAssumption = settings:GetVarianceAssumption()
+        integer repeated = chooser:CountAny(roles:REPEATED)
+        integer test = choice:GetTest()
+        if test = choice:COMPARE_TO_VALUE
+            AddSelectedColumns(working, frame, roles:OUTPUT)
+            CompareMeans toValue = frame:CompareMeans(comparisonValue)
+            return MeansResults(choice, toValue, toValue:GetResults(), toValue:GetSummary(), toValue:GetFormalSummary())
+        elseif test = choice:COMPARE_RANKED_TO_VALUE
+            AddSelectedColumns(working, frame, roles:OUTPUT)
+            CompareMeans rankedToValue = frame:CompareRankedMeans(comparisonValue)
+            return MeansResults(choice, rankedToValue, rankedToValue:GetResults(), rankedToValue:GetSummary(), rankedToValue:GetFormalSummary())
+        elseif test = choice:COMPARE_MEANS and repeated = 0 and DeclaredTermsDiffer()
+            return RunDeclaredTerms(choice, frame)
+        elseif test = choice:COMPARE_MEANS
+            ExperimentalDesign experiment
+            AddHeaders(experiment)
+            CompareMeans means
+            means:SetExperimentalDesign(experiment)
+            if varianceAssumption = options:EQUAL_VARIANCES
+                means:AssumeEqualVariances(true)
+            elseif varianceAssumption = options:UNEQUAL_VARIANCES
+                means:AssumeEqualVariances(false)
+            end
+            // the sequence runs the pairwise comparisons as their own step
+            means:TestPairwise(false)
+            means:Calculate(frame)
+            TestResult meansResult = MeansResults(choice, means, means:GetResults(), means:GetSummary(), means:GetFormalSummary())
+            AddWholeModel(meansResult, frame)
+            return meansResult
+        elseif test = choice:COMPARE_RANKED_MEANS and repeated > 0
+            ExperimentalDesign rankedExperiment
+            AddHeaders(rankedExperiment)
+            CompareMeans relatedRanks
+            relatedRanks:SetExperimentalDesign(rankedExperiment)
+            relatedRanks:Ranked(true)
+            relatedRanks:Calculate(frame)
+            return MeansResults(choice, relatedRanks, relatedRanks:GetResults(), relatedRanks:GetSummary(), relatedRanks:GetFormalSummary())
+        elseif test = choice:COMPARE_RANKED_MEANS
+            AddSelectedColumns(working, frame, roles:OUTPUT)
+            AddSelectedFactors(working, frame, roles:INPUT)
+            CompareMeans ranked = frame:CompareRankedMeans()
+            return MeansResults(choice, ranked, ranked:GetResults(), ranked:GetSummary(), ranked:GetFormalSummary())
+        elseif test = choice:CORRELATE or test = choice:CORRELATE_RANKED
+            AddSelectedColumns(working, frame, roles:OUTPUT)
+            AddSelectedColumns(working, frame, roles:INPUT)
+            CorrelateGroups correlation = undefined
+            if test = choice:CORRELATE
+                correlation = frame:CorrelateSelectedColumns()
+            else
+                correlation = frame:CorrelateSelectedRankedColumns()
+            end
+            return CorrelationResults(choice, correlation)
+        elseif test = choice:CORRELATE_COUNTS
+            // the standard library's CompareCounts on two selected columns compares the two columns'
+            // distributions rather than crossing them, so the table is crossed here
+            CompareSeveralCategoriesResult association = RunContingency(frame)
+            association:SetDescription(choice, "Cramér's V", association:GetSummary(), association:GetFormalSummary())
+            association:SetReportName("chi-squared test of independence with Cramér's V")
+            return association
+        elseif test = choice:REGRESSION
+            return RunRegression(choice, frame)
+        elseif test = choice:COMPARE_COUNTS and repeated > 0
+            ExperimentalDesign countExperiment
+            AddHeaders(countExperiment)
+            CompareCounts relatedCounts
+            relatedCounts:SetExperimentalDesign(countExperiment)
+            relatedCounts:TestPairwise(false)
+            relatedCounts:Calculate(frame)
+            return CountsResults(choice, relatedCounts)
+        elseif test = choice:COMPARE_COUNTS and chooser:CountCategorical(roles:INPUT) > 0
+            // a test of independence: crossed here (see CORRELATE_COUNTS)
+            CompareSeveralCategoriesResult independence = RunContingency(frame)
+            independence:SetDescription(choice, "Pearson's chi-squared test of independence", independence:GetSummary(), independence:GetFormalSummary())
+            pairwiseWanted = (independence:GetRowLevels():GetSize() > 2)
+            return independence
+        elseif test = choice:COMPARE_COUNTS
+            AddSelectedColumns(working, frame, roles:OUTPUT)
+            CompareCounts counts = frame:CompareCounts()
+            return CountsResults(choice, counts)
+        elseif test = choice:PRINCIPAL_COMPONENTS
+            AddSelectedColumns(working, frame, roles:INPUT)
+            PrincipalComponentAnalysis components = frame:PrincipalComponentAnalysis()
+            return ComponentsResults(choice, components)
+        elseif test = choice:CHECK_NORMALITY
+            AddSelectedColumns(working, frame, roles:OUTPUT)
+            AddSelectedFactors(working, frame, roles:INPUT)
+            AddSelectedFactors(working, frame, roles:REPEATED)
+            CompareDistributions normality = frame:CompareDistributionsToNormal()
+            return NormalityResults(choice, normality)
+        elseif test = choice:CHECK_VARIANCES
+            ExperimentalDesign varianceExperiment
+            AddHeaders(varianceExperiment)
+            CompareVariances variances
+            variances:SetExperimentalDesign(varianceExperiment)
+            if settings:IsMeanAsCenter()
+                variances:UseMeanAsCenter()
+            end
+            // name the test that runs: Brown-Forsythe's or, with UseMeanAsCenter, Levene's (not Mauchly's or Box's M)
+            if repeated = 0 and chooser:CountAny(roles:OUTPUT) = 1
+                centerUsed = true
+                if settings:IsMeanAsCenter()
+                    choice:Set(choice:GetTest(), "check equal variances (Levene)", VarianceReason(true))
+                else
+                    choice:Set(choice:GetTest(), "check equal variances (Brown-Forsythe)", VarianceReason(false))
+                end
+            end
+            variances:Calculate(frame)
+            return VarianceResults(choice, variances, settings:IsMeanAsCenter())
+        elseif (test = choice:COMPARE_MEANS_PAIRWISE) or (test = choice:COMPARE_RANKED_MEANS_PAIRWISE)
+            ExperimentalDesign pairExperiment
+            AddHeaders(pairExperiment)
+            CompareMeansPairwise pairs
+            pairs:SetExperimentalDesign(pairExperiment)
+            integer approach = settings:GetPairwiseApproach()
+            pairwiseApproachUsed = true
+            if test = choice:COMPARE_RANKED_MEANS_PAIRWISE
+                pairs:Ranked(true)
+                // With Bonferroni's correction on the fitted comparisons, BuildOnSignificantTest runs the
+                // Conover-Iman test instead of Dunn's test. Neither test is about variances, so
+                // AssumeEqualVariances doesn't reach comparisons of ranks.
+                if approach = options:CHOSEN_PAIRS
+                    pairs:BuildOnSignificantTest(settings:IsBuildingOnSignificantTest())
+                    rankErrorBuilt = settings:IsBuildingOnSignificantTest()
+                end
+            elseif varianceAssumption = options:EQUAL_VARIANCES
+                pairs:AssumeEqualVariances(true)
+            elseif varianceAssumption = options:UNEQUAL_VARIANCES
+                pairs:AssumeEqualVariances(false)
+            end
+            if approach = options:EVERY_PAIR
+                pairs:UseLenientCorrection(true)
+            elseif approach = options:CHOSEN_PAIRS
+                pairs:UseStrictCorrection(true)
+            elseif approach = options:EACH_PAIR_SEPARATELY
+                pairs:UseUnfittedApproach(true)
+                pairs:UseStrictCorrection(true)
+            end
+            pairs:Calculate(frame)
+            Array<HashTable<text, HashTable<text, number>>> pairTables
+            Array<text> pairNames
+            Array<text> pairSources
+            Array<CompareMeansResult> pairResults = pairs:GetResults()
+            integer p = 0
+            repeat while p < pairResults:GetSize()
+                CompareMeansResult pairResult = pairResults:Get(p)
+                pairTables:Add(pairResult:GetInformation())
+                pairNames:Add(pairResult:GetFormalTestName())
+                pairSources:Add(pairResult:GetFactorList())
+                p = p + 1
+            end
+            ComparePairwiseResult meanPairs = PairwiseResults(pairTables, pairNames, pairSources, frame, false)
+            AddPairEffectSizes(meanPairs, pairResults, frame)
+            meanPairs:SetDescription(choice, NameOrChoice(pairNames, choice), pairs:GetSummary(), pairs:GetFormalSummary())
+            return meanPairs
+        elseif test = choice:COMPARE_COUNTS_PAIRWISE and repeated = 0
+            // each pair of the input's groups, crossed here (see CORRELATE_COUNTS)
+            CompareCategoriesPairwiseResult countPairTable = RunContingencyPairs(frame)
+            text pairsText = PairsSummary(countPairTable)
+            countPairTable:SetDescription(choice, "pairwise chi-squared tests", pairsText, pairsText)
+            return countPairTable
+        elseif test = choice:COMPARE_COUNTS_PAIRWISE
+            ExperimentalDesign countPairExperiment
+            AddHeaders(countPairExperiment)
+            CompareCountsPairwise countPairs
+            countPairs:SetExperimentalDesign(countPairExperiment)
+            integer countApproach = settings:GetPairwiseApproach()
+            pairwiseApproachUsed = true
+            if countApproach = options:EVERY_PAIR
+                countPairs:UseLenientCorrection(true)
+            elseif countApproach = options:CHOSEN_PAIRS
+                countPairs:UseStrictCorrection(true)
+            elseif countApproach = options:EACH_PAIR_SEPARATELY
+                countPairs:UseUnfittedApproach(true)
+                countPairs:UseStrictCorrection(true)
+            end
+            countPairs:Calculate(frame)
+            Array<HashTable<text, HashTable<text, number>>> countTables
+            Array<text> countNames
+            Array<text> countSources
+            Array<CompareCountsResult> countResults = countPairs:GetResults()
+            integer c = 0
+            repeat while c < countResults:GetSize()
+                CompareCountsResult countResult = countResults:Get(c)
+                countTables:Add(countResult:GetInformation())
+                countNames:Add(countResult:GetFormalTestName())
+                countSources:Add("")
+                c = c + 1
+            end
+            ComparePairwiseResult countPairResult = PairwiseResults(countTables, countNames, countSources, frame, true)
+            countPairResult:SetDescription(choice, NameOrChoice(countNames, choice), countPairs:GetSummary(), countPairs:GetFormalSummary())
+            return countPairResult
+        elseif test = choice:ANCOVA or test = choice:MANCOVA or test = choice:CHECK_SLOPES
+            return RunCovariance(choice, frame)
+        elseif test = choice:MIXED_MODEL
+            return RunMixedModel(choice, frame, settings)
+        elseif test = choice:REPEATED_ANCOVA
+            return RunRepeatedCovariance(choice, frame)
+        end
+        NoTestResult none
+        none:SetDescription(choice, "", choice:ToText(), choice:ToText())
+        return none
+    end
+
+    /*
+        This action describes each pair of a pairwise chi-squared result,
+        one line each, such as "Reading and Tutor: chi-squared(1) = 16.364,
+        p < 0.001, Bonferroni p < 0.001".
+    */
+    private action PairsSummary(ComparePairwiseResult result) returns text
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        PsychologyFormatting apa
+        text summary = ""
+        Array<PairwiseComparison> pairs = result:GetPairs()
+        integer i = 0
+        repeat while i < pairs:GetSize()
+            PairwiseComparison pair = pairs:Get(i)
+            summary = summary + pair:GetFirst() + " and " + pair:GetSecond() + ": chi-squared(" + pair:GetDegreesOfFreedom() + ") = " +
+                apa:Fixed(pair:GetStatistic(), 3) + ", " + apa:Probability(pair:GetProbability()) + ", Bonferroni " +
+                apa:Probability(pair:GetAdjustedProbability()) + lineFeed
+            i = i + 1
+        end
+        return summary
+    end
+
+    /* The first formal name, or the choice's test name if there is none. */
+    private action NameOrChoice(Array<text> names, TestChoice choice) returns text
+        if names:GetSize() > 0
+            return names:Get(0)
+        end
+        return choice:GetTestName()
+    end
+
+    // ----------------------------------------------------------------
+    // Building results from the standard library's tests
+    // ----------------------------------------------------------------
+
+    /*
+        This action builds the result of a CompareMeans test: one result
+        for each of the library's results (one for each output when outputs
+        are tested one at a time); the first is returned, and the others
+        follow it in its sequence. Each is the class of the test the library
+        ran, read from its formal name.
+    */
+    private action MeansResults(TestChoice choice, CompareMeans means, Array<CompareMeansResult> results, text summary, text formal) returns TestResult
+        TestResult first = undefined
+        boolean wanted = false
+        integer i = 0
+        repeat while i < results:GetSize()
+            TestResult built = MeansResult(choice, results:Get(i))
+            built:SetDecision(MeansDecision(results:Get(i):GetFormalTestName()))
+            if i = 0
+                built:SetDescription(choice, results:Get(i):GetFormalTestName(), summary, formal)
+                first = built
+                wanted = pairwiseWanted
+            else
+                built:SetDescription(choice, results:Get(i):GetFormalTestName(), results:Get(i):GetSummary(), results:Get(i):GetFormalSummary())
+                first:AddAfter(built)
+            end
+            i = i + 1
+        end
+        pairwiseWanted = wanted
+        if first = undefined
+            NoTestResult none
+            none:SetDescription(choice, "", summary, formal)
+            return none
+        end
+        return first
+    end
+
+    /*
+        This action builds one CompareMeans result as its test's class. A
+        name the chooser doesn't know (a test added to the library later)
+        gives a NoTestResult with the library's summaries.
+    */
+    private action MeansResult(TestChoice choice, CompareMeansResult r) returns TestResult
+        text name = r:GetFormalTestName()
+        HashTable<text, HashTable<text, number>> information = r:GetInformation()
+        Array<text> sources = r:GetSources()
+        // Mauchly's W of each within-subjects effect is in the library's variance result
+        HashTable<text, HashTable<text, number>> varianceInformation = undefined
+        check
+            if r:GetVarianceResult() not= undefined
+                varianceInformation = r:GetVarianceResult():GetInformation()
+            end
+        detect problem
+        end
+        pairwiseWanted = false
+        if name = "One Sample t-test"
+            CompareToMeanResult oneSample
+            oneSample:SetProposedMean(comparisonValue)
+            FillTTest(oneSample, r)
+            return oneSample
+        elseif name = "Two Sample t-test"
+            CompareTwoMeansEqualVariancesResult student
+            FillTTest(student, r)
+            return student
+        elseif name = "Welch Two Sample t-test"
+            CompareTwoMeansResult welch
+            FillTTest(welch, r)
+            return welch
+        elseif name = "Paired t-test"
+            CompareTwoRelatedMeansResult paired
+            FillTTest(paired, r)
+            paired:SetMeanDifference(Information(information, "difference", "mean"))
+            return paired
+        elseif name = "One-Way Analysis of Variance"
+            CompareSeveralMeansResult oneWay
+            FillRows(oneWay, information, sources, varianceInformation)
+            FirstRowSignificance(oneWay)
+            pairwiseWanted = true
+            return oneWay
+        elseif name = "Analysis of Variance"
+            // the whole-model F is added by AddWholeModel
+            CompareMeansAcrossFactorsResult factorial
+            FillRows(factorial, information, sources, varianceInformation)
+            pairwiseWanted = true
+            return factorial
+        elseif name = "Welch's One-Way Analysis of Variance"
+            CompareSeveralMeansUnequalVariancesResult welchAnova
+            text welchSource = FirstSource(sources)
+            welchAnova:SetModelSignificance("Welch's F", Statistic(r), Information(information, welchSource, "df"), Information(information, welchSource, "error df"), Probability(r))
+            welchAnova:SetOmegaSquared(Information(information, welchSource, "omega-squared"))
+            welchAnova:SetEffectSize("omega squared", welchAnova:GetOmegaSquared())
+            AddWelchAnovaGroups(welchAnova, information, sources)
+            pairwiseWanted = true
+            return welchAnova
+        elseif name = "One-Way Repeated Measures Analysis of Variance"
+            CompareSeveralRelatedMeansResult repeatedOneWay
+            FillRows(repeatedOneWay, information, sources, varianceInformation)
+            FirstRowSignificance(repeatedOneWay)
+            pairwiseWanted = true
+            return repeatedOneWay
+        elseif name = "Repeated Measures Analysis of Variance"
+            CompareSeveralRelatedMeansFactorialResult repeatedFactorial
+            FillRows(repeatedFactorial, information, sources, varianceInformation)
+            pairwiseWanted = true
+            return repeatedFactorial
+        elseif name = "Mixed-Design Analysis of Variance"
+            CompareMixedMeansResult mixed
+            FillRows(mixed, information, sources, varianceInformation)
+            pairwiseWanted = true
+            return mixed
+        elseif name = "One-Way Multivariate Analysis of Variance"
+            CompareMeansOfSeveralOutputsResult manova
+            FillMultivariate(manova, information, sources)
+            PillaiSignificance(manova)
+            return manova
+        elseif name = "Multivariate Analysis of Variance"
+            CompareMeansOfSeveralOutputsAcrossFactorsResult factorialManova
+            FillMultivariate(factorialManova, information, sources)
+            return factorialManova
+        elseif name = "One-Way Multivariate Repeated Measures Analysis of Variance"
+            CompareRelatedMeansOfSeveralOutputsResult repeatedManova
+            FillMultivariate(repeatedManova, information, sources)
+            PillaiSignificance(repeatedManova)
+            return repeatedManova
+        elseif name = "Multivariate Repeated Measures Analysis of Variance"
+            CompareRelatedMeansOfSeveralOutputsAcrossFactorsResult factorialRepeatedManova
+            FillMultivariate(factorialRepeatedManova, information, sources)
+            return factorialRepeatedManova
+        elseif name = "Wilcoxon Signed-Rank Test"
+            CompareToRankedMeanResult signedRank
+            signedRank:SetProposedMedian(comparisonValue)
+            FillSignedRank(signedRank, r)
+            return signedRank
+        elseif name = "Paired Wilcoxon Signed-Rank Test"
+            CompareTwoRelatedRankedMeansResult pairedRank
+            FillSignedRank(pairedRank, r)
+            return pairedRank
+        elseif name = "Mann-Whitney U Test"
+            CompareTwoRankedMeansResult mannWhitney
+            mannWhitney:SetModelSignificance("U", Statistic(r), notANumber, notANumber, Probability(r))
+            CopyEffectSize(mannWhitney, r)
+            mannWhitney:SetRosenthalR(EffectSize(r))
+            AddMannWhitneyGroups(mannWhitney, information, sources)
+            AddMannWhitneyU(mannWhitney, information, sources)
+            return mannWhitney
+        elseif name:StartsWith("Kruskal-Wallis Test")
+            CompareSeveralRankedMeansResult kruskal
+            text kruskalSource = FirstSource(sources)
+            kruskal:SetModelSignificance("H", Statistic(r), DegreesOfFreedom(r), notANumber, Probability(r))
+            kruskal:SetEpsilonSquared(Information(information, kruskalSource, "epsilon-squared"))
+            kruskal:SetEtaSquared(Information(information, kruskalSource, "eta-squared"))
+            kruskal:SetTieCorrectionSum(Information(information, kruskalSource, "tie correction sum"))
+            kruskal:SetEffectSize("epsilon squared", kruskal:GetEpsilonSquared())
+            AddKruskalWallisGroups(kruskal, information, sources)
+            pairwiseWanted = true
+            return kruskal
+        elseif name:StartsWith("Friedman Test")
+            CompareSeveralRelatedRankedMeansResult friedman
+            text friedmanSource = FirstSource(sources)
+            friedman:SetModelSignificance("chi-squared", Statistic(r), DegreesOfFreedom(r), notANumber, Probability(r))
+            friedman:SetKendallsW(Information(information, friedmanSource, "kendalls w"))
+            friedman:SetTieCorrectionSum(Information(information, friedmanSource, "tie correction sum"))
+            friedman:SetEffectSize("Kendall's W", friedman:GetKendallsW())
+            AddFriedmanGroups(friedman, information, sources)
+            pairwiseWanted = true
+            return friedman
+        end
+        NoTestResult unknown
+        unknown:SetDescription(choice, name, r:GetSummary(), r:GetFormalSummary())
+        return unknown
+    end
+
+    /* A t-test's significance (t, its degrees of freedom and p), effect size and groups. */
+    private action FillTTest(CompareTwoResult result, CompareMeansResult r)
+        result:SetModelSignificance("t", Statistic(r), DegreesOfFreedom(r), notANumber, Probability(r))
+        CopyEffectSize(result, r)
+        if result:GetEffectSizeName():ToLowerCase():Contains("cohen")
+            result:SetCohensD(result:GetEffectSize())
+        end
+        Array<Descriptives> groups = Groups(r:GetInformation(), r:GetSources())
+        // the mean difference: the first group's mean minus the second's, with the groups
+        // ordered so its sign is t's (the library's t follows its own hash table order);
+        // for a one-sample test, the mean minus the proposed value
+        number t = result:GetT()
+        if groups:GetSize() = 2
+            number difference = groups:Get(0):GetMean() - groups:Get(1):GetMean()
+            if (difference < 0 and t > 0) or (difference > 0 and t < 0)
+                Descriptives first = groups:Get(1)
+                groups:Set(1, groups:Get(0))
+                groups:Set(0, first)
+                difference = -difference
+            end
+            result:SetMeanDifference(difference)
+        elseif groups:GetSize() = 1
+            number proposed = result:GetProposedMean()
+            if proposed = proposed
+                result:SetMeanDifference(groups:Get(0):GetMean() - proposed)
+            end
+        end
+        integer i = 0
+        repeat while i < groups:GetSize()
+            result:AddGroup(groups:Get(i))
+            i = i + 1
+        end
+    end
+
+    /* A signed-rank test's significance (z and p), effect size and groups. */
+    private action FillSignedRank(CompareSignedRanksResult result, CompareMeansResult r)
+        result:SetModelSignificance("Z", Statistic(r), notANumber, notANumber, Probability(r))
+        CopyEffectSize(result, r)
+        result:SetRosenthalR(EffectSize(r))
+        Array<Descriptives> groups = Groups(r:GetInformation(), r:GetSources())
+        integer i = 0
+        repeat while i < groups:GetSize()
+            result:AddGroup(groups:Get(i))
+            i = i + 1
+        end
+
+        // the count used and the rank sums: under "proposed" for one sample, under "difference" for a
+        // paired test, whose differences are the groups frame's first column minus its second
+        HashTable<text, HashTable<text, number>> information = r:GetInformation()
+        text signedSource = "proposed"
+        number pairedUsed = Information(information, "difference", "used")
+        if pairedUsed = pairedUsed
+            signedSource = "difference"
+        end
+        number used = Information(information, signedSource, "used")
+        result:SetUsedCount(used)
+        result:SetRankSums(Information(information, signedSource, "positive rank sum"), Information(information, signedSource, "negative rank sum"))
+        result:SetTieCorrection(Information(information, signedSource, "tie correction sum"), Information(information, signedSource, "continuity correction"))
+        DataFrame groupsFrame = r:GetGroupsFrame()
+        if groupsFrame not= undefined and groupsFrame:GetSize() > 0
+            DataFrameColumn firstColumn = groupsFrame:GetColumn(0)
+            if signedSource = "difference"
+                result:SetFirstGroup(firstColumn:GetHeader())
+            elseif used = used
+                result:SetLeftOutCount(firstColumn:GetSize() - firstColumn:GetUndefinedSize() - used)
+            end
+        end
+    end
+
+    private action AddWelchAnovaGroups(CompareSeveralMeansUnequalVariancesResult result, HashTable<text, HashTable<text, number>> information, Array<text> sources)
+        Array<Descriptives> groups = Groups(information, sources)
+        integer i = 0
+        repeat while i < groups:GetSize()
+            result:AddGroup(groups:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        This action keeps what a one-sided Mann-Whitney test needs, from the
+        standard library's information: a group's U (stored under each
+        group's name), both sizes, the tie correction sum and the continuity
+        correction (under the pair).
+    */
+    private action AddMannWhitneyU(CompareTwoRankedMeansResult result, HashTable<text, HashTable<text, number>> information, Array<text> sources)
+        if information = undefined
+            return now
+        end
+        text named = ""
+        number namedU = notANumber
+        number namedSize = notANumber
+        number otherSize = notANumber
+        // the pair's numbers are under the pair's key (the two groups'
+        // names joined by "_"), found by its tie correction sum rather than
+        // assumed to be the first source
+        number tieSum = notANumber
+        number correction = notANumber
+        Iterator<text> keys = information:GetKeyIterator()
+        repeat while keys:HasNext()
+            text key = keys:Next()
+            number u = Information(information, key, "U")
+            number size = Information(information, key, "size")
+            number keyTieSum = Information(information, key, "tie correction sum")
+            if u = u and named = ""
+                named = key
+                namedU = u
+                namedSize = size
+            elseif size = size
+                otherSize = size
+            end
+            if keyTieSum = keyTieSum
+                tieSum = keyTieSum
+                correction = Information(information, key, "continuity correction")
+            end
+        end
+        if named = ""
+            return now
+        end
+        result:SetUInformation(named, namedU, namedSize, otherSize, tieSum, correction)
+    end
+
+    private action AddMannWhitneyGroups(CompareTwoRankedMeansResult result, HashTable<text, HashTable<text, number>> information, Array<text> sources)
+        Array<Descriptives> groups = Groups(information, sources)
+        integer i = 0
+        repeat while i < groups:GetSize()
+            result:AddGroup(groups:Get(i))
+            i = i + 1
+        end
+    end
+
+    private action AddKruskalWallisGroups(CompareSeveralRankedMeansResult result, HashTable<text, HashTable<text, number>> information, Array<text> sources)
+        Array<Descriptives> groups = Groups(information, sources)
+        integer i = 0
+        repeat while i < groups:GetSize()
+            result:AddGroup(groups:Get(i))
+            i = i + 1
+        end
+    end
+
+    private action AddFriedmanGroups(CompareSeveralRelatedRankedMeansResult result, HashTable<text, HashTable<text, number>> information, Array<text> sources)
+        Array<Descriptives> groups = Groups(information, sources)
+        integer i = 0
+        repeat while i < groups:GetSize()
+            result:AddGroup(groups:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        This action reads the groups' descriptive statistics from a
+        library result's information: every entry that isn't one of the
+        result's sources (or the "proposed" value and the "difference")
+        and has a mean, median or size is a group.
+    */
+    private action Groups(HashTable<text, HashTable<text, number>> information, Array<text> sources) returns Array<Descriptives>
+        Array<Descriptives> groups
+        if information = undefined
+            return groups
+        end
+        Iterator<text> keys = information:GetKeyIterator()
+        repeat while keys:HasNext()
+            text key = keys:Next()
+            if not Has(sources, key) and key not= "proposed" and key not= "difference"
+                HashTable<text, number> table = information:GetValue(key)
+                number mean = Lookup(table, "mean")
+                number median = Lookup(table, "median")
+                number size = Lookup(table, "size")
+                if mean = mean or median = median or size = size
+                    Descriptives group
+                    group:SetName(key)
+                    group:SetSize(size)
+                    group:SetMean(mean)
+                    group:SetStandardDeviation(Lookup(table, "sd"))
+                    group:SetVariance(Lookup(table, "variance"))
+                    group:SetMedian(median)
+                    groups:Add(group)
+                end
+            end
+        end
+        return groups
+    end
+
+    /*
+        This action fills an ANOVA table's rows: each source with an F test
+        is a row, with its sums of squares, degrees of freedom, error, p,
+        effect sizes and, for a within-subjects effect, its sphericity.
+    */
+    private action FillRows(CompareMeansTableResult result, HashTable<text, HashTable<text, number>> information, Array<text> sources, HashTable<text, HashTable<text, number>> varianceInformation)
+        if information = undefined
+            return now
+        end
+        integer i = 0
+        repeat while i < sources:GetSize()
+            text source = sources:Get(i)
+            number f = Information(information, source, "F")
+            if f = f
+                number df = Information(information, source, "df")
+                number errorDf = Information(information, source, "error df")
+                integer dfValue = 0
+                if df = df
+                    dfValue = cast(integer, df)
+                end
+                integer errorDfValue = 0
+                if errorDf = errorDf
+                    errorDfValue = cast(integer, errorDf)
+                end
+                EffectTest row
+                row:SetWithError(source, Information(information, source, "ss"), dfValue, Information(information, source, "error ss"),
+                    errorDfValue, f, Information(information, source, "p"))
+                row:SetEffectSizes(Information(information, source, "eta-squared"), Information(information, source, "omega-squared"))
+                number partial = Information(information, source, "partial-eta-squared")
+                if partial = partial
+                    row:SetPartialEtaSquared(partial)
+                end
+                // generalized eta squared only for repeated measures and mixed designs, as
+                // CompareMeansTableResult's summary describes; the library computes it for every design
+                ModelVariable roles
+                if chooser:CountAny(roles:REPEATED) > 0
+                    row:SetGeneralizedEtaSquared(Information(information, source, "generalized-eta-squared"))
+                end
+                number gg = Information(information, source, "gg")
+                if gg = gg
+                    row:SetSphericity(Information(varianceInformation, source, "w"), Information(information, source, "sphericity p"), gg,
+                        Information(information, source, "gg p"), Information(information, source, "hf"), Information(information, source, "hf p"))
+                    if df > 0
+                        row:SetLowerBound(1.0 / df)
+                    end
+                end
+                result:AddRow(row)
+            end
+            i = i + 1
+        end
+    end
+
+    /* A one-factor ANOVA's significance: its one row's F test, with eta squared (the partial when eta isn't given). */
+    private action FirstRowSignificance(CompareMeansTableResult result)
+        Array<EffectTest> rows = result:GetRows()
+        if rows:IsEmpty()
+            return now
+        end
+        EffectTest row = rows:Get(0)
+        result:SetModelSignificance("F", row:GetF(), row:GetDegreesOfFreedom(), row:GetErrorDegreesOfFreedom(), row:GetProbability())
+        number eta = row:GetEtaSquared()
+        if eta = eta
+            result:SetEffectSize("eta squared", eta)
+        else
+            result:SetEffectSize("partial eta squared", row:GetPartialEtaSquared())
+        end
+    end
+
+    /*
+        This action adds a factorial ANOVA's whole-model F: the same full
+        factorial model fitted by the Models package's GeneralLinearModel, whose residual is
+        the library's; the model's sum of squares is the total minus the
+        residual, on the sum of the effects' degrees of freedom. Other
+        results are left as they are.
+    */
+    private action AddWholeModel(TestResult result, DataFrame frame)
+        if result:GetTestName() not= "Analysis of Variance"
+            return now
+        end
+        CompareMeansTableResult table = cast(CompareMeansTableResult, result)
+        check
+            GeneralLinearModel model
+            model:SetDataFrame(frame)
+            model:SetDesign(modelDesign)
+            CompareMeansWithControlResult fit
+            model:AnalyzeUnivariate(fit)
+            table:SetResiduals(fit:GetOutputHeader(), fit:GetResidualSumOfSquares(), fit:GetResidualDegreesOfFreedom(), fit:GetObservations())
+            table:SetWholeModel(fit:GetModelSumOfSquares(), fit:GetModelDegreesOfFreedom())
+            if fit:HasModelSignificance()
+                table:SetModelSignificance("F", fit:GetStatistic(), fit:GetDegreesOfFreedom(), fit:GetDenominatorDegreesOfFreedom(), fit:GetModelSignificance())
+                table:SetEffectSize("R squared", fit:GetModelSumOfSquares() / (fit:GetModelSumOfSquares() + fit:GetResidualSumOfSquares()))
+            end
+        detect problem
+            sequenceNotes = AddNote(sequenceNotes, "The whole-model F couldn't be computed: " + problem:GetErrorMessage())
+        end
+    end
+
+    /*
+        This action fills a multivariate table's rows: each source with
+        Pillai's trace is a row, with Pillai's trace, Wilks' lambda and the
+        Hotelling-Lawley trace and their F approximations.
+    */
+    private action FillMultivariate(CompareMultivariateMeansResult result, HashTable<text, HashTable<text, number>> information, Array<text> sources)
+        if information = undefined
+            return now
+        end
+        MultivariateStatistic names
+        integer i = 0
+        repeat while i < sources:GetSize()
+            text source = sources:Get(i)
+            number pillai = Information(information, source, "pillai")
+            if pillai = pillai
+                MultivariateEffectTest row
+                integer df = 0
+                number dfValue = Information(information, source, "df")
+                if dfValue = dfValue
+                    df = cast(integer, dfValue)
+                end
+                row:SetName(source, df)
+                row:Add(MultivariateStatisticOf(information, source, "pillai", names:PILLAI))
+                row:Add(MultivariateStatisticOf(information, source, "wilks", names:WILKS))
+                row:Add(MultivariateStatisticOf(information, source, "hotelling", names:HOTELLING_LAWLEY))
+                result:AddRow(row)
+            end
+            i = i + 1
+        end
+    end
+
+    private action MultivariateStatisticOf(HashTable<text, HashTable<text, number>> information, text source, text key, text name) returns MultivariateStatistic
+        MultivariateStatistic statistic
+        statistic:Set(name, Information(information, source, key), Information(information, source, key + " dfn"), Information(information, source, key + " dfd"),
+            Information(information, source, key + " f"), Information(information, source, key + " p"))
+        return statistic
+    end
+
+    /* A one-factor multivariate test's significance: its row's Pillai's trace F approximation. */
+    private action PillaiSignificance(CompareMultivariateMeansResult result)
+        Array<MultivariateEffectTest> rows = result:GetRows()
+        if rows:IsEmpty()
+            return now
+        end
+        MultivariateStatistic names
+        MultivariateStatistic pillai = rows:Get(0):GetStatistic(names:PILLAI)
+        if pillai not= undefined
+            result:SetModelSignificance("Pillai's trace F", pillai:GetF(), pillai:GetNumeratorDegreesOfFreedom(), pillai:GetDenominatorDegreesOfFreedom(), pillai:GetProbability())
+            result:SetEffectSize("Pillai's trace", pillai:GetValue())
+        end
+    end
+
+    /* A correlation's pairs, Pearson's or Spearman's by the choice, with a significance for one pair. */
+    private action CorrelationResults(TestChoice choice, CorrelateGroups correlation) returns TestResult
+        CorrelationResult result = undefined
+        text coefficientName = ""
+        if choice:GetTest() = choice:CORRELATE
+            CorrelateResult pearson
+            result = pearson
+            coefficientName = "Pearson's r"
+        else
+            CorrelateRankedResult spearman
+            result = spearman
+            coefficientName = "Spearman's rho"
+        end
+        Array<CorrelateGroupsResult> results = correlation:GetResults()
+        integer i = 0
+        repeat while i < results:GetSize()
+            CorrelateGroupsResult r = results:Get(i)
+            Array<DataFrameColumn> columns = r:GetGroups()
+            text first = ""
+            text second = ""
+            if columns:GetSize() >= 2
+                first = columns:Get(0):GetHeader()
+                second = columns:Get(1):GetHeader()
+            end
+            PairwiseCorrelation pair
+            pair:Set(first, second, r:GetCorrelation(), Statistic(r), DegreesOfFreedom(r), Probability(r))
+            result:AddPair(pair)
+            i = i + 1
+        end
+        result:SetDescription(choice, coefficientName, correlation:GetSummary(), correlation:GetFormalSummary())
+        if results:GetSize() = 1
+            PairwiseCorrelation only = result:GetPairs():Get(0)
+            result:SetModelSignificance("t", only:GetStatistic(), only:GetDegreesOfFreedom(), notANumber, only:GetProbability())
+            result:SetEffectSize(coefficientName, only:GetCoefficient())
+        end
+        return result
+    end
+
+    /*
+        This action says whether a design's between-subjects terms, built
+        as DesignTermBuilder builds them, aren't every combination of its
+        categorical inputs: the design has an interaction, and asks for
+        fewer terms than the full factorial (such as A + B + C + A:B, or A:B
+        alone). The standard library's factorial tests always fit the full
+        factorial, so such a design is fitted by GeneralLinearModel instead
+        (RunDeclaredTerms).
+    */
+    private action DeclaredTermsDiffer returns boolean
+        if modelDesign:GetInteractions():IsEmpty()
+            return false
+        end
+        DesignTermBuilder termBuilder
+        termBuilder:Build(modelDesign, false)
+        integer inputs = termBuilder:GetInputFactors():GetSize()
+        integer full = 1
+        integer i = 0
+        repeat while i < inputs
+            full = full * 2
+            i = i + 1
+        end
+        full = full - 1
+        integer inputTerms = termBuilder:GetBaseTerms():GetSize() - termBuilder:GetCovariates():GetSize() - termBuilder:GetControlFactors():GetSize()
+        return inputTerms < full
+    end
+
+    /*
+        This action explains a factorial test fitted with exactly the
+        design's terms (RunDeclaredTerms): the terms tested, as APA writes
+        them, such as "group, level and group × level".
+
+        Attribute: Parameter test The test, such as "a factorial ANOVA".
+    */
+    private action DeclaredTermsDecision(text test) returns text
+        PsychologyFormatting apa
+        DesignTermBuilder termBuilder
+        termBuilder:Build(modelDesign, false)
+        Array<ModelTerm> terms = termBuilder:GetBaseTerms()
+        Array<text> names
+        integer i = 0
+        repeat while i < terms:GetSize()
+            names:Add(apa:Interaction(terms:Get(i):GetName()))
+            i = i + 1
+        end
+        return "Because the design asks for its own interactions, exactly its terms (" + apa:JoinWords(names) + ") were tested in " + test +
+            " with Type II sums of squares, fitted as a general linear model."
+    end
+
+    /*
+        This action fits a factorial ANOVA or MANOVA with exactly the
+        design's terms, with the Models package's GeneralLinearModel
+        (AnalyzeTable for one output, AnalyzeMultivariate for several):
+        Type II tests of each term, as the standard library's factorial
+        tests give for the full factorial.
+    */
+    private action RunDeclaredTerms(TestChoice choice, DataFrame frame) returns TestResult
+        GeneralLinearModel model
+        model:SetDataFrame(frame)
+        model:SetDesign(modelDesign)
+        integer outputs = 0
+        integer i = 0
+        repeat while i < variables:GetSize()
+            if variables:Get(i):IsOutput()
+                outputs = outputs + 1
+            end
+            i = i + 1
+        end
+        if outputs = 1
+            CompareMeansAcrossFactorsResult anova
+            model:AnalyzeTable(anova)
+            // CompareMeansAcrossFactorsResult writes its summary from the table when it has none
+            anova:SetDescription(choice, "Analysis of Variance", "", "")
+            anova:SetDecision(DeclaredTermsDecision("a factorial ANOVA"))
+            pairwiseWanted = true
+            return anova
+        end
+        CompareMeansOfSeveralOutputsAcrossFactorsResult manova
+        model:AnalyzeMultivariate(manova)
+        manova:SetDescription(choice, "Multivariate Analysis of Variance", "", "")
+        manova:SetDecision(DeclaredTermsDecision("a factorial MANOVA, with the outputs compared together"))
+        return manova
+    end
+
+    /*
+        This action fits a multiple linear regression with the Models
+        package's GeneralLinearModel (AnalyzeRegression): the output, and
+        each numerical input as a term of its own, in the design's order.
+    */
+    private action RunRegression(TestChoice choice, DataFrame frame) returns TestResult
+        GeneralLinearModel model
+        model:SetDataFrame(frame)
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:IsOutput()
+                model:AddOutput(variable:GetHeader())
+            elseif variable:IsInput()
+                model:AddCovariate(variable:GetHeader())
+                ModelTerm term
+                term:AddCovariate(variable:GetHeader())
+                model:AddTerm(term)
+            end
+            i = i + 1
+        end
+        RegressionResult result
+        model:AnalyzeRegression(result)
+        // RegressionResult writes its own summary and formal summary when asked
+        result:SetDescription(choice, "linear regression", "", "")
+        return result
+    end
+
+    /*
+        This action builds a CompareCounts test's result: the goodness of
+        fit, McNemar's, McNemar-Bowker's or Cochran's Q test, one result
+        for each of the library's results (the first returned, the others
+        after it).
+    */
+    private action CountsResults(TestChoice choice, CompareCounts counts) returns TestResult
+        Array<CompareCountsResult> results = counts:GetResults()
+        TestResult first = undefined
+        boolean wanted = false
+        integer i = 0
+        repeat while i < results:GetSize()
+            CompareCountsResult r = results:Get(i)
+            text name = r:GetFormalTestName()
+            TestResult built = undefined
+            if name = "McNemar's Test For Symmetry"
+                CompareTwoRelatedCategoriesResult mcnemar
+                Array<text> measurements = r:GetMeasurements()
+                Array<text> categories = r:GetCategories()
+                if measurements:GetSize() = 2 and categories:GetSize() = 2
+                    mcnemar:SetChanges(measurements:Get(0), measurements:Get(1), categories:Get(0), categories:Get(1),
+                        r:GetChangeCount(categories:Get(0), categories:Get(1)), r:GetChangeCount(categories:Get(1), categories:Get(0)))
+                end
+                built = mcnemar
+            elseif name = "McNemar-Bowker's Test Of Symmetry"
+                CompareTwoRelatedCategoriesSeveralLevelsResult bowker
+                built = bowker
+            elseif name = "Cochran's Q Test"
+                CompareSeveralRelatedCategoriesResult cochran
+                built = cochran
+                if i = 0
+                    wanted = true
+                end
+            else
+                GoodnessOfFitResult fit
+                built = fit
+            end
+            text statisticName = "chi-squared"
+            if name = "Cochran's Q Test"
+                statisticName = "Q"
+            end
+            built:SetModelSignificance(statisticName, Statistic(r), DegreesOfFreedom(r), notANumber, Probability(r))
+            CopyEffectSize(built, r)
+            built:SetDecision(CountsDecision(name))
+            if i = 0
+                built:SetDescription(choice, name, counts:GetSummary(), counts:GetFormalSummary())
+                first = built
+            else
+                built:SetDescription(choice, name, r:GetSummary(), r:GetFormalSummary())
+                first:AddAfter(built)
+            end
+            i = i + 1
+        end
+        pairwiseWanted = wanted
+        if first = undefined
+            NoTestResult none
+            none:SetDescription(choice, "", counts:GetSummary(), counts:GetFormalSummary())
+            return none
+        end
+        return first
+    end
+
+    /* A principal component analysis's components, communalities, loadings and fit test. Its significance is set by its Bartlett step. */
+    private action ComponentsResults(TestChoice choice, PrincipalComponentAnalysis components) returns TestResult
+        PrincipalComponentAnalysisResult result
+        result:SetDescription(choice, "principal component analysis", components:GetSummary(), components:GetFormalSummary())
+        Vector eigenvalues = components:GetEigenvalues()
+        Vector proportions = components:GetProportionVariance()
+        integer i = 0
+        repeat while i < eigenvalues:GetSize()
+            number proportion = notANumber
+            if proportions not= undefined and i < proportions:GetSize()
+                proportion = proportions:Get(i)
+            end
+            result:AddComponent(eigenvalues:Get(i), proportion)
+            i = i + 1
+        end
+        Vector communalities = components:GetCommunality()
+        if communalities not= undefined
+            i = 0
+            repeat while i < communalities:GetSize()
+                result:AddCommunality(communalities:Get(i))
+                i = i + 1
+            end
+        end
+        result:SetLoadings(components:GetFactorLoadings())
+        result:SetFitTest(Guarded(components, 0), Guarded(components, 1), Guarded(components, 2))
+        return result
+    end
+
+    /* The analysis's fit statistic (0), degrees of freedom (1) or p-value (2), or NaN where the library has none. */
+    private action Guarded(PrincipalComponentAnalysis components, integer which) returns number
+        number value = notANumber
+        check
+            if which = 0
+                value = components:GetTestStatistic()
+            elseif which = 1
+                value = components:GetDegreesOfFreedom()
+            else
+                value = components:GetProbabilityValue()
+            end
+        detect problem
+        end
+        return value
+    end
+
+    /* Shapiro-Wilk's test on each output or group; a significance only for a single test. */
+    private action NormalityResults(TestChoice choice, CompareDistributions normality) returns TestResult
+        CompareDistributionToNormalResult result
+        result:SetDescription(choice, "Shapiro-Wilk normality test", normality:GetSummary(), normality:GetFormalSummary())
+        Array<CompareDistributionsResult> results = normality:GetResults()
+        integer i = 0
+        repeat while i < results:GetSize()
+            CompareDistributionsResult r = results:Get(i)
+            text group = r:GetFactor()
+            Array<DataFrameColumn> columns = r:GetGroups()
+            if columns not= undefined and columns:GetSize() > 0
+                group = columns:Get(0):GetHeader()
+            end
+            NormalityCheck normalityCheck
+            normalityCheck:Set(group, Statistic(r), Probability(r))
+            result:AddCheck(normalityCheck)
+            i = i + 1
+        end
+        if results:GetSize() = 1
+            NormalityCheck only = result:GetChecks():Get(0)
+            result:SetModelSignificance("W", only:GetW(), notANumber, notANumber, only:GetProbability())
+        end
+        return result
+    end
+
+    /*
+        This action builds a CompareVariances test's result: Levene's or
+        Brown-Forsythe's test (by the center), Mauchly's test or Box's M,
+        read from the formal name; one for each of the library's results
+        (the first returned, the others after it).
+    */
+    private action VarianceResults(TestChoice choice, CompareVariances variances, boolean meanCenter) returns TestResult
+        Array<CompareVariancesResult> results = variances:GetResults()
+        TestResult first = undefined
+        integer i = 0
+        repeat while i < results:GetSize()
+            CompareVariancesResult r = results:Get(i)
+            text name = r:GetFormalTestName()
+            HashTable<text, HashTable<text, number>> information = r:GetInformation()
+            text source = FirstSource(r:GetSources())
+            TestResult built = undefined
+            if name:StartsWith("Mauchly")
+                CompareSeveralRelatedVariancesResult mauchly
+                mauchly:SetFactor(source)
+                mauchly:SetW(Information(information, source, "w"))
+                mauchly:SetChiSquared(Information(information, source, "x2"))
+                mauchly:SetGreenhouseGeisser(Information(information, source, "gg"))
+                mauchly:SetHuynhFeldt(Information(information, source, "hf"))
+                mauchly:SetLowerBound(Information(information, source, "lb"))
+                mauchly:SetModelSignificance("W", mauchly:GetW(), DegreesOfFreedom(r), notANumber, Probability(r))
+                built = mauchly
+            elseif name:StartsWith("Box's M")
+                CompareSeveralCovariancesResult box
+                HashTable<text, HashTable<text, number>> statistics = r:GetTestStatisticsTable()
+                HashTable<text, HashTable<text, number>> freedoms = r:GetDegreesOfFreedomTable()
+                HashTable<text, HashTable<text, number>> probabilities = r:GetProbabilityValuesTable()
+                box:SetFactor(source)
+                box:SetM(Information(statistics, source, "M"))
+                box:SetFStatistic(Information(statistics, source, "F"))
+                box:SetFNumeratorDegreesOfFreedom(Information(freedoms, source + "F", "numerator"))
+                box:SetFDenominatorDegreesOfFreedom(Information(freedoms, source + "F", "denominator"))
+                box:SetFProbability(Information(probabilities, source + "F", source + "F"))
+                box:SetModelSignificance("chi-squared", Information(statistics, source, "χ2"), Information(freedoms, source + "χ2", source + "χ2"), notANumber,
+                    Information(probabilities, source + "χ2", source + "χ2"))
+                built = box
+            else
+                TestResult centered = undefined
+                if meanCenter
+                    CompareSeveralVariancesAroundMeanResult levene
+                    centered = levene
+                else
+                    CompareSeveralVariancesResult brownForsythe
+                    centered = brownForsythe
+                end
+                centered:SetModelSignificance("F", Information(information, source, "f"), Information(information, source, "dfn"), Information(information, source, "dfd"),
+                    Information(information, source, "p"))
+                built = centered
+            end
+            if i = 0
+                built:SetDescription(choice, name, variances:GetSummary(), variances:GetFormalSummary())
+                first = built
+            else
+                built:SetDescription(choice, name, r:GetSummary(), r:GetFormalSummary())
+                first:AddAfter(built)
+            end
+            i = i + 1
+        end
+        if first = undefined
+            NoTestResult none
+            none:SetDescription(choice, "", variances:GetSummary(), variances:GetFormalSummary())
+            return none
+        end
+        return first
+    end
+
+    /*
+        This action builds a pairwise result from the library's results:
+        the class from the first formal name, and a PairwiseComparison for each entry of
+        each result's information (the library keys each pair as
+        first_second). Tukey's, Games-Howell's and Nemenyi's p-values, and
+        any with Bonferroni's correction, are adjusted for the number of
+        comparisons; the rest aren't.
+
+        Attribute: Parameter tables Each library result's information.
+        Attribute: Parameter names Each library result's formal name.
+        Attribute: Parameter sources Each library result's effect, such as "group", or "".
+        Attribute: Parameter frame The data, for the groups' names.
+        Attribute: Parameter counts True for CompareCountsPairwise.
+    */
+    private action PairwiseResults(Array<HashTable<text, HashTable<text, number>>> tables, Array<text> names, Array<text> sources, DataFrame frame, boolean counts) returns ComparePairwiseResult
+        ModelVariable roles
+        boolean repeated = chooser:CountAny(roles:REPEATED) > 0
+        text name = ""
+        if names:GetSize() > 0
+            name = names:Get(0)
+        end
+        ComparePairwiseResult result = undefined
+        boolean adjusted = name:Contains("Bonferroni")
+        text correction = ""
+        if counts
+            CompareRelatedCategoriesPairwiseResult mcnemar
+            result = mcnemar
+        elseif name:StartsWith("Games-Howell")
+            CompareMeansPairwiseUnequalVariancesResult gamesHowell
+            result = gamesHowell
+            adjusted = true
+            correction = "studentized range"
+        elseif name:StartsWith("Tukey")
+            CompareMeansPairwiseResult tukey
+            result = tukey
+            adjusted = true
+            correction = "studentized range"
+        elseif name:StartsWith("Estimated Marginal Means")
+            CompareMeansForChosenPairsResult marginal
+            result = marginal
+        elseif name:StartsWith("Nemenyi") and repeated
+            CompareRelatedRankedMeansPairwiseResult repeatedNemenyi
+            result = repeatedNemenyi
+            adjusted = true
+            correction = "Nemenyi"
+        elseif name:StartsWith("Nemenyi")
+            CompareRankedMeansPairwiseResult nemenyi
+            result = nemenyi
+            adjusted = true
+            correction = "Nemenyi"
+        elseif name:StartsWith("Dunn") and repeated
+            CompareRelatedRankedMeansForChosenPairsResult repeatedDunn
+            result = repeatedDunn
+        elseif name:StartsWith("Dunn")
+            CompareRankedMeansForChosenPairsResult dunn
+            result = dunn
+        elseif name:StartsWith("Conover-Iman") and repeated
+            CompareRelatedRankedMeansPairwiseBuiltOnSignificantTestResult repeatedConover
+            result = repeatedConover
+        elseif name:StartsWith("Conover-Iman")
+            CompareRankedMeansPairwiseBuiltOnSignificantTestResult conover
+            result = conover
+        elseif name:Contains("Welch")
+            CompareMeansEachPairSeparatelyUnequalVariancesResult welch
+            result = welch
+        elseif name:Contains("Paired t-test")
+            CompareRelatedMeansEachPairSeparatelyResult paired
+            result = paired
+        elseif name:Contains("t-test")
+            CompareMeansEachPairSeparatelyResult student
+            result = student
+        elseif name:Contains("Mann-Whitney")
+            CompareRankedMeansEachPairSeparatelyResult mannWhitney
+            result = mannWhitney
+        else
+            CompareRelatedRankedMeansEachPairSeparatelyResult wilcoxon
+            result = wilcoxon
+        end
+        if name:Contains("Bonferroni")
+            correction = "Bonferroni"
+        end
+        result:SetCorrection(correction)
+
+        Array<text> levels = Levels(frame)
+        integer t = 0
+        repeat while t < tables:GetSize()
+            HashTable<text, HashTable<text, number>> information = tables:Get(t)
+            if information not= undefined
+                Iterator<text> combos = information:GetKeyIterator()
+                repeat while combos:HasNext()
+                    text combo = combos:Next()
+                    HashTable<text, number> table = information:GetValue(combo)
+                    PairwiseComparison pair
+                    pair:SetSource(sources:Get(t))
+                    SetGroups(pair, combo, levels)
+                    pair:SetDifference(Lookup(table, "difference"), Lookup(table, "error"))
+                    pair:SetStatistic(PairStatistic(table), Lookup(table, "df"))
+                    if adjusted
+                        pair:SetAdjustedProbability(Lookup(table, "p"))
+                    else
+                        pair:SetProbability(Lookup(table, "p"))
+                    end
+                    result:AddPair(pair)
+                end
+            end
+            t = t + 1
+        end
+        return result
+    end
+
+    /*
+        This action copies each library pair's effect size (for the
+        pairwise Wilcoxon and Mann-Whitney tests, Rosenthal's r) to its
+        PairwiseComparison. The library keeps it in the pair's effect sizes,
+        not its information, keyed first_second like the information.
+    */
+    private action AddPairEffectSizes(ComparePairwiseResult result, Array<CompareMeansResult> pairResults, DataFrame frame)
+        Array<text> levels = Levels(frame)
+        integer i = 0
+        repeat while i < pairResults:GetSize()
+            HashTable<text, HashTable<text, number>> effects = pairResults:Get(i):GetEffectSizesTable()
+            Iterator<text> combos = effects:GetKeyIterator()
+            repeat while combos:HasNext()
+                text combo = combos:Next()
+                HashTable<text, number> sizes = effects:GetValue(combo)
+                Iterator<text> sizeNames = sizes:GetKeyIterator()
+                if sizeNames:HasNext()
+                    PairwiseComparison named
+                    SetGroups(named, combo, levels)
+                    PairwiseComparison pair = result:GetPair(named:GetFirst(), named:GetSecond())
+                    if pair not= undefined
+                        pair:SetEffectSize(sizes:GetValue(sizeNames:Next()))
+                    end
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /* A pair's statistic: its one entry that isn't the p-value, degrees of freedom, difference or error. */
+    private action PairStatistic(HashTable<text, number> table) returns number
+        Iterator<text> keys = table:GetKeyIterator()
+        repeat while keys:HasNext()
+            text key = keys:Next()
+            text lower = key:ToLowerCase()
+            if lower not= "p" and lower not= "df" and lower not= "difference" and lower not= "error"
+                return table:GetValue(key)
+            end
+        end
+        return notANumber
+    end
+
+    /*
+        This action splits the library's first_second key into the pair's
+        two groups. A group's name can hold underscores, so the split
+        chosen is the one where both sides are groups of the data (each
+        part of a factorial cell, joined by periods, a level); without one,
+        the first underscore.
+    */
+    private action SetGroups(PairwiseComparison pair, text combo, Array<text> levels)
+        integer firstSplit = NOT_FOUND
+        integer i = 0
+        repeat while i < combo:GetSize()
+            if combo:GetCharacter(i) = "_"
+                if firstSplit = NOT_FOUND
+                    firstSplit = i
+                end
+                text left = combo:GetSubtext(0, i)
+                text right = combo:GetSubtext(i + 1, combo:GetSize())
+                if IsGroup(left, levels) and IsGroup(right, levels)
+                    pair:SetGroups(left, right)
+                    return now
+                end
+            end
+            i = i + 1
+        end
+        if firstSplit = NOT_FOUND
+            pair:SetGroups(combo, "")
+        else
+            pair:SetGroups(combo:GetSubtext(0, firstSplit), combo:GetSubtext(firstSplit + 1, combo:GetSize()))
+        end
+    end
+
+    /* True if every period-separated part of a name is one of the levels. */
+    private action IsGroup(text name, Array<text> levels) returns boolean
+        if Has(levels, name)
+            return true
+        end
+        Array<text> parts = name:Split(".")
+        if parts:GetSize() <= 1
+            return false
+        end
+        integer i = 0
+        repeat while i < parts:GetSize()
+            if not Has(levels, parts:Get(i))
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /* Every value of the design's categorical inputs and repeated inputs in the data. */
+    private action Levels(DataFrame frame) returns Array<text>
+        Array<text> levels
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if (variable:IsInput() and variable:IsCategorical()) or variable:IsRepeated()
+                integer index = IndexOf(frame, variable:GetHeader())
+                if index not= NOT_FOUND
+                    DataFrameColumn column = frame:GetColumn(index)
+                    integer row = 0
+                    repeat while row < column:GetSize()
+                        text value = column:GetAsText(row)
+                        if value not= "" and not Has(levels, value)
+                            levels:Add(value)
+                        end
+                        row = row + 1
+                    end
+                end
+            end
+            i = i + 1
+        end
+        return levels
+    end
+
+    // ----------------------------------------------------------------
+    // Reading the standard library's results
+    // ----------------------------------------------------------------
+
+    /* The result's test statistic, or NaN if the library has none. */
+    private action Statistic(StatisticalTestResult r) returns number
+        number value = notANumber
+        check
+            value = r:GetTestStatistic()
+        detect problem
+        end
+        return value
+    end
+
+    /* The result's degrees of freedom, or NaN if the library has none. */
+    private action DegreesOfFreedom(StatisticalTestResult r) returns number
+        number value = notANumber
+        check
+            value = r:GetDegreesOfFreedom()
+        detect problem
+        end
+        return value
+    end
+
+    /* The result's p-value, or NaN if the library has none. */
+    private action Probability(StatisticalTestResult r) returns number
+        number value = notANumber
+        check
+            value = r:GetProbabilityValue()
+        detect problem
+        end
+        return value
+    end
+
+    /* The result's effect size, or NaN if the library has none. */
+    private action EffectSize(StatisticalTestResult r) returns number
+        number value = notANumber
+        check
+            value = r:GetEffectSize()
+        detect problem
+        end
+        return value
+    end
+
+    /* Copies the library result's effect size and its name, if it has one. */
+    private action CopyEffectSize(TestResult result, StatisticalTestResult r)
+        text name = ""
+        check
+            name = r:GetEffectSizeName()
+        detect problem
+        end
+        if name = undefined
+            name = ""
+        end
+        number value = EffectSize(r)
+        if name not= "" or value = value
+            result:SetEffectSize(name, value)
+        end
+    end
+
+    /* A value from a table of tables, by source and name (case doesn't matter), or NaN. */
+    private action Information(HashTable<text, HashTable<text, number>> information, text source, text name) returns number
+        if information = undefined or not information:HasKey(source)
+            return notANumber
+        end
+        return Lookup(information:GetValue(source), name)
+    end
+
+    /* A value from a table by name (case doesn't matter), or NaN. */
+    private action Lookup(HashTable<text, number> table, text name) returns number
+        if table = undefined
+            return notANumber
+        end
+        if table:HasKey(name)
+            return table:GetValue(name)
+        end
+        text lower = name:ToLowerCase()
+        Iterator<text> keys = table:GetKeyIterator()
+        repeat while keys:HasNext()
+            text key = keys:Next()
+            if key:ToLowerCase() = lower
+                return table:GetValue(key)
+            end
+        end
+        return notANumber
+    end
+
+    /* The first source, or "". */
+    private action FirstSource(Array<text> sources) returns text
+        if sources = undefined or sources:IsEmpty()
+            return ""
+        end
+        return sources:Get(0)
+    end
+
+    /* True if the values hold the value. */
+    private action Has(Array<text> values, text value) returns boolean
+        if values = undefined
+            return false
+        end
+        integer i = 0
+        repeat while i < values:GetSize()
+            if values:Get(i) = value
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    // ----------------------------------------------------------------
+    // the Models package's models
+    // ----------------------------------------------------------------
+
+    /*
+        This action finds the design's two categorical variables for a
+        CountTable: the input's levels are the rows and the output's
+        the columns, or, with no input (a correlation of two outputs), the
+        first variable's and the second's.
+    */
+    private action Contingency(DataFrame frame) returns CountTable
+        ModelVariable rowVariable = undefined
+        ModelVariable columnVariable = undefined
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:IsCategorical() and variable:IsInput() and rowVariable = undefined
+                rowVariable = variable
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:IsCategorical() and (variable:IsInput() or variable:IsOutput()) and not variable:Equals(rowVariable)
+                if rowVariable = undefined
+                    rowVariable = variable
+                elseif columnVariable = undefined
+                    columnVariable = variable
+                end
+            end
+            i = i + 1
+        end
+        CountTable table
+        table:SetDataFrame(frame)
+        table:SetRowVariable(rowVariable)
+        table:SetColumnVariable(columnVariable)
+        return table
+    end
+
+    /* The chi-squared test of independence of the design's two categorical variables. */
+    private action RunContingency(DataFrame frame) returns CompareSeveralCategoriesResult
+        return Contingency(frame):Analyze()
+    end
+
+    /* The chi-squared test of each pair of the input's groups. */
+    private action RunContingencyPairs(DataFrame frame) returns CompareCategoriesPairwiseResult
+        return Contingency(frame):AnalyzePairs()
+    end
+
+    /*
+        This action fits a repeated measures ANCOVA with the Models
+        package's RepeatedMeasuresModel, whose SetDesign takes the
+        between-subjects terms from the design as GeneralLinearModel does;
+        every effect of the repeated inputs is crossed with each of them.
+    */
+    private action RunRepeatedCovariance(TestChoice choice, DataFrame frame) returns TestResult
+        RepeatedMeasuresModel model
+        model:SetDataFrame(frame)
+        model:SetDesign(modelDesign)
+        CompareSeveralRelatedMeansWithControlResult analysis = model:Analyze()
+        analysis:SetDescription(choice, "repeated measures analysis of covariance", analysis:GetSummary(), analysis:GetFormalSummary())
+        return analysis
+    end
+
+    /*
+        This action fits an ANCOVA, MANCOVA or check of equal slopes with
+        the Models package's GeneralLinearModel, whose SetDesign turns the
+        design into the model's terms; for a check of equal slopes with one
+        output, the significance is the F test of the added slope terms
+        together (see CheckEqualSlopesResult).
+    */
+    private action RunCovariance(TestChoice choice, DataFrame frame) returns TestResult
+        boolean slopes = (choice:GetTest() = choice:CHECK_SLOPES)
+        GeneralLinearModel model
+        model:SetDataFrame(frame)
+        model:SetDesign(modelDesign, slopes)
+
+        integer outputs = 0
+        integer i = 0
+        repeat while i < variables:GetSize()
+            if variables:Get(i):IsOutput()
+                outputs = outputs + 1
+            end
+            i = i + 1
+        end
+
+        if outputs = 1
+            CompareMeansWithControlResult analysis = undefined
+            if slopes
+                CheckEqualSlopesResult slopesCheck
+                analysis = slopesCheck
+            else
+                CompareMeansWithControlResult ancova
+                analysis = ancova
+                model:AddAdjustedMeansForInputs()
+            end
+            model:AnalyzeUnivariate(analysis)
+            // CompareMeansWithControlResult and CheckEqualSlopesResult write their own formal summaries when asked
+            analysis:SetDescription(choice, choice:GetTestName(), analysis:GetSummary(), "")
+            return analysis
+        end
+        CompareMeansOfSeveralOutputsWithControlResult multivariate = undefined
+        if slopes
+            CheckSlopesOfSeveralOutputsWithControlResult multivariateSlopes
+            multivariate = multivariateSlopes
+        else
+            CompareMeansOfSeveralOutputsWithControlResult mancova
+            multivariate = mancova
+        end
+        model:AnalyzeMultivariate(multivariate)
+        multivariate:SetDescription(choice, choice:GetTestName(), multivariate:GetSummary(), multivariate:GetFormalSummary())
+        return multivariate
+    end
+
+    /*
+        This action fits a linear mixed model with the Models package's
+        MixedModel, and its significance: a likelihood ratio test against
+        the intercept-only model, both fitted by maximum likelihood (see
+        MixedModelResult).
+    */
+    private action RunMixedModel(TestChoice choice, DataFrame frame, PreparedTest settings) returns TestResult
+        MixedModel model = BuildMixedModel(frame, settings, true)
+        integer fixedTerms = mixedTermCount
+        // the choice was made before the options were read: name the random slope that was fitted
+        if settings:GetRandomSlope() not= ""
+            choice:Set(choice:GetTest(), "linear mixed model (random intercepts for " + chooser:GroupingHeader() + " and random slopes for " + settings:GetRandomSlope() + ")", choice:GetReason())
+        end
+        model:UseRestrictedMaximumLikelihood(not settings:IsMaximumLikelihood())
+        MixedModelResult fit = model:Fit()
+        fit:SetReferenceLevels(ChosenReferenceLevels())
+        fit:SetDescription(choice, "linear mixed model", fit:GetSummary(), fit:GetFormalSummary())
+        if fixedTerms > 0
+            check
+                MixedModelResult full = fit
+                if not settings:IsMaximumLikelihood()
+                    MixedModel maximum = BuildMixedModel(frame, settings, true)
+                    maximum:UseRestrictedMaximumLikelihood(false)
+                    full = maximum:Fit()
+                end
+                MixedModel interceptOnly = BuildMixedModel(frame, settings, false)
+                interceptOnly:UseRestrictedMaximumLikelihood(false)
+                MixedModelResult smaller = interceptOnly:Fit()
+                LikelihoodRatioTest ratio = full:Compare(smaller)
+                fit:SetModelSignificance("chi-squared", ratio:GetChiSquared(), ratio:GetDegreesOfFreedom(), notANumber, ratio:GetProbability())
+            detect problem
+                sequenceNotes = AddNote(sequenceNotes, "The likelihood ratio test of the fixed effects couldn't be computed: " + problem:GetErrorMessage())
+            end
+        end
+        return fit
+    end
+
+    /*
+        This action returns the reference levels chosen with
+        SetReferenceLevel for the design's categorical variables, in words,
+        such as "Standard for program", or an empty text if none was chosen.
+    */
+    private action ChosenReferenceLevels returns text
+        Array<text> parts
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:IsCategorical() and variable:HasReferenceLevel() and not variable:IsRandom()
+                parts:Add(variable:GetReferenceLevel() + " for " + variable:GetHeader())
+            end
+            i = i + 1
+        end
+        PsychologyFormatting words
+        return words:JoinWords(parts)
+    end
+
+    /*
+        This action sets up a mixed model. The fixed effects follow the
+        regression's convention: each input, repeated input, control and
+        repeated control as a main effect (except those that entered only
+        through an interaction, see ModelDesign's AddWithoutMainEffect), in
+        the order they were added,
+        then the design's interactions (with their lower interactions when
+        asked for). The groups are the categorical random effect's, or the
+        subject identifier's. Without the fixed terms, every column is still
+        registered, so the same rows are used.
+
+        Attribute: Parameter frame The data.
+        Attribute: Parameter settings The PreparedTest, for its options.
+        Attribute: Parameter withTerms False for the intercept-only model.
+
+        Attribute: Returns The model, not yet fitted.
+    */
+    private action BuildMixedModel(DataFrame frame, PreparedTest settings, boolean withTerms) returns MixedModel
+        MixedModel model
+        model:SetDataFrame(frame)
+        Array<text> added
+        text slope = settings:GetRandomSlope()
+        boolean slopeFound = false
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:IsOutput()
+                model:AddOutput(variable:GetHeader())
+            elseif chooser:IsFixed(variable)
+                // a variable added only through AddInputInteraction(..., false) has no main effect
+                if withTerms and not modelDesign:IsInteractionOnly(variable)
+                    Array<ModelVariable> single
+                    single:Add(variable)
+                    AddModelTerm(model, single, added)
+                end
+                if variable:IsNumerical()
+                    model:AddCovariate(variable:GetHeader())
+                    if variable:GetHeader() = slope
+                        slopeFound = true
+                    end
+                else
+                    model:AddFactor(variable)
+                end
+            end
+            i = i + 1
+        end
+        if slope not= "" and not slopeFound
+            alert("The random slope " + slope + " needs to be one of the design's numerical inputs or control variables.")
+        end
+
+        if withTerms
+            i = 0
+            repeat while i < interactions:GetSize()
+                InteractionTerm interaction = interactions:Get(i)
+                Array<ModelVariable> terms = interaction:GetVariables()
+                if interaction:IncludesLowerTerms()
+                    Array<Array<ModelVariable>> lower = VariableCombinations(terms)
+                    integer k = 0
+                    repeat while k < lower:GetSize()
+                        if lower:Get(k):GetSize() >= FEWEST_INTERACTION_TERMS
+                            AddModelTerm(model, lower:Get(k), added)
+                        end
+                        k = k + 1
+                    end
+                else
+                    AddModelTerm(model, terms, added)
+                end
+                i = i + 1
+            end
+        end
+        mixedTermCount = added:GetSize()
+
+        model:SetGrouping(chooser:GroupingHeader())
+        if slope not= ""
+            model:SetRandomSlope(slope)
+            model:UseCorrelatedRandomEffects(settings:IsCorrelatedRandomEffects())
+        end
+        return model
+    end
+
+    /*
+        This action returns a column's index in the frame.
+
+        Attribute: Parameter frame The data.
+
+        Attribute: Parameter header The column's header.
+
+        Attribute: Returns The column's index, or NOT_FOUND.
+    */
+    private action IndexOf(DataFrame frame, text header) returns integer
+        integer i = 0
+        repeat while i < frame:GetSize()
+            if frame:GetColumn(i):GetHeader() = header
+                return i
+            end
+            i = i + 1
+        end
+        return NOT_FOUND
+    end
+
+    /*
+        This action adds a fixed term made of some variables to a mixed
+        model, unless a term with the same name was already added.
+
+        Attribute: Parameter model The mixed model.
+
+        Attribute: Parameter termVariables The term's variables.
+
+        Attribute: Parameter added The names of the terms added so far.
+    */
+    private action AddModelTerm(MixedModel model, Array<ModelVariable> termVariables, Array<text> added)
+        ModelTerm term
+        integer i = 0
+        repeat while i < termVariables:GetSize()
+            ModelVariable variable = termVariables:Get(i)
+            if variable:IsNumerical()
+                term:AddCovariate(variable:GetHeader())
+            else
+                term:AddFactor(variable:GetHeader())
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < added:GetSize()
+            if added:Get(i) = term:GetName()
+                return now
+            end
+            i = i + 1
+        end
+        added:Add(term:GetName())
+        model:AddTerm(term)
+    end
+
+    /*
+        This action returns every combination of one or more variables, in
+        the same order as Combinations.
+
+        Attribute: Parameter terms The variables.
+
+        Attribute: Returns The combinations.
+    */
+    private action VariableCombinations(Array<ModelVariable> terms) returns Array<Array<ModelVariable>>
+        Array<Array<ModelVariable>> result
+        integer size = 1
+        repeat while size <= terms:GetSize()
+            Array<integer> picks
+            integer i = 0
+            repeat while i < size
+                picks:Add(i)
+                i = i + 1
+            end
+            boolean more = true
+            repeat while more
+                Array<ModelVariable> combination
+                i = 0
+                repeat while i < size
+                    combination:Add(terms:Get(picks:Get(i)))
+                    i = i + 1
+                end
+                result:Add(combination)
+                more = NextPicks(picks, terms:GetSize())
+            end
+            size = size + 1
+        end
+        return result
+    end
+
+    /*
+        This action moves a combination of positions to the next one in
+        order, such as 0 1 to 0 2 when choosing two of three.
+
+        Attribute: Parameter picks The positions, in increasing order.
+
+        Attribute: Parameter count How many there are to choose from.
+
+        Attribute: Returns False when there is no next combination.
+    */
+    private action NextPicks(Array<integer> picks, integer count) returns boolean
+        integer size = picks:GetSize()
+        integer i = size - 1
+        boolean searching = true
+        repeat while searching
+            if i < 0
+                return false
+            elseif picks:Get(i) = count - size + i
+                i = i - 1
+            else
+                searching = false
+            end
+        end
+        picks:Set(i, picks:Get(i) + 1)
+        integer k = i + 1
+        repeat while k < size
+            picks:Set(k, picks:Get(k - 1) + 1)
+            k = k + 1
+        end
+        return true
+    end
+
+    /*
+        This action says which of a test's options didn't apply to any test
+        that ran, the main test or a step of its sequence, and so were
+        ignored: AssumeEqualVariances outside comparisons of means (and so
+        for comparisons of ranks), Nonparametric without a numerical output
+        or in a check, a pairwise approach when no pairwise comparison read
+        it, BuildOnSignificantTest unless a pairwise comparison of ranks
+        with CorrectForChosenPairs ran, UseMeanAsCenter when no check of
+        equal variances (Brown-Forsythe's or Levene's) ran, alone or before
+        a comparison, and the mixed model's options (UseMaximumLikelihood,
+        SetRandomSlope, UseCorrelatedRandomEffects) outside mixed models.
+        Run calls it after the sequence, so the steps have set
+        pairwiseApproachUsed, rankErrorBuilt and centerUsed.
+
+        Attribute: Parameter choice The test that ran.
+
+        Attribute: Parameter settings The PreparedTest, for its options.
+
+        Attribute: Returns The notes, or "" if every option applied.
+    */
+    private action OptionNotes(TestChoice choice, PreparedTest settings) returns text
+        PreparedTest options
+        ModelVariable roles
+        integer test = choice:GetTest()
+        text result = ""
+        if (settings:GetVarianceAssumption() not= options:LIBRARY_DEFAULT) and (test not= choice:COMPARE_MEANS) and (test not= choice:COMPARE_MEANS_PAIRWISE)
+            result = AddNote(result, "AssumeEqualVariances doesn't apply to " + choice:GetTestName() + ", so it was ignored.")
+        end
+        if settings:IsNonparametric() and ((chooser:CountNumerical(roles:OUTPUT) = 0) or (test = choice:CHECK_NORMALITY) or (test = choice:CHECK_VARIANCES) or (test = choice:CHECK_SLOPES))
+            result = AddNote(result, "Nonparametric doesn't apply to " + choice:GetTestName() + ", so it was ignored.")
+        end
+        if (settings:GetPairwiseApproach() not= options:LIBRARY_DEFAULT) and (not pairwiseApproachUsed)
+            boolean countsBetweenGroups = ((test = choice:COMPARE_COUNTS_PAIRWISE) or (test = choice:COMPARE_COUNTS)) and (chooser:CountAny(roles:REPEATED) = 0) and (chooser:CountCategorical(roles:INPUT) > 0)
+            if countsBetweenGroups
+                result = AddNote(result, "The pairwise approach doesn't apply to pairwise counts between groups: each pair's p-value is given as it is and with Bonferroni's correction.")
+            else
+                result = AddNote(result, "The pairwise approach doesn't apply to " + choice:GetTestName() + ", so it was ignored.")
+            end
+        end
+        if settings:IsBuildingOnSignificantTest() and (not rankErrorBuilt)
+            result = AddNote(result, "BuildOnSignificantTest applies only to pairwise comparisons of ranks with CorrectForChosenPairs, so it was ignored.")
+        end
+        if (settings:GetAlternative() not= options:DIFFERENT) and (not hypothesisUsed)
+            result = AddNote(result, "ExpectGreaterThan and ExpectLessThan apply only to tests of two groups or measurements, or of one sample against a value (t-tests, Wilcoxon signed-rank and Mann-Whitney tests, and McNemar's test), not to " + choice:GetTestName() + ", so the test was two-sided.")
+        end
+        if settings:HasExpectedDifference() and (not hypothesisUsed)
+            result = AddNote(result, "SetExpectedDifference applies only to t-tests and one-sample Wilcoxon tests, not to " + choice:GetTestName() + ", so no difference was expected.")
+        end
+        if ((settings:GetExpectedProportions() not= "") or (settings:GetExpectedCounts() not= "")) and (not expectedValuesUsed)
+            result = AddNote(result, "SetExpectedProportions and SetExpectedCounts apply only to a goodness-of-fit test, not to " + choice:GetTestName() + ", so they were ignored.")
+        end
+        if settings:IsMeanAsCenter() and (not centerUsed)
+            result = AddNote(result, "UseMeanAsCenter doesn't apply to " + choice:GetTestName() + ", so it was ignored.")
+        end
+        if test not= choice:MIXED_MODEL
+            if settings:IsMaximumLikelihood()
+                result = AddNote(result, "UseMaximumLikelihood doesn't apply to " + choice:GetTestName() + ", so it was ignored.")
+            end
+            if settings:GetRandomSlope() not= ""
+                result = AddNote(result, "SetRandomSlope doesn't apply to " + choice:GetTestName() + ", so it was ignored.")
+            end
+            if not settings:IsCorrelatedRandomEffects()
+                result = AddNote(result, "UseCorrelatedRandomEffects doesn't apply to " + choice:GetTestName() + ", so it was ignored.")
+            end
+        elseif (settings:GetRandomSlope() = "") and (not settings:IsCorrelatedRandomEffects())
+            result = AddNote(result, "UseCorrelatedRandomEffects applies only with a random slope, so it was ignored.")
+        end
+        return result
+    end
+
+    /*
+        This action adds a note to the notes so far, separated by a space.
+
+        Attribute: Parameter notes The notes so far, or "".
+
+        Attribute: Parameter note The note to add.
+
+        Attribute: Returns The notes with the new one.
+    */
+    private action AddNote(text notes, text note) returns text
+        if notes = ""
+            return note
+        end
+        return notes + " " + note
+    end
+
+    /*
+        This action puts the variables into the standard library's
+        ExperimentalDesign: categorical inputs become between-subjects
+        factors, repeated inputs within-subjects factors, and outputs
+        dependent variables. With several outputs, the design is
+        multivariate (MANOVA, Box's M).
+
+        Attribute: Parameter experiment The ExperimentalDesign to fill in.
+    */
+    private action AddHeaders(ExperimentalDesign experiment)
+        integer outputs = 0
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:IsInput()
+                experiment:AddBetweenSubjectsFactor(variable:GetHeader())
+            elseif variable:IsRepeated()
+                experiment:AddWithinSubjectsFactor(variable:GetHeader())
+            elseif variable:IsOutput()
+                experiment:AddDependentVariable(variable:GetHeader())
+                outputs = outputs + 1
+            end
+            i = i + 1
+        end
+        if subjectIdentifier not= ""
+            experiment:AddSubjectIdentifier(subjectIdentifier)
+        end
+        if outputs > 1
+            experiment:Multivariate(true)
+        end
+    end
+
+    /*
+        This action selects the columns of the variables with a role, in the
+        order the variables were added.
+
+        Attribute: Parameter selection The selection made for this run.
+
+        Attribute: Parameter frame The data.
+
+        Attribute: Parameter role One of ModelVariable's role constants.
+    */
+    private action AddSelectedColumns(DataFrameSelection selection, DataFrame frame, integer role)
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:GetRole() = role
+                selection:AddColumn(IndexOf(frame, variable:GetHeader()))
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        This action selects the columns of the variables with a role as
+        factors: the columns that split the data into groups.
+
+        Attribute: Parameter selection The selection made for this run.
+
+        Attribute: Parameter frame The data.
+
+        Attribute: Parameter role One of ModelVariable's role constants.
+    */
+    private action AddSelectedFactors(DataFrameSelection selection, DataFrame frame, integer role)
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:GetRole() = role
+                selection:AddFactor(IndexOf(frame, variable:GetHeader()))
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        This action gives the reason for the check of equal variances that
+        runs: the Brown-Forsythe test (around each group's median, the
+        default) or, with UseMeanAsCenter, Levene's original test (around
+        each group's mean).
+
+        Attribute: Parameter meanCenter True when UseMeanAsCenter was set.
+
+        Attribute: Returns The reason, in words.
+    */
+    private action VarianceReason(boolean meanCenter) returns text
+        text start = "The design asks whether the variance of " + chooser:Names(true, false, false) + " is the same in every group of " + chooser:Names(false, true, false) + ", as Student's t-test and the ANOVA assume. "
+        if meanCenter
+            return start + "That question is answered by Levene's test around each group's mean, as UseMeanAsCenter asks (the default, around each group's median, is the Brown-Forsythe test)."
+        end
+        return start + "That question is answered by the Brown-Forsythe test (Levene's test computed around each group's median, the default; UseMeanAsCenter gives Levene's original test around each group's mean)."
+    end
+
+    /*
+        The probability that a chi-squared value with these degrees of
+        freedom is at least x: 1 for x at most 0, and not a number without
+        degrees of freedom.
+    */
+    private action UpperChiSquared(number x, number degreesOfFreedom) returns number
+        if x <= 0
+            return 1
+        end
+        if not (degreesOfFreedom > 0)
+            return x:GetNotANumberValue()
+        end
+        ClassificationDistribution distribution
+        distribution:Setup(degreesOfFreedom)
+        return distribution:Survival(x)
+    end
+end

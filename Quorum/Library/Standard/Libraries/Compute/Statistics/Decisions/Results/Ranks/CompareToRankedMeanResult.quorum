@@ -1,0 +1,55 @@
+package Libraries.Compute.Statistics.Decisions.Results.Ranks
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareToRankedMeanResult class is the result of the one-sample
+    Wilcoxon signed-rank test.
+
+    The one-sample Wilcoxon signed-rank test: whether a ranked or (with
+    Nonparametric) numerical output tends to fall above or below the
+    proposed median (ModelDesign's comparison value). From
+    CompareMeans:CompareToRankedMean.
+
+    The model's significance: z (normal approximation, continuity and tie
+    corrected) and its two-sided p-value.
+
+    A TestResultListener receives it in VisitCompareToRankedMean.
+
+    How a design leads here:
+        - the variables: one ranked output and no inputs (or a numerical
+          output with the test's Nonparametric), so Choose picks a
+          comparison of ranks to a value (COMPARE_RANKED_TO_VALUE);
+        - the comparison value: the design's SetComparisonValue is the
+          proposed median.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareToRankedMeanResult
+
+    // an imaginary study's data: Rating is ranked (1 to 5)
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddRankedOutput("Rating")
+    design:SetComparisonValue(3)
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareToRankedMeanResult wilcoxon = cast(CompareToRankedMeanResult, result)
+    output "z = " + wilcoxon:GetZ() + ", proposed median " + wilcoxon:GetProposedMedian()
+*/
+class CompareToRankedMeanResult is CompareSignedRanksResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "one-sample Wilcoxon signed-rank test"
+    end
+
+    /* Calls the listener's VisitCompareToRankedMean. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareToRankedMean(me)
+    end
+end

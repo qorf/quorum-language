@@ -1,0 +1,106 @@
+package Libraries.Compute.Statistics.Decisions
+
+/*
+    A TestChoice is the design's choice of a statistical test: the family of
+    test (such as a comparison of means, a correlation or an analysis of
+    covariance) that the variables' kinds and roles lead to, as a
+    test-selection decision tree chooses one, and why, before any data is
+    read. ModelDesign:Choose makes one. A choice that isn't supported says
+    what is missing instead.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.TestChoice
+
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    TestChoice choice = design:Choose()
+    output choice:GetTestName()
+    output choice:GetReason()
+*/
+class TestChoice
+    public constant integer NO_TEST = 0
+    public constant integer COMPARE_TO_VALUE = 1
+    public constant integer COMPARE_MEANS = 2
+    public constant integer COMPARE_RANKED_MEANS = 3
+    public constant integer CORRELATE = 4
+    public constant integer CORRELATE_RANKED = 5
+    public constant integer REGRESSION = 6
+    public constant integer COMPARE_COUNTS = 7
+    public constant integer PRINCIPAL_COMPONENTS = 8
+    public constant integer COMPARE_RANKED_TO_VALUE = 9
+    public constant integer CHECK_NORMALITY = 10
+    public constant integer CHECK_VARIANCES = 11
+    public constant integer COMPARE_MEANS_PAIRWISE = 12
+    public constant integer COMPARE_RANKED_MEANS_PAIRWISE = 13
+    public constant integer COMPARE_COUNTS_PAIRWISE = 14
+    public constant integer CORRELATE_COUNTS = 15
+    public constant integer ANCOVA = 16
+    public constant integer MANCOVA = 17
+    public constant integer MIXED_MODEL = 18
+    public constant integer CHECK_SLOPES = 19
+    public constant integer REPEATED_ANCOVA = 20
+
+    integer test = 0
+    text testName = ""
+    text reason = ""
+
+    /*
+        Sets the test, its name and the reason for it. ModelDesign calls this.
+
+        Attribute: Parameter value One of the test constants.
+        Attribute: Parameter name The test's name, in words.
+        Attribute: Parameter why Why the design leads to it, or, for NO_TEST,
+            what is missing.
+    */
+    action Set(integer value, text name, text why)
+        test = value
+        testName = name
+        reason = why
+    end
+
+    /*
+        Returns the test, as one of the test constants.
+
+        Attribute: Returns The test constant.
+    */
+    action GetTest returns integer
+        return test
+    end
+
+    /*
+        Returns the test's name, such as "compare means (t-test or ANOVA)".
+
+        Attribute: Returns The name.
+    */
+    action GetTestName returns text
+        return testName
+    end
+
+    /*
+        Returns why the design leads to this test, or what is missing when no
+        test fits.
+
+        Attribute: Returns The reason, in words.
+    */
+    action GetReason returns text
+        return reason
+    end
+
+    /*
+        Returns true if a test fits the design.
+
+        Attribute: Returns True when there is a test to run.
+    */
+    action IsSupported returns boolean
+        return test not= NO_TEST
+    end
+
+    action ToText returns text
+        if IsSupported()
+            return testName + ": " + reason
+        end
+        return "No test: " + reason
+    end
+end

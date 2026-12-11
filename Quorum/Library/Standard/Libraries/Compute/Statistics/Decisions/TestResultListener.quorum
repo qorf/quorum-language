@@ -1,0 +1,331 @@
+package Libraries.Compute.Statistics.Decisions
+
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareToMeanResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareTwoMeansEqualVariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareTwoMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareTwoRelatedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareMeansAcrossFactorsResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralRelatedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralRelatedMeansFactorialResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareMixedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralMeansUnequalVariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareMeansOfSeveralOutputsResult
+use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareMeansOfSeveralOutputsAcrossFactorsResult
+use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareRelatedMeansOfSeveralOutputsResult
+use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareRelatedMeansOfSeveralOutputsAcrossFactorsResult
+use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareToRankedMeanResult
+use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareTwoRelatedRankedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareTwoRankedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareSeveralRankedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareSeveralRelatedRankedMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Correlation.CorrelateResult
+use Libraries.Compute.Statistics.Decisions.Results.Correlation.CorrelateRankedResult
+use Libraries.Compute.Statistics.Decisions.Results.Correlation.RegressionResult
+use Libraries.Compute.Statistics.Decisions.Results.Categories.GoodnessOfFitResult
+use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareSeveralCategoriesResult
+use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareTwoRelatedCategoriesResult
+use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareTwoRelatedCategoriesSeveralLevelsResult
+use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareSeveralRelatedCategoriesResult
+use Libraries.Compute.Statistics.Decisions.Results.Components.CheckReducibilityResult
+use Libraries.Compute.Statistics.Decisions.Results.Components.CheckReducibilityStrengthResult
+use Libraries.Compute.Statistics.Decisions.Results.Components.PrincipalComponentAnalysisResult
+use Libraries.Compute.Statistics.Decisions.Results.Components.RotateComponentsResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareDistributionToNormalResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareSeveralVariancesAroundMeanResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareSeveralVariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareSeveralRelatedVariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareSeveralCovariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareMeansPairwiseResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareMeansPairwiseUnequalVariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareMeansForChosenPairsResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareMeansEachPairSeparatelyResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareMeansEachPairSeparatelyUnequalVariancesResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedMeansEachPairSeparatelyResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRankedMeansPairwiseResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedRankedMeansPairwiseResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRankedMeansForChosenPairsResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedRankedMeansForChosenPairsResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRankedMeansPairwiseBuiltOnSignificantTestResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedRankedMeansPairwiseBuiltOnSignificantTestResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRankedMeansEachPairSeparatelyResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedRankedMeansEachPairSeparatelyResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareCategoriesPairwiseResult
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedCategoriesPairwiseResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CheckEqualSlopesResult
+use Libraries.Compute.Statistics.Decisions.Results.Models.CompareMeansWithControlResult
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CheckSlopesOfSeveralOutputsWithControlResult
+use Libraries.Compute.Statistics.Decisions.Results.Models.CompareMeansOfSeveralOutputsWithControlResult
+use Libraries.Compute.Statistics.Decisions.Results.Models.CompareSeveralRelatedMeansWithControlResult
+use Libraries.Compute.Statistics.Decisions.Results.Models.MixedModelResult
+use Libraries.Compute.Statistics.Decisions.Results.NoTestResult
+
+/*
+    A TestResultListener receives test results by their own class.
+    Each TestResult's Visit calls the action here for its test: a
+    CompareTwoMeansResult (Welch's t-test) calls VisitCompareTwoMeans, a
+    CompareSeveralMeansResult (the one-way ANOVA) VisitCompareSeveralMeans,
+    and so on, one action for each unique test; each action's description
+    names its test. Each action does nothing until a subclass overrides it,
+    so a program overrides only the tests it cares about and gets each
+    result with its details, without casting.
+
+    TestResult's VisitSequence visits a result's whole sequence in the
+    order it ran, so a listener also receives the assumption checks before
+    a test and the pairwise comparisons after it.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.TestResultListener
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralMeansResult
+
+    class EffectSizes is TestResultListener
+        action VisitCompareSeveralMeans(CompareSeveralMeansResult result)
+            output result:GetRows():Get(0):GetEtaSquared()
+        end
+    end
+
+    // elsewhere
+    TestResult result = design:Run(frame)
+    EffectSizes sizes
+    result:VisitSequence(sizes)
+*/
+class TestResultListener
+    /* Receives a CompareToMeanResult, the result of the one-sample t-test. Override it to use the result's details. */
+    action VisitCompareToMean(CompareToMeanResult result)
+    end
+
+    /* Receives a CompareTwoMeansEqualVariancesResult, the result of Student's two-sample t-test (Student's t-test, the independent-samples t-test assuming equal variances). Override it to use the result's details. */
+    action VisitCompareTwoMeansEqualVariances(CompareTwoMeansEqualVariancesResult result)
+    end
+
+    /* Receives a CompareTwoMeansResult, the result of Welch's two-sample t-test (Welch's t-test, the independent-samples t-test without assuming equal variances). Override it to use the result's details. */
+    action VisitCompareTwoMeans(CompareTwoMeansResult result)
+    end
+
+    /* Receives a CompareTwoRelatedMeansResult, the result of the paired t-test (the dependent- or paired-samples t-test). Override it to use the result's details. */
+    action VisitCompareTwoRelatedMeans(CompareTwoRelatedMeansResult result)
+    end
+
+    /* Receives a CompareSeveralMeansResult, the result of the one-way analysis of variance (one-way ANOVA). Override it to use the result's details. */
+    action VisitCompareSeveralMeans(CompareSeveralMeansResult result)
+    end
+
+    /* Receives a CompareMeansAcrossFactorsResult, the result of the factorial analysis of variance (factorial or n-way ANOVA). Override it to use the result's details. */
+    action VisitCompareMeansAcrossFactors(CompareMeansAcrossFactorsResult result)
+    end
+
+    /* Receives a CompareSeveralRelatedMeansResult, the result of the one-way repeated measures analysis of variance (one-way repeated measures ANOVA). Override it to use the result's details. */
+    action VisitCompareSeveralRelatedMeans(CompareSeveralRelatedMeansResult result)
+    end
+
+    /* Receives a CompareSeveralRelatedMeansFactorialResult, the result of the factorial repeated measures analysis of variance (factorial repeated measures ANOVA). Override it to use the result's details. */
+    action VisitCompareSeveralRelatedMeansFactorial(CompareSeveralRelatedMeansFactorialResult result)
+    end
+
+    /* Receives a CompareMixedMeansResult, the result of the mixed-design analysis of variance (mixed ANOVA, split-plot ANOVA). Override it to use the result's details. */
+    action VisitCompareMixedMeans(CompareMixedMeansResult result)
+    end
+
+    /* Receives a CompareSeveralMeansUnequalVariancesResult, the result of Welch's one-way analysis of variance (Welch's ANOVA). Override it to use the result's details. */
+    action VisitCompareSeveralMeansUnequalVariances(CompareSeveralMeansUnequalVariancesResult result)
+    end
+
+    /* Receives a CompareMeansOfSeveralOutputsResult, the result of the one-way multivariate analysis of variance (one-way MANOVA). Override it to use the result's details. */
+    action VisitCompareMeansOfSeveralOutputs(CompareMeansOfSeveralOutputsResult result)
+    end
+
+    /* Receives a CompareMeansOfSeveralOutputsAcrossFactorsResult, the result of the factorial multivariate analysis of variance (factorial MANOVA). Override it to use the result's details. */
+    action VisitCompareMeansOfSeveralOutputsAcrossFactors(CompareMeansOfSeveralOutputsAcrossFactorsResult result)
+    end
+
+    /* Receives a CompareRelatedMeansOfSeveralOutputsResult, the result of the one-way multivariate repeated measures analysis of variance (one-way repeated measures MANOVA). Override it to use the result's details. */
+    action VisitCompareRelatedMeansOfSeveralOutputs(CompareRelatedMeansOfSeveralOutputsResult result)
+    end
+
+    /* Receives a CompareRelatedMeansOfSeveralOutputsAcrossFactorsResult, the result of the factorial multivariate repeated measures analysis of variance (factorial repeated measures MANOVA). Override it to use the result's details. */
+    action VisitCompareRelatedMeansOfSeveralOutputsAcrossFactors(CompareRelatedMeansOfSeveralOutputsAcrossFactorsResult result)
+    end
+
+    /* Receives a CompareToRankedMeanResult, the result of the one-sample Wilcoxon signed-rank test. Override it to use the result's details. */
+    action VisitCompareToRankedMean(CompareToRankedMeanResult result)
+    end
+
+    /* Receives a CompareTwoRelatedRankedMeansResult, the result of the paired Wilcoxon signed-rank test. Override it to use the result's details. */
+    action VisitCompareTwoRelatedRankedMeans(CompareTwoRelatedRankedMeansResult result)
+    end
+
+    /* Receives a CompareTwoRankedMeansResult, the result of the Mann-Whitney U test (the Wilcoxon rank-sum test). Override it to use the result's details. */
+    action VisitCompareTwoRankedMeans(CompareTwoRankedMeansResult result)
+    end
+
+    /* Receives a CompareSeveralRankedMeansResult, the result of the Kruskal-Wallis H test. Override it to use the result's details. */
+    action VisitCompareSeveralRankedMeans(CompareSeveralRankedMeansResult result)
+    end
+
+    /* Receives a CompareSeveralRelatedRankedMeansResult, the result of the Friedman test. Override it to use the result's details. */
+    action VisitCompareSeveralRelatedRankedMeans(CompareSeveralRelatedRankedMeansResult result)
+    end
+
+    /* Receives a CorrelateResult, the result of Pearson's product-moment correlation (Pearson's r). Override it to use the result's details. */
+    action VisitCorrelate(CorrelateResult result)
+    end
+
+    /* Receives a CorrelateRankedResult, the result of Spearman's rank correlation (Spearman's rho). Override it to use the result's details. */
+    action VisitCorrelateRanked(CorrelateRankedResult result)
+    end
+
+    /* Receives a RegressionResult, the result of multiple linear regression by ordinary least squares. Override it to use the result's details. */
+    action VisitRegression(RegressionResult result)
+    end
+
+    /* Receives a GoodnessOfFitResult, the result of Pearson's chi-squared goodness-of-fit test. Override it to use the result's details. */
+    action VisitGoodnessOfFit(GoodnessOfFitResult result)
+    end
+
+    /* Receives a CompareSeveralCategoriesResult, the result of Pearson's chi-squared test of independence, with Cramér's V. Override it to use the result's details. */
+    action VisitCompareSeveralCategories(CompareSeveralCategoriesResult result)
+    end
+
+    /* Receives a CompareTwoRelatedCategoriesResult, the result of McNemar's test. Override it to use the result's details. */
+    action VisitCompareTwoRelatedCategories(CompareTwoRelatedCategoriesResult result)
+    end
+
+    /* Receives a CompareTwoRelatedCategoriesSeveralLevelsResult, the result of the McNemar-Bowker test of symmetry (Bowker's test). Override it to use the result's details. */
+    action VisitCompareTwoRelatedCategoriesSeveralLevels(CompareTwoRelatedCategoriesSeveralLevelsResult result)
+    end
+
+    /* Receives a CompareSeveralRelatedCategoriesResult, the result of Cochran's Q test. Override it to use the result's details. */
+    action VisitCompareSeveralRelatedCategories(CompareSeveralRelatedCategoriesResult result)
+    end
+
+    /* Receives a CheckReducibilityResult, the result of Bartlett's test of sphericity. Override it to use the result's details. */
+    action VisitCheckReducibility(CheckReducibilityResult result)
+    end
+
+    /* Receives a CheckReducibilityStrengthResult, the result of the Kaiser-Meyer-Olkin (KMO) measure of sampling adequacy. Override it to use the result's details. */
+    action VisitCheckReducibilityStrength(CheckReducibilityStrengthResult result)
+    end
+
+    /* Receives a PrincipalComponentAnalysisResult, the result of principal component analysis (PCA). Override it to use the result's details. */
+    action VisitPrincipalComponentAnalysis(PrincipalComponentAnalysisResult result)
+    end
+
+    /* Receives a RotateComponentsResult, the result of the varimax rotation of a principal component analysis's loadings. Override it to use the result's details. */
+    action VisitRotateComponents(RotateComponentsResult result)
+    end
+
+    /* Receives a CompareDistributionToNormalResult, the result of the Shapiro-Wilk test of normality. Override it to use the result's details. */
+    action VisitCompareDistributionToNormal(CompareDistributionToNormalResult result)
+    end
+
+    /* Receives a CompareSeveralVariancesAroundMeanResult, the result of Levene's test of equal variances (around the mean). Override it to use the result's details. */
+    action VisitCompareSeveralVariancesAroundMean(CompareSeveralVariancesAroundMeanResult result)
+    end
+
+    /* Receives a CompareSeveralVariancesResult, the result of the Brown-Forsythe test of equal variances (Levene's test around the median). Override it to use the result's details. */
+    action VisitCompareSeveralVariances(CompareSeveralVariancesResult result)
+    end
+
+    /* Receives a CompareSeveralRelatedVariancesResult, the result of Mauchly's test of sphericity. Override it to use the result's details. */
+    action VisitCompareSeveralRelatedVariances(CompareSeveralRelatedVariancesResult result)
+    end
+
+    /* Receives a CompareSeveralCovariancesResult, the result of Box's M test of equal covariance matrices. Override it to use the result's details. */
+    action VisitCompareSeveralCovariances(CompareSeveralCovariancesResult result)
+    end
+
+    /* Receives a CompareMeansPairwiseResult, the result of Tukey's honestly significant difference test (Tukey's HSD). Override it to use the result's details. */
+    action VisitCompareMeansPairwise(CompareMeansPairwiseResult result)
+    end
+
+    /* Receives a CompareMeansPairwiseUnequalVariancesResult, the result of the Games-Howell test. Override it to use the result's details. */
+    action VisitCompareMeansPairwiseUnequalVariances(CompareMeansPairwiseUnequalVariancesResult result)
+    end
+
+    /* Receives a CompareMeansForChosenPairsResult, the result of pairwise comparisons of estimated marginal means with Bonferroni's correction. Override it to use the result's details. */
+    action VisitCompareMeansForChosenPairs(CompareMeansForChosenPairsResult result)
+    end
+
+    /* Receives a CompareMeansEachPairSeparatelyResult, the result of pairwise Student's t-tests with Bonferroni's correction. Override it to use the result's details. */
+    action VisitCompareMeansEachPairSeparately(CompareMeansEachPairSeparatelyResult result)
+    end
+
+    /* Receives a CompareMeansEachPairSeparatelyUnequalVariancesResult, the result of pairwise Welch's t-tests with Bonferroni's correction. Override it to use the result's details. */
+    action VisitCompareMeansEachPairSeparatelyUnequalVariances(CompareMeansEachPairSeparatelyUnequalVariancesResult result)
+    end
+
+    /* Receives a CompareRelatedMeansEachPairSeparatelyResult, the result of pairwise paired t-tests with Bonferroni's correction. Override it to use the result's details. */
+    action VisitCompareRelatedMeansEachPairSeparately(CompareRelatedMeansEachPairSeparatelyResult result)
+    end
+
+    /* Receives a CompareRankedMeansPairwiseResult, the result of the Nemenyi test (after a Kruskal-Wallis test). Override it to use the result's details. */
+    action VisitCompareRankedMeansPairwise(CompareRankedMeansPairwiseResult result)
+    end
+
+    /* Receives a CompareRelatedRankedMeansPairwiseResult, the result of the Nemenyi test after a Friedman test. Override it to use the result's details. */
+    action VisitCompareRelatedRankedMeansPairwise(CompareRelatedRankedMeansPairwiseResult result)
+    end
+
+    /* Receives a CompareRankedMeansForChosenPairsResult, the result of Dunn's test (after a Kruskal-Wallis test). Override it to use the result's details. */
+    action VisitCompareRankedMeansForChosenPairs(CompareRankedMeansForChosenPairsResult result)
+    end
+
+    /* Receives a CompareRelatedRankedMeansForChosenPairsResult, the result of Dunn's test after a Friedman test. Override it to use the result's details. */
+    action VisitCompareRelatedRankedMeansForChosenPairs(CompareRelatedRankedMeansForChosenPairsResult result)
+    end
+
+    /* Receives a CompareRankedMeansPairwiseBuiltOnSignificantTestResult, the result of the Conover-Iman test (after a Kruskal-Wallis test). Override it to use the result's details. */
+    action VisitCompareRankedMeansPairwiseBuiltOnSignificantTest(CompareRankedMeansPairwiseBuiltOnSignificantTestResult result)
+    end
+
+    /* Receives a CompareRelatedRankedMeansPairwiseBuiltOnSignificantTestResult, the result of the Conover-Iman test after a Friedman test. Override it to use the result's details. */
+    action VisitCompareRelatedRankedMeansPairwiseBuiltOnSignificantTest(CompareRelatedRankedMeansPairwiseBuiltOnSignificantTestResult result)
+    end
+
+    /* Receives a CompareRankedMeansEachPairSeparatelyResult, the result of pairwise Mann-Whitney U tests with Bonferroni's correction. Override it to use the result's details. */
+    action VisitCompareRankedMeansEachPairSeparately(CompareRankedMeansEachPairSeparatelyResult result)
+    end
+
+    /* Receives a CompareRelatedRankedMeansEachPairSeparatelyResult, the result of pairwise Wilcoxon signed-rank tests with Bonferroni's correction. Override it to use the result's details. */
+    action VisitCompareRelatedRankedMeansEachPairSeparately(CompareRelatedRankedMeansEachPairSeparatelyResult result)
+    end
+
+    /* Receives a CompareCategoriesPairwiseResult, the result of pairwise chi-squared tests of independence with Bonferroni's correction. Override it to use the result's details. */
+    action VisitCompareCategoriesPairwise(CompareCategoriesPairwiseResult result)
+    end
+
+    /* Receives a CompareRelatedCategoriesPairwiseResult, the result of pairwise McNemar's tests. Override it to use the result's details. */
+    action VisitCompareRelatedCategoriesPairwise(CompareRelatedCategoriesPairwiseResult result)
+    end
+
+    /* Receives a CheckEqualSlopesResult, the result of the test of homogeneity of regression slopes for an ANCOVA. Override it to use the result's details. */
+    action VisitCheckEqualSlopes(CheckEqualSlopesResult result)
+    end
+
+    /* Receives a CompareMeansWithControlResult, the result of the analysis of covariance (ANCOVA). Override it to use the result's details. */
+    action VisitCompareMeansWithControl(CompareMeansWithControlResult result)
+    end
+
+    /* Receives a CheckSlopesOfSeveralOutputsWithControlResult, the result of the test of homogeneity of regression slopes for a MANCOVA. Override it to use the result's details. */
+    action VisitCheckSlopesOfSeveralOutputsWithControl(CheckSlopesOfSeveralOutputsWithControlResult result)
+    end
+
+    /* Receives a CompareMeansOfSeveralOutputsWithControlResult, the result of the multivariate analysis of covariance (MANCOVA). Override it to use the result's details. */
+    action VisitCompareMeansOfSeveralOutputsWithControl(CompareMeansOfSeveralOutputsWithControlResult result)
+    end
+
+    /* Receives a CompareSeveralRelatedMeansWithControlResult, the result of the repeated measures analysis of covariance (repeated measures ANCOVA). Override it to use the result's details. */
+    action VisitCompareSeveralRelatedMeansWithControl(CompareSeveralRelatedMeansWithControlResult result)
+    end
+
+    /* Receives a MixedModelResult, the result of a linear mixed model (a linear mixed-effects model, or multilevel model). Override it to use the result's details. */
+    action VisitMixedModel(MixedModelResult result)
+    end
+
+    /* Receives a NoTestResult, when no test fits the design. Override it to use the result's details. */
+    action VisitNoTest(NoTestResult result)
+    end
+end

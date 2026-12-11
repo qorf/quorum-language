@@ -1,0 +1,150 @@
+package Libraries.Compute.Statistics.Decisions.Results.Checks
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareSeveralRelatedVariancesResult class is the result of
+    Mauchly's test of sphericity.
+
+    Mauchly's test of sphericity: whether the variances of the differences
+    between a repeated input's measurements are equal, with the Greenhouse-
+    Geisser, Huynh-Feldt and lower-bound epsilons that correct a repeated
+    measures ANOVA. From CompareVariances on repeated measures.
+
+    The model's significance: Mauchly's W and its p-value (from the chi-
+    squared approximation).
+
+    A TestResultListener receives it in VisitCompareSeveralRelatedVariances.
+
+    How a design leads here:
+        - the kind: GetVarianceCheck (PreparedTest's CHECK_VARIANCES);
+        - the design: a repeated input (with SetSubjectIdentifier): the
+          variances of the differences between its levels are checked; a
+          repeated measures ANOVA's rows have the same test.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareSeveralRelatedVariancesResult
+
+    // an imaginary study's data: each Person measured in three Sessions, Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:GetVarianceCheck(frame):Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareSeveralRelatedVariancesResult sphericity = cast(CompareSeveralRelatedVariancesResult, result)
+    output "W = " + sphericity:GetW() + ", Greenhouse-Geisser epsilon " + sphericity:GetGreenhouseGeisser()
+*/
+class CompareSeveralRelatedVariancesResult is TestResult
+    text factor = ""
+    number w = 0
+    number chiSquared = 0
+    number greenhouseGeisser = 0
+    number huynhFeldt = 0
+    number lowerBound = 0
+
+    /* Sets the within-subjects effect tested, such as "time" or "diet:time". TestRunner calls this. */
+    action SetFactor(text value)
+        factor = value
+    end
+
+    /* Returns the within-subjects effect tested, such as "time" or "diet:time". */
+    action GetFactor returns text
+        return factor
+    end
+
+    on create
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        w = notANumber
+        chiSquared = notANumber
+        greenhouseGeisser = notANumber
+        huynhFeldt = notANumber
+        lowerBound = notANumber
+    end
+
+    action SetW(number value)
+        w = value
+    end
+
+    /* Returns Mauchly's W. */
+    action GetW returns number
+        return w
+    end
+
+    action SetChiSquared(number value)
+        chiSquared = value
+    end
+
+    /* Returns the chi-squared approximation. */
+    action GetChiSquared returns number
+        return chiSquared
+    end
+
+    action SetGreenhouseGeisser(number value)
+        greenhouseGeisser = value
+    end
+
+    /* Returns the Greenhouse-Geisser epsilon. */
+    action GetGreenhouseGeisser returns number
+        return greenhouseGeisser
+    end
+
+    action SetHuynhFeldt(number value)
+        huynhFeldt = value
+    end
+
+    /* Returns the Huynh-Feldt epsilon. */
+    action GetHuynhFeldt returns number
+        return huynhFeldt
+    end
+
+    action SetLowerBound(number value)
+        lowerBound = value
+    end
+
+    /* Returns the lower-bound epsilon. */
+    action GetLowerBound returns number
+        return lowerBound
+    end
+
+    /* Returns Mauchly's test in APA style, with the epsilons that correct for a violation. */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if not HasModelSignificance()
+            return ""
+        end
+        text verdict = "Mauchly's test did not indicate a violation of sphericity"
+        if apa:IsSignificant(GetModelSignificance())
+            verdict = "Mauchly's test indicated that sphericity was violated"
+        end
+        if GetFactor() not= ""
+            verdict = verdict + " for " + apa:Interaction(GetFactor())
+        end
+        text result = verdict + ", W = " + apa:Proportion(GetW())
+        if GetChiSquared() = GetChiSquared()
+            result = result + ", χ²(" + apa:Whole(GetDegreesOfFreedom()) + ") = " + apa:Fixed(GetChiSquared(), 2)
+        end
+        result = result + ", " + apa:Probability(GetModelSignificance())
+        if GetGreenhouseGeisser() = GetGreenhouseGeisser()
+            result = result + "; the Greenhouse-Geisser epsilon was " + apa:Proportion(GetGreenhouseGeisser())
+            if GetHuynhFeldt() = GetHuynhFeldt()
+                result = result + " and the Huynh-Feldt epsilon " + apa:Proportion(GetHuynhFeldt())
+            end
+        end
+        return result + "."
+    end
+
+    /* Calls the listener's VisitCompareSeveralRelatedVariances. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareSeveralRelatedVariances(me)
+    end
+end

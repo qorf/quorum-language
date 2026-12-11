@@ -1,0 +1,464 @@
+package Libraries.Compute.Statistics.Decisions.Models
+
+use Libraries.Containers.Array
+use Libraries.Compute.Matrix
+use Libraries.Compute.Math
+use Libraries.Compute.Vector
+use Libraries.Compute.Statistics.DataFrame
+use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+use Libraries.Compute.Statistics.Decisions.Results.Parts.FixedEffect
+use Libraries.Compute.Statistics.Decisions.Results.Models.MixedModelResult
+use Libraries.Compute.Statistics.Distributions.NormalDistribution
+use Libraries.Compute.Statistics.Analysis.MinimumFinder
+use Libraries.Compute.Statistics.Analysis.MultivariateAction
+
+/*
+    The MixedModel class fits a linear mixed model: a regression whose rows
+    come in groups (such as repeated measurements of each subject), where
+    each group gets its own random intercept, and optionally its own random
+    slope for one numerical variable, drawn from a normal distribution. It
+    is the model lme4's lmer fits in R, with one grouping variable, such as
+    lmer(bdi ~ bdi.pre + time + treatment + (1 | subject)) or
+    lmer(Weight ~ Time + (Time | Pig)).
+
+    The fit follows lme4's approach (Bates, Maechler, Bolker and Walker,
+    2015): the fixed effects and residual variance are profiled out, so the
+    deviance depends only on the random effects' relative covariance
+    parameters (theta), which MinimumFinder minimizes. With one random effect,
+    theta is its standard deviation over the residual's; with a random
+    slope, theta is the lower triangle of the covariance's Cholesky factor
+    (or just the two standard deviations, when the intercept and slope are
+    uncorrelated). Each group's rows enter through small sums of squares
+    and cross-products, so a model with many rows fits quickly.
+
+    By default the model is fitted by REML (restricted maximum likelihood),
+    as lmer's default is; models with different fixed effects should be
+    fitted by maximum likelihood to compare them with a likelihood ratio
+    test. Rows with a missing value in any column the model uses are left
+    out.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.Variables.CategoricalVariable
+    use Libraries.Compute.Statistics.Decisions.Models.MixedModel
+    use Libraries.Compute.Statistics.Decisions.Models.ModelTerm
+    use Libraries.Compute.Statistics.Decisions.Results.Models.MixedModelResult
+
+    DataFrame frame
+    frame:Load("Data.csv")
+    MixedModel model
+    model:SetDataFrame(frame)
+    model:AddCovariate("Time")
+    model:AddOutput("Weight")
+    model:SetGrouping("Pig")
+    model:SetRandomSlope("Time")
+    ModelTerm time
+    time:AddCovariate("Time")
+    model:AddTerm(time)
+    MixedModelResult result = model:Fit()
+    output result:GetSummary()
+*/
+class MixedModel is MultivariateAction
+    // Where theta starts: random effects as large as the residual, uncorrelated.
+    private constant number START_SCALE = 1
+    private constant number START_CORRELATION = 0
+
+    GeneralLinearModel model
+    Math math
+    text outputHeader = ""
+    text groupHeader = ""
+    text slopeHeader = ""
+    boolean restricted = true
+    boolean correlated = true
+
+    // each group's sums of squares and cross-products
+    Array<Matrix> crossX
+    Array<Matrix> crossXZ
+    Array<Matrix> crossZ
+    Array<Matrix> crossXy
+    Array<Matrix> crossZy
+    Vector crossY
+    integer rowCount = 0
+    integer fixedCount = 0
+    integer randomCount = 1
+
+    // what Calculate leaves behind, for the fit at the best theta
+    Matrix fittedXWX = undefined
+    Matrix fittedXWy = undefined
+    number fittedQ = 0
+
+    /* This action sets the data the model is fitted to. */
+    action SetDataFrame(DataFrame data)
+        model:SetDataFrame(data)
+    end
+
+    /* This action adds a categorical variable the fixed terms can use. */
+    action AddFactor(ModelVariable variable)
+        model:AddFactor(variable)
+    end
+
+    /* This action adds a numerical variable the fixed terms can use. */
+    action AddCovariate(text header)
+        model:AddCovariate(header)
+    end
+
+    /* This action sets the output. */
+    action AddOutput(text header)
+        outputHeader = header
+        model:AddOutput(header)
+    end
+
+    /* This action adds a fixed term, after the intercept. */
+    action AddTerm(ModelTerm term)
+        model:AddTerm(term)
+    end
+
+    /*
+        This action sets the column that names each row's group, such as
+        each subject: each group gets its own random intercept.
+
+        Attribute: Parameter header The column.
+    */
+    action SetGrouping(text header)
+        groupHeader = header
+        model:AddRequiredTextColumn(header)
+    end
+
+    /*
+        This action gives each group its own random slope for a numerical
+        variable, as well as its own intercept.
+
+        Attribute: Parameter header The numerical variable's column.
+    */
+    action SetRandomSlope(text header)
+        slopeHeader = header
+        model:AddRequiredNumberColumn(header)
+    end
+
+    /*
+        This action sets whether a random intercept and slope are
+        correlated: true (the default) as in (Time | Pig) in R, false as in
+        (Time || Pig).
+
+        Attribute: Parameter yes True for correlated random effects.
+    */
+    action UseCorrelatedRandomEffects(boolean yes)
+        correlated = yes
+    end
+
+    /*
+        This action sets whether the model is fitted by REML (true, the
+        default) or by maximum likelihood (false).
+
+        Attribute: Parameter yes True for REML.
+    */
+    action UseRestrictedMaximumLikelihood(boolean yes)
+        restricted = yes
+    end
+
+    /*
+        This action fits the model and returns the result.
+
+        Attribute: Returns The result.
+    */
+    action Fit returns MixedModelResult
+        Prepare()
+        Vector start
+        if randomCount = 1
+            start:SetSize(1)
+            start:Set(0, START_SCALE)
+        elseif correlated
+            start:SetSize(3)
+            start:Set(0, START_SCALE)
+            start:Set(1, START_CORRELATION)
+            start:Set(2, START_SCALE)
+        else
+            start:SetSize(2)
+            start:Set(0, START_SCALE)
+            start:Set(1, START_SCALE)
+        end
+        MinimumFinder search
+        Vector theta = search:Minimize(me, start)
+        number deviance = Calculate(theta)
+
+        integer denominator = rowCount
+        if restricted
+            denominator = rowCount - fixedCount
+        end
+        number residualVariance = fittedQ / denominator
+        Matrix inverse = fittedXWX:Inverse()
+        Matrix coefficients = inverse:Multiply(fittedXWy)
+
+        MixedModelResult result
+        result:SetModel(outputHeader, groupHeader, slopeHeader, restricted, correlated)
+        result:SetFit(deviance, fixedCount + theta:GetSize() + 1, rowCount, crossX:GetSize())
+
+        Matrix psi = RelativeCovariance(theta)
+        number slopeVariance = 0
+        number correlation = 0
+        if randomCount > 1
+            slopeVariance = residualVariance * psi:Get(1, 1)
+            number product = psi:Get(0, 0) * psi:Get(1, 1)
+            if product > 0
+                correlation = psi:Get(0, 1) / math:SquareRoot(product)
+            end
+        end
+        result:SetVariances(residualVariance * psi:Get(0, 0), slopeVariance, correlation, residualVariance)
+
+        NormalDistribution normal
+        Array<text> names = model:ColumnNames(model:GetTerms())
+        integer i = 0
+        repeat while i < fixedCount
+            number estimate = coefficients:Get(i, 0)
+            number se = math:SquareRoot(inverse:Get(i, i) * residualVariance)
+            number z = estimate / se
+            FixedEffect effect
+            effect:Set(names:Get(i), estimate, se, z, 2 * normal:Survival(math:AbsoluteValue(z)))
+            result:AddFixedEffect(effect)
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        This action returns the profiled deviance for the random effects'
+        relative covariance parameters: the REML criterion, or -2 times the
+        log-likelihood when fitted by maximum likelihood. MinimumFinder calls
+        this.
+
+        Attribute: Parameter theta The relative covariance parameters.
+
+        Attribute: Returns The deviance.
+    */
+    action Calculate(Vector theta) returns number
+        Matrix psi = RelativeCovariance(theta)
+        Matrix xwx
+        xwx:Fill(fixedCount, fixedCount, 0)
+        Matrix xwy
+        xwy:Fill(fixedCount, 1, 0)
+        number ywy = 0
+        number logDeterminant = 0
+        // K Z'y, and a row of X'Z K, for each group in turn
+        Vector kzy
+        kzy:SetSize(randomCount)
+        Vector xzk
+        xzk:SetSize(randomCount)
+        integer g = 0
+        repeat while g < crossX:GetSize()
+            // M = I + psi Z'Z and K = M^-1 psi, for this group's Z'Z (1 by 1 or 2 by 2)
+            Matrix m = psi:Multiply(crossZ:Get(g))
+            integer d = 0
+            repeat while d < randomCount
+                m:Set(d, d, m:Get(d, d) + 1)
+                d = d + 1
+            end
+            logDeterminant = logDeterminant + math:NaturalLogarithm(SmallDeterminant(m))
+            Matrix k = SmallInverse(m):Multiply(psi)
+            Matrix xz = crossXZ:Get(g)
+            Matrix xx = crossX:Get(g)
+            Matrix xy = crossXy:Get(g)
+            Matrix zy = crossZy:Get(g)
+
+            // K Z'y, then each X'W^-1X and X'W^-1y entry
+            integer i = 0
+            repeat while i < randomCount
+                number total = 0
+                integer j = 0
+                repeat while j < randomCount
+                    total = total + k:Get(i, j) * zy:Get(j, 0)
+                    j = j + 1
+                end
+                kzy:Set(i, total)
+                i = i + 1
+            end
+            integer a = 0
+            repeat while a < fixedCount
+                // row a of X'Z K
+                i = 0
+                repeat while i < randomCount
+                    number sum = 0
+                    integer j = 0
+                    repeat while j < randomCount
+                        sum = sum + xz:Get(a, j) * k:Get(j, i)
+                        j = j + 1
+                    end
+                    xzk:Set(i, sum)
+                    i = i + 1
+                end
+                integer b = 0
+                repeat while b < fixedCount
+                    number correction = 0
+                    i = 0
+                    repeat while i < randomCount
+                        correction = correction + xzk:Get(i) * xz:Get(b, i)
+                        i = i + 1
+                    end
+                    xwx:Set(a, b, xwx:Get(a, b) + xx:Get(a, b) - correction)
+                    b = b + 1
+                end
+                number yCorrection = 0
+                i = 0
+                repeat while i < randomCount
+                    yCorrection = yCorrection + xz:Get(a, i) * kzy:Get(i)
+                    i = i + 1
+                end
+                xwy:Set(a, 0, xwy:Get(a, 0) + xy:Get(a, 0) - yCorrection)
+                a = a + 1
+            end
+            number zCorrection = 0
+            i = 0
+            repeat while i < randomCount
+                zCorrection = zCorrection + zy:Get(i, 0) * kzy:Get(i)
+                i = i + 1
+            end
+            ywy = ywy + crossY:Get(g) - zCorrection
+            g = g + 1
+        end
+        Matrix beta = xwx:Inverse():Multiply(xwy)
+        number q = ywy - beta:Transpose():Multiply(xwy):Get(0, 0)
+        fittedXWX = xwx
+        fittedXWy = xwy
+        fittedQ = q
+        if restricted
+            integer freedom = rowCount - fixedCount
+            return logDeterminant + LogDeterminant(xwx) + freedom * (1 + math:NaturalLogarithm(2 * math:pi * q / freedom))
+        end
+        return logDeterminant + rowCount * (1 + math:NaturalLogarithm(2 * math:pi * q / rowCount))
+    end
+
+    // The random effects' covariance relative to the residual variance, from theta.
+    private action RelativeCovariance(Vector theta) returns Matrix
+        Matrix psi
+        psi:Fill(randomCount, randomCount, 0)
+        if randomCount = 1
+            psi:Set(0, 0, theta:Get(0) * theta:Get(0))
+        elseif correlated
+            // L = [theta0, 0; theta1, theta2], psi = L L'
+            number a = theta:Get(0)
+            number b = theta:Get(1)
+            number c = theta:Get(2)
+            psi:Set(0, 0, a * a)
+            psi:Set(0, 1, a * b)
+            psi:Set(1, 0, a * b)
+            psi:Set(1, 1, b * b + c * c)
+        else
+            psi:Set(0, 0, theta:Get(0) * theta:Get(0))
+            psi:Set(1, 1, theta:Get(1) * theta:Get(1))
+        end
+        return psi
+    end
+
+    // The inverse of a 1 by 1 or 2 by 2 matrix.
+    private action SmallInverse(Matrix m) returns Matrix
+        Matrix result
+        integer size = m:GetRows()
+        result:Fill(size, size, 0)
+        number determinant = SmallDeterminant(m)
+        if size = 1
+            result:Set(0, 0, 1 / determinant)
+        else
+            result:Set(0, 0, m:Get(1, 1) / determinant)
+            result:Set(0, 1, (0 - m:Get(0, 1)) / determinant)
+            result:Set(1, 0, (0 - m:Get(1, 0)) / determinant)
+            result:Set(1, 1, m:Get(0, 0) / determinant)
+        end
+        return result
+    end
+
+    // The determinant of a 1 by 1 or 2 by 2 matrix.
+    private action SmallDeterminant(Matrix m) returns number
+        if m:GetRows() = 1
+            return m:Get(0, 0)
+        end
+        return m:Get(0, 0) * m:Get(1, 1) - m:Get(0, 1) * m:Get(1, 0)
+    end
+
+    /*
+        The natural logarithm of a symmetric positive definite matrix's
+        determinant, from its Cholesky factor: twice the sum of the
+        logarithms of the factor's diagonal.
+    */
+    private action LogDeterminant(Matrix m) returns number
+        integer size = m:GetRows()
+        Matrix factor
+        factor:Fill(size, size, 0)
+        number total = 0
+        integer j = 0
+        repeat while j < size
+            number diagonal = m:Get(j, j)
+            integer k = 0
+            repeat while k < j
+                diagonal = diagonal - factor:Get(j, k) * factor:Get(j, k)
+                k = k + 1
+            end
+            number root = math:SquareRoot(diagonal)
+            factor:Set(j, j, root)
+            total = total + 2 * math:NaturalLogarithm(root)
+            integer i = j + 1
+            repeat while i < size
+                number value = m:Get(i, j)
+                k = 0
+                repeat while k < j
+                    value = value - factor:Get(i, k) * factor:Get(j, k)
+                    k = k + 1
+                end
+                factor:Set(i, j, value / root)
+                i = i + 1
+            end
+            j = j + 1
+        end
+        return total
+    end
+
+    // Splits the rows into groups and sums each group's cross-products.
+    private action Prepare
+        crossX:Empty()
+        crossXZ:Empty()
+        crossZ:Empty()
+        crossXy:Empty()
+        crossZy:Empty()
+        randomCount = 1
+        if slopeHeader not= ""
+            randomCount = 2
+        end
+        Matrix x = model:BuildMatrix(model:GetTerms())
+        Matrix y = model:GetResponses()
+        rowCount = model:GetRowCount()
+        fixedCount = x:GetColumns()
+
+        // the rows of each group, in the order groups first appear, and each group's block of Z
+        DesignMatrixBuilder builder = model:GetDesignMatrixBuilder()
+        Array<Array<integer>> members = builder:GroupRows(groupHeader)
+        crossY:SetSize(members:GetSize())
+
+        integer g = 0
+        repeat while g < members:GetSize()
+            Array<integer> rows = members:Get(g)
+            Matrix xg
+            xg:Fill(rows:GetSize(), fixedCount, 0)
+            Matrix zg = builder:BuildRandomBlock(rows, slopeHeader)
+            Matrix yg
+            yg:Fill(rows:GetSize(), 1, 0)
+            integer i = 0
+            repeat while i < rows:GetSize()
+                integer row = rows:Get(i)
+                integer c = 0
+                repeat while c < fixedCount
+                    xg:Set(i, c, x:Get(row, c))
+                    c = c + 1
+                end
+                yg:Set(i, 0, y:Get(row, 0))
+                i = i + 1
+            end
+            Matrix xt = xg:Transpose()
+            Matrix zt = zg:Transpose()
+            crossX:Add(xt:Multiply(xg))
+            crossXZ:Add(xt:Multiply(zg))
+            crossZ:Add(zt:Multiply(zg))
+            crossXy:Add(xt:Multiply(yg))
+            crossZy:Add(zt:Multiply(yg))
+            crossY:Set(g, yg:Transpose():Multiply(yg):Get(0, 0))
+            g = g + 1
+        end
+    end
+end

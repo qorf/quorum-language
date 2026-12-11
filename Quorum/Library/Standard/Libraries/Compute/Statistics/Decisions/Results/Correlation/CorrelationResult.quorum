@@ -1,0 +1,90 @@
+package Libraries.Compute.Statistics.Decisions.Results.Correlation
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseCorrelation
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+use Libraries.Compute.Statistics.Analysis.EffectSizeInterval
+
+/*
+    The CorrelationResult class is what the correlations share: a
+    PairwiseCorrelation for each pair of variables. With one pair, the model's
+    significance is that pair's t test; with several there is no single
+    test, so there is none. Its subclasses are CorrelateResult and
+    CorrelateRankedResult.
+*/
+class CorrelationResult is TestResult
+    Array<PairwiseCorrelation> pairs
+
+    action AddPair(PairwiseCorrelation pair)
+        pairs:Add(pair)
+    end
+
+    /* Returns every pair, in the order the standard library gave them. */
+    action GetPairs returns Array<PairwiseCorrelation>
+        return pairs
+    end
+
+    /* Returns the pair of two variables, in either order, or undefined. */
+    action GetPair(text first, text second) returns PairwiseCorrelation
+        integer i = 0
+        repeat while i < pairs:GetSize()
+            PairwiseCorrelation pair = pairs:Get(i)
+            if (pair:GetFirst() = first and pair:GetSecond() = second) or (pair:GetFirst() = second and pair:GetSecond() = first)
+                return pair
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /* Returns the coefficient of the only pair, or NaN when there are several. */
+    action GetCoefficient returns number
+        if pairs:GetSize() = 1
+            return pairs:Get(0):GetCoefficient()
+        end
+        number notANumber = 0
+        return notANumber:GetNotANumberValue()
+    end
+    /* Returns true for a rank correlation (Spearman's), whose symbol is rs; false for Pearson's r. */
+    action IsRanked returns boolean
+        return false
+    end
+
+    /*
+        Returns each pair's correlation in APA style: r (or rs) with its
+        degrees of freedom, p and the 95% confidence interval by Fisher's z
+        (Bonett and Wright's standard error for rs).
+    */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        EffectSizeInterval interval
+        text symbol = "r"
+        if IsRanked()
+            symbol = "rs"
+        end
+        Array<text> parts
+        integer i = 0
+        repeat while i < pairs:GetSize()
+            PairwiseCorrelation pair = pairs:Get(i)
+            number r = pair:GetCoefficient()
+            text verdict = " were not significantly correlated"
+            if apa:IsSignificant(pair:GetProbability())
+                if r > 0
+                    verdict = " were significantly positively correlated"
+                else
+                    verdict = " were significantly negatively correlated"
+                end
+            end
+            parts:Add(pair:GetFirst() + " and " + pair:GetSecond() + verdict + ", " + symbol + "(" + apa:Whole(pair:GetDegreesOfFreedom()) + ") = " +
+                apa:Proportion(r) + ", " + apa:Probability(pair:GetProbability()) +
+                apa:Interval(interval:Correlation(r, pair:GetDegreesOfFreedom() + 2, IsRanked(), 0.95), true))
+            i = i + 1
+        end
+        if parts:IsEmpty()
+            return ""
+        end
+        return apa:JoinClauses(parts) + "."
+    end
+
+end

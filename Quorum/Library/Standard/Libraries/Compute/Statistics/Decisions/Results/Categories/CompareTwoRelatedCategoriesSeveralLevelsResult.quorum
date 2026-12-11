@@ -1,0 +1,71 @@
+package Libraries.Compute.Statistics.Decisions.Results.Categories
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareTwoRelatedCategoriesSeveralLevelsResult class is the result
+    of the McNemar-Bowker test of symmetry (Bowker's test).
+
+    The McNemar-Bowker test of symmetry: McNemar's test for an output with
+    three or more categories, two measurements. From
+    CompareCounts:CompareSeveralRelatedCounts.
+
+    The model's significance: chi-squared, with k(k - 1)/2 degrees of
+    freedom, and its p-value.
+
+    A TestResultListener receives it in VisitCompareTwoRelatedCategoriesSeveralLevels.
+
+    How a design leads here:
+        - the variables: a repeated input (with SetSubjectIdentifier) and
+          a categorical output, so Choose picks a comparison of related
+          counts (COMPARE_COUNTS);
+        - the data: two measurements and three or more categories: the
+          McNemar-Bowker test.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareTwoRelatedCategoriesSeveralLevelsResult
+
+    // an imaginary study's data: each Person answered in two Sessions; Answer is categorical (Agree, Unsure or Disagree)
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddCategoricalOutput("Answer")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareTwoRelatedCategoriesSeveralLevelsResult bowker = cast(CompareTwoRelatedCategoriesSeveralLevelsResult, result)
+    output "chi-squared = " + bowker:GetStatistic() + ", df = " + bowker:GetDegreesOfFreedom()
+*/
+class CompareTwoRelatedCategoriesSeveralLevelsResult is TestResult
+
+    /* Returns the test in APA style: its statistic with the degrees of freedom, and p. */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if not HasModelSignificance()
+            return ""
+        end
+        text verdict = " did not change significantly"
+        if apa:IsSignificant(GetModelSignificance())
+            verdict = " changed significantly"
+        end
+        return "The categories of " + GetOutcome() + verdict + " across the measurements, χ²(" + apa:Whole(GetDegreesOfFreedom()) + ") = " +
+            apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance()) + "."
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "McNemar-Bowker test of symmetry"
+    end
+
+    /* Calls the listener's VisitCompareTwoRelatedCategoriesSeveralLevels. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareTwoRelatedCategoriesSeveralLevels(me)
+    end
+end

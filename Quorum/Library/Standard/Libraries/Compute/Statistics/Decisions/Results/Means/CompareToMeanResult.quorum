@@ -1,0 +1,61 @@
+package Libraries.Compute.Statistics.Decisions.Results.Means
+
+use Libraries.Compute.Math
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareToMeanResult class is the result of the one-sample t-test.
+
+    A one-sample t-test: whether a numerical output's mean differs from a
+    proposed value (ModelDesign's comparison value). From the standard
+    library's CompareMeans:CompareToMean.
+
+    The model's significance: t, with n - 1 degrees of freedom, and its two-
+    sided p-value.
+
+    A TestResultListener receives it in VisitCompareToMean.
+
+    How a design leads here:
+        - the variables: one numerical output and no inputs, so Choose
+          picks a comparison to a value (COMPARE_TO_VALUE);
+        - the comparison value: the design's SetComparisonValue (0 if not
+          set) is the proposed mean;
+        - the library: a one-sample t-test on the output (the standard
+          library's CompareMeans).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Means.CompareToMeanResult
+
+    // an imaginary study's data: Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddNumericalOutput("Score")
+    design:SetComparisonValue(70)
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareToMeanResult tTest = cast(CompareToMeanResult, result)
+    output "t = " + tTest:GetT() + ", proposed mean " + tTest:GetProposedMean()
+*/
+class CompareToMeanResult is CompareTwoResult
+
+    /* Returns 1 / sqrt(n): d is the mean difference over its standard deviation, t / sqrt(n). */
+    action GetCohensDScale returns number
+        Math math
+        return 1 / math:SquareRoot(GetDegreesOfFreedom() + 1)
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "one-sample t-test"
+    end
+
+    /* Calls the listener's VisitCompareToMean. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareToMean(me)
+    end
+end

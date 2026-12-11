@@ -1,0 +1,61 @@
+package Libraries.Compute.Statistics.Decisions.Results.Means
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareSeveralRelatedMeansFactorialResult class is the result of the
+    factorial repeated measures analysis of variance (factorial repeated
+    measures ANOVA).
+
+    The factorial repeated measures analysis of variance: two or more
+    within-subjects factors, each effect tested against its own error
+    stratum. From CompareMeans:CompareSeveralRelatedMeans.
+
+    The model's significance: none: it has no single overall test, so
+    HasModelSignificance is false (each effect has its own error stratum).
+
+    A TestResultListener receives it in
+    VisitCompareSeveralRelatedMeansFactorial.
+
+    How a design leads here:
+        - the variables: categorical or repeated inputs and one numerical
+          output, so Choose picks a comparison of means (TestChoice
+          COMPARE_MEANS);
+        - the design: two or more repeated inputs (with
+          SetSubjectIdentifier) and no categorical input, so each within-
+          subjects effect and interaction is tested against its own error.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralRelatedMeansFactorialResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+
+    // an imaginary study's data: each Person measured in every Session for every Task, Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddRepeatedInput("Task")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareSeveralRelatedMeansFactorialResult anova = cast(CompareSeveralRelatedMeansFactorialResult, result)
+    EffectTest row = anova:GetRow("Session:Task")
+    output "F = " + row:GetF() + ", generalized eta squared " + row:GetGeneralizedEtaSquared()
+*/
+class CompareSeveralRelatedMeansFactorialResult is CompareMeansTableResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "factorial repeated measures analysis of variance (ANOVA)"
+    end
+
+    /* Calls the listener's VisitCompareSeveralRelatedMeansFactorial. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareSeveralRelatedMeansFactorial(me)
+    end
+end

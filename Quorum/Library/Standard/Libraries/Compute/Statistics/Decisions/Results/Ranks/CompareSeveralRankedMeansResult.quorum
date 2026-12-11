@@ -1,0 +1,125 @@
+package Libraries.Compute.Statistics.Decisions.Results.Ranks
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Parts.Descriptives
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareSeveralRankedMeansResult class is the result of the Kruskal-
+    Wallis H test.
+
+    The Kruskal-Wallis test: whether three or more independent groups tend
+    to rank differently. From CompareMeans:CompareSeveralRankedMeans.
+
+    The model's significance: H (tie corrected), with (groups - 1) degrees
+    of freedom, and its p-value from the chi-squared distribution.
+
+    A TestResultListener receives it in VisitCompareSeveralRankedMeans.
+
+    How a design leads here:
+        - the variables: a ranked output (or a numerical output with the
+          test's Nonparametric), so Choose picks a comparison of ranks
+          (COMPARE_RANKED_MEANS);
+        - the design: one categorical input;
+        - the data: the input has three or more groups: the Kruskal-Wallis
+          test.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareSeveralRankedMeansResult
+
+    // an imaginary study's data: Group has three groups; Rating is ranked
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddRankedOutput("Rating")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareSeveralRankedMeansResult kruskal = cast(CompareSeveralRankedMeansResult, result)
+    output "H = " + kruskal:GetStatistic() + ", epsilon squared " + kruskal:GetEpsilonSquared()
+*/
+class CompareSeveralRankedMeansResult is TestResult
+    number epsilonSquared = 0
+    number etaSquared = 0
+    number tieCorrectionSum = 0
+    Array<Descriptives> groups
+
+    on create
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        epsilonSquared = notANumber
+        etaSquared = notANumber
+        tieCorrectionSum = notANumber
+    end
+
+    action SetEpsilonSquared(number value)
+        epsilonSquared = value
+    end
+
+    /* Returns epsilon squared, or NaN. */
+    action GetEpsilonSquared returns number
+        return epsilonSquared
+    end
+
+    action SetEtaSquared(number value)
+        etaSquared = value
+    end
+
+    /* Returns eta squared based on H, or NaN. */
+    action GetEtaSquared returns number
+        return etaSquared
+    end
+
+    action SetTieCorrectionSum(number value)
+        tieCorrectionSum = value
+    end
+
+    /* Returns the sum over tied groups of t^3 - t, or NaN. */
+    action GetTieCorrectionSum returns number
+        return tieCorrectionSum
+    end
+
+    action AddGroup(Descriptives group)
+        groups:Add(group)
+    end
+
+    /* Returns the groups compared, with what the standard library gave for each (sizes, means, medians). */
+    action GetGroups returns Array<Descriptives>
+        return groups
+    end
+
+    /* Returns the Kruskal-Wallis test in APA style: H with its degrees of freedom, p and epsilon squared (no standard interval). */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if not HasModelSignificance()
+            return ""
+        end
+        text verdict = " did not differ significantly"
+        if apa:IsSignificant(GetModelSignificance())
+            verdict = " differed significantly"
+        end
+        text sentence = "The ranks of " + GetOutcome() + verdict + " across the groups, H(" + apa:Whole(GetDegreesOfFreedom()) + ") = " +
+            apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance())
+        number epsilon = GetEpsilonSquared()
+        if epsilon = epsilon
+            sentence = sentence + ", ε² = " + apa:Proportion(epsilon)
+        end
+        return sentence + "."
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Kruskal-Wallis test"
+    end
+
+    /* Calls the listener's VisitCompareSeveralRankedMeans. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareSeveralRankedMeans(me)
+    end
+end
