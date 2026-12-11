@@ -51,20 +51,21 @@ class OrthonormalTriangularDecomposition
     Array<number> rDiag = undefined
 
     /*
-        A packed transposed representation of the QR decomposition.
-        The elements below the diagonal are the elements of the upper triangular
-        matrix R, and the rows above the diagonal are the Householder reflector vectors
-        from which an explicit form of Q can be recomputed if desired. Q is calculated automatically 
-        when decompose is called.
+        A packed representation of the QR decomposition, the same size as the decomposed matrix
+        and stored the same way, so each reflector is one column. The elements above the diagonal
+        are the elements of the upper triangular matrix R (its diagonal is in rDiag), and each column
+        from the diagonal down is a Householder reflector vector, from which an explicit form of Q can be
+        recomputed if desired. Q and R are calculated only when they are asked for: for a matrix with n
+        rows, Q has n by n values.
      */
-    Matrix transpose = undefined
+    Matrix packed = undefined
 
     /*
-        This matrix represents the upper triangular matrix (R).
+        This matrix represents the upper triangular matrix (R), once it is asked for.
     */
     Matrix upperTriangular = undefined
 
-    /* This matrix represents the orthonormal matrix (Q). */
+    /* This matrix represents the orthonormal matrix (Q), once it is asked for. */
     Matrix orthonormal = undefined
 
     /* This matrix represents the orthonormal matrix transposed (QT). */
@@ -78,7 +79,9 @@ class OrthonormalTriangularDecomposition
     /*
         This action does the decomposition and stores the matrices as state inside of this class. Thus, the matrices can
         then be copied, stored, or used as desired. To obtain the orthonormal matrix (Q), we call GetOrthonormalMatrix, and
-        to get the upper triangular matrix (R), we call GetUpperTriangularMatrix.
+        to get the upper triangular matrix (R), we call GetUpperTriangularMatrix. Q is calculated the first time it is
+        asked for: for a matrix with n rows it is n by n, so for a tall matrix, such as a least squares problem with
+        many rows, ApplyOrthonormalTransposed or Solve uses the decomposition without making it.
         
         Attribute: Parameter matrix This is the matrix to decompose.
         Attribute: Example: 
@@ -107,18 +110,19 @@ class OrthonormalTriangularDecomposition
         output value:ToText()
     */
     action Calculate(Matrix matrix)
-        Matrix transpose = matrix:Transpose()
+        Matrix packed = matrix:Copy()
         SetupDiagonals(matrix)
 
         integer minor = 0
-        repeat while minor < math:MinimumOf(transpose:GetRows(), transpose:GetColumns())
-            PerformHouseholderReflection(minor, transpose)
+        repeat while minor < math:MinimumOf(packed:GetRows(), packed:GetColumns())
+            PerformHouseholderReflection(minor, packed)
             minor = minor + 1
         end
 
-        me:transpose = transpose
-        CalculateUpperTriangularMatrix()
-        CalculateOrthonormalMatrix()
+        me:packed = packed
+        upperTriangular = undefined
+        orthonormal = undefined
+        orthonormalTransposed = undefined
     end
 
     /*
@@ -126,8 +130,8 @@ class OrthonormalTriangularDecomposition
         non-transposed version
     */
     private action CalculateOrthonormalMatrix
-        integer n = transpose:GetRows()
-        integer m = transpose:GetColumns()
+        integer n = packed:GetColumns()
+        integer m = packed:GetRows()
 
         Matrix qta
         qta:SetSize(m,m)
@@ -147,7 +151,7 @@ class OrthonormalTriangularDecomposition
         minor = min - 1
         repeat while minor >= 0
             qta:Set(minor, minor, 1.0)
-            number value = transpose:Get(minor, minor)
+            number value = packed:Get(minor, minor)
             if value not= 0.0
                 integer col = minor
                 repeat while col < m
@@ -155,15 +159,15 @@ class OrthonormalTriangularDecomposition
 
                     integer row = minor
                     repeat while row < m
-                        number innerValue = qta:Get(col, row) * transpose:Get(minor, row)
+                        number innerValue = qta:Get(col, row) * packed:Get(row, minor)
                         alpha = alpha - innerValue
                         row = row + 1
                     end
-                    alpha = alpha / (rDiag:Get(minor) * transpose:Get(minor, minor))
+                    alpha = alpha / (rDiag:Get(minor) * packed:Get(minor, minor))
 
                     row = minor
                     repeat while row < m
-                        number innerValue = qta:Get(col, row) + -alpha * transpose:Get(minor, row)
+                        number innerValue = qta:Get(col, row) + -alpha * packed:Get(row, minor)
                         qta:Set(col, row, innerValue)
                         row = row + 1
                     end
@@ -178,39 +182,48 @@ class OrthonormalTriangularDecomposition
     end
 
     /*
-        This action calculates the values for the upper triangular matrix.
+        This action makes the upper triangular matrix (R) from the packed decomposition, with as many
+        columns as the decomposed matrix and the given number of rows. Rows past the smaller of its
+        size's two numbers are all 0.
+
+        Attribute: Parameter rows How many rows R has.
+
+        Attribute: Returns The upper triangular matrix.
     */
-    private action CalculateUpperTriangularMatrix
-        integer n = transpose:GetRows()
-        integer m = transpose:GetColumns()
+    private action UpperTriangular(integer rows) returns Matrix
+        integer n = packed:GetColumns()
+        integer m = packed:GetRows()
 
         Matrix ra
-        ra:SetSize(m,n)
-        ra:Fill(m, n, 0) //fill it with zeroes
-        
+        ra:Fill(rows, n, 0)
 
         integer row = n
         if m < n
             row = m
+        end
+        if rows < row
+            row = rows
         end
         row = row - 1
         repeat while row >= 0
             ra:Set(row, row, rDiag:Get(row))
             integer col = row + 1
             repeat while col < n
-                number value = transpose:Get(col, row)
-                ra:Set(row, col, value)
+                ra:Set(row, col, packed:Get(row, col))
                 col = col + 1
             end
             row = row - 1
         end
-        upperTriangular = ra
+        return ra
     end
 
     /*
         This action gets the orthonormal matrix.
     */
     action GetOrthonormalMatrix returns Matrix
+        if orthonormal = undefined and packed not= undefined
+            CalculateOrthonormalMatrix()
+        end
         return orthonormal
     end
 
@@ -218,14 +231,125 @@ class OrthonormalTriangularDecomposition
         This action gets the orthonormal matrix.
     */
     action GetOrthonormalTransposedMatrix returns Matrix
+        if orthonormalTransposed = undefined and packed not= undefined
+            CalculateOrthonormalMatrix()
+        end
         return orthonormalTransposed
     end
 
     /*
-        This action returns the upper triangular matrix.
+        This action multiplies a matrix by the transpose of the orthonormal matrix (Q), without making Q: it applies
+        the decomposition's Householder reflections to each column in turn. For a decomposed matrix A with n rows and
+        p columns, and a matrix B with n rows, the first p rows of the result are the right side of the least squares
+        problem A x = B (solve R x = those rows), and the sum of squares of each column's remaining rows is that
+        column's residual sum of squares.
+
+        Attribute: Parameter matrix The matrix B, with as many rows as the decomposed matrix.
+
+        Attribute: Returns The matrix Q' B, the same size as B.
+
+        Attribute: Example
+
+        use Libraries.Compute.Matrix
+        use Libraries.Compute.MatrixTransform.OrthonormalTriangularDecomposition
+
+        Matrix a
+        a:Fill(3, 2, 1)
+        a:Set(1, 1, 2)
+        a:Set(2, 1, 3)
+        Matrix b
+        b:Fill(3, 1, 0)
+        b:Set(0, 0, 1)
+        b:Set(1, 0, 2)
+        b:Set(2, 0, 2)
+
+        OrthonormalTriangularDecomposition decomposition
+        decomposition:Calculate(a)
+        Matrix rotated = decomposition:ApplyOrthonormalTransposed(b)
+        output rotated:ToText()
+    */
+    action ApplyOrthonormalTransposed(Matrix matrix) returns Matrix
+        if packed = undefined
+            alert("Calculate must decompose a matrix before ApplyOrthonormalTransposed can use it.")
+        end
+        integer m = packed:GetRows()
+        if matrix:GetRows() not= m
+            alert("The matrix has " + matrix:GetRows() + " rows, but the decomposed matrix has " + m + ".")
+        end
+        integer reflections = rDiag:GetSize()
+        Matrix result = matrix:Copy()
+        integer column = 0
+        repeat while column < result:GetColumns()
+            integer minor = 0
+            repeat while minor < reflections
+                number scale = rDiag:Get(minor) * packed:Get(minor, minor)
+                // a column that was already 0 below the diagonal had no reflection
+                if scale not= 0.0
+                    number dotProduct = 0
+                    integer row = minor
+                    repeat while row < m
+                        dotProduct = dotProduct + result:Get(row, column) * packed:Get(row, minor)
+                        row = row + 1
+                    end
+                    dotProduct = dotProduct / scale
+                    row = minor
+                    repeat while row < m
+                        result:Set(row, column, result:Get(row, column) + dotProduct * packed:Get(row, minor))
+                        row = row + 1
+                    end
+                end
+                minor = minor + 1
+            end
+            column = column + 1
+        end
+        return result
+    end
+
+    /*
+        This action returns the upper triangular matrix (R), with as many rows as the decomposed
+        matrix, so that Q R is that matrix: the rows past its number of columns are all 0. For a
+        tall matrix, GetReducedUpperTriangularMatrix gives only the rows that can hold values.
     */
     action GetUpperTriangularMatrix returns Matrix
+        if upperTriangular = undefined and packed not= undefined
+            upperTriangular = UpperTriangular(packed:GetRows())
+        end
         return upperTriangular
+    end
+
+    /*
+        This action returns the reduced upper triangular matrix: the rows of R that can hold
+        values, one for each column of the decomposed matrix (or each row, if it has fewer rows than
+        columns). For a matrix with n rows and p columns, where n is at least p, it is p by p, and
+        with the first p columns of Q it gives the matrix back. This is the R of least squares: the
+        solution of A x = B solves R x = the first p rows of ApplyOrthonormalTransposed(B).
+
+        Attribute: Returns The reduced upper triangular matrix.
+
+        Attribute: Example
+
+        use Libraries.Compute.Matrix
+        use Libraries.Compute.MatrixTransform.OrthonormalTriangularDecomposition
+
+        Matrix a
+        a:Fill(3, 2, 1)
+        a:Set(1, 1, 2)
+        a:Set(2, 1, 3)
+
+        OrthonormalTriangularDecomposition decomposition
+        decomposition:Calculate(a)
+        Matrix r = decomposition:GetReducedUpperTriangularMatrix()
+        output r:ToText()
+    */
+    action GetReducedUpperTriangularMatrix returns Matrix
+        if packed = undefined
+            alert("Calculate must decompose a matrix before GetReducedUpperTriangularMatrix can use it.")
+        end
+        integer rows = packed:GetColumns()
+        if packed:GetRows() < rows
+            rows = packed:GetRows()
+        end
+        return UpperTriangular(rows)
     end
 
     private action SetupDiagonals(Matrix matrix)
@@ -243,10 +367,8 @@ class OrthonormalTriangularDecomposition
         number xNormSqr = 0
         integer row = minor
 
-        //We call GetColumns here because the matrix is transposed, so 
-        //these values are reversed. 
-        repeat while row < matrix:GetColumns()
-            number c = matrix:Get(minor, row)
+        repeat while row < matrix:GetRows()
+            number c = matrix:Get(row, minor)
             xNormSqr = xNormSqr + (c * c)
             row = row + 1
         end
@@ -265,18 +387,18 @@ class OrthonormalTriangularDecomposition
             matrix:Set(minor, minor, temp)
         
             integer col = minor + 1
-            repeat while col < matrix:GetRows()
+            repeat while col < matrix:GetColumns()
                 number alpha = 0            
                 row = minor
-                repeat while row < matrix:GetColumns()
-                    alpha = alpha - (matrix:Get(col, row) * matrix:Get(minor, row))
+                repeat while row < matrix:GetRows()
+                    alpha = alpha - (matrix:Get(row, col) * matrix:Get(row, minor))
                     row = row + 1
                 end
                 alpha = alpha / (a * matrix:Get(minor, minor))
                 row = minor
-                repeat while row < matrix:GetColumns()
-                    number value = matrix:Get(col, row) - alpha * matrix:Get(minor, row)
-                    matrix:Set(col, row, value)
+                repeat while row < matrix:GetRows()
+                    number value = matrix:Get(row, col) - alpha * matrix:Get(row, minor)
+                    matrix:Set(row, col, value)
                     row = row + 1
                 end
 
@@ -285,13 +407,20 @@ class OrthonormalTriangularDecomposition
         end
     end
 
+    /*
+        This action returns the decomposition packed in one matrix, transposed: one row for each column
+        of the decomposed matrix. Each row's values past the diagonal are R's, and each row from the
+        diagonal on is a Householder reflector vector. R's diagonal is not in it.
+
+        Attribute: Returns The packed decomposition, transposed.
+    */
     action GetResult returns Matrix
-        return transpose
+        return packed:Transpose()
     end
 
     action Solve(Vector vector) returns Vector
-        integer n = transpose:GetRows()
-        integer m = transpose:GetColumns()
+        integer n = packed:GetColumns()
+        integer m = packed:GetRows()
 
         if vector:GetSize() not= m
             alert("Vector dimensions of size " + vector:GetSize() + " do not match matrix dimension of " + m)
@@ -312,15 +441,15 @@ class OrthonormalTriangularDecomposition
             number dotProduct = 0
             integer row = minor
             repeat while row < m
-                number value = y:Get(row) * transpose:Get(minor, row)
+                number value = y:Get(row) * packed:Get(row, minor)
                 dotProduct = dotProduct + value
                 row = row + 1
             end
-            dotProduct = dotProduct / (rDiag:Get(minor) * transpose:Get(minor, minor))
+            dotProduct = dotProduct / (rDiag:Get(minor) * packed:Get(minor, minor))
 
             row = minor
             repeat while row < m
-                number value = y:Get(row) + (dotProduct * transpose:Get(minor, row))
+                number value = y:Get(row) + (dotProduct * packed:Get(row, minor))
                 y:Set(row, value)
                 row = row + 1
             end
@@ -334,7 +463,7 @@ class OrthonormalTriangularDecomposition
             x:Set(row, yRow)
             integer i = 0
             repeat while i < row
-                number value = y:Get(i) - (yRow * transpose:Get(row, i))
+                number value = y:Get(i) - (yRow * packed:Get(i, row))
                 y:Set(i, value)
                 i = i + 1
             end
@@ -345,8 +474,8 @@ class OrthonormalTriangularDecomposition
     end
 
     action Solve(Matrix matrix) returns Matrix
-        integer n = transpose:GetColumns()
-        integer m = transpose:GetRows()
+        integer n = packed:GetRows()
+        integer m = packed:GetColumns()
 
         if matrix:GetRows() not= m
             alert("Matrix row dimension of size " + matrix:GetRows() + " do not match matrix dimension of " + m)
@@ -416,7 +545,7 @@ class OrthonormalTriangularDecomposition
                 min = n
             end
             repeat while minor < min
-                number factor = 1.0 / (rDiag:Get(minor) * transpose:Get(minor, minor))
+                number factor = 1.0 / (rDiag:Get(minor) * packed:Get(minor, minor))
     
                 //Arrays.fill(alpha, 0, kWidth, 0.0);
                 i = 0   
@@ -427,7 +556,7 @@ class OrthonormalTriangularDecomposition
 
                 integer row = minor
                 repeat while row < m
-                    number d = transpose:Get(minor, row)
+                    number d = packed:Get(row, minor)
                     k = 0
                     repeat while k < kWidth
                         alpha:Set(k,0, alpha:Get(k,0) + d * y:Get(row,k))
@@ -444,7 +573,7 @@ class OrthonormalTriangularDecomposition
 
                 row = minor
                 repeat while row < m
-                    number d = transpose:Get(minor, row)
+                    number d = packed:Get(row, minor)
                     k = 0
                     repeat while k < kWidth
                         y:Set(row,k, y:Get(row,k) + d * alpha:Get(k,0))
@@ -473,7 +602,7 @@ class OrthonormalTriangularDecomposition
 
                 i = 0
                 repeat while i < j
-                    number rji = transpose:Get(j, i)
+                    number rji = packed:Get(i, j)
                     k = 0
                     repeat while k < kWidth
                         y:Set(i,k, y:Get(i,k) - y:Get(j,k) * rji)
@@ -512,11 +641,11 @@ class OrthonormalTriangularDecomposition
     end
 
     /*
-        This action calls solve using the identity matrix as a parameter, with the size given by the transpose. 
+        This action calls solve using the identity matrix as a parameter, with the size given by the decomposed matrix's columns.
     */
     action GetInverse returns Matrix
         Matrix matrix
-        matrix:SetSize(transpose:GetRows(),transpose:GetRows())
+        matrix:SetSize(packed:GetColumns(),packed:GetColumns())
         matrix = matrix:Identity()
         return Solve(matrix)
     end
