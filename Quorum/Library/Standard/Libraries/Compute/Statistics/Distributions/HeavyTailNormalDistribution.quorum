@@ -8,10 +8,30 @@ use Libraries.Compute.Statistics.Distributions.Gamma
 /*
     This class, ported from Apache Commons, is an implementation of the T-Distribution.
     More information can be found here: https://en.wikipedia.org/wiki/Student%27s_t-distribution
+
+    With a noncentrality (Setup with two values), it is the noncentral t
+    distribution: the distribution of a t statistic when there is a real
+    effect, as R's pt gives with ncp. Its probabilities come from Lenth's
+    series (Algorithm AS 243, Applied Statistics, 1989, 38(1), 185-189), the
+    method R's pt uses. It isn't symmetric, and its density isn't available.
+
+    Attribute: Example
+
+    use Libraries.Compute.Statistics.Distributions.HeavyTailNormalDistribution
+
+    HeavyTailNormalDistribution t
+    t:Setup(20, 2.5)
+    output t:CumulativeDistribution(1.8)
 */
 class HeavyTailNormalDistribution is NumberDistribution
     constant number DEFAULT_INVERSE_ABSOLUTE_ACCURACY = 1.0e-9
+    // Lenth's series: at most this many terms, stopping when its error bound is below SERIES_ERROR.
+    constant integer SERIES_ITERATIONS = 1000
+    constant number SERIES_ERROR = 0.000000000001
+    // The upper-tail series stops once a term is below this fraction of the sum.
+    constant number SERIES_FRACTION = 0.0000000000000001
     number degreesOfFreedom = 0.0
+    number noncentrality = 0.0
     number solverAbsoluteAccuracy = DEFAULT_INVERSE_ABSOLUTE_ACCURACY
     number factor = 0.0
     number utility = 0.0
@@ -26,6 +46,7 @@ class HeavyTailNormalDistribution is NumberDistribution
         end
 
         me:degreesOfFreedom = degreesOfFreedom
+        me:noncentrality = 0
         me:solverAbsoluteAccuracy = DEFAULT_INVERSE_ABSOLUTE_ACCURACY
 
         constant number n = degreesOfFreedom
@@ -43,6 +64,38 @@ class HeavyTailNormalDistribution is NumberDistribution
         end
     end
 
+    /*
+        This action sets up the noncentral t distribution: the distribution
+        of a t statistic when there is a real effect. The noncentrality is
+        the effect's size times the amount of data (Cohen's d times the
+        square root of n, for a one-sample t test); 0 gives the usual t
+        distribution.
+
+        Attribute: Parameter degreesOfFreedom The degrees of freedom.
+        Attribute: Parameter noncentrality The noncentrality, which may be below 0.
+
+        Attribute: Example
+
+        use Libraries.Compute.Statistics.Distributions.HeavyTailNormalDistribution
+
+        HeavyTailNormalDistribution t
+        t:Setup(20, 2.5)
+        output t:GetMean()
+    */
+    action Setup(number degreesOfFreedom, number noncentrality)
+        Setup(degreesOfFreedom)
+        me:noncentrality = noncentrality
+    end
+
+    /*
+        This action returns the noncentrality: 0 for the usual t distribution.
+
+        Attribute: Returns The noncentrality.
+    */
+    action GetNoncentrality returns number
+        return noncentrality
+    end
+
     action GetDegreesOfFreedom() returns number
         return degreesOfFreedom
     end
@@ -54,12 +107,18 @@ class HeavyTailNormalDistribution is NumberDistribution
 
     /** {@inheritDoc} */
     action LogDensity(number x) returns number
+        if noncentrality not= 0
+            alert("The density of a noncentral t distribution isn't available.")
+        end
         number n = degreesOfFreedom
         number nPlus1Over2 = (n + 1) / 2
         return factor - nPlus1Over2 * math:NaturalLogarithm(1 + x * x / n)
     end
 
     action CumulativeDistribution(number x) returns number
+        if noncentrality not= 0
+            return NoncentralBelow(x, noncentrality)
+        end
         //if there's a large degrees of freedom, use error functions
         if useERF
             ErrorAction errors
@@ -96,7 +155,127 @@ class HeavyTailNormalDistribution is NumberDistribution
         Attribute: Returns the probability that a value is greater than x
     */
     action Survival(number x) returns number
+        if noncentrality not= 0
+            if x >= 0
+                return NoncentralAbove(x, noncentrality)
+            end
+            // T > x exactly when -T < -x, and -T has the noncentrality's opposite
+            return NoncentralBelow(0 - x, 0 - noncentrality)
+        end
         return CumulativeDistribution(0 - x)
+    end
+
+    /*
+        P(T <= t) for a noncentral t with this degrees of freedom and
+        noncentrality delta, by Lenth's series (AS 243): a sum of regularized
+        beta functions weighted by Poisson probabilities, plus P(Z <= -delta)
+        for a standard normal Z. Below 0 it is the upper tail of -T, whose
+        noncentrality is -delta, so that small probabilities keep their digits.
+    */
+    private action NoncentralBelow(number t, number delta) returns number
+        if t < 0
+            return NoncentralAbove(0 - t, 0 - delta)
+        end
+        number tt = t
+        number shift = delta
+        number x = tt * tt / (tt * tt + degreesOfFreedom)
+        number total = 0
+        if x > 0
+            number lambda = shift * shift
+            number p = 0.5 * math:RaiseNaturalNumberToPower(-0.5 * lambda)
+            number q = math:SquareRoot(2 / math:pi) * p * shift
+            number s = 0.5 - p
+            number a = 0.5
+            number b = 0.5 * degreesOfFreedom
+            number rxb = math:RaiseToPower(1 - x, b)
+            number logBeta = 0.5 * math:NaturalLogarithm(math:pi) + gamma:LogGamma(b) - gamma:LogGamma(0.5 + b)
+            number xOdd = beta:RegularizedBeta(x, a, b)
+            number gOdd = 2 * rxb * math:RaiseNaturalNumberToPower(a * math:NaturalLogarithm(x) - logBeta)
+            number xEven = 1 - rxb
+            number gEven = b * x * rxb
+            total = p * xOdd + q * xEven
+            integer i = 1
+            boolean done = false
+            repeat while i <= SERIES_ITERATIONS and not done
+                a = a + 1
+                xOdd = xOdd - gOdd
+                xEven = xEven - gEven
+                gOdd = gOdd * x * (a + b - 1) / a
+                gEven = gEven * x * (a + b - 0.5) / (a + 0.5)
+                p = p * lambda / (2 * i)
+                q = q * lambda / (2 * i + 1)
+                total = total + p * xOdd + q * xEven
+                s = s - p
+                if s <= 0 and i > 1
+                    done = true
+                elseif math:AbsoluteValue(2 * s * (xOdd - gOdd)) < SERIES_ERROR
+                    done = true
+                end
+                i = i + 1
+            end
+        end
+        total = total + NormalBelow(0 - shift)
+        return total
+    end
+
+    /*
+        P(T > t) for t >= 0, a noncentral t with this degrees of freedom and
+        noncentrality delta. This is Lenth's series with each regularized
+        beta function I replaced by 1 - I, computed directly, and without the
+        normal term. Computing 1 - P(T <= t) instead loses small tails' digits.
+        R's pt(t, df, ncp, lower.tail = FALSE) does that, and is wrong by up to
+        about 1e-12 there.
+    */
+    private action NoncentralAbove(number t, number delta) returns number
+        if t = 0
+            // T > 0 exactly when Z + delta > 0
+            return NormalBelow(delta)
+        end
+        number x = t * t / (t * t + degreesOfFreedom)
+        number oneMinusX = degreesOfFreedom / (t * t + degreesOfFreedom)
+        number lambda = delta * delta
+        number p = 0.5 * math:RaiseNaturalNumberToPower(-0.5 * lambda)
+        number q = math:SquareRoot(2 / math:pi) * p * delta
+        number a = 0.5
+        number b = 0.5 * degreesOfFreedom
+        number rxb = math:RaiseToPower(oneMinusX, b)
+        number logBeta = 0.5 * math:NaturalLogarithm(math:pi) + gamma:LogGamma(b) - gamma:LogGamma(0.5 + b)
+        // 1 - I(x; a, b) = I(1 - x; b, a), and 1 - I(x; 1, b) = (1 - x)^b
+        number upperOdd = beta:RegularizedBeta(oneMinusX, b, a)
+        number gOdd = 2 * rxb * math:RaiseNaturalNumberToPower(a * math:NaturalLogarithm(x) - logBeta)
+        number upperEven = rxb
+        number gEven = b * x * rxb
+        number total = p * upperOdd + q * upperEven
+        integer i = 1
+        boolean done = false
+        repeat while i <= SERIES_ITERATIONS and not done
+            a = a + 1
+            upperOdd = upperOdd + gOdd
+            upperEven = upperEven + gEven
+            gOdd = gOdd * x * (a + b - 1) / a
+            gEven = gEven * x * (a + b - 0.5) / (a + 0.5)
+            p = p * lambda / (2 * i)
+            q = q * lambda / (2 * i + 1)
+            total = total + p * upperOdd + q * upperEven
+            // past the Poisson weights' peak, the rest is below the last weights
+            if i > lambda and p + math:AbsoluteValue(q) <= SERIES_FRACTION * math:AbsoluteValue(total)
+                done = true
+            end
+            i = i + 1
+        end
+        return total
+    end
+
+    /*
+        P(Z <= z) for a standard normal Z, from the regularized gamma
+        function: P(|Z| > |z|) = Q(1/2, z^2/2).
+    */
+    private action NormalBelow(number z) returns number
+        number half = 0.5 * gamma:RegularizedGammaQ(0.5, 0.5 * z * z)
+        if z < 0
+            return half
+        end
+        return 1 - half
     end
 
     /**
@@ -165,7 +344,7 @@ class HeavyTailNormalDistribution is NumberDistribution
         number df = GetDegreesOfFreedom()
 
         if df > 1
-            return 0.0
+            return GetMean()
         end
 
         return utility:GetNotANumberValue()
@@ -185,8 +364,8 @@ class HeavyTailNormalDistribution is NumberDistribution
     action GetNumericalVariance() returns number
         number df = GetDegreesOfFreedom()
 
-        if df > 2 
-            return df / (df - 2)
+        if df > 2
+            return GetVariance()
         end
 
         if df > 1 and df <= 2
@@ -206,18 +385,48 @@ class HeavyTailNormalDistribution is NumberDistribution
         return value:GetPositiveInfinityValue()
     end
 
+    /*
+        This action returns the mean, for more than 1 degree of freedom: 0,
+        or with a noncentrality delta and v degrees of freedom,
+            delta sqrt(v / 2) Gamma((v - 1) / 2) / Gamma(v / 2)
+        (Johnson, Kotz and Balakrishnan, 1995, Continuous Univariate
+        Distributions, Vol. 2, ch. 31). Otherwise the mean doesn't exist and
+        this returns not a number.
+
+        Attribute: Returns The mean.
+    */
     action GetMean returns number
         number value = 0
         if degreesOfFreedom > 1
+            if noncentrality not= 0
+                number v = degreesOfFreedom
+                return noncentrality * math:SquareRoot(v / 2) *
+                    math:RaiseNaturalNumberToPower(gamma:LogGamma((v - 1) / 2) - gamma:LogGamma(v / 2))
+            end
             return 0
         end
 
         return value:GetNotANumberValue()
     end
 
+    /*
+        This action returns the variance, for more than 2 degrees of freedom:
+        v (1 + delta^2) / (v - 2) minus the mean squared, for v degrees of
+        freedom and noncentrality delta (Johnson, Kotz and Balakrishnan,
+        1995, ch. 31), which is v / (v - 2) without a noncentrality. It is
+        infinite for more than 1 and at most 2 degrees of freedom, and not a
+        number otherwise.
+
+        Attribute: Returns The variance.
+    */
     action GetVariance returns number
         number value = 0
         if degreesOfFreedom > 2
+            if noncentrality not= 0
+                number v = degreesOfFreedom
+                number mean = GetMean()
+                return v * (1 + noncentrality * noncentrality) / (v - 2) - mean * mean
+            end
             return degreesOfFreedom / (degreesOfFreedom - 2)
         end
 

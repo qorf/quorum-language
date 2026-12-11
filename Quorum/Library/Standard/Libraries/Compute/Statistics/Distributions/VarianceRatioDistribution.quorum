@@ -6,16 +6,34 @@ use Libraries.Compute.Statistics.Distributions.NumberDistribution
 /*
     This class, ported from Apache Commons, is an implementation of the F-Distribution.
     More information can be found here: http://en.wikipedia.org/wiki/F-distribution
+
+    With a noncentrality (Setup with three values), it is the noncentral F
+    distribution: the distribution of an F statistic when there is a real
+    effect, as R's pf gives with ncp. Its probabilities are Poisson-weighted
+    sums of regularized beta functions (Johnson, Kotz and Balakrishnan, 1995,
+    Continuous Univariate Distributions, Vol. 2, ch. 30).
+
+    Attribute: Example
+
+    use Libraries.Compute.Statistics.Distributions.VarianceRatioDistribution
+
+    VarianceRatioDistribution f
+    f:Setup(2, 41, 10)
+    output f:CumulativeDistribution(3)
 */
 class VarianceRatioDistribution is NumberDistribution
     constant number DEFAULT_INVERSE_ABSOLUTE_ACCURACY = 1.0e-9
+    // Poisson weights more than this many standard deviations (plus this many) from the mean are left out; their weight is negligible.
+    constant number POISSON_SPREAD = 12
     number degreesOfFreedom = 0.0
     number numeratorDegreesOfFreedom = 0.0
     number denominatorDegreesOfFreedom = 0.0
+    number noncentrality = 0.0
     number solverAbsoluteAccuracy = DEFAULT_INVERSE_ABSOLUTE_ACCURACY
     number factor = 0.0
     number utility = 0.0
     Beta beta
+    Gamma gamma
     Math math
 
     action Setup(number numerator, number denominator)
@@ -24,6 +42,74 @@ class VarianceRatioDistribution is NumberDistribution
         end
         numeratorDegreesOfFreedom = numerator
         denominatorDegreesOfFreedom = denominator
+        noncentrality = 0
+    end
+
+    /*
+        This action sets up the noncentral F distribution: the distribution
+        of an F statistic when there is a real effect. The noncentrality is
+        the effect's size times the amount of data (Cohen's f squared times
+        the sample size, for an F test); 0 gives the usual F distribution.
+
+        Attribute: Parameter numerator The numerator degrees of freedom.
+        Attribute: Parameter denominator The denominator degrees of freedom.
+        Attribute: Parameter noncentrality The noncentrality, 0 or more.
+
+        Attribute: Example
+
+        use Libraries.Compute.Statistics.Distributions.VarianceRatioDistribution
+
+        VarianceRatioDistribution f
+        f:Setup(2, 41, 10)
+        output f:GetMean()
+    */
+    action Setup(number numerator, number denominator, number noncentrality)
+        if noncentrality < 0
+            alert("Cannot compute an F-distribution with a noncentrality below 0: " + noncentrality)
+        end
+        Setup(numerator, denominator)
+        me:noncentrality = noncentrality
+    end
+
+    /*
+        This action returns the noncentrality: 0 for the usual F distribution.
+
+        Attribute: Returns The noncentrality.
+    */
+    action GetNoncentrality returns number
+        return noncentrality
+    end
+
+    /*
+        The Poisson-weighted sum of regularized beta functions, with m = noncentrality / 2:
+            lower: sum over j of e^(-m) m^j / j! * I(n x / (n x + d); n/2 + j, d/2)
+            upper: sum over j of e^(-m) m^j / j! * I(d / (n x + d); d/2, n/2 + j)
+        for n numerator and d denominator degrees of freedom. The weights sum
+        to 1, so the upper sum keeps small probabilities' digits.
+    */
+    private action PoissonSum(number x, boolean lower) returns number
+        number n = numeratorDegreesOfFreedom
+        number d = denominatorDegreesOfFreedom
+        number half = 0.5 * noncentrality
+        number spread = POISSON_SPREAD * math:SquareRoot(half) + POISSON_SPREAD
+        integer first = cast(integer, math:MaximumOf(0.0, math:Floor(half - spread)))
+        integer last = cast(integer, math:Ceiling(half + spread))
+        number logHalf = math:NaturalLogarithm(half)
+        number logWeight = first * logHalf - half - gamma:LogGamma(first + 1.0)
+        number total = 0
+        integer j = first
+        repeat while j <= last
+            number probability = 0
+            if lower
+                probability = beta:RegularizedBeta(n * x / (n * x + d), 0.5 * n + j, 0.5 * d)
+            else
+                probability = beta:RegularizedBeta(d / (n * x + d), 0.5 * d, 0.5 * n + j)
+            end
+            total = total + math:RaiseNaturalNumberToPower(logWeight) * probability
+            logWeight = logWeight + logHalf - math:NaturalLogarithm(j + 1.0)
+            j = j + 1
+        end
+        return total
     end
 
     action CumulativeDistribution(number x) returns number
@@ -31,6 +117,9 @@ class VarianceRatioDistribution is NumberDistribution
         if x <= 0.0
             ret = 0.0
         else
+            if noncentrality > 0
+                return PoissonSum(x, true)
+            end
             number n = numeratorDegreesOfFreedom
             number m = denominatorDegreesOfFreedom
 
@@ -57,6 +146,9 @@ class VarianceRatioDistribution is NumberDistribution
         if x <= 0.0
             return 1.0
         end
+        if noncentrality > 0
+            return PoissonSum(x, false)
+        end
         number n = numeratorDegreesOfFreedom
         number m = denominatorDegreesOfFreedom
         return beta:RegularizedBeta(m / (m + n * x), 0.5 * m, 0.5 * n)
@@ -74,9 +166,23 @@ class VarianceRatioDistribution is NumberDistribution
     end
 
     
+    /*
+        This action returns the mean, for more than 2 denominator degrees of
+        freedom: d (n + noncentrality) / (n (d - 2)), for n numerator and d
+        denominator degrees of freedom, which is d / (d - 2) without a
+        noncentrality (Johnson, Kotz and Balakrishnan, 1995, ch. 30).
+        Otherwise the mean doesn't exist and this returns not a number.
+
+        Attribute: Returns The mean.
+    */
     action GetMean returns number
         number result = 0
         if (denominatorDegreesOfFreedom > 2)
+            if noncentrality > 0
+                number n = numeratorDegreesOfFreedom
+                number d = denominatorDegreesOfFreedom
+                return d * (n + noncentrality) / (n * (d - 2))
+            end
             return denominatorDegreesOfFreedom / (denominatorDegreesOfFreedom - 2)
         end
 
@@ -84,7 +190,24 @@ class VarianceRatioDistribution is NumberDistribution
     end
 
     
+    /*
+        This action returns the variance, for more than 4 denominator degrees
+        of freedom: with a noncentrality L, for n numerator and d denominator
+        degrees of freedom,
+            2 (d / n)^2 ((n + L)^2 + (n + 2 L)(d - 2)) / ((d - 2)^2 (d - 4))
+        (Johnson, Kotz and Balakrishnan, 1995, ch. 30), which is the usual F
+        variance when L is 0. Otherwise this returns not a number.
+
+        Attribute: Returns The variance.
+    */
     action GetVariance returns number
+        if denominatorDegreesOfFreedom > 4 and noncentrality > 0
+            number n = numeratorDegreesOfFreedom
+            number d = denominatorDegreesOfFreedom
+            number ratio = d / n
+            return 2 * ratio * ratio * ((n + noncentrality) * (n + noncentrality) + (n + 2 * noncentrality) * (d - 2)) /
+                ((d - 2) * (d - 2) * (d - 4))
+        end
         if denominatorDegreesOfFreedom > 4
             number denomDFMinusTwo = denominatorDegreesOfFreedom - 2
 

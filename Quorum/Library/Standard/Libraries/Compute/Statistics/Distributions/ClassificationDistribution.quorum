@@ -1,31 +1,119 @@
 package Libraries.Compute.Statistics.Distributions
 
+use Libraries.Compute.Math
+
 /*
     This class, ported from Apache Commons, is an implementation of the Chi-Squared Distribution.
     More information can be found here: http://en.wikipedia.org/wiki/Chi-squared_distribution
+
+    With a noncentrality (Setup with two values), it is the noncentral
+    chi-squared distribution: the distribution of a chi-squared statistic when
+    there is a real effect, as R's pchisq gives with ncp. Its probabilities
+    are Poisson-weighted sums of central chi-squared probabilities (Johnson,
+    Kotz and Balakrishnan, 1995, Continuous Univariate Distributions, Vol. 2,
+    ch. 29).
+
+    Attribute: Example
+
+    use Libraries.Compute.Statistics.Distributions.ClassificationDistribution
+
+    ClassificationDistribution chiSquared
+    chiSquared:Setup(3, 2.5)
+    output chiSquared:CumulativeDistribution(4)
 */
 class ClassificationDistribution is NumberDistribution
     constant number DEFAULT_INVERSE_ABSOLUTE_ACCURACY = 1.0e-9
+    // Poisson weights more than this many standard deviations (plus this many) from the mean are left out; their weight is negligible.
+    constant number POISSON_SPREAD = 12
     number solverAbsoluteAccuracy = 0.0
     number degreesOfFreedom = 0.0
+    number noncentrality = 0.0
     Gamma gamma    
+    Math math
 
     action Setup(number degreesOfFreedom)
         if degreesOfFreedom <= 0
             alert("Cannot compute a chi-squared distribution with a degree of freedom value of " + degreesOfFreedom)
         end
         me:degreesOfFreedom = degreesOfFreedom
+        me:noncentrality = 0
         me:solverAbsoluteAccuracy = DEFAULT_INVERSE_ABSOLUTE_ACCURACY
+    end
+
+    /*
+        This action sets up the noncentral chi-squared distribution: the
+        distribution of a chi-squared statistic when there is a real effect.
+        The noncentrality is the effect's size times the amount of data (for a
+        test of N people, N times the population's phi squared); 0 gives the
+        usual chi-squared distribution.
+
+        Attribute: Parameter degreesOfFreedom The degrees of freedom.
+        Attribute: Parameter noncentrality The noncentrality, 0 or more.
+
+        Attribute: Example
+
+        use Libraries.Compute.Statistics.Distributions.ClassificationDistribution
+
+        ClassificationDistribution chiSquared
+        chiSquared:Setup(3, 2.5)
+        output chiSquared:GetMean()
+    */
+    action Setup(number degreesOfFreedom, number noncentrality)
+        if noncentrality < 0
+            alert("Cannot compute a chi-squared distribution with a noncentrality below 0: " + noncentrality)
+        end
+        Setup(degreesOfFreedom)
+        me:noncentrality = noncentrality
+    end
+
+    /*
+        This action returns the noncentrality: 0 for the usual chi-squared distribution.
+
+        Attribute: Returns The noncentrality.
+    */
+    action GetNoncentrality returns number
+        return noncentrality
     end
 
     action CumulativeDistribution(number x) returns number
         number ret = 0.0
         if x <= 0.0
             ret = 0.0
+        elseif noncentrality > 0
+            ret = PoissonSum(x, true)
         else
             ret = gamma:RegularizedGammaP(degreesOfFreedom/2.0, x/2.0)
         end
         return ret
+    end
+
+    /*
+        The Poisson-weighted sum of central chi-squared probabilities, each
+        lower (P) or upper (Q):
+            sum over j of e^(-m) m^j / j! * P(df/2 + j, x/2), with m = noncentrality / 2.
+        The weights sum to 1, so the upper sum keeps small probabilities' digits.
+    */
+    private action PoissonSum(number x, boolean lower) returns number
+        number half = 0.5 * noncentrality
+        number spread = POISSON_SPREAD * math:SquareRoot(half) + POISSON_SPREAD
+        integer first = cast(integer, math:MaximumOf(0.0, math:Floor(half - spread)))
+        integer last = cast(integer, math:Ceiling(half + spread))
+        number logHalf = math:NaturalLogarithm(half)
+        number logWeight = first * logHalf - half - gamma:LogGamma(first + 1.0)
+        number total = 0
+        integer j = first
+        repeat while j <= last
+            number probability = 0
+            if lower
+                probability = gamma:RegularizedGammaP(0.5 * degreesOfFreedom + j, 0.5 * x)
+            else
+                probability = gamma:RegularizedGammaQ(0.5 * degreesOfFreedom + j, 0.5 * x)
+            end
+            total = total + math:RaiseNaturalNumberToPower(logWeight) * probability
+            logWeight = logWeight + logHalf - math:NaturalLogarithm(j + 1.0)
+            j = j + 1
+        end
+        return total
     end
 
     /*
@@ -40,6 +128,9 @@ class ClassificationDistribution is NumberDistribution
         if x <= 0.0
             return 1.0
         end
+        if noncentrality > 0
+            return PoissonSum(x, false)
+        end
         return gamma:RegularizedGammaQ(degreesOfFreedom / 2.0, x / 2.0)
     end
 
@@ -53,13 +144,22 @@ class ClassificationDistribution is NumberDistribution
         return inf:GetPositiveInfinityValue()
     end
 
+    /*
+        This action returns the mean: the degrees of freedom plus the noncentrality.
+
+        Attribute: Returns The mean.
+    */
     action GetMean returns number
-        return degreesOfFreedom
+        return degreesOfFreedom + noncentrality
     end
 
-    
+    /*
+        This action returns the variance: 2 (df + 2 noncentrality).
+
+        Attribute: Returns The variance.
+    */
     action GetVariance returns number
-        return degreesOfFreedom * 2
+        return 2 * (degreesOfFreedom + 2 * noncentrality)
     end
     
     action IsSupportConnected returns boolean

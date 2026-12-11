@@ -1,0 +1,243 @@
+package Libraries.Compute.Statistics.Analysis
+
+use Libraries.Containers.Array
+use Libraries.Compute.Math
+use Libraries.Compute.Vector
+
+/*
+    The MinimumFinder class finds the smallest value of a function of
+    several numbers with the Nelder-Mead method (the downhill simplex
+    method; Nelder and Mead, 1965), which needs only the function's values,
+    not its derivatives. lme4 in R uses a version of the same method (bobyqa
+    or Nelder-Mead) to fit mixed models.
+
+    A simplex of one more point than there are parameters is moved by
+    reflecting, expanding and contracting its worst point, or shrinking it
+    toward its best, until its values differ by less than a tolerance and
+    its points are close together. The search then starts again from the
+    best point, with a fresh simplex, until a restart no longer improves
+    the value, which guards against a simplex that collapsed early.
+
+    Attribute: Example
+    use Libraries.Compute.Vector
+    use Libraries.Compute.Statistics.Analysis.MinimumFinder
+
+    // Bowl is a MultivariateAction, as in that class's example
+    Bowl bowl
+    Vector start
+    start:SetSize(2)
+    start:Set(0, 0)
+    start:Set(1, 0)
+    MinimumFinder search
+    Vector best = search:Minimize(bowl, start)
+    output best:Get(0) + ", " + best:Get(1)
+*/
+class MinimumFinder
+    // How far the values in the simplex may differ when it stops.
+    private constant number VALUE_TOLERANCE = 0.0000000001
+    // How far its points may be from the best point when it stops.
+    private constant number POINT_TOLERANCE = 0.00000001
+    // A restart that improves the value by less than this ends the search.
+    private constant number RESTART_TOLERANCE = 0.000000001
+    private constant integer MAXIMUM_STEPS = 5000
+    private constant integer MAXIMUM_RESTARTS = 10
+    // The first simplex's step for a parameter at 0, and the fraction of a parameter's size otherwise.
+    private constant number ZERO_STEP = 0.5
+    private constant number STEP_FRACTION = 0.25
+    // Smaller than this counts as 0 when choosing a step.
+    private constant number NEAR_ZERO = 0.00000001
+    private constant number REFLECTION = 1
+    private constant number EXPANSION = 2
+    private constant number CONTRACTION = 0.5
+    private constant number SHRINK = 0.5
+
+    Math math
+    number bestValue = 0
+
+    /*
+        This action finds a point where the function is smallest, starting
+        from a point.
+
+        Attribute: Parameter problem The function.
+
+        Attribute: Parameter start The starting point.
+
+        Attribute: Returns The best point found.
+    */
+    action Minimize(MultivariateAction problem, Vector start) returns Vector
+        Vector point = start:Copy()
+        number previous = 0
+        integer restarts = 0
+        boolean searching = true
+        repeat while searching
+            point = Search(problem, point)
+            restarts = restarts + 1
+            if restarts > 1 and previous - bestValue < RESTART_TOLERANCE
+                searching = false
+            elseif restarts > MAXIMUM_RESTARTS
+                searching = false
+            end
+            previous = bestValue
+        end
+        return point
+    end
+
+    /*
+        This action returns the function's value at the last point Minimize
+        returned.
+
+        Attribute: Returns The smallest value found.
+    */
+    action GetBestValue returns number
+        return bestValue
+    end
+
+    // One search from a fresh simplex around a point.
+    private action Search(MultivariateAction problem, Vector start) returns Vector
+        integer size = start:GetSize()
+        Array<Vector> simplex
+        Vector values
+        values:SetSize(size + 1)
+        simplex:Add(start:Copy())
+        integer i = 0
+        repeat while i < size
+            Vector vertex = start:Copy()
+            number step = STEP_FRACTION * math:AbsoluteValue(vertex:Get(i))
+            if math:AbsoluteValue(vertex:Get(i)) < NEAR_ZERO
+                step = ZERO_STEP
+            end
+            vertex:Set(i, vertex:Get(i) + step)
+            simplex:Add(vertex)
+            i = i + 1
+        end
+        i = 0
+        repeat while i < simplex:GetSize()
+            values:Set(i, problem:Calculate(simplex:Get(i)))
+            i = i + 1
+        end
+
+        integer steps = 0
+        repeat while steps < MAXIMUM_STEPS
+            Order(simplex, values)
+            integer worst = simplex:GetSize() - 1
+            if values:Get(worst) - values:Get(0) < VALUE_TOLERANCE and Spread(simplex) < POINT_TOLERANCE
+                steps = MAXIMUM_STEPS
+            else
+                Vector center = Center(simplex)
+                Vector reflected = Move(center, simplex:Get(worst), -REFLECTION)
+                number reflectedValue = problem:Calculate(reflected)
+                if reflectedValue < values:Get(0)
+                    Vector expanded = Move(center, simplex:Get(worst), -EXPANSION)
+                    number expandedValue = problem:Calculate(expanded)
+                    if expandedValue < reflectedValue
+                        Replace(simplex, values, worst, expanded, expandedValue)
+                    else
+                        Replace(simplex, values, worst, reflected, reflectedValue)
+                    end
+                elseif reflectedValue < values:Get(worst - 1)
+                    Replace(simplex, values, worst, reflected, reflectedValue)
+                else
+                    Vector contracted = undefined
+                    if reflectedValue < values:Get(worst)
+                        contracted = Move(center, reflected, CONTRACTION)
+                    else
+                        contracted = Move(center, simplex:Get(worst), CONTRACTION)
+                    end
+                    number contractedValue = problem:Calculate(contracted)
+                    number limit = values:Get(worst)
+                    if reflectedValue < limit
+                        limit = reflectedValue
+                    end
+                    if contractedValue < limit
+                        Replace(simplex, values, worst, contracted, contractedValue)
+                    else
+                        integer k = 1
+                        repeat while k < simplex:GetSize()
+                            Vector shrunk = Move(simplex:Get(0), simplex:Get(k), SHRINK)
+                            simplex:Set(k, shrunk)
+                            values:Set(k, problem:Calculate(shrunk))
+                            k = k + 1
+                        end
+                    end
+                end
+                steps = steps + 1
+            end
+        end
+        Order(simplex, values)
+        bestValue = values:Get(0)
+        return simplex:Get(0)
+    end
+
+    // from + fraction * (toward - from)
+    private action Move(Vector from, Vector toward, number fraction) returns Vector
+        Vector result
+        result:SetSize(from:GetSize())
+        integer i = 0
+        repeat while i < from:GetSize()
+            result:Set(i, from:Get(i) + fraction * (toward:Get(i) - from:Get(i)))
+            i = i + 1
+        end
+        return result
+    end
+
+    // The average of every point but the worst.
+    private action Center(Array<Vector> simplex) returns Vector
+        integer count = simplex:GetSize() - 1
+        Vector result = simplex:Get(0):Copy()
+        integer k = 1
+        repeat while k < count
+            result:Add(simplex:Get(k))
+            k = k + 1
+        end
+        result:Divide(count)
+        return result
+    end
+
+    // The largest distance, in any parameter, from the best point to another.
+    private action Spread(Array<Vector> simplex) returns number
+        number largest = 0
+        integer k = 1
+        repeat while k < simplex:GetSize()
+            integer i = 0
+            repeat while i < simplex:Get(0):GetSize()
+                number distance = math:AbsoluteValue(simplex:Get(k):Get(i) - simplex:Get(0):Get(i))
+                if distance > largest
+                    largest = distance
+                end
+                i = i + 1
+            end
+            k = k + 1
+        end
+        return largest
+    end
+
+    private action Replace(Array<Vector> simplex, Vector values, integer index, Vector point, number value)
+        simplex:Set(index, point)
+        values:Set(index, value)
+    end
+
+    // Sorts the simplex from best (smallest value) to worst, by insertion.
+    private action Order(Array<Vector> simplex, Vector values)
+        integer i = 1
+        repeat while i < values:GetSize()
+            number value = values:Get(i)
+            Vector point = simplex:Get(i)
+            integer k = i - 1
+            boolean moving = true
+            repeat while moving
+                if k < 0
+                    moving = false
+                elseif values:Get(k) > value
+                    values:Set(k + 1, values:Get(k))
+                    simplex:Set(k + 1, simplex:Get(k))
+                    k = k - 1
+                else
+                    moving = false
+                end
+            end
+            values:Set(k + 1, value)
+            simplex:Set(k + 1, point)
+            i = i + 1
+        end
+    end
+end
