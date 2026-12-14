@@ -2106,7 +2106,12 @@ class TestRunner
                 end
                 number gg = Information(information, source, "gg")
                 if gg = gg
-                    row:SetSphericity(Information(varianceInformation, source, "w"), Information(information, source, "sphericity p"), gg,
+                    // Mauchly's W is kept with the effect, from its error term's sphericity test, as its p is
+                    number w = Information(information, source, "mauchly w")
+                    if not (w = w)
+                        w = Information(varianceInformation, source, "w")
+                    end
+                    row:SetSphericity(w, Information(information, source, "sphericity p"), gg,
                         Information(information, source, "gg p"), Information(information, source, "hf"), Information(information, source, "hf p"))
                     if df > 0
                         row:SetLowerBound(1.0 / df)

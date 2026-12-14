@@ -1,9 +1,12 @@
 package Libraries.Data.Compression
 
+use Libraries.Containers.ByteArray
+
 /*
 The ZipWriter class writes a ZIP archive entry by entry. Entries are written
-in the order they are added, text is stored as UTF-8, PNG images can be drawn
-pixel by pixel and added as entries, and an entry can hold the MD5 checksum of
+in the order they are added, text is stored as UTF-8, bytes are stored as they
+are (such as a JPEG picture), PNG images can be drawn pixel by pixel and added
+as entries, and an entry can hold the MD5 checksum of
 some text (as Bambu Lab printers expect next to a .gcode). ZipWriter creates
 archives (Decompresser reads them); the work is done by java.util.zip and
 javax.imageio through the plugin plugins.quorum.Libraries.Data.Compression.ZipWriter.
@@ -69,6 +72,31 @@ class ZipWriter
         zip:Close()
     */
     system action AddText(text entryName, text content)
+
+    /*
+    Adds one entry holding the bytes as they are, such as a JPEG picture or
+    a part copied from another archive. The bytes are copied, so changing
+    the ByteArray afterward doesn't change the entry.
+
+    Attribute: Parameter entryName The name inside the archive, such as "word/media/image1.jpeg".
+    Attribute: Parameter bytes The bytes to store.
+
+    Attribute: Example
+
+        use Libraries.Data.Compression.ZipWriter
+        use Libraries.Containers.ByteArray
+
+        ByteArray bytes
+        bytes:SetSize(3)
+        bytes:Set(0, 81)
+        bytes:Set(1, 117)
+        bytes:Set(2, 111)
+        ZipWriter zip
+        zip:Open("Outputs/bytes.zip")
+        zip:AddBytes("three.bin", bytes)
+        zip:Close()
+    */
+    system action AddBytes(text entryName, ByteArray bytes)
 
     /*
     Starts a blank, fully transparent RGBA image. Sizes below 1 become 1.

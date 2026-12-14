@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.zip.ZipOutputStream;
 import java.util.zip.ZipEntry;
 import javax.imageio.ImageIO;
+import quorum.Libraries.Containers.ByteArray_;
 import quorum.Libraries.Language.Errors.InputOutputError;
 
 /**
@@ -63,6 +64,30 @@ public class ZipWriter {
 
     public void AddText(String entryName, String content) throws InputOutputError {
         addBytes(entryName, content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public void AddBytes(String entryName, ByteArray_ bytes) throws InputOutputError {
+        if (bytes == null) {
+            throw Failure("ZipWriter: AddBytes(" + entryName + ") was given an undefined ByteArray");
+        }
+        addBytes(entryName, CopyOf(bytes));
+    }
+
+    // A copy of a ByteArray's bytes, reached as BinaryFileWriter does: the
+    // plugin's own array (none yet for a ByteArray never given a size), or
+    // GetSize and Get for a class that inherits from ByteArray. A copy,
+    // since entries are kept for AddCopy and the ByteArray may change.
+    private static byte[] CopyOf(ByteArray_ bytes) {
+        if (bytes instanceof quorum.Libraries.Containers.ByteArray) {
+            byte[] raw = ((quorum.Libraries.Containers.ByteArray) bytes).plugin_.getBytes();
+            return raw == null ? new byte[0] : raw.clone();
+        }
+        int size = bytes.GetSize();
+        byte[] copy = new byte[size];
+        for (int i = 0; i < size; i++) {
+            copy[i] = (byte) bytes.Get(i);
+        }
+        return copy;
     }
 
     public void BeginImage(int width, int height) {

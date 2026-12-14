@@ -970,6 +970,9 @@ class CompareMeans is StatisticalTest
                         if vResult:GetInformation():HasKey(source) and vResult:GetInformation():GetValue(source):HasKey("p")
                             number pval = vResult:GetInformation():GetValue(source):GetValue("p")
                             result:SetInformation(source,"sphericity p", pval)
+                            if vResult:GetInformation():GetValue(source):HasKey("W")
+                                result:SetInformation(source, "mauchly w", vResult:GetInformation():GetValue(source):GetValue("W"))
+                            end
         
                             number dfn = result:GetInformation():GetValue(source):GetValue("df")
                             number dfd = result:GetInformation():GetValue(source):GetValue("error df")
@@ -1050,6 +1053,11 @@ class CompareMeans is StatisticalTest
                             if vResult:GetInformation():HasKey(errorSource) and vResult:GetInformation():GetValue(errorSource):HasKey("p")
                                 number pval = vResult:GetInformation():GetValue(errorSource):GetValue("p")
                                 result:SetInformation(source,"sphericity p", pval)
+                                // Mauchly's W too: an effect shares its error term's sphericity test, so
+                                // group:time has time's W, and the variance result isn't always kept
+                                if vResult:GetInformation():GetValue(errorSource):HasKey("W")
+                                    result:SetInformation(source, "mauchly w", vResult:GetInformation():GetValue(errorSource):GetValue("W"))
+                                end
             
                                 number dfn = result:GetInformation():GetValue(source):GetValue("df")
                                 number dfd = result:GetInformation():GetValue(source):GetValue("error df")
@@ -1822,6 +1830,9 @@ class CompareMeans is StatisticalTest
                             if mauchlyResult:GetInformation():HasKey(source) and mauchlyResult:GetInformation():GetValue(source):HasKey("p")
                                 number p = mauchlyResult:GetInformation():GetValue(source):GetValue("p")
                                 result:SetInformation(source,"sphericity p", p)
+                                if mauchlyResult:GetInformation():GetValue(source):HasKey("W")
+                                    result:SetInformation(source, "mauchly w", mauchlyResult:GetInformation():GetValue(source):GetValue("W"))
+                                end
     
                                 number dfn = result:GetInformation():GetValue(source):GetValue("df")
                                 number dfd = result:GetInformation():GetValue(source):GetValue("error df")

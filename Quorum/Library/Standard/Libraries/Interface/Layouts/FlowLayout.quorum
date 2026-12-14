@@ -356,7 +356,12 @@ class FlowLayout is Layout
                     boolean shouldSetSize = true
 
                     if properties:GetVerticalLayoutMode() = properties:FILL
-                        height = currentY
+                        // The space left, less the item's own top and bottom
+                        // margins, as the FIT_CONTENTS branch above does.
+                        // Without them, an item with a top margin, such as
+                        // Studio's main content pane, reached past the bottom
+                        // of its container by that margin.
+                        height = currentY - topMargin - bottomMargin
                     elseif properties:GetVerticalLayoutMode() = properties:FIT_CONTENTS
                         // Set the control's width and allow it to set its own height via its contents.
                         // Setting the width triggers its layout to resize.
