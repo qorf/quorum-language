@@ -2,6 +2,8 @@ package Libraries.Interface.Controls
 
 use Libraries.Interface.Item2D
 use Libraries.Game.GameStateManager
+use Libraries.Interface.Accessibility
+use Libraries.Interface.Controls.TextStructure
 use Libraries.Game.GameDisplay
 use Libraries.Game.Graphics.Drawable
 use Libraries.Game.Graphics.Color
@@ -5580,5 +5582,70 @@ Resize()
     action EndMouseOver
         parent:Control:EndMouseOver()
         background:EndMouseOver()
+    end
+
+    /*
+        Returns the structure and styles of the text for screen readers:
+        its headings, lists, links, bold text, pictures and so on, as
+        ranges of characters. A plain TextBox has none, so it returns
+        undefined and screen readers read it as plain text. A child class
+        that shows styled text, such as a rich text box, replaces this
+        action, and calls NotifyStructureChanged when the structure changes.
+
+        Attribute: Returns The text's structure, or undefined for plain text.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextBox
+        use Libraries.Interface.Controls.TextStructure
+
+        TextBox box
+        TextStructure structure = box:GetAccessibleStructure()
+        output structure = undefined
+    */
+    action GetAccessibleStructure returns TextStructure
+        return undefined
+    end
+
+    /*
+        Returns true if a person can change the text, so screen readers can
+        say whether the box is read-only. A TextBox can always be edited; a
+        child class that shows text without letting it be changed, such as
+        a rich text box that isn't editable, returns false.
+
+        Attribute: Returns Whether the text can be edited.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextBox
+
+        TextBox box
+        output box:IsEditable()
+    */
+    action IsEditable returns boolean
+        return true
+    end
+
+    /*
+        Tells the accessibility system that the structure or styles of part
+        of the text changed (see GetAccessibleStructure), so screen readers
+        can update that part. A child class calls it after it rebuilds its
+        structure. It does nothing when no game is running.
+
+        Attribute: Parameter startIndex The index of the first character
+        whose structure may have changed.
+        Attribute: Parameter endIndex The index just after the last such
+        character.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextBox
+
+        TextBox box
+        box:SetText("Hello")
+        box:NotifyStructureChanged(0, 5)
+    */
+    action NotifyStructureChanged(integer startIndex, integer endIndex)
+        Accessibility accessibility = gameStateManager:GetAccessibility()
+        if accessibility not= undefined
+            accessibility:StructureChanged(me, startIndex, endIndex)
+        end
     end
 end

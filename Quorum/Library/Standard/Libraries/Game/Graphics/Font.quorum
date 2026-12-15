@@ -96,6 +96,7 @@ class Font
     */
     action SetStyle(text style)
         me:style = style
+        needToRecalculateID = true
     end
 
     /*
@@ -126,6 +127,7 @@ class Font
     */
     action ChangeSubFont(text style)
         subFont = style
+        needToRecalculateID = true
     end
 
     /*
@@ -746,6 +748,15 @@ Attribute: Example
 
         text delimiter = manager:FONT_DELIMITER
 
-        fontIdentifier = systemText + delimiter + fontName + delimiter + fontSize + delimiter + angle + delimiter + borderText
+        /*
+            The style comes last, so the font manager can open the matching
+            face of a TrueType collection (.ttc). A sub font chosen with
+            ChangeSubFont wins over the style given before loading.
+        */
+        text chosenStyle = style
+        if subFont not= ""
+            chosenStyle = subFont
+        end
+        fontIdentifier = systemText + delimiter + fontName + delimiter + fontSize + delimiter + angle + delimiter + borderText + delimiter + chosenStyle
     end
 end

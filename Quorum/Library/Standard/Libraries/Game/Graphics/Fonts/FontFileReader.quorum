@@ -23,7 +23,10 @@ GetFileInformation); the lookups are actions of this class.
 The tables are described in Microsoft's OpenType specification and Apple's
 TrueType Reference Manual. Fonts with PostScript outlines (a "CFF " table,
 as most .otf files have) are read, but have no TrueType outlines (see
-HasTrueTypeOutlines). For a collection, the first font in it is read.
+HasTrueTypeOutlines); their "CFF " table is available whole (see
+GetCompactFontFormatTable). A collection holds several fonts, called faces
+here: Read reads the first, and Read with a face number reads another (see
+GetFaceCount, and GetFullName and IsBold to tell the faces apart).
 
 Attribute: Example
 use Libraries.Game.Graphics.Fonts.FontFileReader
@@ -206,6 +209,25 @@ class FontFileReader
     constant integer POSTSCRIPT_NAME_ID = 6
 
     /*
+        More name numbers: 1 is the family name, such as Arial, and 4 the
+        full name, such as Arial Bold. A font with more than the four basic
+        styles in its family may also have a typographic family (16) and
+        style (17), which are used first when present.
+    */
+    constant integer FAMILY_NAME_ID = 1
+    constant integer FULL_NAME_ID = 4
+    constant integer TYPOGRAPHIC_FAMILY_NAME_ID = 16
+    constant integer TYPOGRAPHIC_STYLE_NAME_ID = 17
+
+    /*
+        The head table's macStyle flags (OpenType specification, "head"):
+        bit 0, the value 1, says the font is bold, and bit 1, the value 2,
+        that it is italic.
+    */
+    constant integer BOLD_STYLE_FLAG = 1
+    constant integer ITALIC_STYLE_FLAG = 2
+
+    /*
         Platforms: Unicode and Windows store names in UTF-16, 2 bytes a
         character; Windows maps with encoding 1 (Unicode's Basic
         Multilingual Plane) or 10 (all of Unicode). Other platforms store
@@ -321,7 +343,13 @@ class FontFileReader
     HashTable<text, integer> tableLengths
     text problem = ""
     text postScriptName = ""
+    text fullName = ""
+    text familyName = ""
+    text styleName = ""
+    integer styleFlags = 0
     boolean collection = false
+    integer faceIndex = 0
+    integer faceCount = 0
     integer characterMapOffset = -1
     integer characterMapFormat = 0
     HashTable<integer, integer> glyphCache
@@ -418,6 +446,34 @@ class FontFileReader
     output reader:Read(file)
     */
     action Read(File file) returns boolean
+        return Read(file, 0)
+    end
+
+    /*
+    This action reads one font, or face, of a font file: of a TrueType
+    collection (.ttc), the face with the given number, counted from 0. For a
+    file with one font, the face number must be 0.
+
+    Attribute: Parameter file The font file, such as a .ttc file.
+
+    Attribute: Parameter face The face's number, from 0 to one less than
+    GetFaceCount.
+
+    Attribute: Returns True if the face could be read; if not, GetProblem
+    says why.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Helvetica.ttc")
+    FontFileReader reader
+    if reader:Read(file, 1)
+        output reader:GetFullName()
+    end
+    */
+    action Read(File file, integer face) returns boolean
         if file = undefined or not file:Exists()
             text name = ""
             if file not= undefined
@@ -429,7 +485,7 @@ class FontFileReader
         BinaryFileReader reader
         reader:OpenForRead(file)
         ByteArray bytes = reader:ReadBytes()
-        return Read(bytes)
+        return Read(bytes, face)
     end
 
     /*
@@ -454,9 +510,46 @@ class FontFileReader
     output reader:Read(bytes:ReadBytes())
     */
     action Read(ByteArray bytes) returns boolean
+        return Read(bytes, 0)
+    end
+
+    /*
+    This action reads one font, or face, from a font's bytes: of a TrueType
+    collection (.ttc), the face with the given number, counted from 0. For
+    bytes holding one font, the face number must be 0.
+
+    Attribute: Parameter bytes The font's bytes.
+
+    Attribute: Parameter face The face's number, from 0 to one less than
+    GetFaceCount.
+
+    Attribute: Returns True if the face could be read; if not, GetProblem
+    says why.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+    use Libraries.System.BinaryFileReader
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Helvetica.ttc")
+    BinaryFileReader bytes
+    bytes:OpenForRead(file)
+    FontFileReader reader
+    if reader:Read(bytes:ReadBytes(), 1)
+        output reader:GetFullName()
+    end
+    */
+    action Read(ByteArray bytes, integer face) returns boolean
         data = bytes
         problem = ""
         postScriptName = ""
+        fullName = ""
+        familyName = ""
+        styleName = ""
+        styleFlags = 0
+        faceIndex = face
+        faceCount = 0
         collection = false
         characterMapOffset = -1
         characterMapFormat = NO_MAP
@@ -471,11 +564,20 @@ class FontFileReader
         if Tag(0) = COLLECTION_TAG
             collection = true
             fileInformation:SetTrueTypeCollectionFlag(true)
-            start = ReadCollection()
+            start = ReadCollection(face)
             tableOffsets:Empty()
             tableLengths:Empty()
+            if face < 0 or face >= faceCount
+                problem = "The font collection has no face number " + face + "; it has " + faceCount + "."
+                return false
+            end
         else
             fileInformation:SetTrueTypeCollectionFlag(false)
+            faceCount = 1
+            if face not= 0
+                problem = "The font has one face, number 0, so there is no face number " + face + "."
+                return false
+            end
         end
         if start < 0 or start + DIRECTORY_HEADER_SIZE > data:GetSize() or not IsFontVersion(start)
             problem = "This isn't a font."
@@ -513,6 +615,214 @@ class FontFileReader
     */
     action IsCollection returns boolean
         return collection
+    end
+
+    /*
+    This action returns how many fonts, or faces, the file read holds: the
+    number of fonts in a TrueType collection, or 1 for any other font file.
+
+    Attribute: Returns The number of faces, or 0 if nothing could be read.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Helvetica.ttc")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetFaceCount()
+    end
+    */
+    action GetFaceCount returns integer
+        return faceCount
+    end
+
+    /*
+    This action returns the number of the face read, counted from 0: always
+    0 for a file with one font.
+
+    Attribute: Returns The face's number.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Helvetica.ttc")
+    FontFileReader reader
+    if reader:Read(file, 2)
+        output reader:GetFaceIndex()
+    end
+    */
+    action GetFaceIndex returns integer
+        return faceIndex
+    end
+
+    /*
+    This action returns the font's full name, such as Arial Bold (name
+    number 4 of the name table).
+
+    Attribute: Returns The full name, or an empty text if the font has none.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial Bold.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetFullName()
+    end
+    */
+    action GetFullName returns text
+        return fullName
+    end
+
+    /*
+    This action returns the font's family name, such as Arial: the
+    typographic family (name number 16) if the font has one, else the family
+    (name number 1).
+
+    Attribute: Returns The family name, or an empty text if the font has
+    none.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial Bold.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetFamilyName()
+    end
+    */
+    action GetFamilyName returns text
+        return familyName
+    end
+
+    /*
+    This action returns the font's style name, such as Bold or Light
+    Oblique: the typographic style (name number 17) if the font has one,
+    else the style (name number 2).
+
+    Attribute: Returns The style name, or an empty text if the font has
+    none.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial Bold.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetStyleName()
+    end
+    */
+    action GetStyleName returns text
+        return styleName
+    end
+
+    /*
+    This action returns true if the font says it is bold, in its head
+    table's style flags.
+
+    Attribute: Returns Whether the font is bold.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial Bold.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:IsBold()
+    end
+    */
+    action IsBold returns boolean
+        return bitwise:And(styleFlags, BOLD_STYLE_FLAG) not= 0
+    end
+
+    /*
+    This action returns true if the font says it is italic, in its head
+    table's style flags.
+
+    Attribute: Returns Whether the font is italic.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial Italic.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:IsItalic()
+    end
+    */
+    action IsItalic returns boolean
+        return bitwise:And(styleFlags, ITALIC_STYLE_FLAG) not= 0
+    end
+
+    /*
+    This action returns true if the font has PostScript outlines in
+    Compact Font Format (a "CFF " table), as most .otf files do.
+
+    Attribute: Returns Whether the font has a CFF table.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/Library/Fonts/SomeFont.otf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:HasCompactFontFormatOutlines()
+    end
+    */
+    action HasCompactFontFormatOutlines returns boolean
+        return HasTable(COMPACT_FONT_FORMAT_TABLE)
+    end
+
+    /*
+    This action returns a copy of the font's "CFF " table, its PostScript
+    outlines in Compact Font Format (Adobe Technical Note 5176).
+
+    Attribute: Returns The table's bytes, or undefined if the font has no
+    CFF table.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.Containers.ByteArray
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/Library/Fonts/SomeFont.otf")
+    FontFileReader reader
+    if reader:Read(file) and reader:HasCompactFontFormatOutlines()
+        ByteArray table = reader:GetCompactFontFormatTable()
+        output table:GetSize()
+    end
+    */
+    action GetCompactFontFormatTable returns ByteArray
+        if not HasCompactFontFormatOutlines()
+            return undefined
+        end
+        integer offset = GetTableOffset(COMPACT_FONT_FORMAT_TABLE)
+        integer length = GetTableLength(COMPACT_FONT_FORMAT_TABLE)
+        ByteArray table
+        table:SetSize(length)
+        integer i = 0
+        repeat while i < length
+            table:Set(i, data:Get(offset + i))
+            i = i + 1
+        end
+        return table
     end
 
     /*
@@ -921,11 +1231,15 @@ class FontFileReader
     /*
     This action reads the header of a TrueType collection, with each font's
     table directory and style names, which it keeps in the collection
-    records (see TrueTypeFileInformation:GetTrueTypeCollectionRecords).
+    records (see TrueTypeFileInformation:GetTrueTypeCollectionRecords), and
+    sets the face count.
 
-    Attribute: Returns Where the first font's table directory starts.
+    Attribute: Parameter face The number of the face to read.
+
+    Attribute: Returns Where that face's table directory starts, or -1 if
+    the collection has no face with that number.
     */
-    private action ReadCollection returns integer
+    private action ReadCollection(integer face) returns integer
         integer count = 0
         if data:GetSize() >= COLLECTION_OFFSETS
             count = data:GetBigEndian32(COLLECTION_FONT_COUNT)
@@ -940,6 +1254,7 @@ class FontFileReader
         if count < 0
             count = 0
         end
+        faceCount = count
         trueTypeTable:SetNumberOfFontsInCollection(count)
         Array<integer> offsetTable
         Array<TrueTypeCollectionData> collectionTables = trueTypeTable:GetCollectionTables()
@@ -968,10 +1283,10 @@ class FontFileReader
         end
         trueTypeTable:SetCollectionTables(collectionTables)
         fileInformation:SetTrueTypeCollectionRecords(trueTypeTable)
-        if count > 0
-            return offsetTable:Get(0)
+        if face >= 0 and face < count
+            return offsetTable:Get(face)
         end
-        return 0
+        return -1
     end
 
     /*
@@ -1030,7 +1345,17 @@ class FontFileReader
         ReadMetrics()
         ReadPostScriptTable()
         if HasTable(NAMING_TABLE)
-            postScriptName = ReadName(GetTableOffset(NAMING_TABLE), POSTSCRIPT_NAME_ID)
+            integer names = GetTableOffset(NAMING_TABLE)
+            postScriptName = ReadName(names, POSTSCRIPT_NAME_ID)
+            fullName = ReadName(names, FULL_NAME_ID)
+            familyName = ReadName(names, TYPOGRAPHIC_FAMILY_NAME_ID)
+            if familyName:IsEmpty()
+                familyName = ReadName(names, FAMILY_NAME_ID)
+            end
+            styleName = ReadName(names, TYPOGRAPHIC_STYLE_NAME_ID)
+            if styleName:IsEmpty()
+                styleName = ReadName(names, STYLE_NAME_ID)
+            end
         end
         if HasTable(CHARACTER_MAP_TABLE)
             ChooseCharacterMap(GetTableOffset(CHARACTER_MAP_TABLE))
@@ -1069,7 +1394,8 @@ class FontFileReader
         fileInformation:SetYMinimum(yMinimum)
         fileInformation:SetXMaximum(xMaximum)
         fileInformation:SetYMaximum(yMaximum)
-        fileInformation:SetMacStyleFlags(data:GetBigEndian16(header + HEAD_MAC_STYLE))
+        styleFlags = data:GetBigEndian16(header + HEAD_MAC_STYLE)
+        fileInformation:SetMacStyleFlags(styleFlags)
         fileInformation:SetLowestRecommendedPixelsPerEm(data:GetBigEndian16(header + HEAD_LOWEST_PIXELS_PER_EM))
         fileInformation:SetFontDirectionHint(data:GetSignedBigEndian16(header + HEAD_DIRECTION_HINT))
         fileInformation:SetIndexToLocationTableFormat(data:GetSignedBigEndian16(header + HEAD_LOCATION_FORMAT))

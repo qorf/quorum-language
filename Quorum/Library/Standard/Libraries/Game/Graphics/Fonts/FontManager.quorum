@@ -49,6 +49,13 @@ class FontManager
     // A tag used to indicate that this font doesn't support borders around glyphs. The default case.
     public constant text BORDERLESS_TAG = "BORDERLESS"
 
+    /*
+        Where a font's style sits in its identifier, which Font builds as
+        prefix, name, size, angle, border and style, joined by
+        FONT_DELIMITER. The style picks a face of a TrueType collection.
+    */
+    constant integer STYLE_PIECE = 5
+
     // Each font uniquely produces a string key to the table.
     HashTable<text, FontStrategy> fontTable
     
@@ -521,6 +528,15 @@ availableWebFonts:Add("FiraSans-BoldItalic")
                 strategy:SetBordered(true)
             else
                 strategy:SetBordered(false)
+            end
+
+            /*
+                The style, if any, picks the face of a TrueType collection;
+                Split leaves out an empty last piece, so no style means no
+                sixth piece.
+            */
+            if fontValues:GetSize() > STYLE_PIECE
+                strategy:SetStyle(fontValues:Get(STYLE_PIECE))
             end
 
             if fontValues:Get(0) = SYSTEM_PREFIX
