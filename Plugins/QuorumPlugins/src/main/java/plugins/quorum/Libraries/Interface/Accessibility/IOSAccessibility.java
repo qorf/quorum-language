@@ -994,7 +994,21 @@ public class IOSAccessibility {
 
     public void TextSelectionChanged(TextBoxSelection_ selection)
     {
+        TextBoxIOS element = FindTextBox(selection.GetTextBox());
+        if (element != null)
+            element.SelectionChanged();
         IOSDisplay.RequestFrame();
+    }
+
+    // The VoiceOver element of a text box, or null if the box has none.
+    private TextBoxIOS FindTextBox(Object box)
+    {
+        if (!(box instanceof Item_))
+            return null;
+        Object element = mapAccessibilityElements.get(((Item_) box).GetHashCode());
+        if (element instanceof TextBoxIOS)
+            return (TextBoxIOS) element;
+        return null;
     }
 
     public void TextSelectionChanged(TextFieldSelection_ selection)
@@ -1100,6 +1114,9 @@ public class IOSAccessibility {
     }
 
     public void  TextChanged(TextChangeEvent_ event) {
+        TextBoxIOS element = FindTextBox(event.GetControl());
+        if (element != null)
+            element.TextChanged();
         IOSDisplay.RequestFrame();
     }
 

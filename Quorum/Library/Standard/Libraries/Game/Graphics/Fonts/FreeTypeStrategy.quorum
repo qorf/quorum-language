@@ -196,50 +196,14 @@ initialized = true
             return now
         end
 
-        text location = fontManager:GetFontLocation()
-        File fontFile
-        fontFile:SetWorkingDirectory(location)
-
-        text fontPath = FindFontExtension(fontName)
-        if fontPath = ""
+        File fontFile = fontManager:FindFontFile(fontName)
+        if fontFile = undefined
             alert("No font file named " + fontName + " could be found on the system!")
-        else
-            fontFile:SetPath(fontPath)
-            LoadFont(fontFile)
         end
+        LoadFont(fontFile)
     end
 
     private system action LoadFontNative(text fontFile)
-
-    private action FindFontExtension(text fontName) returns text
-        text location = fontManager:GetFontLocation()
-        File fontFile
-        fontFile:SetWorkingDirectory(location)
-
-        boolean success = false
-        fontFile:SetPath(fontName + ".ttf")
-        
-        if fontFile:Exists()
-           return fontName + ".ttf"
-        else
-            fontFile:SetPath(fontName + ".ttc")
-            if fontFile:Exists()
-                return fontName + ".ttc"
-            else
-                fontFile:SetPath(fontName + ".otf")
-                if fontFile:Exists()
-                    return fontName + ".otf"
-                else
-                    fontFile:SetPath(fontName + ".dfont")
-                    if fontFile:Exists()
-                        return fontName + ".dfont"
-                    else
-                        return ""
-                    end
-                end
-            end
-        end
-    end
 
     /*
     This action will look in the default system font folder and look for a font
@@ -267,11 +231,7 @@ initialized = true
         end
     */
     action IsFontAvailable(text fontName) returns boolean
-        if FindFontExtension(fontName) = ""
-            return false
-        else
-            return true
-        end
+        return fontManager:IsFontAvailable(fontName)
     end
 
     /*
@@ -776,11 +736,7 @@ initialized = true
         end
     */
     action GetAvailableFonts returns Array<File>
-        text location = fontManager:GetFontLocation()
-        File fontDirectory
-        fontDirectory:SetWorkingDirectory(location)
-        fontDirectory:SetPath("")
-        return fontDirectory:GetDirectoryListing()
+        return fontManager:GetAvailableFonts()
     end
     
     // Used to determine where to look for available fonts.

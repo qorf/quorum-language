@@ -242,7 +242,7 @@ public class AndroidAccessibility {
     public void ControlActivated(ControlActivationEvent_ event) { changed = true; }
     public void ButtonActivated(Button_ button) { }
     public void TextFieldUpdatePassword(TextField_ field) { changed = true; }
-    public void TextSelectionChanged(TextBoxSelection_ selection) { }
+    public void TextSelectionChanged(TextBoxSelection_ selection) { changed = true; }
     public void TextSelectionChanged(TextFieldSelection_ selection) { }
     public void WindowFocusChanged(WindowFocusEvent_ event) { }
     public boolean Select(Item_ item) { return false; }
@@ -937,10 +937,21 @@ public class AndroidAccessibility {
                 node.scrollBackward = firstRow > 0 || node.scrollLeft;
             }
         } else if (code == item.Get_Libraries_Interface_Item__TEXTBOX_()) {
+            // An edit box whose text is the box's content, not its name
+            // (the name becomes the hint, as for a text field), with its
+            // selection, so TalkBack can read and move through it.
             node.className = "android.widget.EditText";
             node.clickable = true;
             node.editable = true;
+            node.multiLine = true;
+            node.hint = node.text;
             node.focused = HasFocus(item);
+            if (item instanceof TextBox_) {
+                TextBox_ box = (TextBox_) item;
+                String content = box.GetText();
+                node.text = content == null || content.isEmpty() ? null : content;
+                SetSelection(node, box, content == null ? 0 : content.length());
+            }
         } else if (code == item.Get_Libraries_Interface_Item__LIST_()) {
             node.className = "android.widget.ListView";
         } else if (code == item.Get_Libraries_Interface_Item__LIST_ITEM_()) {
@@ -1111,6 +1122,23 @@ public class AndroidAccessibility {
         int right = (int) (x + item2D.GetWidth() * item2D.GetScaleX());
         int top = screenHeight - (int) (y + item2D.GetHeight() * item2D.GetScaleY());
         return new Rect(left, top, right, bottom);
+    }
+
+    /*
+        A text box's selection, in its text's indexes: the selected range,
+        or the caret at both ends when nothing is selected, kept inside the
+        text.
+     */
+    private void SetSelection(AndroidNode node, TextBox_ box, int length) {
+        int start = box.GetCaretPosition();
+        int end = start;
+        TextBoxSelection_ selection = box.GetSelection();
+        if (selection != null && selection.GetStartIndex() != selection.GetEndIndex()) {
+            start = selection.GetStartIndex();
+            end = selection.GetEndIndex();
+        }
+        node.selectionStart = Math.max(0, Math.min(start, length));
+        node.selectionEnd = Math.max(0, Math.min(end, length));
     }
 
     private String Clean(String value) {

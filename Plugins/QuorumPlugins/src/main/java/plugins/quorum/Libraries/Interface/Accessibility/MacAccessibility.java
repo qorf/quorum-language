@@ -284,9 +284,23 @@ public class MacAccessibility {
         rebuilt too, for what no event reports (a list row opened by its
         list's behavior).
     */
+    /*
+        TEMPORARY: logs the actions VoiceOver sends, at most
+        ACTION_LOG_LIMIT, to learn what choosing a heading from the rotor
+        asks for (2026-12-15). Remove once headings scroll into view.
+    */
+    private static final int ACTION_LOG_LIMIT = 40;
+    private int actionsLogged = 0;
+
     private void RunPendingActions() {
         ActionRequest request = pendingActions.poll();
         while (request != null) {
+            if (actionsLogged < ACTION_LOG_LIMIT && request.action != null) {
+                actionsLogged = actionsLogged + 1;
+                Logger.getLogger(MacAccessibility.class.getName()).log(Level.INFO,
+                    "VoiceOver action " + request.action + " on node " + Long.toUnsignedString(request.target.value)
+                    + (items.containsKey(request.target) ? "" : " (a part of node " + (request.target.value >>> 32) + ")"));
+            }
             ItemKit kit = items.get(request.target);
             if (kit != null && request.action != null) {
                 try {
@@ -842,7 +856,26 @@ public class MacAccessibility {
         its rows and days are built again on the next update, with the
         focus on the current day's node while the calendar has the focus.
     */
-    /*
+        /*
+        A text box's accessible structure changed (TextBox:NotifyStructureChanged,
+        which RichTextBox calls after each layout). The box's tree of ranges
+        and runs is built again on the next update (TextboxKit). Nothing is
+        announced. startIndex and endIndex say which characters changed;
+        TextboxKit builds the whole box again, since an edit can move every
+        range after it, so they aren't used yet.
+    */
+    public void NativeStructureChanged(TextBox_ box, int startIndex, int endIndex) {
+        ItemKit kit = GetKit(box);
+        if (kit == null) {
+            return;
+        }
+        if (kit instanceof TextboxKit) {
+            ((TextboxKit) kit).MarkStructureDirty();
+        }
+        SetItemToDirty(box);
+    }
+
+/*
         A spreadsheet changed: its values, its size, what is on screen, or the
         selection. Its grid, rows and cells are built again on the next
         update (SpreadsheetKit), with the focus on the current cell's node
@@ -1192,6 +1225,9 @@ public class MacAccessibility {
             MacAccessibilityExtras.remove(id);
             if (kit instanceof MenuItemKit) {
                 MacAccessibilityExtras.remove(((MenuItemKit) kit).GetMenuID());
+            }
+            if (kit instanceof TextboxKit) {
+                ((TextboxKit) kit).ForgetHeadings();
             }
             // A node may only name nodes in the tree: a control stops naming
             // its tooltip when either goes away.

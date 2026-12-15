@@ -66,6 +66,38 @@ class FontManager
     text overrideFontLocation = undefined
     boolean hasCalculatedFontFamilies = false
 
+    /*
+        The font files in the font folder, by their name without its
+        extension in lower case, such as "arial" for Arial.ttf. It is built
+        the first time a font is looked up (see FindFontFile), and again
+        after OverrideFontLocation.
+    */
+    HashTable<text, File> fontFiles
+    /*
+        Every font file found, in the order it was found, including files
+        that share a name with a preferred one.
+    */
+    Array<File> fontFileList
+    boolean hasIndexedFontFiles = false
+
+    /*
+        The extensions of the font files FindFontFile finds, most preferred
+        first: when a folder has two files with one name, such as Arial.ttf
+        and Arial.ttc, the one whose extension comes first is used.
+    */
+    constant text TRUE_TYPE_EXTENSION = "ttf"
+    constant text TRUE_TYPE_COLLECTION_EXTENSION = "ttc"
+    constant text OPEN_TYPE_EXTENSION = "otf"
+    constant text DATA_FORK_EXTENSION = "dfont"
+
+    /*
+        How many levels of folders inside the font folder are searched on
+        Linux, which keeps fonts in folders by family or format, such as
+        /usr/share/fonts/truetype/dejavu. Other systems keep their fonts in
+        the font folder itself, so only it is searched there.
+    */
+    constant integer LINUX_FOLDER_DEPTH = 3
+
     on create
         availableWebFonts:Add("FiraMono-Regular")
 availableWebFonts:Add("FiraMono-Bold")
@@ -188,6 +220,8 @@ availableWebFonts:Add("FiraSans-BoldItalic")
     action OverrideFontLocation(text value)
         me:overrideFontLocation = value
         hasCalculatedFontFamilies = false
+        hasIndexedFontFiles = false
+        availableFontTable:Empty()
     end
 
     /*
@@ -285,41 +319,132 @@ availableWebFonts:Add("FiraSans-BoldItalic")
             return false
         end
 
-        File fontFile
-        text location = GetFontLocation()
-        fontFile:SetWorkingDirectory(location)
-
-        fontFile:SetPath(fontName + ".ttf")
-        if fontFile:Exists()
-            availableFontTable:Add(fontName, true)
-           return true
-        end
-
-        fontFile:SetPath(fontName + ".ttc")
-        if fontFile:Exists()
-            availableFontTable:Add(fontName, true)
-            return true
-        end
-                
-        fontFile:SetPath(fontName + ".otf")
-        if fontFile:Exists()
-            availableFontTable:Add(fontName, true)
-            return true
-        end
-
-        fontFile:SetPath(fontName + ".dfont")
-        if fontFile:Exists()
-            availableFontTable:Add(fontName, true)
-            return true
-        end
-
-        availableFontTable:Add(fontName, false)
-        return false
+        boolean found = FindFontFile(fontName) not= undefined
+        availableFontTable:Add(fontName, found)
+        return found
     end
 
     /*
-    This action will return an array of all files found in the system's default
-    font folder.
+    This action finds the file of a font on this computer by the font's name,
+    which is its file name without the extension, such as "Arial" for
+    Arial.ttf. It looks in the system's font folder (see GetFontLocation),
+    and on Linux also in the folders inside it, where fonts such as
+    /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf are kept. Capital
+    letters in the name don't matter. A .ttf file is preferred to a .ttc,
+    .otf or .dfont file of the same name. In a web browser there are no font
+    files, so it returns undefined.
+
+    Attribute: Parameter fontName The font's name, such as "Arial".
+
+    Attribute: Returns The font's file, or undefined if there is none.
+
+    Attribute: Example
+    use Libraries.Game.GameStateManager
+    use Libraries.Game.Graphics.Fonts.FontManager
+    use Libraries.System.File
+
+    GameStateManager manager
+    FontManager fonts = manager:GetFontManager()
+    File file = fonts:FindFontFile("Arial")
+    if file not= undefined
+        output file:GetAbsolutePath()
+    end
+    */
+    action FindFontFile(text fontName) returns File
+        if gameStateManager:GetOperatingSystem() = "Web Browser"
+            return undefined
+        end
+        IndexFontFiles()
+        text key = fontName:ToLowerCase()
+        if fontFiles:HasKey(key)
+            return fontFiles:GetValue(key)
+        end
+        return undefined
+    end
+
+    /*
+    This action fills the index of font files the first time it is needed:
+    the font folder, and on Linux the folders inside it.
+    */
+    private action IndexFontFiles
+        if hasIndexedFontFiles
+            return now
+        end
+        hasIndexedFontFiles = true
+        fontFiles:Empty()
+        fontFileList:Empty()
+        File folder
+        folder:SetAbsolutePath(GetFontLocation())
+        integer depth = 0
+        Properties properties
+        if properties:GetOperatingSystemName():Contains("Linux")
+            depth = LINUX_FOLDER_DEPTH
+        end
+        IndexFolder(folder, depth)
+    end
+
+    /*
+    This action adds the font files of a folder to the index, then those of
+    the folders inside it, down to a number of levels.
+
+    Attribute: Parameter folder The folder.
+
+    Attribute: Parameter depth How many more levels of folders to search; 0
+    searches only this folder.
+    */
+    private action IndexFolder(File folder, integer depth)
+        if not folder:Exists() or not folder:IsDirectory()
+            return now
+        end
+        Array<File> files = folder:GetDirectoryListing()
+        integer i = 0
+        repeat while i < files:GetSize()
+            File file = files:Get(i)
+            if file:IsDirectory()
+                if depth > 0
+                    IndexFolder(file, depth - 1)
+                end
+            else
+                integer rank = ExtensionRank(file:GetFileExtension():ToLowerCase())
+                if rank >= 0
+                    fontFileList:Add(file)
+                    text key = file:GetNameNoExtension():ToLowerCase()
+                    if not fontFiles:HasKey(key)
+                        fontFiles:Add(key, file)
+                    elseif rank < ExtensionRank(fontFiles:GetValue(key):GetFileExtension():ToLowerCase())
+                        fontFiles:Add(key, file)
+                    end
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+    This action says how much a font file's extension is preferred.
+
+    Attribute: Parameter extension The extension in lower case, such as "ttf".
+
+    Attribute: Returns 0 for the most preferred extension, ttf, up to 3 for
+    dfont, or -1 if the file is not a font file.
+    */
+    private action ExtensionRank(text extension) returns integer
+        if extension = TRUE_TYPE_EXTENSION
+            return 0
+        elseif extension = TRUE_TYPE_COLLECTION_EXTENSION
+            return 1
+        elseif extension = OPEN_TYPE_EXTENSION
+            return 2
+        elseif extension = DATA_FORK_EXTENSION
+            return 3
+        end
+        return -1
+    end
+
+    /*
+    This action will return an array of all font files (.ttf, .ttc, .otf
+    and .dfont) found in the system's default font folder, and on Linux in
+    the folders inside it.
 
     Attribute: Returns Returns an array with all the font files on the system.
 
@@ -362,11 +487,14 @@ availableWebFonts:Add("FiraSans-BoldItalic")
             return array
         end
 
-        File fontDirectory
-        text location = GetFontLocation()
-        fontDirectory:SetWorkingDirectory(location)
-        fontDirectory:SetPath("")
-        return fontDirectory:GetDirectoryListing()
+        IndexFontFiles()
+        Array<File> result
+        integer i = 0
+        repeat while i < fontFileList:GetSize()
+            result:Add(fontFileList:Get(i))
+            i = i + 1
+        end
+        return result
     end
 
     private action GetFontStrategy(text key) returns FontStrategy

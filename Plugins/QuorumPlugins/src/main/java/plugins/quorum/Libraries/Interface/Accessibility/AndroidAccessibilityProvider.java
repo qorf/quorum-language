@@ -92,6 +92,7 @@ public class AndroidAccessibilityProvider extends AccessibilityNodeProvider {
                 event.setContentChangeTypes(AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE);
                 Send(event, AndroidNode.HOST);
                 AnnounceSliderValue(oldNodes);
+                ReportTextChanges(oldNodes);
             }
         });
     }
@@ -113,6 +114,55 @@ public class AndroidAccessibilityProvider extends AccessibilityNodeProvider {
         AccessibilityEvent changed = new AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
         changed.setContentChangeTypes(AccessibilityEvent.CONTENT_CHANGE_TYPE_STATE_DESCRIPTION);
         Send(changed, id);
+    }
+
+    /*
+        For the text box that has the input focus, tells TalkBack what an
+        edit changed (TYPE_VIEW_TEXT_CHANGED, with the text before it and
+        where it changed) and where the selection or caret moved
+        (TYPE_VIEW_TEXT_SELECTION_CHANGED), as an EditText does, so it can
+        say what was typed or deleted and read as the caret moves.
+     */
+    private void ReportTextChanges(Map<Integer, AndroidNode> oldNodes) {
+        if (oldNodes == null) {
+            return;
+        }
+        for (AndroidNode now : nodes.values()) {
+            if (!now.multiLine || !now.focused) {
+                continue;
+            }
+            AndroidNode before = oldNodes.get(now.id);
+            if (before == null) {
+                continue;
+            }
+            String oldText = before.text == null ? "" : before.text;
+            String newText = now.text == null ? "" : now.text;
+            if (!oldText.equals(newText)) {
+                int prefix = 0;
+                int limit = Math.min(oldText.length(), newText.length());
+                while (prefix < limit && oldText.charAt(prefix) == newText.charAt(prefix)) {
+                    prefix++;
+                }
+                int suffix = 0;
+                while (suffix < limit - prefix
+                        && oldText.charAt(oldText.length() - 1 - suffix) == newText.charAt(newText.length() - 1 - suffix)) {
+                    suffix++;
+                }
+                AccessibilityEvent edited = new AccessibilityEvent(AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED);
+                edited.setBeforeText(oldText);
+                edited.setFromIndex(prefix);
+                edited.setRemovedCount(oldText.length() - prefix - suffix);
+                edited.setAddedCount(newText.length() - prefix - suffix);
+                Send(edited, now.id);
+            }
+            if (now.selectionStart >= 0 && (now.selectionStart != before.selectionStart || now.selectionEnd != before.selectionEnd)) {
+                AccessibilityEvent moved = new AccessibilityEvent(AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED);
+                moved.setFromIndex(now.selectionStart);
+                moved.setToIndex(now.selectionEnd);
+                moved.setItemCount(newText.length());
+                Send(moved, now.id);
+            }
+        }
     }
 
     /*
@@ -203,6 +253,10 @@ public class AndroidAccessibilityProvider extends AccessibilityNodeProvider {
         info.setChecked(node.checked);
         info.setSelected(node.selected);
         info.setEditable(node.editable);
+        info.setMultiLine(node.multiLine);
+        if (node.selectionStart >= 0) {
+            info.setTextSelection(node.selectionStart, node.selectionEnd);
+        }
         info.setHeading(node.heading);
         info.setClickable(node.clickable);
         info.setFocused(node.focused);
