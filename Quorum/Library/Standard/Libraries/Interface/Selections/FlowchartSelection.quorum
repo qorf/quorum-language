@@ -2,10 +2,17 @@ package Libraries.Interface.Selections
 use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartNode
 use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartArrow
 use Libraries.Interface.Controls.Charts.Flowcharts.Flowchart
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPort
+use Libraries.Interface.Selections.Selection
 
+/*
+    The selection in a Flowchart: a node, optionally one of its ports, and
+    optionally an arrow reached from that node or port.
+*/
 class FlowchartSelection is Selection
 
     FlowchartNode node = undefined
+    FlowchartPort port = undefined
     FlowchartArrow arrow = undefined
 
     action Initialize(Flowchart chart)
@@ -13,9 +20,15 @@ class FlowchartSelection is Selection
     end
 
     action Set(FlowchartNode node, FlowchartArrow arrow)
+        Set(node, undefined, arrow)
+    end
+
+    action Set(FlowchartNode node, FlowchartPort port, FlowchartArrow arrow)
         FlowchartNode oldNode = me:node
+        FlowchartPort oldPort = me:port
         FlowchartArrow oldArrow = me:arrow
         me:arrow = arrow
+        me:port = port
         me:node = node
 
         Flowchart chart = GetFlowchart()
@@ -24,10 +37,12 @@ class FlowchartSelection is Selection
             return now
         end
 
-        chart:OnSelectionChange(oldNode, oldArrow)
+        chart:OnSelectionChange(oldNode, oldPort, oldArrow)
 
         if arrow not= undefined
             SetDisplayName(arrow:GetName())
+        elseif port not= undefined
+            SetDisplayName(port:GetName())
         elseif node not= undefined
             SetDisplayName(node:GetName())
         else
@@ -41,6 +56,10 @@ class FlowchartSelection is Selection
 
     action GetNode returns FlowchartNode
         return node
+    end
+
+    action GetPort returns FlowchartPort
+        return port
     end
 
     action GetArrow returns FlowchartArrow

@@ -1,0 +1,293 @@
+package Libraries.Containers.AbstractConceptTree
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+
+/*
+The ConceptTreeToGraph class converts a concept tree to a ConceptGraph, so
+a tree written in code can be shown, and edited, as boxes and wires. The
+tree is a container, such as one ConceptGraphToTree makes: shared values
+and roots, in order. The domain's ConceptGraphRules say what each node is.
+It works like this:
+
+- Each statement in the container is checked with the rules'
+  WhyNotShown. Any node a graph can't show is a problem naming why.
+- A shared value, such as a Let, becomes the box for its value, labelled
+  with the shared value's name.
+- Any other node becomes a box of the kind the rules' GetKind gives, with
+  a copy of the node, made by CopyNode, as its settings. Each child
+  becomes a wire from the child's box to the input that fills the child's
+  position. A read of a shared value becomes a wire from that value's
+  box. A child with no children that the rules' IsDefaultValue says
+  equals the input's default is left unwired.
+- Each tree node's origin is set to its box: a shared value's and a
+  read's to the box of the value, and an unwired default's to the box it
+  is an input of, with the input as its origin port.
+
+Problems are collected rather than raised as errors. Convert returns the
+graph only if there are none. Boxes are not placed: an editor lays them
+out.
+
+The conversion keeps its own lists instead of calling itself, so very
+deep trees can be converted.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptTreeToGraph
+use Libraries.Containers.AbstractConceptTree.ConceptGraph
+
+ConceptTreeToGraph converter
+ConceptGraph graph = converter:Convert(block, rules, catalog)
+if converter:HasProblems()
+    output converter:GetProblems():Get(0):GetMessage()
+end
+*/
+class ConceptTreeToGraph
+    Array<ConceptGraphProblem> problems
+
+    /*
+    This action converts a tree to a graph. It is an error if the
+    container or the rules are undefined; anything the graph can't show is
+    a problem, read with GetProblems. The origins of the tree's nodes are
+    set to their boxes, replacing any they had.
+    Attribute: Parameter container The tree: its children are the shared values and roots, in order.
+    Attribute: Parameter rules The domain's rules. The graph uses them too.
+    Attribute: Parameter catalog The domain's kinds. Each kind the rules give must be in it.
+    Attribute: Returns The graph, or undefined if there are problems.
+    */
+    action Convert(ConceptNode container, ConceptGraphRules rules, ConceptKindCatalog catalog) returns ConceptGraph
+        problems:Empty()
+        if container = undefined
+            alert("I can't convert an undefined tree to a graph.")
+        end
+        if rules = undefined
+            alert("I can't convert a tree to a graph without the domain's rules.")
+        end
+        if catalog = undefined
+            alert("I can't convert a tree to a graph without the domain's catalog of kinds.")
+        end
+        ClearOrigins(container)
+        ConceptGraph graph
+        graph:SetRules(rules)
+        HashTable<text, ConceptGraphNode> named
+        integer i = 0
+        repeat while i < container:GetSize()
+            ConceptNode statement = container:Get(i)
+            text name = rules:GetSharedName(statement)
+            if name = ""
+                MakeBoxes(statement, graph, rules, catalog, named)
+            else
+                text reason = rules:WhyNotShown(statement)
+                if reason not= ""
+                    AddProblem(undefined, "", reason)
+                elseif rules:GetReadName(rules:GetSharedValue(statement)) not= ""
+                    AddProblem(undefined, "", "The shared value '" + name + "' only reads '" + rules:GetReadName(rules:GetSharedValue(statement)) + "', so a graph has no box of its own to label with its name.")
+                elseif named:HasKey(name)
+                    AddProblem(named:GetValue(name), "", "The shared value '" + name + "' is set more than once. A graph can show each name on only one box.")
+                else
+                    ConceptGraphNode box = MakeBoxes(rules:GetSharedValue(statement), graph, rules, catalog, named)
+                    if box not= undefined
+                        box:SetLabel(name)
+                        named:Add(name, box)
+                        statement:SetOrigin(box)
+                    end
+                end
+            end
+            i = i + 1
+        end
+        if not problems:IsEmpty()
+            return undefined
+        end
+        return graph
+    end
+
+    /*
+    This action returns the problems the last conversion found, in the
+    order found. The array is a copy.
+    Attribute: Returns The problems, which may be none.
+    */
+    action GetProblems returns Array<ConceptGraphProblem>
+        Array<ConceptGraphProblem> result
+        integer i = 0
+        repeat while i < problems:GetSize()
+            result:Add(problems:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action says whether the last conversion found problems.
+    Attribute: Returns True if it found any.
+    */
+    action HasProblems returns boolean
+        return not problems:IsEmpty()
+    end
+
+    /*
+    Makes the boxes for a tree and wires them, children before parents.
+    Each node is visited twice: once to make its box, then, after its
+    children, to wire them in. Returns the top node's box, or undefined.
+    */
+    private action MakeBoxes(ConceptNode top, ConceptGraph graph, ConceptGraphRules rules, ConceptKindCatalog catalog, HashTable<text, ConceptGraphNode> named) returns ConceptGraphNode
+        Array<ConceptNode> nodes
+        Array<boolean> expanded
+        nodes:Add(top)
+        expanded:Add(false)
+        repeat while not nodes:IsEmpty()
+            ConceptNode node = nodes:RemoveFromEnd()
+            boolean wasExpanded = expanded:RemoveFromEnd()
+            if wasExpanded
+                WireChildren(node, graph, rules)
+            else
+                ConceptGraphNode box = MakeBox(node, graph, rules, catalog, named)
+                if box not= undefined and node:GetOrigin() = box and rules:GetReadName(node) = ""
+                    nodes:Add(node)
+                    expanded:Add(true)
+                    ConceptKind kind = box:GetKind()
+                    integer i = node:GetSize() - 1
+                    repeat while i >= 0
+                        ConceptNode child = node:Get(i)
+                        ConceptPortDescription inputPort = kind:GetInputForChild(i)
+                        if inputPort = undefined
+                            AddProblem(box, "", Describe(node) + " has a child at position " + i + ", but the kind '" + kind:GetName() + "' has no input for that position.")
+                        elseif IsLeftUnwired(child, inputPort, rules)
+                            child:SetOrigin(box)
+                            child:SetOriginPort(inputPort:GetKey())
+                        else
+                            nodes:Add(child)
+                            expanded:Add(false)
+                        end
+                        i = i - 1
+                    end
+                end
+            end
+        end
+        return top:GetOrigin()
+    end
+
+    /*
+    Makes the box for one node, or finds the box a read refers to. Sets
+    the node's origin, and returns the box, or undefined with a problem.
+    */
+    private action MakeBox(ConceptNode node, ConceptGraph graph, ConceptGraphRules rules, ConceptKindCatalog catalog, HashTable<text, ConceptGraphNode> named) returns ConceptGraphNode
+        text reason = rules:WhyNotShown(node)
+        if reason not= ""
+            AddProblem(undefined, "", reason)
+            return undefined
+        end
+        text readName = rules:GetReadName(node)
+        if readName not= ""
+            if not named:HasKey(readName)
+                AddProblem(undefined, "", Describe(node) + " reads '" + readName + "', which isn't set before it, so the graph has no box to wire it from.")
+                return undefined
+            end
+            ConceptGraphNode source = named:GetValue(readName)
+            node:SetOrigin(source)
+            return source
+        end
+        ConceptKind kind = rules:GetKind(node)
+        if kind = undefined
+            AddProblem(undefined, "", Describe(node) + " has no kind of box, so the graph can't show it.")
+            return undefined
+        end
+        if catalog:Get(kind:GetKey()) not= kind
+            AddProblem(undefined, "", Describe(node) + " is shown by the kind '" + kind:GetName() + "', which isn't in the catalog, so the graph can't show it.")
+            return undefined
+        end
+        ConceptGraphNode box = graph:Add(kind)
+        box:SetSettings(node:CopyNode())
+        node:SetOrigin(box)
+        return box
+    end
+
+    /*
+    Wires each child's box into the input that fills its position.
+    */
+    private action WireChildren(ConceptNode node, ConceptGraph graph, ConceptGraphRules rules)
+        ConceptGraphNode box = node:GetOrigin()
+        ConceptKind kind = box:GetKind()
+        integer i = 0
+        repeat while i < node:GetSize()
+            ConceptNode child = node:Get(i)
+            ConceptPortDescription inputPort = kind:GetInputForChild(i)
+            ConceptGraphNode source = child:GetOrigin()
+            if inputPort not= undefined and source not= undefined and source not= box
+                ConceptPortDescription outputPort = GetWholeOutput(source:GetKind())
+                if outputPort = undefined
+                    AddProblem(source, "", "I can't wire " + source:Describe() + " into the input '" + inputPort:GetLabel() + "' of " + box:Describe() + ", because its kind has no output.")
+                else
+                    text reason = graph:WhyNotConnect(source, outputPort:GetKey(), box, inputPort:GetKey())
+                    if reason = ""
+                        graph:Connect(source, outputPort:GetKey(), box, inputPort:GetKey())
+                    else
+                        AddProblem(box, inputPort:GetKey(), reason)
+                    end
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+    Whether a child can be left off its input, because the input's
+    default gives the same value.
+    */
+    private action IsLeftUnwired(ConceptNode child, ConceptPortDescription inputPort, ConceptGraphRules rules) returns boolean
+        if inputPort:GetDefaultValue() = undefined or not child:IsEmpty()
+            return false
+        end
+        if rules:GetReadName(child) not= "" or rules:GetSharedName(child) not= ""
+            return false
+        end
+        return rules:IsDefaultValue(child, inputPort)
+    end
+
+    /*
+    The output giving a kind's whole value, or its first output if none
+    does, or undefined if it has none.
+    */
+    private action GetWholeOutput(ConceptKind kind) returns ConceptPortDescription
+        Array<ConceptPortDescription> outputs = kind:GetOutputs()
+        integer i = 0
+        repeat while i < outputs:GetSize()
+            if outputs:Get(i):GetPart() = ""
+                return outputs:Get(i)
+            end
+            i = i + 1
+        end
+        if outputs:IsEmpty()
+            return undefined
+        end
+        return outputs:Get(0)
+    end
+
+    private action ClearOrigins(ConceptNode top)
+        Array<ConceptNode> waiting
+        waiting:Add(top)
+        repeat while not waiting:IsEmpty()
+            ConceptNode node = waiting:RemoveFromEnd()
+            node:SetOrigin(undefined)
+            node:SetOriginPort("")
+            integer i = 0
+            repeat while i < node:GetSize()
+                waiting:Add(node:Get(i))
+                i = i + 1
+            end
+        end
+    end
+
+    private action Describe(ConceptNode node) returns text
+        if node:GetName() = ""
+            return "A node with no name"
+        end
+        return "The node '" + node:GetName() + "'"
+    end
+
+    private action AddProblem(ConceptGraphNode node, text port, text message)
+        ConceptGraphProblem problem
+        problem:SetNode(node)
+        problem:SetPort(port)
+        problem:SetMessage(message)
+        problems:Add(problem)
+    end
+end

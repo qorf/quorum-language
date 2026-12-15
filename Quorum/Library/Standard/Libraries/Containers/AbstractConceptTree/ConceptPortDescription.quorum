@@ -1,0 +1,208 @@
+package Libraries.Containers.AbstractConceptTree
+
+/*
+The ConceptPortDescription class describes one input or output of a
+ConceptKind, the place on a box in a ConceptGraph where a wire can be
+attached. A port has a stable key, used by connections and saved files, a
+label and a description to read aloud, and a type key, the domain's name
+for the kind of value it carries.
+
+An input fills one child position of the node a box becomes, given by its
+child index. If nothing is wired to an input, a copy of its default value
+is used instead. An input with no default is required.
+
+An output gives the box's whole value, or a part of it, such as "rgb".
+
+Ports are usually made with a kind's AddInput and AddOutput actions.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptKind
+use Libraries.Containers.AbstractConceptTree.ConceptPortDescription
+
+ConceptKind kind
+kind:SetName("Add")
+ConceptPortDescription left = kind:AddInput("left", "Left", "Number", 0)
+left:SetDescription("The number to add to.")
+output left:IsRequired()     // true, until a default is set
+*/
+class ConceptPortDescription
+    text key = ""
+    text label = ""
+    text description = ""
+    boolean incoming = true
+    boolean optional = false
+    text typeKey = ""
+    integer childIndex = -1
+    ConceptNode defaultValue = undefined
+    text part = ""
+
+    /*
+    This action returns the port's key, which stays the same so that
+    connections and saved files can refer to it, such as "alpha".
+    Attribute: Returns The key.
+    */
+    action GetKey returns text
+        return key
+    end
+
+    /*
+    This action sets the port's key.
+    Attribute: Parameter value The key, unique among the kind's inputs or outputs.
+    */
+    action SetKey(text value)
+        key = value
+    end
+
+    /*
+    This action returns the port's label, a short name to read aloud, such
+    as "Alpha". If none was set, it returns the key.
+    Attribute: Returns The label.
+    */
+    action GetLabel returns text
+        if label = ""
+            return key
+        end
+        return label
+    end
+
+    /*
+    This action sets the port's label.
+    Attribute: Parameter value A short name to read aloud.
+    */
+    action SetLabel(text value)
+        label = value
+    end
+
+    /*
+    This action returns the port's description, a sentence saying what it
+    takes or gives. It is empty unless set.
+    Attribute: Returns The description.
+    */
+    action GetDescription returns text
+        return description
+    end
+
+    /*
+    This action sets the port's description.
+    Attribute: Parameter value What the port takes or gives.
+    */
+    action SetDescription(text value)
+        description = value
+    end
+
+    /*
+    This action says whether the port is an input. Wires go from an output
+    to an input.
+    Attribute: Returns True for an input, false for an output.
+    */
+    action IsIncoming returns boolean
+        return incoming
+    end
+
+    /*
+    This action sets whether the port is an input.
+    Attribute: Parameter value True for an input, false for an output.
+    */
+    action SetIncoming(boolean value)
+        incoming = value
+    end
+
+    /*
+    This action returns the port's type key, the domain's name for the
+    kind of value it carries, such as "Vector3". The domain's
+    ConceptGraphRules decide which type keys can be wired together.
+    Attribute: Returns The type key.
+    */
+    action GetTypeKey returns text
+        return typeKey
+    end
+
+    /*
+    This action sets the port's type key.
+    Attribute: Parameter value The domain's name for the type.
+    */
+    action SetTypeKey(text value)
+        typeKey = value
+    end
+
+    /*
+    This action returns, for an input, the child position it fills in the
+    node its box becomes. It is -1 for an output.
+    Attribute: Returns The child position, or -1.
+    */
+    action GetChildIndex returns integer
+        return childIndex
+    end
+
+    /*
+    This action sets the child position an input fills.
+    Attribute: Parameter value The child position, from 0.
+    */
+    action SetChildIndex(integer value)
+        childIndex = value
+    end
+
+    /*
+    This action returns, for an input, the node copied in when nothing is
+    wired to it, or undefined if the input is required.
+    Attribute: Returns The default value, or undefined.
+    */
+    action GetDefaultValue returns ConceptNode
+        return defaultValue
+    end
+
+    /*
+    This action sets an input's default value. Conversions copy it with
+    CopyTree, so the same node can be the default of many ports.
+    Attribute: Parameter value The default value, or undefined to make the input required.
+    */
+    action SetDefaultValue(ConceptNode value)
+        defaultValue = value
+    end
+
+    /*
+    This action says whether the port is an input that must be wired,
+    because it has no default value.
+    Attribute: Returns True for an input with no default, otherwise false.
+    */
+    action IsRequired returns boolean
+        return incoming and defaultValue = undefined and not optional
+    end
+
+    /*
+    This action says whether an input may be left unwired with no default,
+    so the node simply has fewer children, such as the last parts of a
+    vector made from a smaller vector and a number. Only the last inputs
+    of a kind should be optional: an unwired one before a wired one leaves
+    a gap, which is a problem.
+    Attribute: Returns True if the input may be left out.
+    */
+    action IsOptional returns boolean
+        return optional
+    end
+
+    /*
+    This action sets whether an input may be left unwired with no default.
+    Attribute: Parameter value True if the input may be left out.
+    */
+    action SetOptional(boolean value)
+        optional = value
+    end
+
+    /*
+    This action returns, for an output, the part of the box's value it
+    gives, such as "rgb", or "" for the whole value.
+    Attribute: Returns The part, or "".
+    */
+    action GetPart returns text
+        return part
+    end
+
+    /*
+    This action sets the part of the box's value an output gives.
+    Attribute: Parameter value The part, or "" for the whole value.
+    */
+    action SetPart(text value)
+        part = value
+    end
+end

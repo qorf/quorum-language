@@ -1,0 +1,284 @@
+package Libraries.Containers.AbstractConceptTree
+
+use Libraries.Containers.Array
+
+/*
+The ConceptKind class is one kind of box a ConceptGraph can hold, such as
+"Add" or "Output Color". An editor's palette lists kinds. A kind has a
+stable key, a name, a description, a category for the palette, its input
+and output ports, and a prototype: a node with no children, holding the
+default values, that is copied to make each box's settings.
+
+A root kind is one conversion to a tree starts from, such as an output.
+
+Kinds are collected in a ConceptKindCatalog.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptKind
+use Libraries.Containers.AbstractConceptTree.ConceptPortDescription
+
+ConceptKind add
+add:SetKey("math.add")
+add:SetName("Add")
+add:SetCategory("Math")
+add:SetPrototype(addNode)          // a domain node with no children
+add:AddInput("left", "Left", "Number", 0)
+add:AddInput("right", "Right", "Number", 1)
+add:AddOutput("value", "Value", "Number", "")
+*/
+class ConceptKind
+    text key = ""
+    text name = ""
+    text description = ""
+    text category = ""
+    boolean root = false
+    ConceptNode prototype = undefined
+    Array<ConceptPortDescription> inputs
+    Array<ConceptPortDescription> outputs
+
+    /*
+    This action adds an input port. It is an error if the kind already
+    has an input with the same key.
+    Attribute: Parameter key The port's stable key, such as "left".
+    Attribute: Parameter label The port's name to read aloud, such as "Left".
+    Attribute: Parameter typeKey The domain's name for the type it takes.
+    Attribute: Parameter childIndex The child position it fills, from 0.
+    Attribute: Returns The new port, to set a description or default on.
+    */
+    action AddInput(text key, text label, text typeKey, integer childIndex) returns ConceptPortDescription
+        if GetInput(key) not= undefined
+            alert("I can't add the input '" + key + "' to the kind '" + name + "', because it already has an input with that key.")
+        end
+        if childIndex < 0
+            alert("I can't add the input '" + key + "' to the kind '" + name + "' with the child position " + childIndex + ". The position must be 0 or more.")
+        end
+        ConceptPortDescription port
+        port:SetKey(key)
+        port:SetLabel(label)
+        port:SetTypeKey(typeKey)
+        port:SetChildIndex(childIndex)
+        port:SetIncoming(true)
+        inputs:Add(port)
+        return port
+    end
+
+    /*
+    This action adds an output port. It is an error if the kind already
+    has an output with the same key.
+    Attribute: Parameter key The port's stable key, such as "value".
+    Attribute: Parameter label The port's name to read aloud.
+    Attribute: Parameter typeKey The domain's name for the type it gives.
+    Attribute: Parameter part The part of the value it gives, such as "rgb", or "" for the whole value.
+    Attribute: Returns The new port.
+    */
+    action AddOutput(text key, text label, text typeKey, text part) returns ConceptPortDescription
+        if GetOutput(key) not= undefined
+            alert("I can't add the output '" + key + "' to the kind '" + name + "', because it already has an output with that key.")
+        end
+        ConceptPortDescription port
+        port:SetKey(key)
+        port:SetLabel(label)
+        port:SetTypeKey(typeKey)
+        port:SetPart(part)
+        port:SetIncoming(false)
+        outputs:Add(port)
+        return port
+    end
+
+    /*
+    This action finds an input by its key.
+    Attribute: Parameter key The input's key.
+    Attribute: Returns The input, or undefined if the kind has none with that key.
+    */
+    action GetInput(text key) returns ConceptPortDescription
+        integer i = 0
+        repeat while i < inputs:GetSize()
+            if inputs:Get(i):GetKey() = key
+                return inputs:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action finds an output by its key.
+    Attribute: Parameter key The output's key.
+    Attribute: Returns The output, or undefined if the kind has none with that key.
+    */
+    action GetOutput(text key) returns ConceptPortDescription
+        integer i = 0
+        repeat while i < outputs:GetSize()
+            if outputs:Get(i):GetKey() = key
+                return outputs:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action finds the input that fills a child position.
+    Attribute: Parameter childIndex The child position.
+    Attribute: Returns The input, or undefined if no input fills that position.
+    */
+    action GetInputForChild(integer childIndex) returns ConceptPortDescription
+        integer i = 0
+        repeat while i < inputs:GetSize()
+            if inputs:Get(i):GetChildIndex() = childIndex
+                return inputs:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action returns the inputs, in the order they were added. The
+    array is a copy, so changing it doesn't change the kind.
+    Attribute: Returns The inputs.
+    */
+    action GetInputs returns Array<ConceptPortDescription>
+        Array<ConceptPortDescription> result
+        integer i = 0
+        repeat while i < inputs:GetSize()
+            result:Add(inputs:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action returns the outputs, in the order they were added. The
+    array is a copy, so changing it doesn't change the kind.
+    Attribute: Returns The outputs.
+    */
+    action GetOutputs returns Array<ConceptPortDescription>
+        Array<ConceptPortDescription> result
+        integer i = 0
+        repeat while i < outputs:GetSize()
+            result:Add(outputs:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action makes the settings for a new box of this kind, by copying
+    the prototype with CopyNode. It is an error if the kind has no
+    prototype.
+    Attribute: Returns A new node with the prototype's values and no children.
+    */
+    action CreateSettings returns ConceptNode
+        if prototype = undefined
+            alert("I can't make a box of the kind '" + name + "', because it has no prototype node to copy. Set one with SetPrototype.")
+        end
+        return prototype:CopyNode()
+    end
+
+    /*
+    This action returns the kind's key, which stays the same so that
+    saved graphs can refer to it, such as "shader.mix".
+    Attribute: Returns The key.
+    */
+    action GetKey returns text
+        return key
+    end
+
+    /*
+    This action sets the kind's key.
+    Attribute: Parameter value The key, unique in its catalog.
+    */
+    action SetKey(text value)
+        key = value
+    end
+
+    /*
+    This action returns the kind's name, such as "Mix". Boxes without a
+    label are called by it.
+    Attribute: Returns The name.
+    */
+    action GetName returns text
+        return name
+    end
+
+    /*
+    This action sets the kind's name.
+    Attribute: Parameter value A short name to read aloud.
+    */
+    action SetName(text value)
+        name = value
+    end
+
+    /*
+    This action returns the kind's description, a sentence saying what
+    its boxes do.
+    Attribute: Returns The description.
+    */
+    action GetDescription returns text
+        return description
+    end
+
+    /*
+    This action sets the kind's description.
+    Attribute: Parameter value What boxes of this kind do.
+    */
+    action SetDescription(text value)
+        description = value
+    end
+
+    /*
+    This action returns the kind's category, which groups kinds in a
+    palette, such as "Math".
+    Attribute: Returns The category.
+    */
+    action GetCategory returns text
+        return category
+    end
+
+    /*
+    This action sets the kind's category.
+    Attribute: Parameter value The category.
+    */
+    action SetCategory(text value)
+        category = value
+    end
+
+    /*
+    This action says whether boxes of this kind are roots, the boxes a
+    conversion to a tree starts from, such as an output.
+    Attribute: Returns True for a root kind.
+    */
+    action IsRoot returns boolean
+        return root
+    end
+
+    /*
+    This action sets whether boxes of this kind are roots.
+    Attribute: Parameter value True for a root kind.
+    */
+    action SetRoot(boolean value)
+        root = value
+    end
+
+    /*
+    This action returns the prototype, the node copied to make each box's
+    settings.
+    Attribute: Returns The prototype, or undefined if none was set.
+    */
+    action GetPrototype returns ConceptNode
+        return prototype
+    end
+
+    /*
+    This action sets the prototype. It must have no children, since a
+    box's inputs are its wires, not children of its settings.
+    Attribute: Parameter value A node with no children.
+    */
+    action SetPrototype(ConceptNode value)
+        if value not= undefined and not value:IsEmpty()
+            alert("I can't use a node with children as the prototype of the kind '" + name + "'. A prototype holds only the node's own values; its inputs come from wires.")
+        end
+        prototype = value
+    end
+end

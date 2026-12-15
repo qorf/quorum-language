@@ -1,0 +1,46 @@
+package Libraries.Game.Graphics.Shaders.Generation
+
+use Libraries.Game.Graphics.Drawable
+use Libraries.Game.Graphics.DrawableShape
+use Libraries.Game.Graphics.Shaders.ShaderInputs
+use Libraries.Game.Graphics.Shaders.ShaderInputsListener
+
+/*
+The ShaderInputsVertexUpdater class keeps a 2D item's vertices up to date
+with its ShaderInputs. A 2D shader's per-item values are stored in the
+item's vertices, so a change to the inputs means the vertices must be
+rebuilt. An item owns one updater and registers it with its inputs; when
+they change, the updater asks the item's shape to rebuild.
+
+It is a separate object, rather than something Drawable inherits, so that
+Drawable gains no new parent. Several items can share one ShaderInputs:
+each has its own updater, and each is rebuilt.
+*/
+class ShaderInputsVertexUpdater is ShaderInputsListener
+    Drawable drawable = undefined
+
+    /*
+    This action sets the item whose vertices this updater rebuilds.
+    */
+    action SetDrawable(Drawable item)
+        drawable = item
+    end
+
+    action ShaderInputsChanged(ShaderInputs inputs)
+        RequestUpdate()
+    end
+
+    /*
+    This action asks the item's shape to rebuild its vertices before it is
+    next drawn. It does nothing if the item has no shape yet.
+    */
+    action RequestUpdate
+        if drawable = undefined
+            return now
+        end
+        DrawableShape shape = drawable:GetDrawableShape()
+        if shape not= undefined
+            shape:RequestUpdate()
+        end
+    end
+end

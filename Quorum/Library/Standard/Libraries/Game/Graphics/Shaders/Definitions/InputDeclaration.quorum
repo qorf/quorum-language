@@ -1,0 +1,170 @@
+package Libraries.Game.Graphics.Shaders.Definitions
+
+use Libraries.Game.Graphics.Shaders.ShaderValue
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+/*
+The InputDeclaration class describes one input a ShaderDefinition reads:
+its name, kind, value type, how often it changes (its frequency), whether
+it must be set, its default value, and a description for messages and
+documentation.
+*/
+class InputDeclaration
+    InputKind kinds
+    InputFrequency frequencies
+    ShaderValueType valueTypes
+    text name = ""
+    integer kind = kinds:VALUE
+    integer valueType = valueTypes:NONE
+    integer frequency = frequencies:OBJECT
+    boolean required = false
+    ShaderValue defaultValue = undefined
+    text description = ""
+
+    /*
+    This action returns the input's name.
+    Attribute: Returns The input's name.
+    */
+    action GetName returns text
+        return name
+    end
+
+    /*
+    This action sets the input's name.
+    Attribute: Parameter value The input's name.
+    */
+    action SetName(text value)
+        name = value
+    end
+
+    /*
+    This action returns what the input is, an InputKind constant.
+    Attribute: Returns What the input is, an InputKind constant.
+    */
+    action GetKind returns integer
+        return kind
+    end
+
+    /*
+    This action sets what the input is, an InputKind constant.
+    Attribute: Parameter value What the input is, an InputKind constant.
+    */
+    action SetKind(integer value)
+        kind = value
+    end
+
+    /*
+    This action returns the type of a value input, a ShaderValueType constant.
+    Attribute: Returns The type of a value input, a ShaderValueType constant.
+    */
+    action GetValueType returns integer
+        return valueType
+    end
+
+    /*
+    This action sets the type of a value input, a ShaderValueType constant.
+    Attribute: Parameter value The type of a value input, a ShaderValueType constant.
+    */
+    action SetValueType(integer value)
+        valueType = value
+    end
+
+    /*
+    This action returns how often the input can change, an InputFrequency constant.
+    Attribute: Returns How often the input can change, an InputFrequency constant.
+    */
+    action GetFrequency returns integer
+        return frequency
+    end
+
+    /*
+    This action sets how often the input can change, an InputFrequency constant.
+    Attribute: Parameter value How often the input can change, an InputFrequency constant.
+    */
+    action SetFrequency(integer value)
+        frequency = value
+    end
+
+    /*
+    This action says whether every item must set this input, because it has
+    no default value.
+    Attribute: Returns True if the input is required.
+    */
+    action IsRequired returns boolean
+        return required
+    end
+
+    /*
+    This action sets whether every item must set this input.
+    Attribute: Parameter value Whether every item must set this input.
+    */
+    action SetRequired(boolean value)
+        required = value
+    end
+
+    /*
+    This action returns the value used when an item doesn't set this input.
+    It is never undefined: a declaration without a default gets zero of its
+    type (white for a Color).
+    */
+    action GetDefaultValue returns ShaderValue
+        if defaultValue = undefined
+            ShaderValueType types
+            ShaderValue zero
+            if valueType = types:NUMBER
+                zero:SetNumber(0)
+            elseif valueType = types:INTEGER
+                zero:SetInteger(0)
+            elseif valueType = types:BOOLEAN
+                zero:SetBoolean(false)
+            elseif valueType = types:VECTOR2
+                zero:SetVector2(0, 0)
+            elseif valueType = types:VECTOR3
+                zero:SetVector3(0, 0, 0)
+            elseif valueType = types:VECTOR4
+                zero:SetVector4(0, 0, 0, 0)
+            elseif valueType = types:COLOR
+                Color white
+                white:SetColor(1, 1, 1, 1)
+                zero:SetColor(white)
+            end
+            defaultValue = zero
+        end
+        return defaultValue
+    end
+
+    /*
+    This action sets the value used when an item doesn't set this input.
+    Attribute: Parameter value The value used when an item doesn't set this input.
+    */
+    action SetDefaultValue(ShaderValue value)
+        defaultValue = value
+    end
+
+    /*
+    This action returns the input's description, for people.
+    Attribute: Returns The input's description, for people.
+    */
+    action GetDescription returns text
+        return description
+    end
+
+    /*
+    This action sets the input's description, for people.
+    Attribute: Parameter value The input's description, for people.
+    */
+    action SetDescription(text value)
+        description = value
+    end
+
+    /*
+    This action describes the declaration in words, such as
+    "tint (Color, object)".
+    */
+    action Describe returns text
+        ShaderValueType types
+        InputFrequency frequencies
+        return name + " (" + types:GetName(valueType) + ", " + frequencies:GetName(frequency) + ")"
+    end
+end

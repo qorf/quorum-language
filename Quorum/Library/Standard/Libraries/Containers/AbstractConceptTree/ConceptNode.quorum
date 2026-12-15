@@ -1,0 +1,332 @@
+package Libraries.Containers.AbstractConceptTree
+
+use Libraries.Containers.Array
+use Libraries.Containers.Iterator
+
+/*
+The ConceptNode class is one node in a tree of concepts. Every node has a
+name and a description, so a person or a screen reader can be told what it
+is without knowing its class, and an ordered list of children.
+
+The tree keeps three rules, and breaking one is an error:
+a node has at most one parent, a node can't be added to itself or to one
+of its own descendants, and undefined can't be added.
+
+Classes for a particular kind of tree, such as a shader's syntax tree,
+extend ConceptNode. They keep every part that refers to another node as a
+child, in a fixed position, and offer typed actions to read it, such as
+GetLeft reading child 0. That way the general tools, such as
+ConceptTreeWalker, see the whole tree.
+
+Visitors reach a node through Accept. A kind of tree usually has its own
+base node that overrides Accept once, so each of its node classes only
+says which visitor action it reaches.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+
+ConceptNode root
+root:SetName("Recipe")
+root:SetDescription("How to make bread.")
+ConceptNode step
+step:SetName("Knead")
+root:Add(step)
+output root:Get(0):GetName()
+*/
+class ConceptNode
+    text name = ""
+    text description = ""
+    ConceptNode parentNode = undefined
+    Array<ConceptNode> children
+    ConceptGraphNode origin = undefined
+    text originPort = ""
+
+    /*
+    This action returns the node's name, a short label such as "Multiply".
+    It is empty unless set.
+    Attribute: Returns The name.
+    */
+    action GetName returns text
+        return name
+    end
+
+    /*
+    This action sets the node's name.
+    Attribute: Parameter name A short label for the node.
+    */
+    action SetName(text name)
+        me:name = name
+    end
+
+    /*
+    This action returns the node's description, a sentence or two saying
+    what the node does or means. It is empty unless set.
+    Attribute: Returns The description.
+    */
+    action GetDescription returns text
+        return description
+    end
+
+    /*
+    This action sets the node's description.
+    Attribute: Parameter description What the node does or means.
+    */
+    action SetDescription(text description)
+        me:description = description
+    end
+
+    /*
+    This action returns the node this one is a child of, or undefined if it
+    is a root.
+    Attribute: Returns The parent node, or undefined.
+    */
+    action GetParent returns ConceptNode
+        return parentNode
+    end
+
+    /*
+    This action follows parents up to the top of the tree.
+    Attribute: Returns The root of the tree this node is in. A root returns itself.
+    */
+    action GetRoot returns ConceptNode
+        ConceptNode node = me
+        repeat while node:GetParent() not= undefined
+            node = node:GetParent()
+        end
+        return node
+    end
+
+    /*
+    This action adds a child after the existing ones. It is an error if the
+    child already has a parent, if it is this node or one of its ancestors,
+    or if it is undefined.
+    Attribute: Parameter child The node to add.
+    */
+    action Add(ConceptNode child)
+        CheckNewChild(child)
+        children:Add(child)
+        child:parentNode = me
+    end
+
+    /*
+    This action adds a child at a position, moving later children along.
+    The position can be from 0 to the number of children. The same rules
+    as Add(child) apply.
+    Attribute: Parameter index Where to add the child.
+    Attribute: Parameter child The node to add.
+    */
+    action Add(integer index, ConceptNode child)
+        if index < 0 or index > children:GetSize()
+            alert("I can't add a child at position " + index + " of " + Describe(me) + ", which has " + CountChildren() + ". The position must be from 0 to " + children:GetSize() + ".")
+        end
+        CheckNewChild(child)
+        children:Add(index, child)
+        child:parentNode = me
+    end
+
+    /*
+    This action removes a child. The removed node becomes a root.
+    Attribute: Parameter child The node to remove.
+    Attribute: Returns True if it was removed, or false if it wasn't a child of this node.
+    */
+    action Remove(ConceptNode child) returns boolean
+        integer index = GetIndex(child)
+        if index < 0
+            return false
+        end
+        RemoveAt(index)
+        return true
+    end
+
+    /*
+    This action removes the child at a position. The removed node becomes a
+    root.
+    Attribute: Parameter index The position of the child.
+    Attribute: Returns The removed node.
+    */
+    action RemoveAt(integer index) returns ConceptNode
+        CheckIndex(index, "remove")
+        ConceptNode child = children:RemoveAt(index)
+        child:parentNode = undefined
+        return child
+    end
+
+    /*
+    This action returns the child at a position.
+    Attribute: Parameter index The position, from 0 to one less than GetSize.
+    Attribute: Returns The child.
+    */
+    action Get(integer index) returns ConceptNode
+        CheckIndex(index, "get")
+        return children:Get(index)
+    end
+
+    /*
+    This action returns the number of children.
+    Attribute: Returns The number of children.
+    */
+    action GetSize returns integer
+        return children:GetSize()
+    end
+
+    /*
+    This action returns the position of a child.
+    Attribute: Parameter child The node to look for.
+    Attribute: Returns Its position, or -1 if it isn't a child of this node.
+    */
+    action GetIndex(ConceptNode child) returns integer
+        if child = undefined or child:GetParent() not= me
+            return -1
+        end
+        return children:GetFirstLocation(child)
+    end
+
+    /*
+    This action says whether the node has no children.
+    Attribute: Returns True if there are no children.
+    */
+    action IsEmpty returns boolean
+        return children:IsEmpty()
+    end
+
+    /*
+    This action returns an iterator over the children, in order.
+    Attribute: Returns The iterator.
+    */
+    action GetIterator returns Iterator<ConceptNode>
+        return children:GetIterator()
+    end
+
+    /*
+    This action lets a visitor handle this node. A general node calls the
+    visitor's Visit action. A kind of tree overrides this in its base node
+    to reach the visitor action for each kind of node, and calls this
+    parent action for visitors that aren't for that kind of tree.
+    Attribute: Parameter visitor The visitor.
+    */
+    action Accept(ConceptVisitor visitor)
+        visitor:Visit(me)
+    end
+
+    /*
+    This action returns the box in a ConceptGraph this node came from, or
+    was shown as, or undefined if it has none. Errors found in the tree use
+    it to point at the box.
+    Attribute: Returns The graph node, or undefined.
+    */
+    action GetOrigin returns ConceptGraphNode
+        return origin
+    end
+
+    /*
+    This action sets the box in a ConceptGraph this node came from.
+    Attribute: Parameter node The graph node, or undefined.
+    */
+    action SetOrigin(ConceptGraphNode node)
+        origin = node
+    end
+
+    /*
+    This action returns the key of the port on the origin box this node
+    came from, such as an input's key for a default value, or "" if none.
+    Attribute: Returns The port key, or "".
+    */
+    action GetOriginPort returns text
+        return originPort
+    end
+
+    /*
+    This action sets the key of the port on the origin box this node came
+    from.
+    Attribute: Parameter key The port key, or "".
+    */
+    action SetOriginPort(text key)
+        originPort = key
+    end
+
+    /*
+    This action returns a new node with this node's own values, such as its
+    name, description and a domain's fields, but no children, no parent and
+    no origin. A general node copies its name and description. A domain
+    that copies nodes, for example to convert graphs, overrides this in its
+    base node with a blueprint, so each of its node classes must say how it
+    is copied.
+    Attribute: Returns The copy.
+    */
+    action CopyNode returns ConceptNode
+        ConceptNode copy
+        copy:SetName(name)
+        copy:SetDescription(description)
+        return copy
+    end
+
+    /*
+    This action copies this node and everything under it, with CopyNode
+    for each node. The copy is a root. It walks without calling itself, so
+    deep trees can be copied.
+    Attribute: Returns The copy of this node, with copies of all its descendants.
+    */
+    action CopyTree returns ConceptNode
+        ConceptNode root = CopyNode()
+        Array<ConceptNode> originals
+        Array<ConceptNode> copies
+        originals:Add(me)
+        copies:Add(root)
+        repeat while not originals:IsEmpty()
+            ConceptNode original = originals:RemoveFromEnd()
+            ConceptNode copy = copies:RemoveFromEnd()
+            integer i = 0
+            repeat while i < original:GetSize()
+                ConceptNode child = original:Get(i)
+                ConceptNode childCopy = child:CopyNode()
+                copy:Add(childCopy)
+                originals:Add(child)
+                copies:Add(childCopy)
+                i = i + 1
+            end
+        end
+        return root
+    end
+
+    private action CheckNewChild(ConceptNode child)
+        if child = undefined
+            alert("I can't add undefined as a child of " + Describe(me) + ".")
+        end
+        if child:GetParent() not= undefined
+            alert("I can't add " + Describe(child) + " to " + Describe(me) + ", because it already has a parent, " + Describe(child:GetParent()) + ". A node can only have one parent: remove it from its parent first.")
+        end
+        ConceptNode node = me
+        repeat while node not= undefined
+            if node = child
+                if child = me
+                    alert("I can't add " + Describe(child) + " as a child of itself.")
+                end
+                alert("I can't add " + Describe(child) + " to " + Describe(me) + ", because " + Describe(me) + " is inside it. That would make a loop.")
+            end
+            node = node:GetParent()
+        end
+    end
+
+    private action CheckIndex(integer index, text verb)
+        if index < 0 or index >= children:GetSize()
+            if children:IsEmpty()
+                alert("I can't " + verb + " the child at position " + index + " of " + Describe(me) + ", because it has no children.")
+            end
+            alert("I can't " + verb + " the child at position " + index + " of " + Describe(me) + ", which has " + CountChildren() + ". The position must be from 0 to " + (children:GetSize() - 1) + ".")
+        end
+    end
+
+    private action CountChildren returns text
+        if children:GetSize() = 1
+            return "1 child"
+        end
+        return children:GetSize() + " children"
+    end
+
+    private action Describe(ConceptNode node) returns text
+        if node:GetName() = ""
+            return "a node with no name"
+        end
+        return "the node '" + node:GetName() + "'"
+    end
+end

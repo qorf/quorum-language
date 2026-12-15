@@ -14,6 +14,27 @@ use Libraries.Interface.Views.DrawableView
 use Libraries.Game.Graphics.Drawable
 use Libraries.Interface.Controls.Charts.Chart
 use Libraries.Interface.Controls.Charts.Writers.FlowchartWriter
+use Libraries.Interface.Undo.Edit
+use Libraries.Interface.Undo.EditManager
+use Libraries.Interface.Item
+use Libraries.Interface.Item2D
+use Libraries.Interface.Controls.ScrollPane
+use Libraries.Containers.HashTable
+use Libraries.Game.GameStateManager
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.BezierCurve
+use Libraries.Interface.Accessibility
+use Libraries.Interface.Events.FlowchartEvent
+use Libraries.Interface.Events.FlowchartListener
+use Libraries.Interface.Undo.FlowchartConnectEdit
+use Libraries.Interface.Undo.FlowchartDeleteEdit
+use Libraries.Interface.Undo.FlowchartDisconnectEdit
+use Libraries.Interface.Undo.FlowchartMoveEdit
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartMouseHandler
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPort
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartConnectionRules
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPortNode
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartRow
 
 /*
     The Flowchart class is a chart type that contains nodes and arrows that are traversable. 
@@ -65,6 +86,40 @@ class Flowchart is Chart
     FlowchartSelection selection
 
     FlowchartNode startNode = undefined
+
+    // Editing. See SetEditable.
+    public constant integer NODE_ADDED_EVENT = 0
+    public constant integer NODE_REMOVED_EVENT = 1
+    public constant integer NODE_MOVED_EVENT = 2
+    public constant integer ARROW_ADDED_EVENT = 3
+    public constant integer ARROW_REMOVED_EVENT = 4
+    // How near a port's centre a click must be, in pixels: half the port size (14) plus 4.
+    public constant number PORT_REACH = 11
+
+    boolean editable = false
+    integer gridSize = 20
+    boolean snapping = true
+    boolean gridVisible = true
+    integer gridWidth = -1
+    integer gridHeight = -1
+    Array<Drawable> gridLines
+    HashTable<text, boolean> validPairs
+    HashTable<integer, text> typeNames
+    HashTable<integer, ColorGroup> typeColors
+    number wireThickness = 3
+    FlowchartPort connectingPort = undefined
+    FlowchartConnectionRules connectionRules = undefined
+    Array<FlowchartNode> selectedNodes
+    EditManager edits
+    Array<FlowchartListener> listeners
+    FlowchartMouseHandler mouseHandler
+    boolean movingFocus = false
+    FlowchartArrow hoveredArrow = undefined
+    BezierCurve dragCurve
+    boolean dragCurveShown = false
+    Drawable selectionBox
+    boolean boxShown = false
+    boolean boxLoaded = false
 
     on create
         SetInterfaceOptionsKey("Flowchart")
@@ -330,32 +385,49 @@ class Flowchart is Chart
         startNode = node
     end
     /*
-        This action updates the node selection given the old node and connection arrow. This updates
-        the focus to a newly selected node.
+        This action updates the highlighting and focus after the selection
+        changes. The selection is a node, optionally with one of its ports,
+        optionally with an arrow reached from that node or port.
 
         Attribute: Parameter oldNode the old selected node.
-        Attribute: Parameter oldArrow the old arrow connecting the old and new node.
+        Attribute: Parameter oldPort the old selected port.
+        Attribute: Parameter oldArrow the old selected arrow.
     */
-    action OnSelectionChange(FlowchartNode oldNode, FlowchartArrow oldArrow)
+    action OnSelectionChange(FlowchartNode oldNode, FlowchartPort oldPort, FlowchartArrow oldArrow)
         FlowchartNode node = selection:GetNode()
+        FlowchartPort port = selection:GetPort()
         FlowchartArrow arrow = selection:GetArrow()
 
-        if oldArrow not= undefined and oldArrow:IsRenderingSelection()
+        if oldArrow not= undefined and oldArrow not= arrow and oldArrow:IsRenderingSelection()
             oldArrow:LostSelection()
         end
 
-        if oldNode not= undefined and oldNode:IsRenderingSelection()
+        if oldNode not= undefined and oldNode not= node and oldNode:IsRenderingSelection() and not selectedNodes:Has(oldNode)
             oldNode:LostSelection()
         end
 
-        if arrow = undefined
-            node:GainedSelection()
-            node:Focus()
-        else
-            arrow:SetNavigationText(oldNode)
-            arrow:GainedSelection()
-            arrow:Focus()
+        if node = undefined
+            return now
         end
+
+        if not node:IsRenderingSelection()
+            node:GainedSelection()
+        end
+
+        if arrow not= undefined
+            if port not= undefined and arrow:IsPortArrow()
+                arrow:SetPortNavigationText(port)
+            else
+                arrow:SetNavigationText(oldNode)
+            end
+            arrow:GainedSelection()
+            FocusQuietly(arrow)
+        elseif port not= undefined
+            FocusQuietly(port)
+        else
+            FocusQuietly(node)
+        end
+        ScrollToShow(node)
     end
 
     private action GenerateSummary returns text
@@ -364,22 +436,1347 @@ class Flowchart is Chart
 
     private action GenerateInfoTree()
     end
+
+    /* Returns true if the item is this Flowchart. */
+    private action IsThisChart(Item item) returns boolean
+        Item self = me
+        return item = self
+    end
+
+    /* Focuses an item unless it already has the focus, without changing the selection again. */
+    private action FocusQuietly(Item item)
+        if item:IsFocused()
+            return now
+        end
+        movingFocus = true
+        item:Focus()
+        movingFocus = false
+    end
+
+    /*
+        Nodes, ports and arrows call this when they get the focus by Tab or a
+        mouse click, so the selection follows the focus.
+    */
+    action FocusArrived(Item item)
+        if movingFocus
+            return now
+        end
+        if item is FlowchartPort
+            FlowchartPort port = cast(FlowchartPort, item)
+            if selection:GetPort() not= port or selection:GetArrow() not= undefined
+                selection:Set(port:GetNode(), port, undefined)
+            end
+        elseif item is FlowchartArrow
+            FlowchartArrow arrow = cast(FlowchartArrow, item)
+            if selection:GetArrow() not= arrow
+                if arrow:IsPortArrow()
+                    selection:Set(arrow:GetOrigin(), arrow:GetOriginPort(), arrow)
+                else
+                    selection:Set(arrow:GetOrigin(), undefined, arrow)
+                end
+            end
+        elseif item is FlowchartNode
+            FlowchartNode node = cast(FlowchartNode, item)
+            if selection:GetNode() not= node or selection:GetPort() not= undefined or selection:GetArrow() not= undefined
+                selection:Set(node, undefined, undefined)
+            end
+        end
+    end
+
     /*
         This action selects a specified flowchart node.
     */
     action Select(FlowchartNode node)
-        selection:Set(node, undefined)
+        selection:Set(node, undefined, undefined)
     end
     /*
         This action selects a specified flowchart node and arrow.
     */
     action Select(FlowchartNode node, FlowchartArrow arrow)
-        selection:Set(node, arrow)
+        selection:Set(node, undefined, arrow)
+    end
+    /*
+        This action selects a node and one of its ports, and optionally an
+        arrow reached from that port.
+    */
+    action Select(FlowchartNode node, FlowchartPort port, FlowchartArrow arrow)
+        selection:Set(node, port, arrow)
+    end
+
+    action GetFlowchartSelection returns FlowchartSelection
+        return selection
+    end
+
+    /*
+        Returns true when the focus is on this Flowchart or one of its nodes,
+        ports or arrows, rather than on a Control inside a node's row.
+    */
+    action IsFocusOnChartItem returns boolean
+        GameStateManager manager
+        Item focus = manager:GetFocus()
+        if focus = undefined
+            return false
+        end
+        if IsThisChart(focus)
+            return true
+        end
+        if focus is FlowchartNode or focus is FlowchartPort or focus is FlowchartArrow
+            return true
+        end
+        return false
+    end
+
+    /*
+        This action moves the selection to the left. On a node with ports,
+        LEFT goes to its first input. On an input, LEFT steps onto its arrow,
+        and again goes to the output at the other end. On an output, LEFT
+        returns to the node. Other nodes keep the original Flowchart keys.
+    */
+    action NavigateLeft
+        if not IsFocusOnChartItem()
+            return now
+        end
+        FlowchartNode node = selection:GetNode()
+        FlowchartPort port = selection:GetPort()
+        FlowchartArrow arrow = selection:GetArrow()
+
+        if port not= undefined and arrow not= undefined and arrow:IsPortArrow()
+            if port:IsOutgoing()
+                Select(node, port, undefined)
+            else
+                FlowchartPort other = arrow:GetOriginPort()
+                Select(other:GetNode(), other, undefined)
+            end
+            return now
+        end
+
+        if port not= undefined
+            if port:IsIncoming()
+                if port:IsConnected()
+                    Select(node, port, port:GetArrows():Get(0))
+                end
+            else
+                Select(node)
+            end
+            return now
+        end
+
+        if arrow = undefined and node is FlowchartPortNode
+            FlowchartPortNode portNode = cast(FlowchartPortNode, node)
+            Array<FlowchartPort> ports = portNode:GetIncomingPorts()
+            if not ports:IsEmpty()
+                Select(node, ports:Get(0), undefined)
+                return now
+            end
+        end
+
+        NavigateNodesLeft()
+    end
+
+    /*
+        This action moves the selection to the right: the mirror of
+        NavigateLeft, for outputs.
+    */
+    action NavigateRight
+        if not IsFocusOnChartItem()
+            return now
+        end
+        FlowchartNode node = selection:GetNode()
+        FlowchartPort port = selection:GetPort()
+        FlowchartArrow arrow = selection:GetArrow()
+
+        if port not= undefined and arrow not= undefined and arrow:IsPortArrow()
+            if port:IsIncoming()
+                Select(node, port, undefined)
+            else
+                FlowchartPort other = arrow:GetDestinationPort()
+                Select(other:GetNode(), other, undefined)
+            end
+            return now
+        end
+
+        if port not= undefined
+            if port:IsOutgoing()
+                if port:IsConnected()
+                    Select(node, port, port:GetArrows():Get(0))
+                end
+            else
+                Select(node)
+            end
+            return now
+        end
+
+        if arrow = undefined and node is FlowchartPortNode
+            FlowchartPortNode portNode = cast(FlowchartPortNode, node)
+            Array<FlowchartPort> ports = portNode:GetOutgoingPorts()
+            if not ports:IsEmpty()
+                Select(node, ports:Get(0), undefined)
+                return now
+            end
+        end
+
+        NavigateNodesRight()
+    end
+
+    /*
+        This action moves the selection up: to the previous port on the same
+        side, or the previous arrow of the same port. On a node or a
+        node-to-node arrow, it follows arrows as the original Flowchart did.
+    */
+    action NavigateUp
+        if not IsFocusOnChartItem()
+            return now
+        end
+        if StepAmongPorts(-1)
+            return now
+        end
+        NavigateNodesUp()
+    end
+
+    /*
+        This action moves the selection down: the mirror of NavigateUp.
+    */
+    action NavigateDown
+        if not IsFocusOnChartItem()
+            return now
+        end
+        if StepAmongPorts(1)
+            return now
+        end
+        NavigateNodesDown()
+    end
+
+    /* Moves among a port's arrows, or among a node's ports. Returns false if neither applies. */
+    private action StepAmongPorts(integer step) returns boolean
+        FlowchartNode node = selection:GetNode()
+        FlowchartPort port = selection:GetPort()
+        FlowchartArrow arrow = selection:GetArrow()
+        if port = undefined
+            return false
+        end
+
+        if arrow not= undefined and arrow:IsPortArrow()
+            Array<FlowchartArrow> siblings = port:GetArrows()
+            integer index = siblings:GetFirstLocation(arrow) + step
+            if index >= 0 and index < siblings:GetSize()
+                Select(node, port, siblings:Get(index))
+            end
+            return true
+        end
+
+        if node is FlowchartPortNode
+            FlowchartPortNode portNode = cast(FlowchartPortNode, node)
+            Array<FlowchartPort> ports = portNode:GetPortsOnSide(port)
+            integer index = ports:GetFirstLocation(port) + step
+            if index >= 0 and index < ports:GetSize()
+                Select(node, ports:Get(index), undefined)
+            end
+        end
+        return true
+    end
+
+    /*
+        Enter: on a port, starts a connection, or finishes one started on
+        another port. On an arrow, follows it to the other end.
+    */
+    action ActivateSelection
+        if not IsFocusOnChartItem()
+            return now
+        end
+        FlowchartNode node = selection:GetNode()
+        FlowchartPort port = selection:GetPort()
+        FlowchartArrow arrow = selection:GetArrow()
+
+        if arrow not= undefined
+            if port not= undefined and arrow:IsPortArrow()
+                if port:IsOutgoing()
+                    NavigateRight()
+                else
+                    NavigateLeft()
+                end
+            else
+                NavigateNodesDown()
+            end
+            return now
+        end
+
+        if port not= undefined and editable
+            if connectingPort = undefined
+                StartConnecting(port)
+            elseif connectingPort = port
+                CancelConnecting()
+            elseif CanConnect(connectingPort, port)
+                FlowchartPort source = connectingPort
+                CancelConnecting()
+                FlowchartArrow made = ConnectWithUndo(source, port)
+            else
+                // Say why, rather than doing nothing.
+                GameStateManager manager
+                Accessibility accessibility = manager:GetAccessibility()
+                if accessibility not= undefined
+                    accessibility:Notify(port, WhyNotConnect(connectingPort, port))
+                end
+            end
+        end
+    end
+
+    /*
+        Escape: cancels a connection; otherwise moves the focus from a port,
+        an arrow or a Control inside a row back to its node.
+    */
+    action CancelAction
+        if connectingPort not= undefined
+            CancelConnecting()
+            return now
+        end
+
+        GameStateManager manager
+        Item focus = manager:GetFocus()
+        if focus not= undefined and not IsFocusOnChartItem() and focus is Item2D
+            Item2D item = cast(Item2D, focus)
+            repeat until item = undefined or item is FlowchartNode
+                item = item:GetParent()
+            end
+            if item not= undefined
+                FlowchartNode owner = cast(FlowchartNode, item)
+                Select(owner)
+                FocusQuietly(owner)
+            end
+            return now
+        end
+
+        FlowchartNode node = selection:GetNode()
+        if node not= undefined and (selection:GetPort() not= undefined or selection:GetArrow() not= undefined)
+            Select(node)
+        end
+    end
+
+    /*
+        Delete: removes the selected arrow, all connections of the selected
+        port, or the selected nodes.
+    */
+    action DeleteSelection
+        if not editable or not IsFocusOnChartItem()
+            return now
+        end
+        FlowchartNode node = selection:GetNode()
+        FlowchartPort port = selection:GetPort()
+        FlowchartArrow arrow = selection:GetArrow()
+
+        if arrow not= undefined
+            Array<FlowchartArrow> one
+            one:Add(arrow)
+            DisconnectWithUndo(one)
+            if port not= undefined
+                Select(node, port, undefined)
+            elseif node not= undefined
+                Select(node)
+            end
+            return now
+        end
+
+        if port not= undefined
+            Array<FlowchartArrow> copy
+            integer i = 0
+            repeat while i < port:GetArrows():GetSize()
+                copy:Add(port:GetArrows():Get(i))
+                i = i + 1
+            end
+            DisconnectWithUndo(copy)
+            port:RefreshAccessibilityText()
+            return now
+        end
+
+        Array<FlowchartNode> nodes = GetNodesForAction()
+        if nodes:IsEmpty()
+            return now
+        end
+        DeleteNodesWithUndo(nodes)
+        FlowchartNode next = GetStartNode()
+        if next not= undefined
+            Select(next)
+        end
+    end
+
+    /* Shift+Space: adds the focused node to the selected nodes, or takes it out. */
+    action ToggleFocusedNodeSelection
+        if not IsFocusOnChartItem()
+            return now
+        end
+        FlowchartNode node = selection:GetNode()
+        if node not= undefined
+            ToggleNodeSelection(node)
+        end
+    end
+
+    /* Alt+arrows: moves the selected nodes by whole grid steps. */
+    action MoveSelectionBy(integer stepsX, integer stepsY)
+        if not editable or not IsFocusOnChartItem()
+            return now
+        end
+        Array<FlowchartNode> nodes = GetNodesForAction()
+        MoveNodesWithUndo(nodes, stepsX * gridSize, stepsY * gridSize)
+        if selection:GetNode() not= undefined
+            ScrollToShow(selection:GetNode())
+        end
+    end
+
+    /*
+        The nodes an action like Delete or Move applies to: the selected nodes
+        if the focused node is one of them, otherwise the focused node alone.
+    */
+    action GetNodesForAction returns Array<FlowchartNode>
+        Array<FlowchartNode> result
+        FlowchartNode node = selection:GetNode()
+        if node not= undefined and selectedNodes:Has(node)
+            integer i = 0
+            repeat while i < selectedNodes:GetSize()
+                result:Add(selectedNodes:Get(i))
+                i = i + 1
+            end
+        elseif node not= undefined
+            result:Add(node)
+        end
+        return result
+    end
+
+    /* Nodes picked with Shift+Space, Shift-click or a box drag. */
+    action GetSelectedNodes returns Array<FlowchartNode>
+        return selectedNodes
+    end
+
+    action ToggleNodeSelection(FlowchartNode node)
+        if selectedNodes:Has(node)
+            selectedNodes:Remove(node)
+            if node not= selection:GetNode()
+                node:LostSelection()
+            end
+        else
+            selectedNodes:Add(node)
+            if not node:IsRenderingSelection()
+                node:GainedSelection()
+            end
+        end
+        node:RefreshAccessibilityText()
+    end
+
+    /* Selects only the given node, dropping any other selected nodes. */
+    action SelectOnly(FlowchartNode node)
+        ClearNodeSelection()
+        selectedNodes:Add(node)
+        Select(node)
+    end
+
+    action ClearNodeSelection
+        integer i = 0
+        repeat while i < selectedNodes:GetSize()
+            FlowchartNode node = selectedNodes:Get(i)
+            if node not= selection:GetNode() and node:IsRenderingSelection()
+                node:LostSelection()
+            end
+            i = i + 1
+        end
+        selectedNodes:Empty()
+    end
+
+    /* Empties the selection completely, so nothing is highlighted. */
+    action ClearSelection
+        ClearNodeSelection()
+        FlowchartNode node = selection:GetNode()
+        FlowchartArrow arrow = selection:GetArrow()
+        if arrow not= undefined and arrow:IsRenderingSelection()
+            arrow:LostSelection()
+        end
+        if node not= undefined and node:IsRenderingSelection()
+            node:LostSelection()
+        end
+        selection:Set(undefined, undefined, undefined)
+    end
+
+    /*
+        Makes the Flowchart editable: nodes can be dragged, ports connected and
+        things deleted, with undo. A Flowchart is not editable by default, so
+        diagrams stay as they are.
+    */
+    action SetEditable(boolean editable)
+        if me:editable = editable
+            return now
+        end
+        me:editable = editable
+        if editable
+            mouseHandler:SetFlowchart(me)
+            AddMouseListener(mouseHandler)
+            AddMouseMovementListener(mouseHandler)
+        else
+            RemoveMouseListener(mouseHandler)
+            RemoveMouseMovementListener(mouseHandler)
+        end
+        RefreshGrid()
+    end
+
+    action IsEditable returns boolean
+        return editable
+    end
+
+    /* The distance between grid lines, and the step for snapping and keyboard moves. */
+    action SetGridSize(integer size)
+        if size < 2
+            size = 2
+        end
+        gridSize = size
+        gridWidth = -1
+        RefreshGrid()
+    end
+
+    action GetGridSize returns integer
+        return gridSize
+    end
+
+    /* Whether dragged nodes snap to the grid. */
+    action SetSnapping(boolean snapping)
+        me:snapping = snapping
+    end
+
+    action IsSnapping returns boolean
+        return snapping
+    end
+
+    /* Whether an editable Flowchart draws its grid. */
+    action ShowGrid(boolean show)
+        gridVisible = show
+        gridWidth = -1
+        RefreshGrid()
+    end
+
+    action IsShowingGrid returns boolean
+        return gridVisible
+    end
+
+    /* Rounds a coordinate to the grid when snapping is on. */
+    action Snap(number value) returns number
+        if not snapping
+            return value
+        end
+        return cast(integer, (value / gridSize) + 0.5) * gridSize
+    end
+
+    private action RefreshGrid
+        integer width = cast(integer, GetWidth())
+        integer height = cast(integer, GetHeight())
+        boolean wanted = editable and gridVisible and width > 0 and height > 0
+        if wanted and width = gridWidth and height = gridHeight
+            return now
+        end
+
+        integer i = 0
+        repeat while i < gridLines:GetSize()
+            Remove(gridLines:Get(i))
+            i = i + 1
+        end
+        gridLines:Empty()
+        gridWidth = width
+        gridHeight = height
+        if not wanted
+            return now
+        end
+
+        Color minor
+        minor:SetColor(1, 1, 1, 0.06)
+        Color major
+        major:SetColor(1, 1, 1, 0.14)
+        integer index = 0
+        integer x = 0
+        integer count = 0
+        repeat while x <= width
+            Drawable line
+            if count mod 5 = 0
+                line:LoadFilledRectangle(1, height, major)
+            else
+                line:LoadFilledRectangle(1, height, minor)
+            end
+            line:SetPosition(x, 0)
+            line:SetAcceptsMouseInput(false)
+            gridLines:Add(line)
+            Add(index, line)
+            index = index + 1
+            x = x + gridSize
+            count = count + 1
+        end
+        integer y = 0
+        count = 0
+        repeat while y <= height
+            Drawable line
+            if count mod 5 = 0
+                line:LoadFilledRectangle(width, 1, major)
+            else
+                line:LoadFilledRectangle(width, 1, minor)
+            end
+            line:SetPosition(0, y)
+            line:SetAcceptsMouseInput(false)
+            gridLines:Add(line)
+            Add(index, line)
+            index = index + 1
+            y = y + gridSize
+            count = count + 1
+        end
+    end
+
+    action Resize
+        parent:Control:Resize()
+        RefreshGrid()
+    end
+
+    /*
+        Adds an item to the Flowchart. Adding a node tells FlowchartListeners.
+    */
+    action Add(Item2D item)
+        parent:Control:Add(item)
+        if item is FlowchartNode
+            FlowchartNode node = cast(FlowchartNode, item)
+            node:RefreshAccessibilityText()
+            Notify(NODE_ADDED_EVENT, node, undefined)
+        end
+    end
+
+    /* All nodes in the Flowchart, in the order they were added. */
+    action GetNodes returns Array<FlowchartNode>
+        Array<FlowchartNode> result
+        Array<Item2D> items = GetChildren()
+        integer i = 0
+        repeat while i < items:GetSize()
+            if items:Get(i) is FlowchartNode
+                result:Add(cast(FlowchartNode, items:Get(i)))
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Lets ports of type "fromType" connect to ports of type "toType". Ports
+        of the same type can always connect.
+    */
+    action AddValidConnectionType(integer fromType, integer toType)
+        validPairs:Add(fromType + ":" + toType, true)
+    end
+
+    action RemoveValidConnectionType(integer fromType, integer toType)
+        boolean removed = validPairs:RemoveKey(fromType + ":" + toType)
+    end
+
+    action IsValidConnectionType(integer fromType, integer toType) returns boolean
+        if fromType = toType
+            return true
+        end
+        return validPairs:HasKey(fromType + ":" + toType)
+    end
+
+    /* A name for a port type, used when screen readers read ports. */
+    action SetTypeName(integer portType, text name)
+        typeNames:Add(portType, name)
+    end
+
+    action GetTypeName(integer portType) returns text
+        if typeNames:HasKey(portType)
+            return typeNames:GetValue(portType)
+        end
+        return "type " + portType
+    end
+
+    /* The color of ports of a type, and of arrows leaving them. */
+    action SetTypeColor(integer portType, ColorGroup color)
+        typeColors:Add(portType, color)
+    end
+
+    action GetTypeColor(integer portType) returns ColorGroup
+        if typeColors:HasKey(portType)
+            return typeColors:GetValue(portType)
+        end
+        Color color
+        integer index = portType mod 6
+        if index < 0
+            index = index + 6
+        end
+        if index = 0
+            color:SetColor(0.55, 0.75, 1, 1)
+        elseif index = 1
+            color:SetColor(0.6, 0.9, 0.5, 1)
+        elseif index = 2
+            color:SetColor(1, 0.75, 0.4, 1)
+        elseif index = 3
+            color:SetColor(0.85, 0.6, 1, 1)
+        elseif index = 4
+            color:SetColor(1, 0.55, 0.55, 1)
+        else
+            color:SetColor(0.9, 0.9, 0.9, 1)
+        end
+        return color
+    end
+
+    /* The thickness of port-to-port arrows. */
+    action SetWireThickness(number thickness)
+        wireThickness = thickness
+    end
+
+    action GetWireThickness returns number
+        return wireThickness
+    end
+
+    /*
+        Returns true if an arrow could join these two ports: one is an output,
+        the other an input, on different nodes, not already joined, and the
+        Flowchart allows their types. The order of the ports doesn't matter.
+        An input that already has an arrow can still be connected; the new
+        arrow replaces the old one.
+    */
+    action CanConnect(FlowchartPort first, FlowchartPort second) returns boolean
+        return WhyNotConnect(first, second) = ""
+    end
+
+    /*
+        Returns a sentence saying why two ports can't be joined, such as
+        "Both ports are inputs.", or "" if they can. The connection rules,
+        if set, give the reason for types; otherwise the type table does.
+    */
+    action WhyNotConnect(FlowchartPort first, FlowchartPort second) returns text
+        if first = undefined or second = undefined
+            return "There is no port to connect to."
+        end
+        if first = second
+            return "A port can't connect to itself."
+        end
+        if first:GetDirection() = second:GetDirection()
+            if first:IsIncoming()
+                return "Both ports are inputs. Connect an output to an input."
+            end
+            return "Both ports are outputs. Connect an output to an input."
+        end
+        FlowchartPort fromPort = first
+        FlowchartPort toPort = second
+        if first:IsIncoming()
+            fromPort = second
+            toPort = first
+        end
+        if fromPort:GetNode() = undefined or toPort:GetNode() = undefined
+            return "A port that isn't on a node can't be connected."
+        end
+        if fromPort:GetNode() = toPort:GetNode()
+            return "Both ports are on the same node."
+        end
+        if FindArrow(fromPort, toPort) not= undefined
+            return "These ports are already connected."
+        end
+        if connectionRules not= undefined
+            return connectionRules:WhyNotConnect(fromPort, toPort)
+        end
+        if not IsValidConnectionType(fromPort:GetPortType(), toPort:GetPortType())
+            return "A " + GetTypeName(fromPort:GetPortType()) + " output can't go into a " + GetTypeName(toPort:GetPortType()) + " input."
+        end
+        return ""
+    end
+
+    /*
+        Sets the rules that decide which outputs can be wired to which
+        inputs, in place of the type table. Undefined goes back to the table.
+    */
+    action SetConnectionRules(FlowchartConnectionRules rules)
+        connectionRules = rules
+    end
+
+    /* Returns the connection rules, or undefined if the type table is used. */
+    action GetConnectionRules returns FlowchartConnectionRules
+        return connectionRules
+    end
+
+    /* Returns the arrow from an output to an input, or undefined. */
+    action FindArrow(FlowchartPort fromPort, FlowchartPort toPort) returns FlowchartArrow
+        if fromPort = undefined or toPort = undefined
+            return undefined
+        end
+        Array<FlowchartArrow> arrows = fromPort:GetArrows()
+        integer i = 0
+        repeat while i < arrows:GetSize()
+            if arrows:Get(i):GetDestinationPort() = toPort
+                return arrows:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Joins an output port to an input port with an arrow, and returns it.
+        The ports can be given in either order. Returns undefined if
+        CanConnect is false. An arrow already on the input is removed first.
+        This is not recorded for undo; see ConnectWithUndo.
+    */
+    action Connect(FlowchartPort first, FlowchartPort second) returns FlowchartArrow
+        if not CanConnect(first, second)
+            return undefined
+        end
+        FlowchartPort fromPort = first
+        FlowchartPort toPort = second
+        if first:IsIncoming()
+            fromPort = second
+            toPort = first
+        end
+
+        repeat while toPort:IsConnected()
+            Disconnect(toPort:GetArrows():Get(0))
+        end
+
+        FlowchartArrow arrow
+        Add(arrow)
+        arrow:SetPorts(fromPort, toPort)
+        fromPort:AddArrow(arrow)
+        toPort:AddArrow(arrow)
+        FlowchartNode fromNode = fromPort:GetNode()
+        FlowchartNode toNode = toPort:GetNode()
+        fromNode:AddOutArrow(arrow)
+        toNode:AddInArrow(arrow)
+        fromNode:RefreshAccessibilityText()
+        toNode:RefreshAccessibilityText()
+        Notify(ARROW_ADDED_EVENT, undefined, arrow)
+        return arrow
+    end
+
+    /* Removes an arrow, port-to-port or node-to-node. Not recorded for undo. */
+    action Disconnect(FlowchartArrow arrow)
+        if arrow = undefined
+            return now
+        end
+        FlowchartPort fromPort = arrow:GetOriginPort()
+        FlowchartPort toPort = arrow:GetDestinationPort()
+        if fromPort not= undefined
+            fromPort:RemoveArrow(arrow)
+        end
+        if toPort not= undefined
+            toPort:RemoveArrow(arrow)
+        end
+        FlowchartNode fromNode = arrow:GetOrigin()
+        FlowchartNode toNode = arrow:GetDestination()
+        if fromNode not= undefined
+            fromNode:RemoveArrow(arrow)
+        end
+        if toNode not= undefined
+            toNode:RemoveArrow(arrow)
+        end
+        if hoveredArrow = arrow
+            hoveredArrow = undefined
+        end
+        boolean wasSelected = selection:GetArrow() = arrow
+        boolean removed = Remove(arrow)
+        if fromNode not= undefined
+            fromNode:RefreshAccessibilityText()
+        end
+        if toNode not= undefined
+            toNode:RefreshAccessibilityText()
+        end
+        if wasSelected
+            FlowchartNode node = selection:GetNode()
+            FlowchartPort port = selection:GetPort()
+            if node not= undefined and IsThisChart(node:GetParent())
+                selection:Set(node, port, undefined)
+            else
+                ClearSelection()
+            end
+        end
+        Notify(ARROW_REMOVED_EVENT, undefined, arrow)
+    end
+
+    /* Removes a node and every arrow touching it. Not recorded for undo. */
+    action RemoveNode(FlowchartNode node)
+        if node = undefined
+            return now
+        end
+        Array<FlowchartArrow> arrows
+        integer i = 0
+        repeat while i < node:GetInArrows():GetSize()
+            arrows:Add(node:GetInArrows():Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < node:GetOutArrows():GetSize()
+            arrows:Add(node:GetOutArrows():Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < arrows:GetSize()
+            Disconnect(arrows:Get(i))
+            i = i + 1
+        end
+        selectedNodes:Remove(node)
+        if node:IsRenderingSelection()
+            node:LostSelection()
+        end
+        if selection:GetNode() = node
+            selection:Set(undefined, undefined, undefined)
+        end
+        if startNode = node
+            startNode = undefined
+        end
+        boolean removed = Remove(node)
+        Notify(NODE_REMOVED_EVENT, node, undefined)
+    end
+
+    /* Moves a node with ports to a new place. Not recorded for undo. */
+    action MoveNode(FlowchartPortNode node, number x, number y)
+        node:SetLocation(x, y)
+        Notify(NODE_MOVED_EVENT, node, undefined)
+    end
+
+    /* Connect, recorded for undo. */
+    action ConnectWithUndo(FlowchartPort first, FlowchartPort second) returns FlowchartArrow
+        if not CanConnect(first, second)
+            return undefined
+        end
+        FlowchartPort fromPort = first
+        FlowchartPort toPort = second
+        if first:IsIncoming()
+            fromPort = second
+            toPort = first
+        end
+        FlowchartPort replaced = undefined
+        if toPort:IsConnected()
+            replaced = toPort:GetArrows():Get(0):GetOriginPort()
+        end
+        FlowchartArrow arrow = Connect(fromPort, toPort)
+        if arrow not= undefined
+            FlowchartConnectEdit edit
+            edit:SetFlowchart(me)
+            edit:Set(fromPort, toPort, replaced)
+            edits:Add(edit)
+        end
+        return arrow
+    end
+
+    /* Removes arrows, recorded for undo as one step. */
+    action DisconnectWithUndo(Array<FlowchartArrow> arrows)
+        FlowchartDisconnectEdit edit
+        edit:SetFlowchart(me)
+        integer i = 0
+        repeat while i < arrows:GetSize()
+            FlowchartArrow arrow = arrows:Get(i)
+            if arrow:IsPortArrow()
+                edit:Add(arrow:GetOriginPort(), arrow:GetDestinationPort())
+            end
+            Disconnect(arrow)
+            i = i + 1
+        end
+        if not edit:IsEmpty()
+            edits:Add(edit)
+        end
+    end
+
+    /* Deletes nodes and their arrows, recorded for undo as one step. */
+    action DeleteNodesWithUndo(Array<FlowchartNode> nodes)
+        FlowchartDeleteEdit edit
+        edit:SetFlowchart(me)
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            edit:AddNode(nodes:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < nodes:GetSize()
+            RemoveNode(nodes:Get(i))
+            i = i + 1
+        end
+        if not edit:IsEmpty()
+            edits:Add(edit)
+        end
+    end
+
+    /* Moves nodes with ports by a distance, recorded for undo. */
+    action MoveNodesWithUndo(Array<FlowchartNode> nodes, number dx, number dy)
+        FlowchartMoveEdit edit
+        edit:SetFlowchart(me)
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            if nodes:Get(i) is FlowchartPortNode
+                FlowchartPortNode node = cast(FlowchartPortNode, nodes:Get(i))
+                number x = node:GetLocationX()
+                number y = node:GetLocationY()
+                edit:Add(node, x, y, x + dx, y + dy)
+                MoveNode(node, x + dx, y + dy)
+            end
+            i = i + 1
+        end
+        if not edit:IsEmpty()
+            edits:Add(edit)
+        end
+    end
+
+    /* Records an edit made elsewhere, such as by a mouse drag, for undo. */
+    action AddEdit(Edit edit)
+        edits:Add(edit)
+    end
+
+    action GetEditManager returns EditManager
+        return edits
+    end
+
+    action Undo
+        CancelConnecting()
+        edits:Undo()
+        RepairSelection()
+    end
+
+    action Redo
+        CancelConnecting()
+        edits:Redo()
+        RepairSelection()
+    end
+
+    /* After undo or redo, drops selections of things no longer in the Flowchart. */
+    private action RepairSelection
+        FlowchartNode node = selection:GetNode()
+        FlowchartArrow arrow = selection:GetArrow()
+        if node not= undefined and not IsThisChart(node:GetParent())
+            ClearSelection()
+            FlowchartNode first = GetStartNode()
+            if first not= undefined
+                Select(first)
+            end
+        elseif arrow not= undefined and not IsThisChart(arrow:GetParent())
+            selection:Set(node, selection:GetPort(), undefined)
+        end
+        integer i = selectedNodes:GetSize()
+        repeat while i > 0
+            i = i - 1
+            if not IsThisChart(selectedNodes:Get(i):GetParent())
+                FlowchartNode gone = selectedNodes:RemoveAt(i)
+            end
+        end
+    end
+
+    /*
+        Starts connecting from a port with the keyboard. Other ports'
+        descriptions then say whether Enter can connect them.
+    */
+    action StartConnecting(FlowchartPort port)
+        connectingPort = port
+        HighlightTargets(port)
+        RefreshAllPortText()
+    end
+
+    action CancelConnecting
+        if connectingPort = undefined
+            return now
+        end
+        connectingPort = undefined
+        HighlightTargets(undefined)
+        RefreshAllPortText()
+    end
+
+    action IsConnecting returns boolean
+        return connectingPort not= undefined
+    end
+
+    action GetConnectingPort returns FlowchartPort
+        return connectingPort
+    end
+
+    /* Highlights every port the given port can connect to; undefined clears them. */
+    action HighlightTargets(FlowchartPort source)
+        Array<FlowchartNode> nodes = GetNodes()
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            if nodes:Get(i) is FlowchartPortNode
+                FlowchartPortNode node = cast(FlowchartPortNode, nodes:Get(i))
+                Array<FlowchartRow> rows = node:GetRows()
+                integer j = 0
+                repeat while j < rows:GetSize()
+                    HighlightIfTarget(rows:Get(j):GetIncomingPort(), source)
+                    HighlightIfTarget(rows:Get(j):GetOutgoingPort(), source)
+                    j = j + 1
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    private action HighlightIfTarget(FlowchartPort port, FlowchartPort source)
+        if port = undefined
+            return now
+        end
+        port:SetHighlighted(source not= undefined and (port = source or CanConnect(source, port)))
+    end
+
+    private action RefreshAllPortText
+        Array<FlowchartNode> nodes = GetNodes()
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            nodes:Get(i):RefreshAccessibilityText()
+            i = i + 1
+        end
+    end
+
+    /* The port whose dot is at a point in this Flowchart's coordinates, or undefined. */
+    action GetPortAt(number x, number y) returns FlowchartPort
+        Array<FlowchartNode> nodes = GetNodes()
+        integer i = nodes:GetSize()
+        repeat while i > 0
+            i = i - 1
+            if nodes:Get(i) is FlowchartPortNode
+                FlowchartPortNode node = cast(FlowchartPortNode, nodes:Get(i))
+                Array<FlowchartRow> rows = node:GetRows()
+                integer j = 0
+                repeat while j < rows:GetSize()
+                    if IsNearPort(rows:Get(j):GetIncomingPort(), x, y)
+                        return rows:Get(j):GetIncomingPort()
+                    end
+                    if IsNearPort(rows:Get(j):GetOutgoingPort(), x, y)
+                        return rows:Get(j):GetOutgoingPort()
+                    end
+                    j = j + 1
+                end
+            end
+        end
+        return undefined
+    end
+
+    private action IsNearPort(FlowchartPort port, number x, number y) returns boolean
+        if port = undefined
+            return false
+        end
+        number dx = port:GetChartCenterX() - x
+        number dy = port:GetChartCenterY() - y
+        number reach = PORT_REACH
+        return dx * dx + dy * dy <= reach * reach
+    end
+
+    /* The topmost node at a point in this Flowchart's coordinates, or undefined. */
+    action GetNodeAt(number x, number y) returns FlowchartNode
+        Array<Item2D> items = GetChildren()
+        integer i = items:GetSize()
+        repeat while i > 0
+            i = i - 1
+            if items:Get(i) is FlowchartNode
+                FlowchartNode node = cast(FlowchartNode, items:Get(i))
+                if node:IsShowing() and x >= node:GetX() and x <= node:GetX() + node:GetWidth() and y >= node:GetY() and y <= node:GetY() + node:GetHeight()
+                    return node
+                end
+            end
+        end
+        return undefined
+    end
+
+    /* The arrow whose line passes near a point in this Flowchart's coordinates, or undefined. */
+    action GetArrowAt(number x, number y) returns FlowchartArrow
+        Array<Item2D> items = GetChildren()
+        integer i = items:GetSize()
+        repeat while i > 0
+            i = i - 1
+            if items:Get(i) is FlowchartArrow
+                FlowchartArrow arrow = cast(FlowchartArrow, items:Get(i))
+                if arrow:Contains(x + GetGlobalX(), y + GetGlobalY())
+                    return arrow
+                end
+            end
+        end
+        return undefined
+    end
+
+    /* Draws the arrow under the mouse brighter. */
+    action SetHoveredArrow(FlowchartArrow arrow)
+        if hoveredArrow = arrow
+            return now
+        end
+        if hoveredArrow not= undefined
+            hoveredArrow:SetHovered(false)
+        end
+        hoveredArrow = arrow
+        if arrow not= undefined
+            arrow:SetHovered(true)
+        end
+    end
+
+    /* Shows the curve that follows the mouse while a connection is dragged. */
+    action ShowDragCurve(FlowchartPort source, number x, number y)
+        if not dragCurveShown
+            boolean removed = Remove(dragCurve)
+            dragCurve:SetAcceptsMouseInput(false)
+            parent:Control:Add(dragCurve)
+            dragCurveShown = true
+        end
+        dragCurve:SetPosition(0, 0)
+        dragCurve:SetSize(GetWidth(), GetHeight())
+        dragCurve:SetLineThickness(wireThickness)
+        dragCurve:SetBackgroundColor(source:GetPortColor())
+        number x1 = source:GetChartCenterX()
+        number y1 = source:GetChartCenterY()
+        number pull = x - x1
+        if pull < 0
+            pull = -pull
+        end
+        pull = pull * 0.5
+        if pull < 50
+            pull = 50
+        end
+        if source:IsOutgoing()
+            dragCurve:Set(x1, y1, x1 + pull, y1, x - pull, y, x, y)
+        else
+            dragCurve:Set(x, y, x + pull, y, x1 - pull, y1, x1, y1)
+        end
+    end
+
+    action HideDragCurve
+        if dragCurveShown
+            boolean removed = Remove(dragCurve)
+            dragCurveShown = false
+        end
+    end
+
+    /* Shows the rectangle drawn while box-selecting, in this Flowchart's coordinates. */
+    action ShowSelectionBox(number x1, number y1, number x2, number y2)
+        if not boxShown
+            if not boxLoaded
+                Color fill
+                fill:SetColor(0.4, 0.6, 1, 0.2)
+                selectionBox:LoadFilledRectangle(1, 1, fill)
+                selectionBox:SetAcceptsMouseInput(false)
+                boxLoaded = true
+            end
+            parent:Control:Add(selectionBox)
+            boxShown = true
+        end
+        number left = x1
+        number bottom = y1
+        if x2 < left
+            left = x2
+        end
+        if y2 < bottom
+            bottom = y2
+        end
+        number width = x2 - x1
+        number height = y2 - y1
+        if width < 0
+            width = -width
+        end
+        if height < 0
+            height = -height
+        end
+        selectionBox:SetPosition(left, bottom)
+        selectionBox:SetSize(width, height)
+    end
+
+    /* Hides the box and selects every node it touches. */
+    action FinishSelectionBox(number x1, number y1, number x2, number y2, boolean adding)
+        if boxShown
+            boolean removed = Remove(selectionBox)
+            boxShown = false
+        end
+        number left = x1
+        number right = x2
+        if x2 < x1
+            left = x2
+            right = x1
+        end
+        number bottom = y1
+        number top = y2
+        if y2 < y1
+            bottom = y2
+            top = y1
+        end
+        if not adding
+            ClearSelection()
+        end
+        Array<FlowchartNode> nodes = GetNodes()
+        FlowchartNode first = undefined
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            FlowchartNode node = nodes:Get(i)
+            if node:GetX() <= right and node:GetX() + node:GetWidth() >= left and node:GetY() <= top and node:GetY() + node:GetHeight() >= bottom
+                if not selectedNodes:Has(node)
+                    ToggleNodeSelection(node)
+                end
+                if first = undefined
+                    first = node
+                end
+            end
+            i = i + 1
+        end
+        if first not= undefined
+            Select(first)
+        end
+    end
+
+    /* The ScrollPane this Flowchart is in, or undefined. */
+    action GetScrollPane returns ScrollPane
+        Item2D item = GetParent()
+        repeat until item = undefined or item is ScrollPane
+            item = item:GetParent()
+        end
+        if item = undefined
+            return undefined
+        end
+        return cast(ScrollPane, item)
+    end
+
+    /* Scrolls the surrounding ScrollPane, if any, so the item is in view. */
+    action ScrollToShow(Item2D item)
+        ScrollPane pane = GetScrollPane()
+        if pane not= undefined and item not= undefined
+            pane:ScrollToShow(item)
+        end
+    end
+
+    /*
+    Moves the view of the surrounding ScrollPane, if any, by a distance in
+    pixels, so the content follows the mouse. A scroll percentage is a part
+    of the whole scroll region (the pane moves its content by the percentage
+    times the region's size), so the distance is divided by the region's
+    size. The pane stops at the region's edges.
+    */
+    action PanBy(number dx, number dy)
+        ScrollPane pane = GetScrollPane()
+        if pane = undefined
+            return now
+        end
+        number regionWidth = pane:GetTotalContentWidth()
+        number regionHeight = pane:GetTotalContentHeight()
+        if regionWidth > pane:GetWidth()
+            pane:SetScrollPercentageX(Clamp(pane:GetScrollPercentageX() - dx / regionWidth))
+        end
+        if regionHeight > pane:GetHeight()
+            pane:SetScrollPercentageY(Clamp(pane:GetScrollPercentageY() + dy / regionHeight))
+        end
+    end
+
+    private action Clamp(number value) returns number
+        if value < 0
+            return 0
+        elseif value > 1
+            return 1
+        end
+        return value
+    end
+
+    action AddFlowchartListener(FlowchartListener listener)
+        listeners:Add(listener)
+    end
+
+    action RemoveFlowchartListener(FlowchartListener listener)
+        boolean removed = listeners:Remove(listener)
+    end
+
+    private action Notify(integer eventType, FlowchartNode node, FlowchartArrow arrow)
+        if listeners:IsEmpty()
+            return now
+        end
+        FlowchartEvent event
+        event:Set(eventType, me, node, arrow)
+        integer i = 0
+        repeat while i < listeners:GetSize()
+            listeners:Get(i):FlowchartChanged(event)
+            i = i + 1
+        end
     end
     /*
         This action updates a selected node as the node to the left.
     */
-    action NavigateLeft
+    private action NavigateNodesLeft
         if selection:IsEmpty()
             Select(GetStartNode())
             return now
@@ -435,7 +1832,7 @@ class Flowchart is Chart
     /*
         This action updates a selected node as the node to the right.
     */
-    action NavigateRight
+    private action NavigateNodesRight
         if selection:IsEmpty()
             Select(GetStartNode())
             return now
@@ -490,7 +1887,7 @@ class Flowchart is Chart
     /*
         This action updates a selected node as the node below.
     */
-    action NavigateDown
+    private action NavigateNodesDown
         if selection:IsEmpty()
             Select(GetStartNode())
             return now
@@ -512,7 +1909,7 @@ class Flowchart is Chart
     /*
         This action updates a selected node as the node above.
     */
-    action NavigateUp
+    private action NavigateNodesUp
         if selection:IsEmpty()
             Select(GetStartNode())
             return now

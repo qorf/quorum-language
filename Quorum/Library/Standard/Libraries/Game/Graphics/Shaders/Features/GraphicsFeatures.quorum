@@ -1,0 +1,47 @@
+package Libraries.Game.Graphics.Shaders.Features
+
+use Libraries.Game.GameStateManager
+use Libraries.Game.Graphics.Shaders.ShaderManager
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+
+/*
+The GraphicsFeatures class finds which backend the running game draws with,
+and names the three levels of support a feature can have on a backend:
+NATIVE (supported directly), EMULATED (provided by a fallback) or
+UNAVAILABLE. ShaderOperations uses the levels to say how each library
+function is supported in WGSL.
+
+Detect must be called after the game has started.
+*/
+class GraphicsFeatures
+    public constant integer NATIVE = 1
+    public constant integer EMULATED = 2
+    public constant integer UNAVAILABLE = 3
+
+    BackendKind backends
+    integer backend = 0
+
+    /*
+    This action finds the backend of the running game. It must be called
+    after the game has started.
+    */
+    action Detect
+        GameStateManager gameState
+        ShaderManager manager = gameState:GetShaderManager()
+        if manager:IsVulkan()
+            backend = backends:VULKAN_GLSL_450
+        elseif manager:IsOpenGLES()
+            backend = backends:GLSL_ES_300
+        else
+            backend = backends:GLSL_410
+        end
+    end
+
+    /*
+    This action returns the backend Detect found, a BackendKind constant, or
+    0 before Detect is called.
+    */
+    action GetBackend returns integer
+        return backend
+    end
+end

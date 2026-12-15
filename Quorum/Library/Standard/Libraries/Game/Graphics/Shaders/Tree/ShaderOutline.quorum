@@ -1,0 +1,66 @@
+package Libraries.Game.Graphics.Shaders.Tree
+
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+use Libraries.Containers.AbstractConceptTree.ConceptTreeWalker
+
+/*
+The ShaderOutline class reads a shader tree as an indented outline: one
+line per node, with its label and, for an expression, its type. Tests
+compare outlines, error messages can quote them, and a screen reader can
+read them.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Tree.ShaderOutline
+
+ShaderOutline outline
+output outline:Write(program)
+*/
+class ShaderOutline is ShaderListener
+    text result = ""
+    text lf = ""
+    integer depth = 0
+
+    on create
+        lf = lf:GetLineFeed()
+    end
+
+    /*
+    This action writes the outline of a tree, or a part of one.
+    Attribute: Parameter root Where to start.
+    Attribute: Returns The outline, one line per node.
+    */
+    action Write(ShaderNode root) returns text
+        result = ""
+        depth = 0
+        ConceptTreeWalker walker
+        walker:Walk(root, me)
+        return result
+    end
+
+    action Enter(ConceptNode node)
+        text line = ""
+        integer i = 0
+        repeat while i < depth
+            line = line + "  "
+            i = i + 1
+        end
+        if node is ShaderNode
+            ShaderNode shaderNode = cast(ShaderNode, node)
+            line = line + shaderNode:GetLabel()
+            if shaderNode:IsExpression() and shaderNode:GetShaderType() not= undefined
+                line = line + " : " + shaderNode:GetShaderType():GetName()
+            end
+        else
+            line = line + node:GetName()
+        end
+        if result not= ""
+            result = result + lf
+        end
+        result = result + line
+        depth = depth + 1
+    end
+
+    action Exit(ConceptNode node)
+        depth = depth - 1
+    end
+end

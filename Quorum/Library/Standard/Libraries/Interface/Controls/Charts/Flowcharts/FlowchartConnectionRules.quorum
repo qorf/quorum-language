@@ -1,0 +1,55 @@
+package Libraries.Interface.Controls.Charts.Flowcharts
+
+/*
+The FlowchartConnectionRules class decides which outputs a Flowchart lets
+the user wire to which inputs, and says why a wire isn't allowed. Give a
+chart one with SetConnectionRules to check wires against something richer
+than the chart's table of port type pairs, such as a graph's own rules.
+
+The chart checks the basics itself first: one port is an output and the
+other an input, they are on different nodes, and they aren't already
+joined. Only then does it ask the rules. By default the rules use the
+chart's type table, as a chart without rules does.
+
+Attribute: Example
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartConnectionRules
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPort
+
+class EvenRules is FlowchartConnectionRules
+    action CanConnect(FlowchartPort fromPort, FlowchartPort toPort) returns boolean
+        return fromPort:GetPortType() mod 2 = toPort:GetPortType() mod 2
+    end
+
+    action WhyNotConnect(FlowchartPort fromPort, FlowchartPort toPort) returns text
+        if CanConnect(fromPort, toPort)
+            return ""
+        end
+        return "Even ports only connect to even ports."
+    end
+end
+*/
+class FlowchartConnectionRules
+    /*
+    This action says whether an output may be wired to an input.
+    Attribute: Parameter fromPort The output.
+    Attribute: Parameter toPort The input.
+    Attribute: Returns True if the wire is allowed.
+    */
+    action CanConnect(FlowchartPort fromPort, FlowchartPort toPort) returns boolean
+        return fromPort:GetFlowchart():IsValidConnectionType(fromPort:GetPortType(), toPort:GetPortType())
+    end
+
+    /*
+    This action says why an output may not be wired to an input, in a
+    sentence a screen reader can read, or "" if it may.
+    Attribute: Parameter fromPort The output.
+    Attribute: Parameter toPort The input.
+    Attribute: Returns The reason, or "".
+    */
+    action WhyNotConnect(FlowchartPort fromPort, FlowchartPort toPort) returns text
+        if CanConnect(fromPort, toPort)
+            return ""
+        end
+        return "A " + fromPort:GetFlowchart():GetTypeName(fromPort:GetPortType()) + " output can't go into a " + fromPort:GetFlowchart():GetTypeName(toPort:GetPortType()) + " input."
+    end
+end

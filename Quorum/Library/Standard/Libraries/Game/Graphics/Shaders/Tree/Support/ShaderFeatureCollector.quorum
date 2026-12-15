@@ -1,0 +1,170 @@
+package Libraries.Game.Graphics.Shaders.Tree.Support
+
+use Libraries.Game.Graphics.Shaders.Tree.ShaderProvidedValue
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypeRules
+use Libraries.Game.Graphics.Shaders.Tree.ShaderOperations
+use Libraries.Game.Graphics.Shaders.Tree.ShaderOperation
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+use Libraries.Game.Graphics.Shaders.Tree.ShaderListener
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.AbstractConceptTree.ConceptTreeWalker
+use Libraries.Game.Graphics.Shaders.Features.GraphicsFeatures
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Shaders.Tree.Statements.RawCodeNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.all
+
+/*
+The ShaderFeatureCollector class finds out what a shader tree uses: its
+provided values, such as the item's size, its library functions, the
+helper functions it calls, and code written in one language. It replaces
+features declared by hand: what a shader needs is visible in its tree.
+
+The generator uses it to add an input's slot only when the shader reads
+it, to include only the helper functions a stage calls, and to say in
+one sentence why a shader can't be written for a language.
+
+Code in a RawCodeNode is GLSL text, so the collector also looks in it for
+calls of the accessor provided_itemSize, which such code can use.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
+
+ShaderFeatureCollector collector
+collector:Collect(fragmentBlock)
+ShaderProvidedValue providedValues
+output collector:UsesProvidedValue(providedValues:ITEM_SIZE)
+*/
+class ShaderFeatureCollector is ShaderListener
+    HashTable<integer, boolean> providedValues
+    HashTable<integer, boolean> operationsUsed
+    Array<integer> operationOrder
+    HashTable<text, boolean> calls
+    Array<text> callOrder
+    ShaderTypeRules rules
+    boolean rawCode = false
+    boolean rawWithoutGLSL = false
+    boolean rawWithoutWGSL = false
+    boolean samplesTextures = false
+
+    /*
+    This action adds what a tree, or a part of one, uses to what has been
+    collected so far.
+    Attribute: Parameter root The tree or part.
+    */
+    action Collect(ShaderNode root)
+        if root = undefined
+            return now
+        end
+        ConceptTreeWalker walker
+        walker:Walk(root, me)
+    end
+
+    /*
+    This action says whether a provided value is read.
+    Attribute: Parameter providedValue A ShaderProvidedValue constant, such as ITEM_SIZE.
+    */
+    action UsesProvidedValue(integer providedValue) returns boolean
+        return providedValues:HasKey(providedValue)
+    end
+
+    /*
+    This action says whether a library function is used.
+    Attribute: Parameter key A ShaderOperations constant.
+    */
+    action UsesOperation(integer key) returns boolean
+        return operationsUsed:HasKey(key)
+    end
+
+    /*
+    This action returns the keys of the helper functions called, in the
+    order first seen.
+    */
+    action GetCalls returns Array<text>
+        return callOrder
+    end
+
+    /*
+    This action says whether the tree has code written in a language.
+    */
+    action HasRawCode returns boolean
+        return rawCode
+    end
+
+    /*
+    This action says whether a texture is sampled.
+    */
+    action SamplesTextures returns boolean
+        return samplesTextures
+    end
+
+    /*
+    This action returns a sentence for each thing collected that a language
+    can't do, such as a library function it lacks or code with no version
+    in it.
+    Attribute: Parameter backend A BackendKind constant.
+    Attribute: Returns The sentences, or an empty array.
+    */
+    action GetUnavailable(integer backend) returns Array<text>
+        Array<text> result
+        BackendKind backends
+        GraphicsFeatures features
+        ShaderOperations operations
+        integer i = 0
+        repeat while i < operationOrder:GetSize()
+            ShaderOperation operation = operations:Get(operationOrder:Get(i))
+            if operation:GetSupport(backend) = features:UNAVAILABLE
+                result:Add("it uses " + operation:GetName() + ", which " + backends:GetName(backend) + " doesn't have")
+            end
+            i = i + 1
+        end
+        if backend = backends:WGSL and rawWithoutWGSL
+            result:Add("it has code written only in GLSL")
+        end
+        if backend not= backends:WGSL and rawWithoutGLSL
+            result:Add("it has code written only in WGSL")
+        end
+        return result
+    end
+
+    action ExitProvidedValue(ProvidedValueNode node)
+        providedValues:Set(node:GetProvidedValue(), true)
+    end
+
+    action ExitLibraryCall(LibraryCallNode node)
+        if not operationsUsed:HasKey(node:GetOperation())
+            operationsUsed:Add(node:GetOperation(), true)
+            operationOrder:Add(node:GetOperation())
+        end
+    end
+
+    action ExitCall(CallNode node)
+        text key = rules:GetCallKey(node)
+        if not calls:HasKey(key)
+            calls:Add(key, true)
+            callOrder:Add(key)
+        end
+    end
+
+    action ExitSample(SampleNode node)
+        samplesTextures = true
+    end
+
+    action ExitSampleLevel(SampleLevelNode node)
+        samplesTextures = true
+    end
+
+    action ExitRawCode(RawCodeNode node)
+        rawCode = true
+        if not node:HasGLSL()
+            rawWithoutGLSL = true
+        end
+        if not node:HasWGSL()
+            rawWithoutWGSL = true
+        end
+        if node:GetGlslCode():Contains("provided_itemSize(")
+            ShaderProvidedValue values
+            providedValues:Set(values:ITEM_SIZE, true)
+        end
+    end
+end

@@ -1,0 +1,335 @@
+package Libraries.Game.Graphics.Shaders.Graphs
+
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+use Libraries.Containers.AbstractConceptTree.ConceptGraph
+use Libraries.Containers.AbstractConceptTree.ConceptGraphNode
+use Libraries.Containers.AbstractConceptTree.ConceptGraphProblem
+use Libraries.Containers.AbstractConceptTree.ConceptGraphToTree
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputKind
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypeChecker
+use Libraries.Game.Graphics.Shaders.Tree.ShaderKindCatalog
+use Libraries.Game.Graphics.Shaders.Tree.ShaderGraphRules
+
+/*
+The ShaderGraphDocument class is a shader described as graphs, as a
+shader graph file holds it: a name, the inputs, and a graph of boxes and
+wires for the fragment stage, the vertex stage, or both. ShaderGraphReader
+makes one from a file; an editor can also replace a stage's graph with
+one it built, with SetGraph.
+
+ToDefinition turns it into a ShaderDefinition, which generates and
+compiles like any other. Each stage's graph is converted to a tree with
+ConceptGraphToTree, its types are checked with ShaderTypeChecker, and its
+statements are added with AddStatements. Problems are collected, and each
+names the box it is about by the id it had in the file, such as
+"stages.fragment, node 'clamp': ...".
+
+A stage of a graph is variables and outputs.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphReader
+use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphDocument
+
+ShaderGraphReader reader
+ShaderGraphDocument document = reader:ReadPath("TintedSprite.shadergraph.json")
+ShaderDefinition shader = document:ToDefinition()
+if shader = undefined
+    output document:GetProblems():Get(0):GetMessage()
+end
+*/
+class ShaderGraphDocument
+    text name = ""
+    text description = ""
+    Array<InputDeclaration> inputs
+    Array<text> inputsWithDefaults
+    ShaderKindCatalog catalog
+    ShaderGraphRules vertexRules
+    ShaderGraphRules fragmentRules
+    ConceptGraph vertexGraph = undefined
+    ConceptGraph fragmentGraph = undefined
+    HashTable<integer, text> vertexIdentifiers
+    HashTable<integer, text> fragmentIdentifiers
+    Array<ConceptGraphProblem> problems
+    ShaderStage stages
+    ShaderTypes types
+    ShaderValueType valueTypes
+
+    on create
+        vertexRules:Setup(catalog, stages:VERTEX)
+        fragmentRules:Setup(catalog, stages:FRAGMENT)
+    end
+
+    /*
+    This action returns the shader's name.
+    Attribute: Returns The name.
+    */
+    action GetName returns text
+        return name
+    end
+
+    /*
+    This action sets the shader's name, as ShaderDefinition:SetName takes it.
+    Attribute: Parameter value The name.
+    */
+    action SetName(text value)
+        name = value
+    end
+
+    /*
+    This action returns the description the file gave, or "".
+    Attribute: Returns The description.
+    */
+    action GetDescription returns text
+        return description
+    end
+
+    /*
+    This action sets the description.
+    Attribute: Parameter value The description.
+    */
+    action SetDescription(text value)
+        description = value
+    end
+
+    /*
+    This action adds an input, declared in this order by ToDefinition. A
+    value input also adds its kind of box, "shader.input." and its name, to
+    the catalog. Whether it has a default is given separately, because a
+    declaration's GetDefaultValue gives zero when it has none.
+    Attribute: Parameter declaration The input.
+    Attribute: Parameter hasDefault True if its default value was given.
+    */
+    action AddInput(InputDeclaration declaration, boolean hasDefault)
+        inputs:Add(declaration)
+        if hasDefault
+            inputsWithDefaults:Add(declaration:GetName())
+        end
+        InputKind kinds
+        if declaration:GetKind() = kinds:VALUE
+            catalog:AddInputKind(declaration:GetName(), valueTypes:ToShaderType(declaration:GetValueType()))
+        end
+    end
+
+    /*
+    This action returns the inputs, in declaration order.
+    Attribute: Returns The inputs.
+    */
+    action GetInputs returns Array<InputDeclaration>
+        return inputs
+    end
+
+    /*
+    This action says whether an input was given a default value.
+    Attribute: Parameter inputName The input's name.
+    Attribute: Returns True if it has a default.
+    */
+    action HasDefault(text inputName) returns boolean
+        return inputsWithDefaults:Has(inputName)
+    end
+
+    /*
+    This action returns the input with a name, or undefined.
+    Attribute: Parameter inputName The name.
+    Attribute: Returns The input, or undefined.
+    */
+    action GetInput(text inputName) returns InputDeclaration
+        integer i = 0
+        repeat while i < inputs:GetSize()
+            if inputs:Get(i):GetName() = inputName
+                return inputs:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action returns the catalog of kinds the graphs use, including a
+    kind for each input.
+    Attribute: Returns The catalog.
+    */
+    action GetCatalog returns ShaderKindCatalog
+        return catalog
+    end
+
+    /*
+    This action returns the rules for a stage's graph.
+    Attribute: Parameter stage ShaderStage's VERTEX or FRAGMENT.
+    Attribute: Returns The rules.
+    */
+    action GetRules(integer stage) returns ShaderGraphRules
+        if stage = stages:VERTEX
+            return vertexRules
+        end
+        return fragmentRules
+    end
+
+    /*
+    This action returns a stage's graph, or undefined if the document has
+    none for it, so the stage keeps the shader kind's default.
+    Attribute: Parameter stage ShaderStage's VERTEX or FRAGMENT.
+    Attribute: Returns The graph, or undefined.
+    */
+    action GetGraph(integer stage) returns ConceptGraph
+        if stage = stages:VERTEX
+            return vertexGraph
+        end
+        return fragmentGraph
+    end
+
+    /*
+    This action sets a stage's graph, and the id each box is known by, keyed
+    by the box's identifier in the graph.
+    Attribute: Parameter stage ShaderStage's VERTEX or FRAGMENT.
+    Attribute: Parameter graph The graph, made with GetRules(stage), or undefined.
+    Attribute: Parameter identifiers The boxes' ids.
+    */
+    action SetGraph(integer stage, ConceptGraph graph, HashTable<integer, text> identifiers)
+        if stage = stages:VERTEX
+            vertexGraph = graph
+            vertexIdentifiers = identifiers
+        else
+            fragmentGraph = graph
+            fragmentIdentifiers = identifiers
+        end
+    end
+
+    /*
+    This action returns the id a box is known by, such as "clamp", or "" if
+    it has none.
+    Attribute: Parameter box A box of one of the document's graphs.
+    Attribute: Returns The id.
+    */
+    action GetIdentifier(ConceptGraphNode box) returns text
+        if box = undefined
+            return ""
+        end
+        HashTable<integer, text> identifiers = fragmentIdentifiers
+        if box:GetGraph() = vertexGraph and vertexGraph not= undefined
+            identifiers = vertexIdentifiers
+        end
+        if identifiers not= undefined and identifiers:HasKey(box:GetIdentifier())
+            return identifiers:GetValue(box:GetIdentifier())
+        end
+        return ""
+    end
+
+    /*
+    This action returns the problems the last ToDefinition found.
+    Attribute: Returns The problems.
+    */
+    action GetProblems returns Array<ConceptGraphProblem>
+        return problems
+    end
+
+    /*
+    This action says whether the last ToDefinition found problems.
+    Attribute: Returns True if there were problems.
+    */
+    action HasProblems returns boolean
+        return not problems:IsEmpty()
+    end
+
+    /*
+    This action makes a ShaderDefinition from the document. Problems, read
+    with GetProblems, include a required input with no wire, a cycle, and
+    a type that doesn't fit, such as a Vector3 into Output Color.
+    Attribute: Returns The definition, or undefined if there are problems.
+    */
+    action ToDefinition returns ShaderDefinition
+        problems:Empty()
+        ShaderDefinition definition
+        check
+            definition:SetName(name)
+            InputKind kinds
+            integer i = 0
+            repeat while i < inputs:GetSize()
+                InputDeclaration declaration = inputs:Get(i)
+                InputDeclaration declared = undefined
+                if declaration:GetKind() = kinds:TEXTURE
+                    declared = definition:AddTextureInput(declaration:GetName())
+                elseif declaration:IsRequired()
+                    declared = definition:AddRequiredInput(declaration:GetName(), declaration:GetValueType())
+                elseif HasDefault(declaration:GetName())
+                    declared = definition:AddInput(declaration:GetName(), declaration:GetDefaultValue())
+                else
+                    declared = definition:AddInput(declaration:GetName(), declaration:GetValueType())
+                end
+                if declaration:GetDescription() not= ""
+                    declared:SetDescription(declaration:GetDescription())
+                end
+                i = i + 1
+            end
+        detect problemError
+            Problem(undefined, "", "inputs", problemError:GetErrorMessage())
+            return undefined
+        end
+        ConvertStage(definition, stages:VERTEX, vertexGraph, "stages.vertex")
+        ConvertStage(definition, stages:FRAGMENT, fragmentGraph, "stages.fragment")
+        if problems:IsEmpty()
+            return definition
+        end
+        return undefined
+    end
+
+    private action ConvertStage(ShaderDefinition definition, integer stage, ConceptGraph graph, text place)
+        if graph = undefined
+            return now
+        end
+        ConceptGraphToTree converter
+        ConceptNode tree = converter:Convert(graph)
+        Array<ConceptGraphProblem> found = converter:GetProblems()
+        integer i = 0
+        repeat while i < found:GetSize()
+            ConceptGraphProblem problem = found:Get(i)
+            Problem(problem:GetNode(), problem:GetPort(), place, problem:GetMessage())
+            i = i + 1
+        end
+        if tree = undefined
+            return now
+        end
+        ShaderNode block = cast(ShaderNode, tree)
+        ShaderTypeChecker checker
+        checker:SetStage(stage)
+        if stage = stages:VERTEX
+            checker:DeclareOuterLocal(stages:POSITION_NAME, types:Vector(4))
+        end
+        Array<text> typeProblems = checker:Check(block)
+        Array<ShaderNode> nodes = checker:GetProblemNodes()
+        i = 0
+        repeat while i < typeProblems:GetSize()
+            ShaderNode node = nodes:Get(i)
+            Problem(node:GetOrigin(), node:GetOriginPort(), place, typeProblems:Get(i))
+            i = i + 1
+        end
+        if not typeProblems:IsEmpty()
+            return now
+        end
+        check
+            definition:AddStatements(stage, block)
+        detect problemError
+            Problem(undefined, "", place, problemError:GetErrorMessage())
+        end
+    end
+
+    private action Problem(ConceptGraphNode box, text port, text place, text message)
+        text where = place
+        text id = GetIdentifier(box)
+        if id not= ""
+            where = where + ", node '" + id + "'"
+        end
+        ConceptGraphProblem problem
+        problem:SetNode(box)
+        problem:SetPort(port)
+        problem:SetMessage(where + ": " + message)
+        problems:Add(problem)
+    end
+end

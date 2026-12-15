@@ -1,0 +1,43 @@
+package Libraries.Interface.Undo
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPort
+use Libraries.Interface.Controls.Charts.Flowcharts.Flowchart
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartArrow
+
+
+/*
+    Undoes and redoes a new connection between two ports. If the connection
+    replaced one already on the incoming port, undo puts that one back.
+*/
+class FlowchartConnectEdit is FlowchartEdit
+    FlowchartPort originPort = undefined
+    FlowchartPort destinationPort = undefined
+    FlowchartPort replacedOrigin = undefined
+
+    /*
+    This action records a new connection.
+    Attribute: Parameter originPort The outgoing port.
+    Attribute: Parameter destinationPort The incoming port.
+    Attribute: Parameter replacedOrigin The port whose arrow the connection replaced, or undefined.
+    */
+    action Set(FlowchartPort originPort, FlowchartPort destinationPort, FlowchartPort replacedOrigin)
+        me:originPort = originPort
+        me:destinationPort = destinationPort
+        me:replacedOrigin = replacedOrigin
+    end
+
+    action Undo
+        Flowchart chart = GetFlowchart()
+        FlowchartArrow arrow = chart:FindArrow(originPort, destinationPort)
+        if arrow not= undefined
+            chart:Disconnect(arrow)
+        end
+        if replacedOrigin not= undefined
+            FlowchartArrow restored = chart:Connect(replacedOrigin, destinationPort)
+        end
+    end
+
+    action Redo
+        Flowchart chart = GetFlowchart()
+        FlowchartArrow arrow = chart:Connect(originPort, destinationPort)
+    end
+end

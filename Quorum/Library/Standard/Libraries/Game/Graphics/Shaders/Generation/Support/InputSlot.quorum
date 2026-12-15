@@ -1,0 +1,252 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+
+/*
+The InputSlot class records how one declared input reaches the shader on
+one backend. For 2D shaders, every object value is
+moved into the vertex data: it is written into every vertex of the item,
+read by the vertex stage as an attribute, and passed to the fragment stage
+as a flat varying.
+*/
+class InputSlot
+    InputDeclaration declaration = undefined
+
+    // The name of a provided value the engine fills in (such as "itemSize"), or "" for a declared input.
+    text providedValue = ""
+
+    // Where the value starts in each vertex, counted in 32-bit words, and how many words it uses.
+    integer vertexOffset = 0
+    integer wordCount = 1
+
+    // The GLSL type the value is stored and passed as (a Color is a packed vec4).
+    text storageType = "float"
+    boolean packedColor = false
+
+    // Names in the generated code.
+    text attributeName = ""
+    text varyingName = ""
+    text accessorName = ""
+
+    // Locations, used where the language needs them (Vulkan).
+    integer vertexLocation = -1
+    integer varyingLocation = -1
+
+    // The Vulkan vertex format, a VulkanConstants FORMAT value.
+    integer vulkanFormat = 0
+
+    /*
+    This action returns the input this slot delivers.
+    Attribute: Returns The input this slot delivers.
+    */
+    action GetDeclaration returns InputDeclaration
+        return declaration
+    end
+
+    /*
+    This action sets the input this slot delivers.
+    Attribute: Parameter value The input this slot delivers.
+    */
+    action SetDeclaration(InputDeclaration value)
+        declaration = value
+    end
+
+    /*
+    This action returns the name of the input, or of the provided value, this slot delivers.
+    Attribute: Returns The name of the input, or of the provided value, this slot delivers.
+    */
+    action GetName returns text
+        return declaration:GetName()
+    end
+
+    /*
+    This action returns the name of the provided value this slot delivers, or "" for an input.
+    Attribute: Returns The name of the provided value this slot delivers, or "" for an input.
+    */
+    action GetProvidedValue returns text
+        return providedValue
+    end
+
+    /*
+    This action sets the name of the provided value this slot delivers.
+    Attribute: Parameter value The name of the provided value this slot delivers.
+    */
+    action SetProvidedValue(text value)
+        providedValue = value
+    end
+
+    /*
+    This action returns true if the engine fills in this value, rather than
+    the item's ShaderInputs.
+    */
+    action IsProvidedValue returns boolean
+        return providedValue not= ""
+    end
+
+    /*
+    This action returns the accessor the shader code calls, such as
+    input_tint or provided_itemSize.
+    */
+    action GetAccessorName returns text
+        return accessorName
+    end
+
+    /*
+    This action sets the accessor's name. LayoutPlanner sets it.
+    */
+    action SetAccessorName(text value)
+        accessorName = value
+    end
+
+    /*
+    This action returns where the value starts in each vertex, in 32-bit words.
+    Attribute: Returns Where the value starts in each vertex, in 32-bit words.
+    */
+    action GetVertexOffset returns integer
+        return vertexOffset
+    end
+
+    /*
+    This action sets where the value starts in each vertex, in 32-bit words.
+    Attribute: Parameter value Where the value starts in each vertex, in 32-bit words.
+    */
+    action SetVertexOffset(integer value)
+        vertexOffset = value
+    end
+
+    /*
+    This action returns how many 32-bit words the value takes.
+    Attribute: Returns How many 32-bit words the value takes.
+    */
+    action GetWordCount returns integer
+        return wordCount
+    end
+
+    /*
+    This action sets how many 32-bit words the value takes.
+    Attribute: Parameter value How many 32-bit words the value takes.
+    */
+    action SetWordCount(integer value)
+        wordCount = value
+    end
+
+    /*
+    This action returns the GLSL type the value is stored as, such as "vec2".
+    Attribute: Returns The GLSL type the value is stored as, such as "vec2".
+    */
+    action GetStorageType returns text
+        return storageType
+    end
+
+    /*
+    This action sets the GLSL type the value is stored as.
+    Attribute: Parameter value The GLSL type the value is stored as.
+    */
+    action SetStorageType(text value)
+        storageType = value
+    end
+
+    /*
+    This action says whether the value is a color packed into one word as
+    four bytes.
+    Attribute: Returns True for a packed color.
+    */
+    action IsPackedColor returns boolean
+        return packedColor
+    end
+
+    /*
+    This action sets whether the value is a color packed into one word.
+    Attribute: Parameter value Whether the value is a color packed into one word.
+    */
+    action SetPackedColor(boolean value)
+        packedColor = value
+    end
+
+    /*
+    This action returns the name of the vertex attribute that carries the value.
+    Attribute: Returns The name of the vertex attribute that carries the value.
+    */
+    action GetAttributeName returns text
+        return attributeName
+    end
+
+    /*
+    This action sets the name of the vertex attribute that carries the value.
+    Attribute: Parameter value The name of the vertex attribute that carries the value.
+    */
+    action SetAttributeName(text value)
+        attributeName = value
+    end
+
+    /*
+    This action returns the name of the value passed from the vertex stage to the fragment stage.
+    Attribute: Returns The name of the value passed from the vertex stage to the fragment stage.
+    */
+    action GetVaryingName returns text
+        return varyingName
+    end
+
+    /*
+    This action sets the name of the value passed from the vertex stage to the fragment stage.
+    Attribute: Parameter value The name of the value passed from the vertex stage to the fragment stage.
+    */
+    action SetVaryingName(text value)
+        varyingName = value
+    end
+
+    /*
+    This action returns the attribute's location, or -1 where the backend chooses it.
+    Attribute: Returns The attribute's location, or -1 where the backend chooses it.
+    */
+    action GetVertexLocation returns integer
+        return vertexLocation
+    end
+
+    /*
+    This action sets the attribute's location.
+    Attribute: Parameter value The attribute's location.
+    */
+    action SetVertexLocation(integer value)
+        vertexLocation = value
+    end
+
+    /*
+    This action returns the passed value's location, or -1 where the backend chooses it.
+    Attribute: Returns The passed value's location, or -1 where the backend chooses it.
+    */
+    action GetVaryingLocation returns integer
+        return varyingLocation
+    end
+
+    /*
+    This action sets the passed value's location.
+    Attribute: Parameter value The passed value's location.
+    */
+    action SetVaryingLocation(integer value)
+        varyingLocation = value
+    end
+
+    /*
+    This action returns the attribute's Vulkan format, a VulkanConstants format.
+    Attribute: Returns The attribute's Vulkan format, a VulkanConstants format.
+    */
+    action GetVulkanFormat returns integer
+        return vulkanFormat
+    end
+
+    /*
+    This action sets the attribute's Vulkan format.
+    Attribute: Parameter value The attribute's Vulkan format.
+    */
+    action SetVulkanFormat(integer value)
+        vulkanFormat = value
+    end
+
+    /*
+    This action describes the slot in words, for generation reports.
+    */
+    action Describe returns text
+        return GetName() + ": vertex data at word " + vertexOffset + ", " + wordCount + " word(s), stored as " + storageType + ", attribute " + attributeName + ", varying " + varyingName
+    end
+end

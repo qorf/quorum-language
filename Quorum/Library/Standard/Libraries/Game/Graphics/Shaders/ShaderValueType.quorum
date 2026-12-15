@@ -1,0 +1,94 @@
+package Libraries.Game.Graphics.Shaders
+
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
+
+/*
+The ShaderValueType class lists the types of plain values a shader input can
+hold. A value's type decides how it is stored and how a shader reads it.
+Each type has a name, the same as its ShaderType's name, except that a
+Color is its own type here, read as a Vector4 in the shader.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+ShaderValueType types
+output types:GetName(types:COLOR)
+*/
+shared class ShaderValueType
+    public constant integer NONE = 0
+    public constant integer NUMBER = 1
+    public constant integer INTEGER = 2
+    public constant integer BOOLEAN = 3
+    public constant integer VECTOR2 = 4
+    public constant integer VECTOR3 = 5
+    public constant integer VECTOR4 = 6
+    public constant integer COLOR = 7
+
+    ShaderTypes shaderTypes
+
+    /*
+    This action returns the name of a type, as messages, screen readers
+    and saved graphs say it.
+    Attribute: Parameter type The type.
+    Attribute: Returns The type's name, such as "Number" or "Color".
+    */
+    action GetName(integer type) returns text
+        if type = NUMBER
+            return "Number"
+        elseif type = INTEGER
+            return "Integer"
+        elseif type = BOOLEAN
+            return "Boolean"
+        elseif type = VECTOR2
+            return "Vector2"
+        elseif type = VECTOR3
+            return "Vector3"
+        elseif type = VECTOR4
+            return "Vector4"
+        elseif type = COLOR
+            return "Color"
+        end
+        return "no type"
+    end
+
+    /*
+    This action returns the type with a name, the reverse of GetName.
+    Attribute: Parameter name A name, such as "Vector3".
+    Attribute: Returns The type, or NONE if no type has that name.
+    */
+    action FromName(text name) returns integer
+        integer type = NUMBER
+        repeat while type <= COLOR
+            if GetName(type) = name
+                return type
+            end
+            type = type + 1
+        end
+        return NONE
+    end
+
+    /*
+    This action returns the type a value of this type has in a shader: a
+    Color is read as a Vector4.
+    Attribute: Parameter type The type.
+    Attribute: Returns The shader's type, or its None type for NONE.
+    */
+    action ToShaderType(integer type) returns ShaderType
+        if type = NUMBER
+            return shaderTypes:Number()
+        elseif type = INTEGER
+            return shaderTypes:Integer()
+        elseif type = BOOLEAN
+            return shaderTypes:Boolean()
+        elseif type = VECTOR2
+            return shaderTypes:Vector(2)
+        elseif type = VECTOR3
+            return shaderTypes:Vector(3)
+        elseif type = VECTOR4 or type = COLOR
+            return shaderTypes:Vector(4)
+        end
+        return shaderTypes:None()
+    end
+end

@@ -1,0 +1,360 @@
+package Libraries.Interface.Controls.Charts.Flowcharts
+
+use Libraries.Interface.Controls.Control
+use Libraries.Interface.Layouts.LayoutProperties
+use Libraries.Interface.Views.ControlShaderView
+use Libraries.Interface.Events.FocusEvent
+use Libraries.Game.Graphics.ColorGroup
+use Libraries.Game.Graphics.Color
+use Libraries.Containers.Array
+use Libraries.Interface.Controls.Charts.Flowcharts.Flowchart
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartArrow
+
+/*
+    A FlowchartPort is a connection point on one row of a FlowchartPortNode.
+    An incoming port sits on the left edge of its row and takes at most one
+    arrow. An outgoing port sits on the right edge and can feed any number
+    of arrows. Each port has an integer type; the Flowchart decides which
+    types may connect (see Flowchart:AddValidConnectionType).
+
+    The design follows the slots of Godot's GraphNode (MIT licensed,
+    scene/gui/graph_node.cpp).
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPortNode
+    use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartRow
+
+    FlowchartPortNode node
+    node:SetName("Add")
+    FlowchartRow row = node:AddRow("Sum", -1, 0)
+*/
+class FlowchartPort is Control
+    public constant integer INCOMING = 0
+    public constant integer OUTGOING = 1
+    public constant integer SIZE = 14
+
+    integer direction = INCOMING
+    integer portType = 0
+    FlowchartRow row = undefined
+    Array<FlowchartArrow> arrows
+    ColorGroup portColor = undefined
+    boolean highlighted = false
+
+    on create
+        SetInterfaceOptionsKey("FlowchartPort")
+        SetFocusable(true)
+        SetAccessibilityCode(parent:Item:ITEM)
+        SetCornerRounding(1, 1, 1, 1)
+        SetBorderThickness(1)
+        SetPixelWidth(SIZE)
+        SetPixelHeight(SIZE)
+    end
+
+    action LoadGraphics(LayoutProperties properties)
+        if GetView2D() = undefined
+            ControlShaderView view
+            view:Initialize()
+            SetView2D(view)
+        end
+    end
+
+    /* Returns INCOMING or OUTGOING. */
+    action GetDirection returns integer
+        return direction
+    end
+
+    /*
+    This action sets the port's direction, INCOMING or OUTGOING.
+    Attribute: Parameter direction The port's direction, INCOMING or OUTGOING.
+    */
+    action SetDirection(integer direction)
+        me:direction = direction
+    end
+
+    /*
+    This action says whether the port is on the left edge, taking at most
+    one arrow.
+    Attribute: Returns True for an incoming port.
+    */
+    action IsIncoming returns boolean
+        return direction = INCOMING
+    end
+
+    /*
+    This action says whether the port is on the right edge, feeding any
+    number of arrows.
+    Attribute: Returns True for an outgoing port.
+    */
+    action IsOutgoing returns boolean
+        return direction = OUTGOING
+    end
+
+    /* The port's type. Ports connect when their types are equal or the Flowchart allows the pair. */
+    action GetPortType returns integer
+        return portType
+    end
+
+    /*
+    This action sets the port's type.
+    Attribute: Parameter portType The port's type.
+    */
+    action SetPortType(integer portType)
+        me:portType = portType
+    end
+
+    /*
+    This action returns the row the port is on.
+    Attribute: Returns The row the port is on.
+    */
+    action GetRow returns FlowchartRow
+        return row
+    end
+
+    /*
+    This action sets the row the port is on.
+    Attribute: Parameter row The row the port is on.
+    */
+    action SetRow(FlowchartRow row)
+        me:row = row
+    end
+
+    /* Returns the node this port belongs to, or undefined. */
+    action GetNode returns FlowchartPortNode
+        if row = undefined
+            return undefined
+        end
+        return row:GetNode()
+    end
+
+    /*
+    This action returns the flowchart the port's node is in, or undefined.
+    Attribute: Returns The flowchart the port's node is in, or undefined.
+    */
+    action GetFlowchart returns Flowchart
+        FlowchartPortNode node = GetNode()
+        if node = undefined
+            return undefined
+        end
+        return node:GetFlowchart()
+    end
+
+    /* The arrows attached to this port. An incoming port has at most one. */
+    action GetArrows returns Array<FlowchartArrow>
+        return arrows
+    end
+
+    /*
+    This action says whether any arrow is attached to the port.
+    Attribute: Returns True if the port has an arrow.
+    */
+    action IsConnected returns boolean
+        return not arrows:IsEmpty()
+    end
+
+    /*
+    This action attaches an arrow to the port.
+    Attribute: Parameter arrow The arrow.
+    */
+    action AddArrow(FlowchartArrow arrow)
+        if not arrows:Has(arrow)
+            arrows:Add(arrow)
+        end
+    end
+
+    /*
+    This action detaches an arrow from the port.
+    Attribute: Parameter arrow The arrow.
+    */
+    action RemoveArrow(FlowchartArrow arrow)
+        arrows:Remove(arrow)
+    end
+
+    /* The color of the port's dot. If undefined, the Flowchart's color for the port's type is used. */
+    action SetPortColor(ColorGroup color)
+        portColor = color
+        RequestVerticesUpdate()
+    end
+
+    /*
+    This action returns the color of the port's dot: its own color, or else the flowchart's color for its type.
+    Attribute: Returns The color of the port's dot: its own color, or else the flowchart's color for its type.
+    */
+    action GetPortColor returns ColorGroup
+        if portColor not= undefined
+            return portColor
+        end
+        Flowchart chart = GetFlowchart()
+        if chart not= undefined
+            return chart:GetTypeColor(portType)
+        end
+        Color white
+        white:SetColor(1, 1, 1, 1)
+        return white
+    end
+
+    /*
+    This action returns the port's fill, which is its port color.
+    Attribute: Returns The port's fill, which is its port color.
+    */
+    action GetBackgroundColor returns ColorGroup
+        return GetPortColor()
+    end
+
+    /*
+    This action returns the port's border color, which shows whether it is highlighted.
+    Attribute: Returns The port's border color, which shows whether it is highlighted.
+    */
+    action GetBorderColor returns ColorGroup
+        Color border
+        if highlighted
+            border:SetColor(1, 0.85, 0.2, 1)
+        else
+            border:SetColor(0.1, 0.1, 0.1, 1)
+        end
+        return border
+    end
+
+    /* Marks the port as a place the arrow being connected can go. */
+    action SetHighlighted(boolean highlighted)
+        if me:highlighted = highlighted
+            return now
+        end
+        me:highlighted = highlighted
+        if highlighted
+            SetBorderThickness(3)
+        else
+            SetBorderThickness(1)
+        end
+        RequestVerticesUpdate()
+    end
+
+    /*
+    This action says whether the port is marked as a place the arrow being
+    connected can go.
+    Attribute: Returns True if it is highlighted.
+    */
+    action IsHighlighted returns boolean
+        return highlighted
+    end
+
+    /* The port's centre in the coordinates of its Flowchart. */
+    action GetChartCenterX returns number
+        FlowchartPortNode node = GetNode()
+        if node = undefined
+            return 0
+        end
+        return node:GetPortCenterX(me)
+    end
+
+    /*
+    This action returns the y coordinate of the port's centre, in the flowchart's coordinates.
+    Attribute: Returns The y coordinate of the port's centre, in the flowchart's coordinates.
+    */
+    action GetChartCenterY returns number
+        FlowchartPortNode node = GetNode()
+        if node = undefined
+            return 0
+        end
+        return node:GetPortCenterY(me)
+    end
+
+    /* A short label used in arrow names, such as "Color on Mix". */
+    action GetShortName returns text
+        text result = ""
+        if row not= undefined
+            result = row:GetName()
+        end
+        FlowchartPortNode node = GetNode()
+        if node not= undefined
+            result = result + " on " + node:GetName()
+        end
+        return result
+    end
+
+    /*
+        Rebuilds the name and description a screen reader reads when the port
+        gets focus. The Flowchart calls this whenever a connection changes.
+    */
+    action RefreshAccessibilityText
+        Flowchart chart = GetFlowchart()
+        text rowName = ""
+        if row not= undefined
+            rowName = row:GetName()
+        end
+        text typeName = "type " + portType
+        if chart not= undefined
+            typeName = chart:GetTypeName(portType)
+        end
+
+        text value = rowName
+        if IsIncoming()
+            value = value + ", input, " + typeName
+        else
+            value = value + ", output, " + typeName
+        end
+
+        if arrows:IsEmpty()
+            value = value + ", not connected"
+        elseif IsIncoming()
+            FlowchartArrow arrow = arrows:Get(0)
+            FlowchartPort other = arrow:GetOriginPort()
+            if other not= undefined
+                value = value + ", from " + other:GetShortName()
+            end
+        else
+            value = value + ", " + arrows:GetSize() + " connection"
+            if arrows:GetSize() > 1
+                value = value + "s"
+            end
+        end
+        parent:Control:SetName(value)
+        SetDescription(BuildDescription())
+    end
+
+    private action BuildDescription returns text
+        Flowchart chart = GetFlowchart()
+        text description = ""
+        if chart not= undefined and chart:IsConnecting()
+            FlowchartPort source = chart:GetConnectingPort()
+            if source = me
+                return "Connecting from here. Move to another port and press Enter, or press Escape to cancel."
+            elseif chart:CanConnect(source, me)
+                description = "Press Enter to connect to " + source:GetShortName() + ". "
+            else
+                description = "Can't connect to " + source:GetShortName() + ": " + chart:WhyNotConnect(source, me) + " "
+            end
+        end
+
+        if IsIncoming()
+            if not arrows:IsEmpty()
+                description = description + "Press LEFT to move to its connection, "
+            end
+            description = description + "UP and DOWN for other inputs, RIGHT to return to the node"
+        else
+            if not arrows:IsEmpty()
+                description = description + "Press RIGHT to move to its connections, "
+            end
+            description = description + "UP and DOWN for other outputs, LEFT to return to the node"
+        end
+        if chart = undefined or not chart:IsConnecting()
+            description = description + ", Enter to start a connection"
+        end
+        if not arrows:IsEmpty()
+            description = description + ", Delete to remove its connections"
+        end
+        return description + "."
+    end
+
+    /*
+    This action tells the flowchart that the port has the focus, so it can
+    finish or describe a connection.
+    Attribute: Parameter event The focus event.
+    */
+    action GainedFocus(FocusEvent event)
+        Flowchart chart = GetFlowchart()
+        if chart not= undefined
+            chart:FocusArrived(me)
+        end
+        parent:Control:GainedFocus(event)
+    end
+end

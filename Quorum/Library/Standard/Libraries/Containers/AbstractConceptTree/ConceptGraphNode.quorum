@@ -1,0 +1,230 @@
+package Libraries.Containers.AbstractConceptTree
+
+use Libraries.Containers.Array
+
+/*
+The ConceptGraphNode class is one box in a ConceptGraph. A box has a kind,
+which gives its ports, and settings: a node with no children, copied from
+the kind's prototype, that holds this box's own values, such as a
+constant's number. It also has an identifier, unique in its graph and
+never reused, and an optional label, the user's name for it. When a box's
+value is shared in a tree, the label becomes the shared value's name.
+
+A box can also remember where an editor shows it, as a position, and
+which of its kind's outputs to show even when nothing is wired to them.
+Neither affects the tree it converts to; they let a saved graph be shown
+the same way every time.
+
+Boxes are made with a graph's Add action, not created directly.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptGraph
+use Libraries.Containers.AbstractConceptTree.ConceptGraphNode
+
+ConceptGraph graph
+ConceptGraphNode box = graph:Add(addKind)
+box:SetLabel("total")
+output box:GetName()          // total
+*/
+class ConceptGraphNode
+    integer identifier = 0
+    ConceptKind kind = undefined
+    ConceptNode settings = undefined
+    text label = ""
+    ConceptGraph graph = undefined
+    number x = 0
+    number y = 0
+    boolean positioned = false
+    Array<text> shownOutputs
+
+    /*
+    This action is called by ConceptGraph when it adds a box. It gives the
+    box its graph, identifier and kind, and makes its settings from the
+    kind. Don't call it otherwise.
+    Attribute: Parameter graph The graph the box is in.
+    Attribute: Parameter identifier The box's identifier in that graph.
+    Attribute: Parameter kind The box's kind.
+    */
+    action Setup(ConceptGraph graph, integer identifier, ConceptKind kind)
+        me:graph = graph
+        me:identifier = identifier
+        me:kind = kind
+        settings = kind:CreateSettings()
+    end
+
+    /*
+    This action returns the box's identifier, unique in its graph. A graph
+    never gives a removed box's identifier to another box.
+    Attribute: Returns The identifier.
+    */
+    action GetIdentifier returns integer
+        return identifier
+    end
+
+    /*
+    This action returns the box's kind.
+    Attribute: Returns The kind.
+    */
+    action GetKind returns ConceptKind
+        return kind
+    end
+
+    /*
+    This action returns the box's settings, the node holding its own
+    values. Conversion to a tree copies it, so change the settings to
+    change what the box makes.
+    Attribute: Returns The settings node.
+    */
+    action GetSettings returns ConceptNode
+        return settings
+    end
+
+    /*
+    This action replaces the box's settings, for example when a tree is
+    converted to a graph and a box takes a copy of its node. It is an
+    error if the node has children.
+    Attribute: Parameter value A node with no children.
+    */
+    action SetSettings(ConceptNode value)
+        if value = undefined
+            alert("I can't set a box's settings to undefined.")
+        end
+        if not value:IsEmpty()
+            alert("I can't use a node with children as the settings of " + Describe() + ". Settings hold only the node's own values; its inputs come from wires.")
+        end
+        settings = value
+    end
+
+    /*
+    This action returns the box's label, the user's name for it, or "" if
+    it has none.
+    Attribute: Returns The label.
+    */
+    action GetLabel returns text
+        return label
+    end
+
+    /*
+    This action sets the box's label. A shared value made from this box is
+    given this name.
+    Attribute: Parameter value The label, or "" for none.
+    */
+    action SetLabel(text value)
+        label = value
+    end
+
+    /*
+    This action returns the graph the box is in, or undefined if it has
+    been removed.
+    Attribute: Returns The graph, or undefined.
+    */
+    action GetGraph returns ConceptGraph
+        return graph
+    end
+
+    /*
+    This action is called by ConceptGraph when it removes the box. Don't
+    call it otherwise.
+    Attribute: Parameter value The graph, or undefined.
+    */
+    action SetGraph(ConceptGraph value)
+        graph = value
+    end
+
+    /*
+    This action returns the name to call the box by: its label, or, if it
+    has none, its kind's name.
+    Attribute: Returns The name.
+    */
+    action GetName returns text
+        if label not= ""
+            return label
+        end
+        if kind = undefined
+            return ""
+        end
+        return kind:GetName()
+    end
+
+    /*
+    This action returns the box's description, which is its settings'
+    description, or its kind's if the settings have none.
+    Attribute: Returns The description.
+    */
+    action GetDescription returns text
+        if settings not= undefined and settings:GetDescription() not= ""
+            return settings:GetDescription()
+        end
+        if kind = undefined
+            return ""
+        end
+        return kind:GetDescription()
+    end
+
+    /*
+    This action sets where an editor shows the box. The numbers have no
+    unit of their own; a flowchart reads them as pixels from its bottom
+    left.
+    Attribute: Parameter xValue The horizontal position.
+    Attribute: Parameter yValue The vertical position.
+    */
+    action SetPosition(number xValue, number yValue)
+        x = xValue
+        y = yValue
+        positioned = true
+    end
+
+    /*
+    This action says whether the box has a position. A box without one is
+    placed by the editor.
+    Attribute: Returns True if SetPosition has been called.
+    */
+    action HasPosition returns boolean
+        return positioned
+    end
+
+    /*
+    This action returns the box's horizontal position, or 0 if it has none.
+    Attribute: Returns The horizontal position.
+    */
+    action GetX returns number
+        return x
+    end
+
+    /*
+    This action returns the box's vertical position, or 0 if it has none.
+    Attribute: Returns The vertical position.
+    */
+    action GetY returns number
+        return y
+    end
+
+    /*
+    This action asks an editor to show one of the kind's outputs even with
+    no wire leaving it, such as a part like "rgb". Outputs with wires are
+    always shown.
+    Attribute: Parameter key The output's key.
+    */
+    action ShowOutput(text key)
+        if not shownOutputs:Has(key)
+            shownOutputs:Add(key)
+        end
+    end
+
+    /*
+    This action returns the outputs ShowOutput asked for, in that order.
+    Attribute: Returns The output keys.
+    */
+    action GetShownOutputs returns Array<text>
+        return shownOutputs
+    end
+
+    /*
+    This action describes the box for messages, such as "the box 'Add'
+    (number 3)".
+    Attribute: Returns The description.
+    */
+    action Describe returns text
+        return "the box '" + GetName() + "' (number " + identifier + ")"
+    end
+end

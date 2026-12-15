@@ -1,0 +1,1520 @@
+package Libraries.Game.Graphics.Shaders.Building
+
+use Libraries.Game.Graphics.Shaders.Building.Support.ShaderBuilderState
+use Libraries.Game.Graphics.Shaders.Tree.ShaderProvidedValue
+use Libraries.Game.Graphics.Shaders.Tree.ShaderResource
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputKind
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypeRules
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+use Libraries.Game.Graphics.Shaders.Tree.ShaderOperations
+use Libraries.Game.Graphics.Shaders.Tree.ShaderOperation
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTreeFactory
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderGraphClassifier
+use Libraries.Game.Graphics.Shaders.Tree.Structure.all
+use Libraries.Game.Graphics.Shaders.Tree.Statements.all
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.all
+
+/*
+The ShaderTreeBuilder class builds a shader's tree one action at a time,
+the way a WebPage is built: Fragment() starts the fragment stage's
+statements, actions such as Variable, If and OutputColor add statements, and
+actions such as Multiply, Mix and TextureCoordinates() make values. ShaderDefinition
+inherits it, so a shader is written in its own class, with no shader
+language in it.
+
+Every action checks what it is given right away. A mistake, such as
+adding a Vector3 to a Vector2, stops with a sentence naming the action
+and the types, at the line that made it.
+
+If, ElseIf, Else, Repeat and Function start blocks; End finishes the
+innermost one. A value made by a calculation can be used once: to use it
+again, name it with Variable.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+class TintedSprite is ShaderDefinition
+    on create
+        ShaderValueType types
+        SetName("Tinted Sprite")
+        AddInput("tint", types:COLOR)
+        Fragment()
+        ShaderExpression base = Variable("base", Multiply(VertexColor(), ItemColor()))
+        OutputColor(Multiply(base, Input("tint")))
+    end
+end
+*/
+class ShaderTreeBuilder is ShaderOperationBuilder
+    ShaderTypes types
+    ShaderValueType valueTypes
+    ShaderStage stages
+    ShaderTreeFactory factory
+    ShaderTypeRules rules
+    ShaderGraphClassifier statements
+    ShaderProvidedValue providedValues
+    ShaderResource resources
+
+    BlockNode vertexBlock
+    BlockNode fragmentBlock
+    Array<FunctionNode> functions
+    HashTable<text, ShaderFunction> functionsByKey
+
+    // The open blocks: the innermost last. Each has the If, Repeat or
+    // Function that opened it, or undefined for a stage's main, and is
+    // chained if ElseIf opened it, so End closes it with its If.
+    Array<ShaderNode> blocks
+    Array<ShaderNode> constructs
+    Array<boolean> chained
+    Array<HashTable<text, ShaderType>> scopes
+    integer stage = 0
+    integer repeats = 0
+    ShaderFunction openFunction = undefined
+    // Where the builder was when each open function started, innermost last.
+    Array<ShaderBuilderState> saved
+
+    /*
+    This action returns the shader's name, for messages. ShaderDefinition
+    gives its own.
+    */
+    action GetName returns text
+        return ""
+    end
+
+    /*
+    This action returns a declared input, or undefined. ShaderDefinition
+    gives its own.
+    */
+    action GetInput(text inputName) returns InputDeclaration
+        return undefined
+    end
+
+    /*
+    This action is called whenever the tree changes. ShaderDefinition uses
+    it to make the shader again.
+    */
+    action TreeChanged
+    end
+
+    /*
+    This action returns the vertex stage's statements, which run before the
+    position is transformed by the camera.
+    */
+    action GetVertexBlock returns BlockNode
+        return vertexBlock
+    end
+
+    /*
+    This action returns the fragment stage's statements.
+    */
+    action GetFragmentBlock returns BlockNode
+        return fragmentBlock
+    end
+
+    /*
+    This action returns the helper functions, in the order they were made.
+    */
+    action GetFunctionNodes returns Array<FunctionNode>
+        return functions
+    end
+
+    /*
+    This action returns the rules the builder checks types with, which know
+    its helper functions.
+    */
+    action GetTypeRules returns ShaderTypeRules
+        return rules
+    end
+
+    /*
+    This action raises an error if a block is still open: an If, Repeat or
+    Function without its End.
+    */
+    action CheckFinished
+        if openFunction not= undefined
+            Fail("the function " + openFunction:GetName() + " has no End.")
+        end
+        if constructs:GetSize() > 1
+            Fail("a " + DescribeConstruct(constructs:Get(constructs:GetSize() - 1)) + " has no End.")
+        end
+    end
+
+    // An unfinished construct is an If or a Repeat, named by its node.
+    private action DescribeConstruct(ShaderNode node) returns text
+        if node = undefined
+            return "block"
+        end
+        return node:GetName()
+    end
+
+    private action Fail(text message)
+        text shaderName = GetName()
+        if shaderName = ""
+            alert("In this shader, " + message)
+        end
+        alert("In the shader " + shaderName + ", " + message)
+    end
+
+    // Stages and blocks
+
+    /*
+    This action makes the statements that follow part of the vertex stage.
+    They run before the item's position is transformed by the camera, and
+    can change it: see Position and OutputPosition. Calling it again adds
+    to the statements already there.
+    */
+    action Vertex
+        StartStage(stages:VERTEX, vertexBlock)
+        Declare(stages:POSITION_NAME, types:Vector(4))
+    end
+
+    /*
+    This action makes the statements that follow part of the fragment stage,
+    which works out each pixel's color with OutputColor. Calling it again
+    adds to the statements already there. A shader with no fragment
+    statements draws like Quorum's default 2D shader.
+    */
+    action Fragment
+        StartStage(stages:FRAGMENT, fragmentBlock)
+    end
+
+    /*
+    This action adds statements made elsewhere, such as from a graph, to
+    the vertex or fragment stage. Each goes through the same checks as the
+    action that makes it: a variable's name must be free, as for Variable,
+    and an output must be a Vector4 in its own stage, as for OutputColor.
+    The statements' types must already be set, as ShaderTypeChecker sets
+    them. Only variables and outputs can be added, which is what a graph
+    makes.
+    Attribute: Parameter stageValue ShaderStage's VERTEX or FRAGMENT.
+    Attribute: Parameter block A block whose statements are copied in, in order.
+    */
+    action AddStatements(integer stageValue, ShaderNode block)
+        if stageValue = stages:VERTEX
+            Vertex()
+        elseif stageValue = stages:FRAGMENT
+            Fragment()
+        else
+            Fail("statements can only be added to the vertex or fragment stage.")
+        end
+        if block = undefined
+            Fail("AddStatements was given no block.")
+        end
+        integer i = 0
+        repeat while i < block:GetSize()
+            ShaderNode statement = cast(ShaderNode, block:Get(i))
+            statements:Classify(statement)
+            VariableNode variable = statements:GetVariable()
+            OutputNode outputNode = statements:GetOutput()
+            if variable not= undefined
+                CheckNewVariable(variable:GetVariableName())
+                CheckStorable(variable:GetVariableName(), variable:GetShaderType())
+                AddStatement(cast(ShaderNode, variable:CopyTree()))
+                Declare(variable:GetVariableName(), variable:GetShaderType())
+            elseif outputNode not= undefined
+                ShaderNode value = cast(ShaderNode, outputNode:Get(0))
+                if value:GetShaderType() = undefined or not value:GetShaderType():IsSameAs(types:Vector(4))
+                    Fail("an output needs a Vector4.")
+                end
+                AddStatement(cast(ShaderNode, outputNode:CopyTree()))
+            else
+                Fail("only Variables and outputs can be added from a graph so far, but this block has a " + statement:GetLabel() + ".")
+            end
+            i = i + 1
+        end
+    end
+
+    private action StartStage(integer value, BlockNode block)
+        CheckFinished()
+        stage = value
+        blocks:Empty()
+        constructs:Empty()
+        chained:Empty()
+        scopes:Empty()
+        blocks:Add(block)
+        constructs:Add(undefined)
+        chained:Add(false)
+        HashTable<text, ShaderType> scope
+        scopes:Add(scope)
+        // Locals made earlier in this stage's main can still be read.
+        AddExistingLocals(block)
+    end
+
+    private action AddExistingLocals(BlockNode block)
+        integer i = 0
+        repeat while i < block:GetSize()
+            if block:Get(i) is VariableNode
+                VariableNode local = cast(VariableNode, block:Get(i))
+                Declare(local:GetVariableName(), local:GetShaderType())
+            end
+            i = i + 1
+        end
+    end
+
+    private action CurrentBlock returns ShaderNode
+        if blocks:IsEmpty()
+            Fail("statements need a place to go: call Vertex() or Fragment() first, or Function to start a helper function.")
+        end
+        return blocks:Get(blocks:GetSize() - 1)
+    end
+
+    private action AddStatement(ShaderNode statement)
+        CurrentBlock():Add(statement)
+        TreeChanged()
+    end
+
+    private action Push(ShaderNode block, ShaderNode construct, boolean isChained)
+        blocks:Add(block)
+        constructs:Add(construct)
+        chained:Add(isChained)
+        HashTable<text, ShaderType> scope
+        scopes:Add(scope)
+    end
+
+    private action Pop returns ShaderNode
+        blocks:RemoveFromEnd()
+        chained:RemoveFromEnd()
+        scopes:RemoveFromEnd()
+        return constructs:RemoveFromEnd()
+    end
+
+    private action Declare(text name, ShaderType type)
+        scopes:Get(scopes:GetSize() - 1):Set(name, type)
+    end
+
+    private action Find(text name) returns ShaderType
+        integer i = scopes:GetSize() - 1
+        repeat while i >= 0
+            HashTable<text, ShaderType> scope = scopes:Get(i)
+            if scope:HasKey(name)
+                return scope:GetValue(name)
+            end
+            i = i - 1
+        end
+        return undefined
+    end
+
+    /*
+    This action stops with a message unless a name can be used in shader
+    code: it starts with a letter and uses only letters, digits and
+    underscores. Variables, functions, parameters and inputs are checked
+    with it.
+    Attribute: Parameter what What the name is for, such as "variable", for the message.
+    Attribute: Parameter name The name.
+    */
+    private action CheckName(text what, text name)
+        if name = ""
+            Fail("a " + what + " needs a name.")
+        end
+        text letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        text digits = "0123456789"
+        integer i = 0
+        repeat while i < name:GetSize()
+            text character = name:GetCharacter(i)
+            if i = 0 and not letters:Contains(character)
+                Fail("the " + what + " name " + name + " must start with a letter.")
+            end
+            if not (letters:Contains(character) or digits:Contains(character) or character = "_")
+                Fail("the " + what + " name " + name + " can only use letters, digits and underscores, but it contains " + character + ".")
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+    This action starts statements that run only when a condition is true.
+    End finishes them.
+    Attribute: Parameter condition A Boolean.
+    */
+    action If(ShaderExpression condition)
+        OpenIf(condition, "If", false)
+    end
+
+    /*
+    This action starts statements that run when the If before it, and every
+    ElseIf since, were false, and this condition is true.
+    Attribute: Parameter condition A Boolean.
+    */
+    action ElseIf(ShaderExpression condition)
+        Else()
+        OpenIf(condition, "ElseIf", true)
+    end
+
+    // Adds an If and opens its block. An ElseIf's If is chained to the one before.
+    private action OpenIf(ShaderExpression condition, text where, boolean chainedValue)
+        IfNode node
+        node:Add(TakeOfType(condition, types:Boolean(), where))
+        BlockNode block
+        node:Add(block)
+        AddStatement(node)
+        Push(block, node, chainedValue)
+    end
+
+    /*
+    This action starts statements that run when the If before it, and every
+    ElseIf since, were false. End finishes them, and the If.
+    */
+    action Else
+        ShaderNode construct = undefined
+        if not constructs:IsEmpty()
+            construct = constructs:Get(constructs:GetSize() - 1)
+        end
+        if construct = undefined or not (construct is IfNode)
+            Fail("Else and ElseIf need an If before them, in the same block.")
+        end
+        if construct:GetSize() > 2
+            Fail("this If already has an Else, so it can't have another Else or ElseIf.")
+        end
+        boolean isChained = chained:Get(chained:GetSize() - 1)
+        Pop()
+        BlockNode block
+        construct:Add(block)
+        Push(block, construct, isChained)
+        TreeChanged()
+    end
+
+    /*
+    This action starts statements that repeat, counting from start up to,
+    but not including, finish. End finishes them.
+    Attribute: Parameter indexName The name of the count, which the statements can read.
+    Attribute: Parameter start The first count, an Integer.
+    Attribute: Parameter finish The count to stop at, an Integer.
+    Attribute: Returns The count, to read in the statements.
+    */
+    action Repeat(text indexName, ShaderExpression start, ShaderExpression finish) returns ShaderExpression
+        CheckName("count", indexName)
+        RepeatNode node
+        node:SetIndexName(indexName)
+        node:Add(TakeOfType(start, types:Integer(), "Repeat"))
+        node:Add(TakeOfType(finish, types:Integer(), "Repeat"))
+        BlockNode block
+        node:Add(block)
+        AddStatement(node)
+        Push(block, node, false)
+        Declare(indexName, types:Integer())
+        repeats = repeats + 1
+        return Reference(factory:VariableRead(indexName, types:Integer()))
+    end
+
+    /*
+    This action starts statements that repeat, counting from start up to,
+    but not including, finish.
+    */
+    action Repeat(text indexName, integer start, integer finish) returns ShaderExpression
+        return Repeat(indexName, Integer(start), Integer(finish))
+    end
+
+    /*
+    This action finishes the innermost If, Repeat or Function.
+    */
+    action End
+        if constructs:GetSize() <= 1
+            Fail("End has nothing to finish: there's no open If, Repeat or Function.")
+        end
+        boolean isChained = chained:Get(chained:GetSize() - 1)
+        ShaderNode construct = Pop()
+        if construct is RepeatNode
+            repeats = repeats - 1
+        end
+        if construct is FunctionNode
+            FinishFunction()
+            return now
+        end
+        if isChained
+            End()
+        end
+        TreeChanged()
+    end
+
+    // Helper functions
+
+    /*
+    This action starts a helper function that gives back a value. Declare
+    its parameters with Parameter, then add its statements, then End it.
+    Attribute: Parameter functionName The function's name.
+    Attribute: Parameter returnType The type it gives back, from ShaderTypes.
+    Attribute: Returns The function, to pass to Call.
+    */
+    action Function(text functionName, ShaderType returnType) returns ShaderFunction
+        CheckName("function", functionName)
+        // Remember where the builder was, and start afresh: a function can
+        // be made anywhere, and End returns here.
+        ShaderBuilderState state
+        state:Setup(stage, repeats, openFunction, blocks, constructs, chained, scopes)
+        saved:Add(state)
+        Array<ShaderNode> newBlocks
+        Array<ShaderNode> newConstructs
+        Array<boolean> newChained
+        Array<HashTable<text, ShaderType>> newScopes
+        blocks = newBlocks
+        constructs = newConstructs
+        chained = newChained
+        scopes = newScopes
+
+        FunctionNode node = factory:Function(functionName, returnType)
+        ShaderFunction function
+        function:Setup(node)
+        openFunction = function
+        stage = stages:NONE
+        repeats = 0
+        blocks:Add(undefined)
+        constructs:Add(undefined)
+        chained:Add(false)
+        HashTable<text, ShaderType> outer
+        scopes:Add(outer)
+        Push(node:GetBlock(), node, false)
+        return function
+    end
+
+    /*
+    This action starts a helper function that gives back nothing.
+    */
+    action Function(text functionName) returns ShaderFunction
+        return Function(functionName, undefined)
+    end
+
+    /*
+    This action declares a parameter of the function being started. All
+    parameters come before the function's statements.
+    Attribute: Parameter parameterName The parameter's name.
+    Attribute: Parameter type Its type, from ShaderTypes.
+    Attribute: Returns The parameter, to read in the function.
+    */
+    action Parameter(text parameterName, ShaderType type) returns ShaderExpression
+        if openFunction = undefined or constructs:GetSize() not= 2 or openFunction:GetNode():GetBlock():GetSize() > 0
+            Fail("Parameter declares the parameter " + parameterName + " of a function, so it goes right after Function, before the function's statements.")
+        end
+        CheckName("parameter", parameterName)
+        if Find(parameterName) not= undefined
+            Fail("the function " + openFunction:GetName() + " already has a parameter named " + parameterName + ".")
+        end
+        factory:AddParameter(openFunction:GetNode(), parameterName, type)
+        Declare(parameterName, type)
+        return Reference(factory:VariableRead(parameterName, type))
+    end
+
+    private action FinishFunction
+        FunctionNode node = openFunction:GetNode()
+        text key = rules:GetFunctionKey(node)
+        if functionsByKey:HasKey(key)
+            Fail("there's already a function " + key + ".")
+        end
+        ShaderType returnType = node:GetReturnType()
+        if returnType not= undefined and not EndsWithReturn(node:GetBlock())
+            Fail("the function " + openFunction:GetName() + " gives back a " + returnType:GetName() + ", so its last statement needs to be a Return.")
+        end
+        openFunction:Finish()
+        functions:Add(node)
+        functionsByKey:Add(key, openFunction)
+        rules:AddFunction(node)
+        ShaderBuilderState state = saved:RemoveFromEnd()
+        stage = state:GetStage()
+        repeats = state:GetRepeats()
+        openFunction = state:GetOpenFunction()
+        blocks = state:GetBlocks()
+        constructs = state:GetConstructs()
+        chained = state:GetChained()
+        scopes = state:GetScopes()
+        TreeChanged()
+    end
+
+    private action EndsWithReturn(ShaderNode block) returns boolean
+        if block:IsEmpty()
+            return false
+        end
+        ShaderNode last = cast(ShaderNode, block:Get(block:GetSize() - 1))
+        if last is ReturnNode
+            return true
+        end
+        if last is IfNode and last:GetSize() = 3
+            return EndsWithReturn(last:GetShaderChild(1)) and EndsWithReturn(last:GetShaderChild(2))
+        end
+        return false
+    end
+
+    /*
+    This action returns a finished helper function by its key, such as
+    "saturate(Vector3)", or undefined if there isn't one.
+    Attribute: Parameter key The function's name and parameter types, as ShaderTypeRules:GetFunctionKey gives them.
+    */
+    action FindFunction(text key) returns ShaderFunction
+        if functionsByKey:HasKey(key)
+            return functionsByKey:GetValue(key)
+        end
+        return undefined
+    end
+
+    /*
+    This action calls a helper function with no arguments. A function that
+    gives back nothing is added as a statement, and the action returns
+    undefined.
+    */
+    action Call(ShaderFunction function) returns ShaderExpression
+        Array<ShaderExpression> arguments
+        return Call(function, arguments)
+    end
+
+    /*
+    This action calls a helper function with one argument.
+    Attribute: Parameter function The function, from Function.
+    Attribute: Parameter a The argument.
+    Attribute: Returns The call's result.
+    */
+    action Call(ShaderFunction function, ShaderExpression a) returns ShaderExpression
+        Array<ShaderExpression> arguments
+        arguments:Add(a)
+        return Call(function, arguments)
+    end
+
+    /*
+    This action calls a helper function with two arguments.
+    Attribute: Parameter function The function, from Function.
+    Attribute: Parameter a The first argument.
+    Attribute: Parameter b The second argument.
+    Attribute: Returns The call's result.
+    */
+    action Call(ShaderFunction function, ShaderExpression a, ShaderExpression b) returns ShaderExpression
+        Array<ShaderExpression> arguments
+        arguments:Add(a)
+        arguments:Add(b)
+        return Call(function, arguments)
+    end
+
+    /*
+    This action calls a helper function with three arguments.
+    Attribute: Parameter function The function, from Function.
+    Attribute: Parameter a The first argument.
+    Attribute: Parameter b The second argument.
+    Attribute: Parameter c The third argument.
+    Attribute: Returns The call's result.
+    */
+    action Call(ShaderFunction function, ShaderExpression a, ShaderExpression b, ShaderExpression c) returns ShaderExpression
+        Array<ShaderExpression> arguments
+        arguments:Add(a)
+        arguments:Add(b)
+        arguments:Add(c)
+        return Call(function, arguments)
+    end
+
+    /*
+    This action calls a helper function. A function that gives back
+    nothing is added as a statement, and the action returns undefined.
+    Attribute: Parameter function The function, from Function.
+    Attribute: Parameter arguments Its arguments, in order.
+    Attribute: Returns What it gives back.
+    */
+    action Call(ShaderFunction function, Array<ShaderExpression> arguments) returns ShaderExpression
+        if function = undefined
+            Fail("Call was given no function.")
+        end
+        if not function:IsFinished()
+            Fail("the function " + function:GetName() + " can't be called before its End: shaders can't call a function from inside itself.")
+        end
+        CallNode node
+        node:SetFunctionName(function:GetName())
+        AddArguments(node, arguments, "Call")
+        Resolve(node, "Call")
+        if function:GetReturnType() = undefined
+            CallStatementNode statement
+            statement:Add(node)
+            AddStatement(statement)
+            return undefined
+        end
+        return Computed(node)
+    end
+
+    // Statements
+
+    /*
+    This action names a value, so it can be used any number of times.
+    Attribute: Parameter variableName The name.
+    Attribute: Parameter value The value, worked out here, once.
+    Attribute: Returns The name, to use as a value.
+    */
+    action Variable(text variableName, ShaderExpression value) returns ShaderExpression
+        CheckNewVariable(variableName)
+        ShaderNode taken = TakeValue(value, "Variable")
+        CheckStorable(variableName, taken:GetShaderType())
+        AddStatement(factory:Variable(variableName, taken))
+        Declare(variableName, taken:GetShaderType())
+        return Reference(factory:VariableRead(variableName, taken:GetShaderType()))
+    end
+
+    // A new variable needs a name that is free here.
+    private action CheckNewVariable(text variableName)
+        CheckName("variable", variableName)
+        if Find(variableName) not= undefined
+            Fail("the name " + variableName + " is already used here. Each Variable needs its own name; use Set to change a value.")
+        end
+    end
+
+    // A variable holds a value that can be stored, not a texture or nothing.
+    private action CheckStorable(text variableName, ShaderType type)
+        if type = undefined or type:IsNone() or type:IsTexture()
+            Fail("Variable can name a number, integer, boolean, vector or matrix, but " + variableName + " was given something else.")
+        end
+    end
+
+    /*
+    This action changes a named value, or one component of it.
+    Attribute: Parameter target A name from Variable, Position(), or one component of one, such as color:A().
+    Attribute: Parameter value The new value, of the same type.
+    */
+    action Set(ShaderExpression target, ShaderExpression value)
+        if target = undefined
+            Fail("Set was given nothing to set.")
+        end
+        ShaderNode targetNode = target:GetNode()
+        if not targetNode:IsAssignable()
+            if targetNode is ComponentsNode
+                ComponentsNode picked = cast(ComponentsNode, targetNode)
+                Fail("Set can change one component of a name, such as its x, but not " + picked:GetComponents() + ". Set the whole name to a new vector instead.")
+            end
+            Fail("Set changes a name from Variable, or one component of one, but it was given a calculated value.")
+        end
+        ShaderNode targetTaken = TakeValue(target, "Set")
+        ShaderNode valueTaken = TakeValue(value, "Set")
+        if not targetTaken:GetShaderType():IsSameAs(valueTaken:GetShaderType())
+            Fail("Set can't change a " + targetTaken:GetShaderType():GetName() + " to a " + valueTaken:GetShaderType():GetName() + ".")
+        end
+        if repeats > 0 and targetTaken is VariableReadNode
+            VariableReadNode read = cast(VariableReadNode, targetTaken)
+            if IsRepeatIndex(read:GetVariableName())
+                Fail("the count " + read:GetVariableName() + " of a Repeat can't be changed.")
+            end
+        end
+        AddStatement(factory:Assign(targetTaken, valueTaken))
+    end
+
+    private action IsRepeatIndex(text name) returns boolean
+        integer i = constructs:GetSize() - 1
+        repeat while i >= 0
+            ShaderNode construct = constructs:Get(i)
+            if construct not= undefined and construct is RepeatNode
+                RepeatNode loop = cast(RepeatNode, construct)
+                if loop:GetIndexName() = name
+                    return true
+                end
+            end
+            i = i - 1
+        end
+        return false
+    end
+
+    /*
+    This action sets the color of the pixel. It is used in the fragment stage.
+    Attribute: Parameter color A Vector4: red, green, blue and alpha.
+    */
+    action OutputColor(ShaderExpression color)
+        if stage not= stages:FRAGMENT
+            Fail("OutputColor sets a pixel's color, so it goes in the fragment stage, after Fragment().")
+        end
+        AddStatement(factory:Output(TakeOfType(color, types:Vector(4), "OutputColor")))
+    end
+
+    /*
+    This action sets the item's position before the camera transforms it.
+    It is used in the vertex stage.
+    Attribute: Parameter position A Vector4.
+    */
+    action OutputPosition(ShaderExpression position)
+        if stage not= stages:VERTEX
+            Fail("OutputPosition sets a corner's position, so it goes in the vertex stage, after Vertex().")
+        end
+        AddStatement(factory:Output(TakeOfType(position, types:Vector(4), "OutputPosition")))
+    end
+
+    /*
+    This action finishes a function, giving back a value.
+    */
+    action Return(ShaderExpression value)
+        if openFunction = undefined
+            Fail("Return with a value goes in a helper function. A stage's statements give back nothing.")
+        end
+        ShaderType expected = openFunction:GetReturnType()
+        if expected = undefined
+            Fail("the function " + openFunction:GetName() + " gives back nothing, so its Return can't have a value.")
+        end
+        AddStatement(factory:Return(TakeOfType(value, expected, "Return")))
+    end
+
+    /*
+    This action finishes a function that gives back nothing, or a stage's
+    statements, early.
+    */
+    action Return
+        if openFunction not= undefined and openFunction:GetReturnType() not= undefined
+            Fail("the function " + openFunction:GetName() + " gives back a " + openFunction:GetReturnType():GetName() + ", so its Return needs a value.")
+        end
+        AddStatement(factory:Return(undefined))
+    end
+
+    /*
+    This action stops the innermost Repeat.
+    */
+    action StopRepeating
+        if repeats = 0
+            Fail("StopRepeating is only allowed inside a Repeat.")
+        end
+        BreakNode node
+        AddStatement(node)
+    end
+
+    /*
+    This action skips to the next count of the innermost Repeat.
+    */
+    action NextRepetition
+        if repeats = 0
+            Fail("NextRepetition is only allowed inside a Repeat.")
+        end
+        ContinueNode node
+        AddStatement(node)
+    end
+
+    /*
+    This action draws nothing for this pixel. It is used in the fragment stage.
+    */
+    action Discard
+        if stage not= stages:FRAGMENT
+            Fail("Discard skips a pixel, so it goes in the fragment stage, after Fragment().")
+        end
+        DiscardNode node
+        AddStatement(node)
+    end
+
+    /*
+    This action adds statements written in GLSL, for what the builder
+    can't say yet. They can read inputs with input_name(), the standard
+    values with provided_textureCoordinates(), provided_vertexColor(), provided_texture(coordinates)
+    and provided_itemSize(), the names made with Variable, and in the fragment
+    stage set outputColor. Shaders with code like this can't be written in
+    WGSL.
+    Attribute: Parameter glsl The statements.
+    */
+    action Code(text glsl)
+        AddStatement(factory:RawCode(glsl))
+    end
+
+    // Values
+
+    private action Reference(ShaderNode node) returns ShaderExpression
+        ShaderExpression expression
+        expression:Setup(node, true, me)
+        return expression
+    end
+
+    private action Computed(ShaderNode node) returns ShaderExpression
+        ShaderExpression expression
+        expression:Setup(node, false, me)
+        return expression
+    end
+
+    private action TakeValue(ShaderExpression value, text where) returns ShaderNode
+        if value = undefined
+            Fail(where + " was given no value. A function that gives back nothing has no value to use.")
+        end
+        ShaderNode node = value:Take()
+        if node = undefined
+            Fail(where + " was given a value that is already used elsewhere. A calculated value can be used once: name it with Variable, and use the name instead.")
+        end
+        if node is VariableReadNode
+            VariableReadNode read = cast(VariableReadNode, node)
+            ShaderType declared = Find(read:GetVariableName())
+            if declared = undefined
+                Fail(where + " was given " + read:GetVariableName() + ", which isn't known here: a name can be used only after its Variable, in the same block or one inside it.")
+            end
+        end
+        return node
+    end
+
+    private action TakeOfType(ShaderExpression value, ShaderType type, text where) returns ShaderNode
+        ShaderNode node = TakeValue(value, where)
+        if not type:IsSameAs(node:GetShaderType())
+            text given = "nothing"
+            if node:GetShaderType() not= undefined
+                given = node:GetShaderType():GetName()
+            end
+            Fail(where + " needs a " + type:GetName() + ", but it was given a " + given + ".")
+        end
+        return node
+    end
+
+    private action Resolve(ShaderNode node, text where)
+        text problem = rules:Resolve(node)
+        if problem not= ""
+            Fail(where + ": " + problem)
+        end
+    end
+
+    private action Make(ShaderNode node, ShaderExpression a, text where) returns ShaderExpression
+        node:Add(TakeValue(a, where))
+        Resolve(node, where)
+        return Computed(node)
+    end
+
+    private action Make(ShaderNode node, ShaderExpression a, ShaderExpression b, text where) returns ShaderExpression
+        node:Add(TakeValue(a, where))
+        node:Add(TakeValue(b, where))
+        Resolve(node, where)
+        return Computed(node)
+    end
+
+    private action Make(ShaderNode node, ShaderExpression a, ShaderExpression b, ShaderExpression c, text where) returns ShaderExpression
+        node:Add(TakeValue(a, where))
+        node:Add(TakeValue(b, where))
+        node:Add(TakeValue(c, where))
+        Resolve(node, where)
+        return Computed(node)
+    end
+
+    private action Make(ShaderNode node, Array<ShaderExpression> arguments, text where) returns ShaderExpression
+        AddArguments(node, arguments, where)
+        Resolve(node, where)
+        return Computed(node)
+    end
+
+    private action AddArguments(ShaderNode node, Array<ShaderExpression> arguments, text where)
+        integer i = 0
+        repeat while i < arguments:GetSize()
+            node:Add(TakeValue(arguments:Get(i), where))
+            i = i + 1
+        end
+    end
+
+    /*
+    This action makes a value from a number, the same kind as another value:
+    an Integer if the other is an integer and the number is whole, and a
+    Number otherwise.
+    */
+    private action Matching(number value, ShaderExpression other) returns ShaderExpression
+        if other not= undefined and other:GetType() not= undefined and other:GetType():IsInteger()
+            integer whole = cast(integer, value)
+            if whole = value
+                return Integer(whole)
+            end
+        end
+        return Number(value)
+    end
+
+    action ApplyOperation(integer key, Array<ShaderExpression> arguments) returns ShaderExpression
+        ShaderOperation operation = parent:ShaderOperationBuilder:operations:Get(key)
+        if operation:IsFragmentOnly() and stage = stages:VERTEX
+            Fail(operation:GetName() + " is only allowed in the fragment stage.")
+        end
+        LibraryCallNode node
+        node:SetOperation(key)
+        return Make(node, arguments, operation:GetName())
+    end
+
+    /*
+    This action makes a Number.
+    */
+    action Number(number value) returns ShaderExpression
+        return Reference(factory:Number(value))
+    end
+
+    /*
+    This action makes an Integer.
+    */
+    action Integer(integer value) returns ShaderExpression
+        return Reference(factory:Integer(value))
+    end
+
+    /*
+    This action makes a Boolean.
+    */
+    action Boolean(boolean value) returns ShaderExpression
+        return Reference(factory:Boolean(value))
+    end
+
+    /*
+    This action reads an input the shader declared with AddInput. Integers
+    and Booleans read as their own type, and a Color reads as a Vector4.
+    Attribute: Parameter inputName The input's name.
+    */
+    action Input(text inputName) returns ShaderExpression
+        InputDeclaration declaration = GetInput(inputName)
+        if declaration = undefined
+            Fail("there's no input named " + inputName + ". Declare it with AddInput first.")
+        end
+        InputKind kinds
+        if declaration:GetKind() not= kinds:VALUE
+            Fail("the input " + inputName + " is a texture. Shaders read the item's own texture with ItemColor() or ItemTexture() so far.")
+        end
+        return Reference(factory:ParameterRead(inputName, valueTypes:ToShaderType(declaration:GetValueType())))
+    end
+
+    /*
+    This action reads the texture coordinates of the pixel, a Vector2 from
+    (0, 0) to (1, 1) across the item.
+    */
+    action TextureCoordinates returns ShaderExpression
+        return Reference(factory:ProvidedValue(providedValues:TEXTURE_COORDINATES))
+    end
+
+    /*
+    This action reads the item's vertex color, a Vector4, which includes its
+    tint.
+    */
+    action VertexColor returns ShaderExpression
+        return Reference(factory:ProvidedValue(providedValues:VERTEX_COLOR))
+    end
+
+    /*
+    This action reads the item's width and height, with its scale, in world
+    units, as a Vector2.
+    */
+    action ItemSize returns ShaderExpression
+        return Reference(factory:ProvidedValue(providedValues:ITEM_SIZE))
+    end
+
+    /*
+    This action reads the pixel's position on the screen, a Vector4. It is
+    used in the fragment stage.
+    */
+    action FragmentPosition returns ShaderExpression
+        if stage = stages:VERTEX
+            Fail("FragmentPosition is only known in the fragment stage.")
+        end
+        return Reference(factory:ProvidedValue(providedValues:FRAGMENT_POSITION))
+    end
+
+    /*
+    This action reads the position of the item's corner, a Vector4, before
+    the camera transforms it. It is used in the vertex stage, and can be
+    changed with Set or OutputPosition.
+    */
+    action Position returns ShaderExpression
+        if stage not= stages:VERTEX
+            Fail("Position is the corner being drawn, so it is used in the vertex stage, after Vertex().")
+        end
+        return Reference(factory:VariableRead(stages:POSITION_NAME, types:Vector(4)))
+    end
+
+    /*
+    This action reads the item's own texture, to Sample.
+    */
+    action ItemTexture returns ShaderExpression
+        return Reference(factory:ResourceRead(resources:ITEM_TEXTURE))
+    end
+
+    /*
+    This action reads the color of the item's texture at the pixel: the
+    item's texture sampled at TextureCoordinates().
+    */
+    action ItemColor returns ShaderExpression
+        return Computed(factory:SampleItemTexture())
+    end
+
+    /*
+    This action reads a texture's color at some coordinates, as a Vector4.
+    */
+    action Sample(ShaderExpression texture, ShaderExpression coordinates) returns ShaderExpression
+        SampleNode node
+        return Make(node, texture, coordinates, "Sample")
+    end
+
+    /*
+    This action reads a texture's color at some coordinates and level of
+    detail, where 0 is the full-size image.
+    */
+    action SampleLevel(ShaderExpression texture, ShaderExpression coordinates, ShaderExpression level) returns ShaderExpression
+        SampleLevelNode node
+        return Make(node, texture, coordinates, level, "SampleLevel")
+    end
+
+    // Vectors
+
+    private action MakeVector(Array<ShaderExpression> parts, integer size) returns ShaderExpression
+        VectorNode node
+        node:SetShaderType(types:Vector(size))
+        return Make(node, parts, "Vector")
+    end
+
+    private action SizeOf(Array<ShaderExpression> parts) returns integer
+        integer size = 0
+        integer i = 0
+        repeat while i < parts:GetSize()
+            ShaderExpression part = parts:Get(i)
+            if part = undefined or part:GetType() = undefined
+                Fail("Vector was given no value for one of its parts.")
+            end
+            size = size + part:GetType():GetSize()
+            i = i + 1
+        end
+        return size
+    end
+
+    /*
+    This action makes a vector from numbers and smaller vectors, such as
+    Vector(color:RGB(), 1). Its size is the number of components given.
+    */
+    action Vector(ShaderExpression a, ShaderExpression b) returns ShaderExpression
+        Array<ShaderExpression> parts
+        parts:Add(a)
+        parts:Add(b)
+        return MakeVector(parts, SizeOf(parts))
+    end
+
+    /*
+    This action builds a vector from three values. Numbers give one
+    component each, and vectors all of theirs.
+    Attribute: Parameter a The first part.
+    Attribute: Parameter b The second part.
+    Attribute: Parameter c The third part.
+    Attribute: Returns The vector.
+    */
+    action Vector(ShaderExpression a, ShaderExpression b, ShaderExpression c) returns ShaderExpression
+        Array<ShaderExpression> parts
+        parts:Add(a)
+        parts:Add(b)
+        parts:Add(c)
+        return MakeVector(parts, SizeOf(parts))
+    end
+
+    /*
+    This action builds a vector from four values, such as a Vector4 from
+    four Numbers.
+    Attribute: Parameter a The first part.
+    Attribute: Parameter b The second part.
+    Attribute: Parameter c The third part.
+    Attribute: Parameter d The fourth part.
+    Attribute: Returns The vector.
+    */
+    action Vector(ShaderExpression a, ShaderExpression b, ShaderExpression c, ShaderExpression d) returns ShaderExpression
+        Array<ShaderExpression> parts
+        parts:Add(a)
+        parts:Add(b)
+        parts:Add(c)
+        parts:Add(d)
+        return MakeVector(parts, SizeOf(parts))
+    end
+
+    /*
+    This action builds a vector from a value and a number, such as a
+    Vector4 from a Vector3 and an alpha.
+    Attribute: Parameter a The first part.
+    Attribute: Parameter b The last component.
+    Attribute: Returns The vector.
+    */
+    action Vector(ShaderExpression a, number b) returns ShaderExpression
+        return Vector(a, Number(b))
+    end
+
+    /*
+    This action builds a Vector2 from two numbers.
+    Attribute: Parameter a The x component.
+    Attribute: Parameter b The y component.
+    Attribute: Returns The Vector2.
+    */
+    action Vector(number a, number b) returns ShaderExpression
+        return Vector(Number(a), Number(b))
+    end
+
+    /*
+    This action builds a Vector3 from three numbers.
+    Attribute: Parameter a The x component.
+    Attribute: Parameter b The y component.
+    Attribute: Parameter c The z component.
+    Attribute: Returns The Vector3.
+    */
+    action Vector(number a, number b, number c) returns ShaderExpression
+        return Vector(Number(a), Number(b), Number(c))
+    end
+
+    /*
+    This action builds a Vector4 from four numbers.
+    Attribute: Parameter a The x component.
+    Attribute: Parameter b The y component.
+    Attribute: Parameter c The z component.
+    Attribute: Parameter d The w component.
+    Attribute: Returns The Vector4.
+    */
+    action Vector(number a, number b, number c, number d) returns ShaderExpression
+        return Vector(Number(a), Number(b), Number(c), Number(d))
+    end
+
+    /*
+    This action makes a vector with every component the same number.
+    Attribute: Parameter value A Number.
+    Attribute: Parameter size 2, 3 or 4.
+    */
+    action Fill(ShaderExpression value, integer size) returns ShaderExpression
+        Array<ShaderExpression> parts
+        parts:Add(value)
+        return MakeVector(parts, size)
+    end
+
+    /*
+    This action returns some of a vector's components, such as "xy" or
+    "rgb". Components can repeat and come in any order, but a name can only
+    Set a single component.
+    */
+    action Components(ShaderExpression value, text components) returns ShaderExpression
+        ComponentsNode node
+        node:SetComponents(components)
+        return Make(node, value, "Components")
+    end
+
+    // Arithmetic
+
+    /*
+    This action adds two values, component by component for vectors.
+    Attribute: Parameter left A value.
+    Attribute: Parameter right A value of the same type, or a Number to add to every component.
+    Attribute: Returns The sum.
+    */
+    action Add(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        AddNode node
+        return Make(node, left, right, "Add")
+    end
+
+    /*
+    This action adds a number to a value. The number is an Integer if
+    the value is one and the number is whole.
+    Attribute: Parameter left A value.
+    Attribute: Parameter right A number.
+    Attribute: Returns The sum.
+    */
+    action Add(ShaderExpression left, number right) returns ShaderExpression
+        return Add(left, Matching(right, left))
+    end
+
+    /*
+    This action adds a value to a number.
+    Attribute: Parameter left A number.
+    Attribute: Parameter right A value.
+    Attribute: Returns The sum.
+    */
+    action Add(number left, ShaderExpression right) returns ShaderExpression
+        return Add(Matching(left, right), right)
+    end
+
+    /*
+    This action subtracts one value from another.
+    Attribute: Parameter left A value.
+    Attribute: Parameter right The value to take away.
+    Attribute: Returns The difference.
+    */
+    action Subtract(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        SubtractNode node
+        return Make(node, left, right, "Subtract")
+    end
+
+    /*
+    This action subtracts a number from a value.
+    Attribute: Parameter left A value.
+    Attribute: Parameter right A number.
+    Attribute: Returns The difference.
+    */
+    action Subtract(ShaderExpression left, number right) returns ShaderExpression
+        return Subtract(left, Matching(right, left))
+    end
+
+    /*
+    This action subtracts a value from a number.
+    Attribute: Parameter left A number.
+    Attribute: Parameter right A value.
+    Attribute: Returns The difference.
+    */
+    action Subtract(number left, ShaderExpression right) returns ShaderExpression
+        return Subtract(Matching(left, right), right)
+    end
+
+    /*
+    This action multiplies two values. A matrix times a vector transforms
+    the vector.
+    */
+    action Multiply(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        MultiplyNode node
+        return Make(node, left, right, "Multiply")
+    end
+
+    /*
+    This action multiplies a value by a number.
+    Attribute: Parameter left A value.
+    Attribute: Parameter right A number.
+    Attribute: Returns The product.
+    */
+    action Multiply(ShaderExpression left, number right) returns ShaderExpression
+        return Multiply(left, Matching(right, left))
+    end
+
+    /*
+    This action multiplies a number by a value.
+    Attribute: Parameter left A number.
+    Attribute: Parameter right A value.
+    Attribute: Returns The product.
+    */
+    action Multiply(number left, ShaderExpression right) returns ShaderExpression
+        return Multiply(Matching(left, right), right)
+    end
+
+    /*
+    This action divides one value by another, component by component.
+    Attribute: Parameter left A value.
+    Attribute: Parameter right The value to divide by.
+    Attribute: Returns The quotient.
+    */
+    action Divide(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        DivideNode node
+        return Make(node, left, right, "Divide")
+    end
+
+    /*
+    This action divides a value by a number.
+    Attribute: Parameter left A value.
+    Attribute: Parameter right A number.
+    Attribute: Returns The quotient.
+    */
+    action Divide(ShaderExpression left, number right) returns ShaderExpression
+        return Divide(left, Matching(right, left))
+    end
+
+    /*
+    This action divides a number by a value.
+    Attribute: Parameter left A number.
+    Attribute: Parameter right A value.
+    Attribute: Returns The quotient.
+    */
+    action Divide(number left, ShaderExpression right) returns ShaderExpression
+        return Divide(Matching(left, right), right)
+    end
+
+    /*
+    This action returns the remainder of dividing one integer by another.
+    For numbers, use Modulo.
+    */
+    action Remainder(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        RemainderNode node
+        return Make(node, left, right, "Remainder")
+    end
+
+    /*
+    This action gives the remainder of dividing an Integer by an integer.
+    Attribute: Parameter left An Integer.
+    Attribute: Parameter right The integer to divide by.
+    Attribute: Returns The remainder, an Integer.
+    */
+    action Remainder(ShaderExpression left, integer right) returns ShaderExpression
+        return Remainder(left, Integer(right))
+    end
+
+    /*
+    This action reverses the sign of a value.
+    Attribute: Parameter value A value.
+    Attribute: Returns The value, negated.
+    */
+    action Negate(ShaderExpression value) returns ShaderExpression
+        NegateNode node
+        return Make(node, value, "Negate")
+    end
+
+    // Comparisons and logic
+
+    /*
+    This action tests whether two values are equal.
+    Attribute: Parameter left A value.
+    Attribute: Parameter right A value of the same type.
+    Attribute: Returns A Boolean.
+    */
+    action Equal(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        EqualNode node
+        return Make(node, left, right, "Equal")
+    end
+
+    /*
+    This action tests whether a value equals a number.
+    Attribute: Parameter left A Number or an Integer.
+    Attribute: Parameter right A number.
+    Attribute: Returns A Boolean.
+    */
+    action Equal(ShaderExpression left, number right) returns ShaderExpression
+        return Equal(left, Matching(right, left))
+    end
+
+    /*
+    This action tests whether two values differ.
+    Attribute: Parameter left A value.
+    Attribute: Parameter right A value of the same type.
+    Attribute: Returns A Boolean.
+    */
+    action NotEqual(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        NotEqualNode node
+        return Make(node, left, right, "NotEqual")
+    end
+
+    /*
+    This action tests whether a value differs from a number.
+    Attribute: Parameter left A Number or an Integer.
+    Attribute: Parameter right A number.
+    Attribute: Returns A Boolean.
+    */
+    action NotEqual(ShaderExpression left, number right) returns ShaderExpression
+        return NotEqual(left, Matching(right, left))
+    end
+
+    /*
+    This action tests whether one value is less than another.
+    Attribute: Parameter left A Number or an Integer.
+    Attribute: Parameter right A value of the same type.
+    Attribute: Returns A Boolean.
+    */
+    action LessThan(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        LessNode node
+        return Make(node, left, right, "LessThan")
+    end
+
+    /*
+    This action tests whether a value is less than a number.
+    Attribute: Parameter left A Number or an Integer.
+    Attribute: Parameter right A number.
+    Attribute: Returns A Boolean.
+    */
+    action LessThan(ShaderExpression left, number right) returns ShaderExpression
+        return LessThan(left, Matching(right, left))
+    end
+
+    /*
+    This action tests whether one value is less than or equal to another.
+    Attribute: Parameter left A Number or an Integer.
+    Attribute: Parameter right A value of the same type.
+    Attribute: Returns A Boolean.
+    */
+    action LessOrEqual(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        LessOrEqualNode node
+        return Make(node, left, right, "LessOrEqual")
+    end
+
+    /*
+    This action tests whether a value is less than or equal to a number.
+    Attribute: Parameter left A Number or an Integer.
+    Attribute: Parameter right A number.
+    Attribute: Returns A Boolean.
+    */
+    action LessOrEqual(ShaderExpression left, number right) returns ShaderExpression
+        return LessOrEqual(left, Matching(right, left))
+    end
+
+    /*
+    This action tests whether one value is greater than another.
+    Attribute: Parameter left A Number or an Integer.
+    Attribute: Parameter right A value of the same type.
+    Attribute: Returns A Boolean.
+    */
+    action GreaterThan(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        GreaterNode node
+        return Make(node, left, right, "GreaterThan")
+    end
+
+    /*
+    This action tests whether a value is greater than a number.
+    Attribute: Parameter left A Number or an Integer.
+    Attribute: Parameter right A number.
+    Attribute: Returns A Boolean.
+    */
+    action GreaterThan(ShaderExpression left, number right) returns ShaderExpression
+        return GreaterThan(left, Matching(right, left))
+    end
+
+    /*
+    This action tests whether one value is greater than or equal to another.
+    Attribute: Parameter left A Number or an Integer.
+    Attribute: Parameter right A value of the same type.
+    Attribute: Returns A Boolean.
+    */
+    action GreaterOrEqual(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        GreaterOrEqualNode node
+        return Make(node, left, right, "GreaterOrEqual")
+    end
+
+    /*
+    This action tests whether a value is greater than or equal to a number.
+    Attribute: Parameter left A Number or an Integer.
+    Attribute: Parameter right A number.
+    Attribute: Returns A Boolean.
+    */
+    action GreaterOrEqual(ShaderExpression left, number right) returns ShaderExpression
+        return GreaterOrEqual(left, Matching(right, left))
+    end
+
+    /*
+    This action is true when both Booleans are true.
+    Attribute: Parameter left A Boolean.
+    Attribute: Parameter right A Boolean.
+    Attribute: Returns A Boolean.
+    */
+    action And(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        AndNode node
+        return Make(node, left, right, "And")
+    end
+
+    /*
+    This action is true when either Boolean is true.
+    Attribute: Parameter left A Boolean.
+    Attribute: Parameter right A Boolean.
+    Attribute: Returns A Boolean.
+    */
+    action Or(ShaderExpression left, ShaderExpression right) returns ShaderExpression
+        OrNode node
+        return Make(node, left, right, "Or")
+    end
+
+    /*
+    This action reverses a Boolean.
+    Attribute: Parameter value A Boolean.
+    Attribute: Returns A Boolean.
+    */
+    action Not(ShaderExpression value) returns ShaderExpression
+        NotNode node
+        return Make(node, value, "Not")
+    end
+
+    /*
+    This action chooses between two values of the same type by a condition.
+    Attribute: Parameter condition A Boolean.
+    Attribute: Parameter whenTrue The value if it is true.
+    Attribute: Parameter whenFalse The value if it is false.
+    */
+    action Choose(ShaderExpression condition, ShaderExpression whenTrue, ShaderExpression whenFalse) returns ShaderExpression
+        ChooseNode node
+        return Make(node, condition, whenTrue, whenFalse, "Choose")
+    end
+
+    // Conversions
+
+    private action Convert(ShaderExpression value, ShaderType type, text where) returns ShaderExpression
+        ConvertNode node
+        node:SetShaderType(type)
+        return Make(node, value, where)
+    end
+
+    /*
+    This action turns an integer or boolean into a Number.
+    */
+    action ToNumber(ShaderExpression value) returns ShaderExpression
+        return Convert(value, types:Number(), "ToNumber")
+    end
+
+    /*
+    This action turns a number into an Integer, dropping its fraction, or a
+    boolean into 0 or 1.
+    */
+    action ToInteger(ShaderExpression value) returns ShaderExpression
+        return Convert(value, types:Integer(), "ToInteger")
+    end
+
+    /*
+    This action turns a number or integer into a Boolean: true unless it is 0.
+    */
+    action ToBoolean(ShaderExpression value) returns ShaderExpression
+        return Convert(value, types:Boolean(), "ToBoolean")
+    end
+end

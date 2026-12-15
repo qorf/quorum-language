@@ -1,0 +1,95 @@
+package Libraries.Game.Graphics.Shaders.Building.Support
+
+use Libraries.Game.Graphics.Shaders.Building.ShaderTreeBuilder
+use Libraries.Game.Graphics.Shaders.Building.ShaderFunction
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+
+/*
+The ShaderBuilderState class holds where a ShaderTreeBuilder was adding
+statements: its stage, open blocks and names. The builder keeps one for
+each function started while another place was open, so a function can be
+made anywhere, even in the middle of an If, and End returns to where the
+builder was.
+*/
+class ShaderBuilderState
+    integer stage = 0
+    integer repeats = 0
+    ShaderFunction openFunction = undefined
+    Array<ShaderNode> blocks = undefined
+    Array<ShaderNode> constructs = undefined
+    Array<boolean> chained = undefined
+    Array<HashTable<text, ShaderType>> scopes = undefined
+
+    /*
+    This action records the builder's state, so it can be restored after a
+    helper function is finished.
+    */
+    action Setup(integer stageValue, integer repeatsValue, ShaderFunction function, Array<ShaderNode> blocksValue, Array<ShaderNode> constructsValue, Array<boolean> chainedValue, Array<HashTable<text, ShaderType>> scopesValue)
+        stage = stageValue
+        repeats = repeatsValue
+        openFunction = function
+        blocks = blocksValue
+        constructs = constructsValue
+        chained = chainedValue
+        scopes = scopesValue
+    end
+
+    /*
+    This action returns the stage that was open, a ShaderStage constant.
+    Attribute: Returns The stage that was open, a ShaderStage constant.
+    */
+    action GetStage returns integer
+        return stage
+    end
+
+    /*
+    This action returns how many Repeats were open.
+    Attribute: Returns How many Repeats were open.
+    */
+    action GetRepeats returns integer
+        return repeats
+    end
+
+    /*
+    This action returns the function that was open, or undefined.
+    Attribute: Returns The function that was open, or undefined.
+    */
+    action GetOpenFunction returns ShaderFunction
+        return openFunction
+    end
+
+    /*
+    This action returns the blocks that were open, innermost last.
+    Attribute: Returns The blocks that were open, innermost last.
+    */
+    action GetBlocks returns Array<ShaderNode>
+        return blocks
+    end
+
+    /*
+    This action returns the Ifs and Repeats that were open, innermost last.
+    Attribute: Returns The Ifs and Repeats that were open, innermost last.
+    */
+    action GetConstructs returns Array<ShaderNode>
+        return constructs
+    end
+
+    /*
+    This action returns whether each open construct was chained to the one before it, as an ElseIf is.
+    Attribute: Returns Whether each open construct was chained to the one before it, as an ElseIf is.
+    */
+    action GetChained returns Array<boolean>
+        return chained
+    end
+
+    /*
+    This action returns the names declared in each open scope, with their types.
+    Attribute: Returns The names declared in each open scope, with their types.
+    */
+    action GetScopes returns Array<HashTable<text, ShaderType>>
+        return scopes
+    end
+end

@@ -32,6 +32,7 @@ use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartHiddenNode
 use Libraries.Game.Graphics.Texture
 use Libraries.Data.Formats.ScalableVectorGraphics.Image
 use Libraries.Data.Formats.DataEncoder
+use Libraries.Interface.Controls.Charts.Writers.ChartWriter
 
 class FlowchartWriter is ChartWriter
 
@@ -118,6 +119,10 @@ class FlowchartWriter is ChartWriter
         Array<Item2D> nodes = chart:GetChildren()
         Array<Group> nodeGraphics
         Array<Group> arrowGraphics    
+        // The arrow each group in arrowGraphics draws, and the node it leaves.
+        // The navigation tree is built from these, not from names, which can repeat.
+        Array<FlowchartArrow> arrowObjects
+        Array<FlowchartNode> arrowOwners
 
         integer i = 0
         repeat while i < nodes:GetSize()
@@ -245,6 +250,8 @@ class FlowchartWriter is ChartWriter
                             flowArrowSVG:SetAriaHidden("false")
                         end
                         arrowGraphics:Add(flowArrowSVG)   
+                        arrowObjects:Add(flowchartArrow)
+                        arrowOwners:Add(currentNode)
                         
                         if currentNode:GetInArrows():GetSize() = 0
                             chartContent:Add(flowArrowSVG)  
@@ -302,6 +309,8 @@ class FlowchartWriter is ChartWriter
                                 point = point2
                             end
                         end
+                        // Port-to-port arrows have no arrowhead. Writing their curves is a later step.
+                        if flowchartArrow:IsArrowHeadVisible()
                             number thickness = chart:GetArrowHeadThickness() / 1.5
                             Polygon arrow
                             Vector2 point1
@@ -357,34 +366,37 @@ class FlowchartWriter is ChartWriter
                             end
                             canvas:Add(arrow)
                         end
+                        end
                     k = k + 1
                 end
 
                     // Create the navigation Tree for the Current Node and its' Arrows
+                    /*
+                    Nest this node, and the arrows leaving it, inside the group of
+                    the first arrow already written that points to it. A node with
+                    several incoming arrows is nested only once, so no element or
+                    ID appears twice in the SVG.
+                    */
                     if currentNode:GetInArrows():GetSize() not= 0
                         Array<FlowchartArrow> parentArrows = currentNode:GetInArrows()
+                        Group parentGroup = undefined
                         integer j = 0
-                        repeat while j < parentArrows:GetSize()
-                            FlowchartNode parentNode = parentArrows:Get(j):GetOrigin()
-                            integer m = 0
-                            repeat while m < arrowGraphics:GetSize()
-                                text parentDestination = parentArrows:Get(j):GetDestination():GetName()
-                                if parentDestination:Contains("&")
-                                    parentDestination = parentDestination:Replace("&","&amp;")
-                                end
-                                if arrowGraphics:Get(m):GetAriaRoleDescription() = parentDestination
-                                    arrowGraphics:Get(m):Add(flowNodeSVG)
-                                    integer l = 0
-                                    repeat while l < arrowGraphics:GetSize()
-                                        if arrowGraphics:Get(l):GetAriaDescribedBy() = nodeNameAria
-                                            arrowGraphics:Get(m):Add(arrowGraphics:Get(l))
-                                        end
-                                        l = l + 1
-                                    end
-                                end
-                                m = m + 1
+                        repeat while j < parentArrows:GetSize() and parentGroup = undefined
+                            integer m = arrowObjects:GetFirstLocation(parentArrows:Get(j))
+                            if m >= 0
+                                parentGroup = arrowGraphics:Get(m)
                             end
                             j = j + 1
+                        end
+                        if parentGroup not= undefined
+                            parentGroup:Add(flowNodeSVG)
+                            integer l = 0
+                            repeat while l < arrowOwners:GetSize()
+                                if arrowOwners:Get(l) = currentNode
+                                    parentGroup:Add(arrowGraphics:Get(l))
+                                end
+                                l = l + 1
+                            end
                         end
                     end
                 end

@@ -1,0 +1,220 @@
+package Libraries.Game.Graphics.Shaders
+
+use Libraries.Game.Graphics.Color
+
+/*
+The ShaderValue class holds one typed value for a shader input: a number,
+an integer, a boolean, a Vector2, Vector3 or Vector4 (as up to four
+numbers), or a Color. Its type comes from the Set action used last.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.ShaderValue
+
+ShaderValue value
+value:SetVector2(3, 4)
+output value:ToText()
+*/
+class ShaderValue
+    ShaderValueType types
+    integer type = 0
+    number x = 0
+    number y = 0
+    number z = 0
+    number w = 0
+    Color color = undefined
+
+    /*
+    This action makes the value a number.
+    Attribute: Parameter value The number.
+    */
+    action SetNumber(number value)
+        type = types:NUMBER
+        x = value
+    end
+
+    /*
+    This action makes the value an integer.
+    Attribute: Parameter value The integer.
+    */
+    action SetInteger(integer value)
+        type = types:INTEGER
+        x = value
+    end
+
+    /*
+    This action makes the value a boolean.
+    Attribute: Parameter value The boolean.
+    */
+    action SetBoolean(boolean value)
+        type = types:BOOLEAN
+        if value
+            x = 1
+        else
+            x = 0
+        end
+    end
+
+    /*
+    This action makes the value a Vector2.
+    Attribute: Parameter newX The first component.
+    Attribute: Parameter newY The second component.
+    */
+    action SetVector2(number newX, number newY)
+        type = types:VECTOR2
+        x = newX
+        y = newY
+    end
+
+    /*
+    This action makes the value a Vector3.
+    Attribute: Parameter newX The first component.
+    Attribute: Parameter newY The second component.
+    Attribute: Parameter newZ The third component.
+    */
+    action SetVector3(number newX, number newY, number newZ)
+        type = types:VECTOR3
+        x = newX
+        y = newY
+        z = newZ
+    end
+
+    /*
+    This action makes the value a Vector4.
+    Attribute: Parameter newX The first component.
+    Attribute: Parameter newY The second component.
+    Attribute: Parameter newZ The third component.
+    Attribute: Parameter newW The fourth component.
+    */
+    action SetVector4(number newX, number newY, number newZ, number newW)
+        type = types:VECTOR4
+        x = newX
+        y = newY
+        z = newZ
+        w = newW
+    end
+
+    /*
+    This action makes the value a Color. The color's components are copied,
+    so changing the Color afterward doesn't change this value.
+    Attribute: Parameter value The color.
+    */
+    action SetColor(Color value)
+        type = types:COLOR
+        Color copy
+        copy:SetColor(value:GetRed(), value:GetGreen(), value:GetBlue(), value:GetAlpha())
+        color = copy
+        x = value:GetRed()
+        y = value:GetGreen()
+        z = value:GetBlue()
+        w = value:GetAlpha()
+    end
+
+    /*
+    This action copies another value into this one.
+    Attribute: Parameter other The value to copy.
+    */
+    action CopyFrom(ShaderValue other)
+        type = other:GetType()
+        x = other:GetX()
+        y = other:GetY()
+        z = other:GetZ()
+        w = other:GetW()
+        if other:GetColor() not= undefined
+            Color copy
+            copy:SetColor(x, y, z, w)
+            color = copy
+        else
+            color = undefined
+        end
+    end
+
+    /*
+    This action returns the value's type, a ShaderValueType constant.
+    Attribute: Returns The value's type, a ShaderValueType constant.
+    */
+    action GetType returns integer
+        return type
+    end
+
+    /*
+    This action returns the first component, or the value of a Number.
+    Attribute: Returns The first component, or the value of a Number.
+    */
+    action GetX returns number
+        return x
+    end
+
+    /*
+    This action returns the second component.
+    Attribute: Returns The second component.
+    */
+    action GetY returns number
+        return y
+    end
+
+    /*
+    This action returns the third component.
+    Attribute: Returns The third component.
+    */
+    action GetZ returns number
+        return z
+    end
+
+    /*
+    This action returns the fourth component.
+    Attribute: Returns The fourth component.
+    */
+    action GetW returns number
+        return w
+    end
+
+    /*
+    This action returns the component at an index, 0 to 3.
+    Attribute: Parameter index Which component.
+    Attribute: Returns The component.
+    */
+    action GetComponent(integer index) returns number
+        if index = 0
+            return x
+        elseif index = 1
+            return y
+        elseif index = 2
+            return z
+        end
+        return w
+    end
+
+    /*
+    This action returns the value's Color, or undefined if it isn't a Color.
+    */
+    action GetColor returns Color
+        return color
+    end
+
+    /*
+    This action returns the value as readable text, such as
+    "Color (red 1.0, green 0.5, blue 0.0, alpha 1.0)".
+    */
+    action ToText returns text
+        if type = types:NUMBER
+            return "number " + x
+        elseif type = types:INTEGER
+            return "integer " + cast(integer, x)
+        elseif type = types:BOOLEAN
+            if x > 0.5
+                return "boolean true"
+            end
+            return "boolean false"
+        elseif type = types:VECTOR2
+            return "Vector2 (" + x + ", " + y + ")"
+        elseif type = types:VECTOR3
+            return "Vector3 (" + x + ", " + y + ", " + z + ")"
+        elseif type = types:VECTOR4
+            return "Vector4 (" + x + ", " + y + ", " + z + ", " + w + ")"
+        elseif type = types:COLOR
+            return "Color (red " + x + ", green " + y + ", blue " + z + ", alpha " + w + ")"
+        end
+        return "no value"
+    end
+end

@@ -1,0 +1,447 @@
+package Libraries.Game.Graphics.Shaders.Graphs
+
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.AbstractConceptTree.ConceptGraph
+use Libraries.Containers.AbstractConceptTree.ConceptGraphNode
+use Libraries.Containers.AbstractConceptTree.ConceptGraphProblem
+use Libraries.Containers.AbstractConceptTree.ConceptGraphReader
+use Libraries.Containers.AbstractConceptTree.ConceptJson
+use Libraries.Data.Formats.JavaScriptObjectNotation
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Shaders.ShaderValue
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+use Libraries.Game.Graphics.Shaders.Definitions.InputKind
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+use Libraries.System.File
+
+/*
+The ShaderGraphReader class reads a shader graph file, a JSON document
+whose "format" is "quorum-shader-graph", into a ShaderGraphDocument:
+
+    {
+      "format": "quorum-shader-graph", "version": 1, "name": "Tinted Sprite",
+      "inputs": [ { "name": "tint", "type": "Color", "default": [1, 1, 1, 1] } ],
+      "stages": { "fragment": { "nodes": [ ... ], "wires": [ ... ] } }
+    }
+
+Each stage's graph is read by ConceptGraphReader with the shader kind
+catalog, which has a kind for each input, "shader.input." and its name.
+Everything wrong is collected as a problem starting with where it is in the
+file, such as "inputs[1]: ..." or "stages.fragment.wires[3]: ...".
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphReader
+
+ShaderGraphReader reader
+ShaderGraphDocument document = reader:ReadPath("TintedSprite.shadergraph.json")
+if reader:HasProblems()
+    output reader:GetProblems():Get(0):GetMessage()
+end
+*/
+class ShaderGraphReader
+    public constant text FORMAT = "quorum-shader-graph"
+    public constant integer VERSION = 1
+
+    // Records the problems outside the stages, through ConceptGraphReader's Problem and CheckKeys.
+    ConceptGraphReader notes = undefined
+    Array<ConceptGraphProblem> problems
+    ConceptJson json
+    ShaderStage stages
+    ShaderValueType valueTypes
+
+    // A texture input's type in a saved graph. Value types use ShaderValueType's names.
+    public constant text TEXTURE_TYPE = "Texture"
+
+    /*
+    This action reads a file at a path, relative to the current folder or
+    absolute.
+    Attribute: Parameter path The path.
+    Attribute: Returns The document, or undefined if there are problems.
+    */
+    action ReadPath(text path) returns ShaderGraphDocument
+        File file
+        file:SetPath(path)
+        return Read(file)
+    end
+
+    /*
+    This action reads a file.
+    Attribute: Parameter file The file.
+    Attribute: Returns The document, or undefined if there are problems.
+    */
+    action Read(File file) returns ShaderGraphDocument
+        Start()
+        if not file:Exists()
+            notes:Problem(undefined, "", "", "There is no shader graph file at " + file:GetAbsolutePath() + ".")
+            return Finish(undefined)
+        end
+        text contents = ""
+        check
+            contents = file:Read()
+        detect problemError
+            notes:Problem(undefined, "", "", "The file " + file:GetAbsolutePath() + " can't be read: " + problemError:GetErrorMessage())
+            return Finish(undefined)
+        end
+        return ReadText(contents)
+    end
+
+    /*
+    This action reads a shader graph from JSON text.
+    Attribute: Parameter contents The JSON.
+    Attribute: Returns The document, or undefined if there are problems.
+    */
+    action ReadText(text contents) returns ShaderGraphDocument
+        Start()
+        JavaScriptObjectNotation root
+        check
+            root:Read(contents)
+        detect problemError
+            notes:Problem(undefined, "", "", "The file isn't valid JSON: " + problemError:GetErrorMessage())
+            return Finish(undefined)
+        end
+        return Finish(ReadRoot(root))
+    end
+
+    /*
+    This action returns the problems the last read found.
+    Attribute: Returns The problems.
+    */
+    action GetProblems returns Array<ConceptGraphProblem>
+        return problems
+    end
+
+    /*
+    This action says whether the last read found problems.
+    Attribute: Returns True if there were problems.
+    */
+    action HasProblems returns boolean
+        return not problems:IsEmpty()
+    end
+
+    private action Start
+        ConceptGraphReader fresh
+        notes = fresh
+        problems:Empty()
+    end
+
+    private action Finish(ShaderGraphDocument document) returns ShaderGraphDocument
+        // The concept graph's problems come first, then the reader's own.
+        Array<ConceptGraphProblem> own = problems
+        Array<ConceptGraphProblem> all
+        problems = all
+        AddAll(notes:GetProblems())
+        AddAll(own)
+        if problems:IsEmpty()
+            return document
+        end
+        return undefined
+    end
+
+    private action ReadRoot(JavaScriptObjectNotation root) returns ShaderGraphDocument
+        if not json:IsObject(root)
+            notes:Problem(undefined, "", "", "A shader graph file should be one object, with " + Quote("format") + " and " + Quote("stages") + ", but this is " + json:Describe(root) + ".")
+            return undefined
+        end
+        JavaScriptObjectNotation format = json:GetEntry(root, "format")
+        if format = undefined or not json:IsText(format) or format:GetText() not= FORMAT
+            notes:Problem(undefined, "", "format", "This isn't a shader graph file: its " + Quote("format") + " should be " + Quote(FORMAT) + ".")
+            return undefined
+        end
+        JavaScriptObjectNotation version = json:GetEntry(root, "version")
+        if version = undefined or not json:IsInteger(version)
+            notes:Problem(undefined, "", "version", "A shader graph file needs a whole-number " + Quote("version") + ", which is " + VERSION + " for this reader.")
+            return undefined
+        end
+        if version:GetInteger() > VERSION
+            notes:Problem(undefined, "", "version", "This file is version " + version:GetInteger() + " of the format, but this reader knows version " + VERSION + ". It needs a newer reader.")
+            return undefined
+        end
+        notes:CheckKeys(root, "file", "format,version,name,description,inputs,stages", "a shader graph file")
+
+        ShaderGraphDocument document
+        JavaScriptObjectNotation nameValue = json:GetEntry(root, "name")
+        if nameValue = undefined or not json:IsText(nameValue) or nameValue:GetText() = ""
+            notes:Problem(undefined, "", "name", "A shader graph file needs a " + Quote("name") + ", the shader's name, such as " + Quote("Tinted Sprite") + ".")
+        else
+            document:SetName(nameValue:GetText())
+        end
+        JavaScriptObjectNotation descriptionValue = json:GetEntry(root, "description")
+        if descriptionValue not= undefined
+            if json:IsText(descriptionValue)
+                document:SetDescription(descriptionValue:GetText())
+            else
+                notes:Problem(undefined, "", "description", "The description should be text, but it is " + json:Describe(descriptionValue) + ".")
+            end
+        end
+
+        JavaScriptObjectNotation inputs = json:GetEntry(root, "inputs")
+        if inputs not= undefined
+            if not json:IsArray(inputs)
+                notes:Problem(undefined, "", "inputs", "This should be an array of inputs, but it is " + json:Describe(inputs) + ".")
+            else
+                Array<JavaScriptObjectNotation> items = json:GetItems(inputs)
+                integer i = 0
+                repeat while i < items:GetSize()
+                    ReadInput(document, items:Get(i), "inputs[" + i + "]")
+                    i = i + 1
+                end
+            end
+        end
+
+        JavaScriptObjectNotation stagesValue = json:GetEntry(root, "stages")
+        if stagesValue = undefined or not json:IsObject(stagesValue)
+            notes:Problem(undefined, "", "stages", "A shader graph file needs " + Quote("stages") + ", an object with a " + Quote("fragment") + " graph, a " + Quote("vertex") + " graph, or both.")
+            return document
+        end
+        notes:CheckKeys(stagesValue, "stages", "vertex,fragment", "stages")
+        JavaScriptObjectNotation vertex = json:GetEntry(stagesValue, "vertex")
+        JavaScriptObjectNotation fragment = json:GetEntry(stagesValue, "fragment")
+        if vertex = undefined and fragment = undefined
+            notes:Problem(undefined, "", "stages", "There is no stage: give a " + Quote("fragment") + " graph, a " + Quote("vertex") + " graph, or both.")
+        end
+        if vertex not= undefined
+            ReadStage(document, stages:VERTEX, vertex, "stages.vertex")
+        end
+        if fragment not= undefined
+            ReadStage(document, stages:FRAGMENT, fragment, "stages.fragment")
+        end
+        return document
+    end
+
+    private action ReadStage(ShaderGraphDocument document, integer stage, JavaScriptObjectNotation value, text place)
+        ConceptGraphReader reader
+        ConceptGraph graph = reader:Read(value, document:GetCatalog(), document:GetRules(stage), place)
+        Array<ConceptGraphProblem> found = reader:GetProblems()
+        integer i = 0
+        repeat while i < found:GetSize()
+            // A box for an input that isn't declared: say how to declare it.
+            ConceptGraphProblem problem = found:Get(i)
+            text start = "There is no kind of box called 'shader.input."
+            if problem:GetMessage():Contains(start)
+                text rest = problem:GetMessage():GetSubtext(problem:GetMessage():IndexOf(start) + start:GetSize())
+                text inputName = rest:GetSubtext(0, rest:IndexOf("'"))
+                problem:SetMessage(problem:GetMessage() + " Input boxes read the file's inputs, so declare an input named '" + inputName + "' in " + Quote("inputs") + " first.")
+            end
+            problems:Add(problem)
+            i = i + 1
+        end
+        if graph = undefined
+            return now
+        end
+        document:SetGraph(stage, graph, reader:GetIdentifiers())
+
+        // Labels become Variable names, so they must differ from each other and from the inputs.
+        HashTable<text, text> labels
+        Array<ConceptGraphNode> boxes = graph:GetNodes()
+        i = 0
+        repeat while i < boxes:GetSize()
+            ConceptGraphNode box = boxes:Get(i)
+            text label = box:GetLabel()
+            text id = reader:GetIdentifier(box)
+            if label not= ""
+                if labels:HasKey(label)
+                    Problem(box, place + ", node '" + id + "'", "The label '" + label + "' is also on the node '" + labels:GetValue(label) + "'. Each label names a value, so each must differ.")
+                elseif document:GetInput(label) not= undefined
+                    Problem(box, place + ", node '" + id + "'", "The label '" + label + "' is the name of an input. A label names a new value, so it needs a name of its own.")
+                else
+                    labels:Add(label, id)
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    private action ReadInput(ShaderGraphDocument document, JavaScriptObjectNotation value, text place)
+        if not json:IsObject(value)
+            notes:Problem(undefined, "", place, "An input should be an object, but this is " + json:Describe(value) + ".")
+            return now
+        end
+        notes:CheckKeys(value, place, "name,type,default,required,description", "an input")
+        JavaScriptObjectNotation nameValue = json:GetEntry(value, "name")
+        if nameValue = undefined or not json:IsText(nameValue) or not json:IsName(nameValue:GetText())
+            notes:Problem(undefined, "", place, "An input needs a " + Quote("name") + " made of letters, digits and _, starting with a letter.")
+            return now
+        end
+        text inputName = nameValue:GetText()
+        if document:GetInput(inputName) not= undefined
+            notes:Problem(undefined, "", place, "There are two inputs named '" + inputName + "'. Each needs its own name.")
+            return now
+        end
+        JavaScriptObjectNotation typeValue = json:GetEntry(value, "type")
+        Array<text> typeList
+        integer listed = valueTypes:NUMBER
+        repeat while listed <= valueTypes:COLOR
+            typeList:Add(valueTypes:GetName(listed))
+            listed = listed + 1
+        end
+        typeList:Add(TEXTURE_TYPE)
+        if typeValue = undefined or not json:IsText(typeValue) or not typeList:Has(typeValue:GetText())
+            text message = "The input '" + inputName + "' needs a " + Quote("type") + ", one of " + json:JoinList(typeList, "or") + "."
+            if typeValue not= undefined and json:IsText(typeValue)
+                text closest = json:FindClosest(typeValue:GetText(), typeList)
+                if closest not= ""
+                    message = message + " Did you mean '" + closest + "'?"
+                end
+            end
+            notes:Problem(undefined, "", place, message)
+            return now
+        end
+        text typeName = typeValue:GetText()
+        integer valueType = valueTypes:FromName(typeName)
+
+        InputDeclaration declaration
+        InputKind kinds
+        InputFrequency frequencies
+        declaration:SetName(inputName)
+        declaration:SetFrequency(frequencies:OBJECT)
+        declaration:SetKind(kinds:VALUE)
+        declaration:SetValueType(valueType)
+
+        JavaScriptObjectNotation descriptionValue = json:GetEntry(value, "description")
+        if descriptionValue not= undefined
+            if json:IsText(descriptionValue)
+                declaration:SetDescription(descriptionValue:GetText())
+            else
+                notes:Problem(undefined, "", place, "The description of '" + inputName + "' should be text.")
+            end
+        end
+        JavaScriptObjectNotation requiredValue = json:GetEntry(value, "required")
+        JavaScriptObjectNotation defaultValue = json:GetEntry(value, "default")
+        boolean required = false
+        if requiredValue not= undefined
+            if not json:IsBoolean(requiredValue)
+                notes:Problem(undefined, "", place, "The " + Quote("required") + " of '" + inputName + "' should be true or false.")
+            else
+                required = requiredValue:GetBoolean()
+            end
+        end
+        if typeName = TEXTURE_TYPE
+            declaration:SetKind(kinds:TEXTURE)
+            declaration:SetValueType(valueTypes:NONE)
+            if required or defaultValue not= undefined
+                notes:Problem(undefined, "", place, "The texture input '" + inputName + "' can't have a default or be required: every item draws with its own texture.")
+            end
+            document:AddInput(declaration, false)
+            return now
+        end
+        if required and defaultValue not= undefined
+            notes:Problem(undefined, "", place, "The input '" + inputName + "' is required and has a default. A required input must be set by every item, so it has no default; give one or the other.")
+            return now
+        end
+        declaration:SetRequired(required)
+        if defaultValue not= undefined
+            ShaderValue shaderValue = ReadDefault(valueType, defaultValue)
+            if shaderValue = undefined
+                notes:Problem(undefined, "", place, "The default of '" + inputName + "' doesn't fit its type, " + typeName + ": it should be " + DescribeDefault(valueType) + ".")
+                return now
+            end
+            declaration:SetDefaultValue(shaderValue)
+        end
+        document:AddInput(declaration, defaultValue not= undefined)
+    end
+
+    private action DescribeDefault(integer valueType) returns text
+        if valueType = valueTypes:NUMBER
+            return "a number, like 0.5"
+        elseif valueType = valueTypes:INTEGER
+            return "a whole number, like 3"
+        elseif valueType = valueTypes:BOOLEAN
+            return "true or false"
+        elseif valueType = valueTypes:COLOR
+            return "3 or 4 numbers from 0 to 1 for red, green, blue and alpha, like [1, 1, 1, 1]"
+        elseif valueType = valueTypes:VECTOR2
+            return "2 numbers, like [0, 0]"
+        elseif valueType = valueTypes:VECTOR3
+            return "3 numbers, like [0, 0, 0]"
+        end
+        return "4 numbers, like [0, 0, 0, 0]"
+    end
+
+    private action ReadDefault(integer valueType, JavaScriptObjectNotation value) returns ShaderValue
+        ShaderValue result
+        if valueType = valueTypes:NUMBER
+            if not json:IsNumeric(value)
+                return undefined
+            end
+            result:SetNumber(json:GetNumber(value))
+            return result
+        elseif valueType = valueTypes:INTEGER
+            if not json:IsInteger(value)
+                return undefined
+            end
+            result:SetInteger(value:GetInteger())
+            return result
+        elseif valueType = valueTypes:BOOLEAN
+            if not json:IsBoolean(value)
+                return undefined
+            end
+            result:SetBoolean(value:GetBoolean())
+            return result
+        end
+        if not json:IsArray(value)
+            return undefined
+        end
+        Array<JavaScriptObjectNotation> items = json:GetItems(value)
+        Array<number> numbers
+        integer i = 0
+        repeat while i < items:GetSize()
+            if not json:IsNumeric(items:Get(i))
+                return undefined
+            end
+            numbers:Add(json:GetNumber(items:Get(i)))
+            i = i + 1
+        end
+        ShaderType shaderType = valueTypes:ToShaderType(valueType)
+        if shaderType = undefined
+            return undefined
+        end
+        integer size = shaderType:GetSize()
+        if valueType = valueTypes:COLOR and numbers:GetSize() = size - 1
+            // A color written without its alpha is opaque.
+            numbers:Add(1)
+        end
+        if numbers:GetSize() not= size
+            return undefined
+        end
+        if valueType = valueTypes:COLOR
+            Color color
+            color:SetColor(numbers:Get(0), numbers:Get(1), numbers:Get(2), numbers:Get(3))
+            result:SetColor(color)
+            return result
+        elseif valueType = valueTypes:VECTOR2
+            result:SetVector2(numbers:Get(0), numbers:Get(1))
+            return result
+        elseif valueType = valueTypes:VECTOR3
+            result:SetVector3(numbers:Get(0), numbers:Get(1), numbers:Get(2))
+            return result
+        elseif valueType = valueTypes:VECTOR4
+            result:SetVector4(numbers:Get(0), numbers:Get(1), numbers:Get(2), numbers:Get(3))
+            return result
+        end
+        return undefined
+    end
+
+    private action Problem(ConceptGraphNode box, text place, text message)
+        ConceptGraphProblem problem
+        problem:SetNode(box)
+        problem:SetPort("")
+        problem:SetMessage(place + ": " + message)
+        problems:Add(problem)
+    end
+
+    private action AddAll(Array<ConceptGraphProblem> found)
+        integer i = 0
+        repeat while i < found:GetSize()
+            problems:Add(found:Get(i))
+            i = i + 1
+        end
+    end
+
+    private action Quote(text value) returns text
+        return value:GetDoubleQuote() + value + value:GetDoubleQuote()
+    end
+end

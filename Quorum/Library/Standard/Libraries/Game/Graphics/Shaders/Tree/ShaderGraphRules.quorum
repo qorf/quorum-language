@@ -1,0 +1,290 @@
+package Libraries.Game.Graphics.Shaders.Tree
+
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderGraphClassifier
+use Libraries.Containers.Array
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+use Libraries.Containers.AbstractConceptTree.ConceptKind
+use Libraries.Containers.AbstractConceptTree.ConceptGraphRules
+use Libraries.Containers.AbstractConceptTree.ConceptPortDescription
+use Libraries.Containers.AbstractConceptTree.ConceptGraphNode
+use Libraries.Containers.AbstractConceptTree.ConceptJson
+use Libraries.Data.Formats.JavaScriptObjectNotation
+use Libraries.Game.Graphics.Shaders.Tree.Structure.BlockNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.all
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.all
+
+/*
+The ShaderGraphRules class fills in the graph rules for shaders, so one
+stage's statements can be shown and edited as a graph of boxes and wires,
+and turned back into statements:
+- a shared value is a Variable (VariableNode), and a read of it a VariableReadNode;
+- a part of a value, such as its rgb, is a ComponentsNode;
+- a stage's graph becomes its BlockNode: the variables, then the output;
+- wires need matching types, except that a port that takes any number or
+  vector, or any value, leaves the check to ShaderTypeChecker, which is
+  run on the tree after converting.
+
+A stage is shown as values only: variables and outputs. A stage with If, Repeat, Set, Discard, Return, calls of helper
+functions or code written in GLSL can't be shown yet, and WhyNotShown
+names the statement.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptGraph
+use Libraries.Containers.AbstractConceptTree.ConceptTreeToGraph
+use Libraries.Game.Graphics.Shaders.Tree.ShaderGraphRules
+use Libraries.Game.Graphics.Shaders.Tree.ShaderKindCatalog
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+
+ShaderKindCatalog catalog
+ShaderGraphRules rules
+ShaderStage stages
+rules:Setup(catalog, stages:FRAGMENT)
+ConceptTreeToGraph converter
+ConceptGraph graph = converter:Convert(definition:GetFragmentBlock(), rules, catalog)
+*/
+class ShaderGraphRules is ConceptGraphRules
+    ShaderKindCatalog catalog = undefined
+    integer stage = 0
+    ShaderStage stages
+    ShaderGraphClassifier classifier
+
+    /*
+    This action sets the catalog of kinds and the stage the graphs show.
+    Attribute: Parameter kinds The catalog, with the shader's inputs added.
+    Attribute: Parameter stageValue ShaderStage VERTEX or FRAGMENT.
+    */
+    action Setup(ShaderKindCatalog kinds, integer stageValue)
+        catalog = kinds
+        stage = stageValue
+        classifier:Setup(kinds, stageValue)
+    end
+
+    /*
+    This action returns the catalog of kinds of box, as given to Setup.
+    Attribute: Returns The catalog of kinds of box, as given to Setup.
+    */
+    action GetCatalog returns ShaderKindCatalog
+        return catalog
+    end
+
+    action CanConnect(ConceptPortDescription outputPort, ConceptPortDescription inputPort) returns boolean
+        text from = outputPort:GetTypeKey()
+        text into = inputPort:GetTypeKey()
+        if from = into or from = catalog:ANY or into = catalog:ANY
+            return true
+        end
+        boolean fromNumeric = from = catalog:NUMBER_OR_VECTOR or from = "Number" or from:StartsWith("Vector")
+        boolean intoNumeric = into = catalog:NUMBER_OR_VECTOR or into = "Number" or into:StartsWith("Vector")
+        if from = catalog:NUMBER_OR_VECTOR and intoNumeric
+            return true
+        end
+        if into = catalog:NUMBER_OR_VECTOR and fromNumeric
+            return true
+        end
+        return false
+    end
+
+    /*
+    This action reads the settings of the value boxes from a saved graph:
+    shader.number takes {"value": 0.5}, shader.integer {"value": 3},
+    shader.boolean {"value": true}, and shader.components
+    {"components": "zyx"}, with one to four of xyzw or of rgba. These
+    settings are required. Other kinds have none.
+    */
+    action ReadSettings(ConceptGraphNode box, JavaScriptObjectNotation settings) returns text
+        text key = box:GetKind():GetKey()
+        ConceptJson json
+        if key = catalog:NUMBER_KEY or key = catalog:INTEGER_KEY or key = catalog:BOOLEAN_KEY
+            JavaScriptObjectNotation value = json:GetEntry(settings, "value")
+            if CountKeys(settings) not= 1 or value = undefined
+                return "A " + box:GetKind():GetName() + " box needs settings with just its value, like " + Example(key) + "."
+            end
+            if key = catalog:NUMBER_KEY
+                if not json:IsNumeric(value)
+                    return "A Number box's value should be a number, like " + Example(key) + ", but it is " + json:Describe(value) + "."
+                end
+                NumberLiteralNode numberLiteral = cast(NumberLiteralNode, box:GetSettings())
+                numberLiteral:SetValue(json:GetNumber(value))
+            elseif key = catalog:INTEGER_KEY
+                if not json:IsInteger(value)
+                    return "An Integer box's value should be a whole number, like " + Example(key) + ", but it is " + json:Describe(value) + "."
+                end
+                IntegerLiteralNode integerLiteral = cast(IntegerLiteralNode, box:GetSettings())
+                integerLiteral:SetValue(value:GetInteger())
+            else
+                if not json:IsBoolean(value)
+                    return "A Boolean box's value should be true or false, but it is " + json:Describe(value) + "."
+                end
+                BooleanLiteralNode booleanLiteral = cast(BooleanLiteralNode, box:GetSettings())
+                booleanLiteral:SetValue(value:GetBoolean())
+            end
+            return ""
+        elseif key = catalog:COMPONENTS_KEY
+            JavaScriptObjectNotation components = json:GetEntry(settings, "components")
+            if CountKeys(settings) not= 1 or components = undefined or not json:IsText(components)
+                return "A Components box needs settings naming the components, like " + Example(key) + "."
+            end
+            ComponentsNode picked = cast(ComponentsNode, box:GetSettings())
+            if picked:FindProblem(components:GetText()) not= ""
+                return "A Components box's components should be one to four of x, y, z and w, or of r, g, b and a, not mixed, but they are '" + components:GetText() + "'."
+            end
+            picked:SetComponents(components:GetText())
+            return ""
+        end
+        return parent:ConceptGraphRules:ReadSettings(box, settings)
+    end
+
+    /*
+    This action writes the settings ReadSettings reads.
+    */
+    action WriteSettings(ConceptGraphNode box) returns JavaScriptObjectNotation
+        text key = box:GetKind():GetKey()
+        JavaScriptObjectNotation settings
+        if key = catalog:NUMBER_KEY
+            NumberLiteralNode numberLiteral = cast(NumberLiteralNode, box:GetSettings())
+            settings:Add("value", numberLiteral:GetValue())
+        elseif key = catalog:INTEGER_KEY
+            IntegerLiteralNode integerLiteral = cast(IntegerLiteralNode, box:GetSettings())
+            settings:Add("value", integerLiteral:GetValue())
+        elseif key = catalog:BOOLEAN_KEY
+            BooleanLiteralNode booleanLiteral = cast(BooleanLiteralNode, box:GetSettings())
+            settings:Add("value", booleanLiteral:IsValue())
+        elseif key = catalog:COMPONENTS_KEY
+            ComponentsNode picked = cast(ComponentsNode, box:GetSettings())
+            settings:Add("components", picked:GetComponents())
+        else
+            return undefined
+        end
+        return settings
+    end
+
+    private action CountKeys(JavaScriptObjectNotation settings) returns integer
+        ConceptJson json
+        Array<text> keys = json:GetKeys(settings)
+        integer count = 0
+        integer i = 0
+        repeat while i < keys:GetSize()
+            if not keys:Get(i):StartsWith("_")
+                count = count + 1
+            end
+            i = i + 1
+        end
+        return count
+    end
+
+    private action Example(text key) returns text
+        text quote = key:GetDoubleQuote()
+        if key = catalog:NUMBER_KEY
+            return "{" + quote + "value" + quote + ": 0.5}"
+        elseif key = catalog:INTEGER_KEY
+            return "{" + quote + "value" + quote + ": 3}"
+        elseif key = catalog:BOOLEAN_KEY
+            return "{" + quote + "value" + quote + ": true}"
+        end
+        return "{" + quote + "components" + quote + ": " + quote + "zyx" + quote + "}"
+    end
+
+    action CreateShared(text name, ConceptNode value) returns ConceptNode
+        VariableNode local
+        local:SetVariableName(name)
+        local:Add(value)
+        if value is ShaderNode
+            ShaderNode shaderValue = cast(ShaderNode, value)
+            local:SetShaderType(shaderValue:GetShaderType())
+        end
+        return local
+    end
+
+    action CreateSharedRead(text name) returns ConceptNode
+        VariableReadNode read
+        read:SetVariableName(name)
+        return read
+    end
+
+    action CreatePart(ConceptNode value, text part) returns ConceptNode
+        ComponentsNode picked
+        picked:SetComponents(part)
+        picked:Add(value)
+        return picked
+    end
+
+    action CreateContainer(Array<ConceptNode> sharedValues, Array<ConceptNode> roots) returns ConceptNode
+        BlockNode block
+        integer i = 0
+        repeat while i < sharedValues:GetSize()
+            block:Add(sharedValues:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < roots:GetSize()
+            block:Add(roots:Get(i))
+            i = i + 1
+        end
+        return block
+    end
+
+    action GetKind(ConceptNode node) returns ConceptKind
+        if catalog = undefined
+            alert("The shader graph rules need a catalog: call Setup first.")
+        end
+        text key = GetKindKey(node)
+        if key = "" or not catalog:Has(key)
+            return undefined
+        end
+        return catalog:Get(key)
+    end
+
+    private action GetKindKey(ConceptNode node) returns text
+        if not Classify(node)
+            return ""
+        end
+        return classifier:GetKey()
+    end
+
+    // Classifies a node of a shader tree; any other node has no part in a shader graph.
+    private action Classify(ConceptNode node) returns boolean
+        if not (node is ShaderNode)
+            return false
+        end
+        classifier:Classify(cast(ShaderNode, node))
+        return true
+    end
+
+    action GetSharedName(ConceptNode node) returns text
+        if not Classify(node) or classifier:GetVariable() = undefined
+            return ""
+        end
+        return classifier:GetVariable():GetVariableName()
+    end
+
+    action GetSharedValue(ConceptNode node) returns ConceptNode
+        if not Classify(node) or classifier:GetVariable() = undefined
+            return undefined
+        end
+        return node:Get(0)
+    end
+
+    action GetReadName(ConceptNode node) returns text
+        if not Classify(node)
+            return ""
+        end
+        return classifier:GetReadName()
+    end
+
+    action WhyNotShown(ConceptNode node) returns text
+        if not Classify(node)
+            return "The node '" + node:GetName() + "' isn't part of a shader, so a shader graph can't show it."
+        end
+        return classifier:GetProblem()
+    end
+
+    action IsDefaultValue(ConceptNode node, ConceptPortDescription inputPort) returns boolean
+        ConceptNode fallback = inputPort:GetDefaultValue()
+        if node is NumberLiteralNode and fallback is NumberLiteralNode
+            NumberLiteralNode given = cast(NumberLiteralNode, node)
+            NumberLiteralNode other = cast(NumberLiteralNode, fallback)
+            return given:GetValue() = other:GetValue()
+        end
+        return false
+    end
+end

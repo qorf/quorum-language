@@ -1,0 +1,100 @@
+package Libraries.Interface.Undo
+
+use Libraries.Containers.Array
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPort
+use Libraries.Interface.Controls.Charts.Flowcharts.Flowchart
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartArrow
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartNode
+
+/*
+    Undoes and redoes deleting nodes, together with every arrow that touched
+    them. Undo puts the nodes back where they were and reconnects the arrows.
+*/
+class FlowchartDeleteEdit is FlowchartEdit
+    Array<FlowchartNode> nodes
+    // Port-to-port arrows.
+    Array<FlowchartPort> origins
+    Array<FlowchartPort> destinations
+    // Node-to-node arrows.
+    Array<FlowchartNode> originNodes
+    Array<FlowchartNode> destinationNodes
+
+
+    /*
+    This action records a deleted node, with its connections.
+    Attribute: Parameter node The node.
+    */
+    action AddNode(FlowchartNode node)
+        nodes:Add(node)
+        Record(node:GetInArrows())
+        Record(node:GetOutArrows())
+    end
+
+    private action Record(Array<FlowchartArrow> arrows)
+        integer i = 0
+        repeat while i < arrows:GetSize()
+            FlowchartArrow arrow = arrows:Get(i)
+            if arrow:IsPortArrow()
+                if not HasPair(arrow:GetOriginPort(), arrow:GetDestinationPort())
+                    origins:Add(arrow:GetOriginPort())
+                    destinations:Add(arrow:GetDestinationPort())
+                end
+            else
+                originNodes:Add(arrow:GetOrigin())
+                destinationNodes:Add(arrow:GetDestination())
+            end
+            i = i + 1
+        end
+    end
+
+    private action HasPair(FlowchartPort origin, FlowchartPort destination) returns boolean
+        integer i = 0
+        repeat while i < origins:GetSize()
+            if origins:Get(i) = origin and destinations:Get(i) = destination
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+    This action says whether no node was recorded.
+    Attribute: Returns True if it is empty.
+    */
+    action IsEmpty returns boolean
+        return nodes:IsEmpty()
+    end
+
+    action Undo
+        Flowchart chart = GetFlowchart()
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            chart:Add(nodes:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < origins:GetSize()
+            FlowchartArrow arrow = chart:Connect(origins:Get(i), destinations:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < originNodes:GetSize()
+            FlowchartNode origin = originNodes:Get(i)
+            FlowchartArrow arrow = origin:AddChildNode(destinationNodes:Get(i))
+            i = i + 1
+        end
+        if not nodes:IsEmpty()
+            chart:Select(nodes:Get(0))
+        end
+    end
+
+    action Redo
+        Flowchart chart = GetFlowchart()
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            chart:RemoveNode(nodes:Get(i))
+            i = i + 1
+        end
+    end
+end

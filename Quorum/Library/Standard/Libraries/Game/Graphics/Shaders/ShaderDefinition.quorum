@@ -1,0 +1,230 @@
+package Libraries.Game.Graphics.Shaders
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
+use Libraries.Game.Graphics.Shaders.Generation.ShaderDefinitionCompiler
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+use Libraries.Game.Graphics.Shaders.Definitions.InputKind
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Building.ShaderCompositeBuilder
+
+/*
+The ShaderDefinition class describes a shader in code, for every graphics
+system at once. It declares the inputs the shader reads, each with a type
+and how often it changes, and builds what the shader does with the
+actions it inherits from ShaderTreeBuilder and ShaderCompositeBuilder: Fragment() starts the
+statements that work out each pixel's color, Vertex() those that can move
+the item's corners, and actions such as Variable, If, Multiply, Mix and
+OutputColor say what to do. It never mentions a shading language,
+uniforms, layouts or locations: those are written for the graphics system
+in use when the shader is compiled.
+
+A mistake, such as mixing a Vector3 with a Vector2, stops with an error at
+the action that made it. Without fragment statements, the shader draws
+like Quorum's default 2D shader.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+ShaderDefinition shader
+ShaderValueType types
+shader:SetName("Tinted Sprite")
+shader:AddInput("tint", types:COLOR)
+shader:Fragment()
+ShaderExpression base = shader:Variable("base", shader:Multiply(shader:VertexColor(), shader:ItemColor()))
+shader:OutputColor(shader:Multiply(base, shader:Input("tint")))
+ShaderProgram program = shader:Compile()
+*/
+class ShaderDefinition is ShaderCompositeBuilder
+    ShaderKind kinds
+    text name = ""
+    integer kind = kinds:DRAWABLE_2D
+    Array<InputDeclaration> inputs
+    HashTable<text, InputDeclaration> inputsByName
+    ShaderProgram program = undefined
+
+    action GetName returns text
+        return name
+    end
+
+    /*
+    This action names the shader. The name appears in error messages and in
+    the generated shader names.
+    */
+    action SetName(text value)
+        name = value
+        Changed()
+    end
+
+    /*
+    This action returns the kind of shader, a ShaderKind constant.
+    Attribute: Returns The kind of shader, a ShaderKind constant.
+    */
+    action GetKind returns integer
+        return kind
+    end
+
+    /*
+    This action sets the kind of shader, a ShaderKind constant. Only DRAWABLE_2D is supported so far.
+    Attribute: Parameter value The kind of shader, a ShaderKind constant. Only DRAWABLE_2D is supported so far.
+    */
+    action SetKind(integer value)
+        ShaderKind kinds
+        if value not= kinds:DRAWABLE_2D
+            alert("The shader " + name + " can't be a " + kinds:GetName(value) + " shader yet: only Drawable2D shaders are supported so far.")
+        end
+        kind = value
+        Changed()
+    end
+
+    /*
+    This action declares an optional object value. Items that don't set it
+    get zero of its type (white for a Color).
+    Attribute: Parameter inputName The input's name. It must start with a letter and use only letters, digits and underscores.
+    Attribute: Parameter valueType The type, from ShaderValueType.
+    Attribute: Returns The declaration, which can be changed further.
+    */
+    action AddInput(text inputName, integer valueType) returns InputDeclaration
+        CheckNewName(inputName)
+        InputFrequency frequencies
+        InputKind kinds
+        InputDeclaration declaration
+        declaration:SetName(inputName)
+        declaration:SetKind(kinds:VALUE)
+        declaration:SetValueType(valueType)
+        declaration:SetFrequency(frequencies:OBJECT)
+        inputs:Add(declaration)
+        inputsByName:Add(inputName, declaration)
+        Changed()
+        return declaration
+    end
+
+    /*
+    This action declares an object value with a default.
+    */
+    action AddInput(text inputName, ShaderValue defaultValue) returns InputDeclaration
+        InputDeclaration declaration = AddInput(inputName, defaultValue:GetType())
+        ShaderValue copy
+        copy:CopyFrom(defaultValue)
+        declaration:SetDefaultValue(copy)
+        return declaration
+    end
+
+    /*
+    This action declares an object number with a default.
+    */
+    action AddNumberInput(text inputName, number defaultValue) returns InputDeclaration
+        ShaderValue value
+        value:SetNumber(defaultValue)
+        return AddInput(inputName, value)
+    end
+
+    /*
+    This action declares an object Color with a default.
+    */
+    action AddColorInput(text inputName, Color defaultValue) returns InputDeclaration
+        ShaderValue value
+        value:SetColor(defaultValue)
+        return AddInput(inputName, value)
+    end
+
+    /*
+    This action declares an object value that every item must set. Drawing
+    an item that hasn't set it is an error.
+    */
+    action AddRequiredInput(text inputName, integer valueType) returns InputDeclaration
+        InputDeclaration declaration = AddInput(inputName, valueType)
+        declaration:SetRequired(true)
+        return declaration
+    end
+
+    /*
+    This action declares a texture input. Texture inputs are recorded and
+    their names are checked, but for now items draw with their own texture.
+    */
+    action AddTextureInput(text inputName) returns InputDeclaration
+        InputDeclaration declaration = AddInput(inputName, 0)
+        InputKind kinds
+        declaration:SetKind(kinds:TEXTURE)
+        return declaration
+    end
+
+    /*
+    This action returns the declaration for a name, or undefined.
+    */
+    action GetInput(text inputName) returns InputDeclaration
+        if inputsByName:HasKey(inputName)
+            return inputsByName:GetValue(inputName)
+        end
+        return undefined
+    end
+
+    /*
+    This action returns the declared inputs, in the order they were added.
+    */
+    action GetInputs returns Array<InputDeclaration>
+        return inputs
+    end
+
+    /*
+    This action returns the names of the declared inputs, in the order they were declared.
+    Attribute: Returns The names of the declared inputs, in the order they were declared.
+    */
+    action GetInputNames returns Array<text>
+        Array<text> names
+        integer i = 0
+        repeat while i < inputs:GetSize()
+            names:Add(inputs:Get(i):GetName())
+            i = i + 1
+        end
+        return names
+    end
+
+    /*
+    This action makes a ShaderInputs bound to this shader, so every Set on
+    it is checked against these inputs immediately.
+    */
+    action CreateInputs returns ShaderInputs
+        ShaderInputs result
+        result:Bind(me)
+        return result
+    end
+
+    /*
+    This action generates the shader for the graphics system in use and
+    returns a program ready to give to a Drawable's SetShaderProgram. The
+    program is made once and reused until the definition changes.
+    */
+    action Compile returns ShaderProgram
+        if program = undefined
+            ShaderDefinitionCompiler compiler
+            program = compiler:Compile(me)
+        end
+        return program
+    end
+
+    /*
+    This action is called by the builder's actions whenever the shader's
+    tree changes, so it is generated again.
+    */
+    action TreeChanged
+        Changed()
+    end
+
+    private action Changed
+        program = undefined
+    end
+
+    private action CheckNewName(text inputName)
+        CheckName("input", inputName)
+        if inputsByName:HasKey(inputName)
+            alert("The shader " + name + " already has an input named " + inputName + ".")
+        end
+    end
+end

@@ -1,0 +1,66 @@
+package Libraries.Interface.Undo
+
+use Libraries.Containers.Array
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPortNode
+use Libraries.Interface.Controls.Charts.Flowcharts.Flowchart
+
+/*
+    Undoes and redoes moving one or more nodes.
+*/
+class FlowchartMoveEdit is FlowchartEdit
+    Array<FlowchartPortNode> nodes
+    Array<number> oldX
+    Array<number> oldY
+    Array<number> newX
+    Array<number> newY
+
+
+    /*
+    This action records a moved node.
+    Attribute: Parameter node The node.
+    Attribute: Parameter fromX Its x before the move.
+    Attribute: Parameter fromY Its y before the move.
+    Attribute: Parameter toX Its x after the move.
+    Attribute: Parameter toY Its y after the move.
+    */
+    action Add(FlowchartPortNode node, number fromX, number fromY, number toX, number toY)
+        nodes:Add(node)
+        oldX:Add(fromX)
+        oldY:Add(fromY)
+        newX:Add(toX)
+        newY:Add(toY)
+    end
+
+    /*
+    This action says whether no move was recorded.
+    Attribute: Returns True if it is empty.
+    */
+    action IsEmpty returns boolean
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            if oldX:Get(i) not= newX:Get(i) or oldY:Get(i) not= newY:Get(i)
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    action Undo
+        Flowchart chart = GetFlowchart()
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            chart:MoveNode(nodes:Get(i), oldX:Get(i), oldY:Get(i))
+            i = i + 1
+        end
+    end
+
+    action Redo
+        Flowchart chart = GetFlowchart()
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            chart:MoveNode(nodes:Get(i), newX:Get(i), newY:Get(i))
+            i = i + 1
+        end
+    end
+end

@@ -1,0 +1,92 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Drawable
+use Libraries.Game.Graphics.DrawableShape
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.ShaderInputs
+use Libraries.Game.Graphics.Shaders.ShaderValue
+
+/*
+The VertexInputWriter class writes an item's input values into every
+vertex of its shape, at the places the InputLayout gives. It checks the
+item's ShaderInputs against the shader first (once per change), so unknown
+names, wrong types and missing required inputs are reported when the item
+is drawn. Inputs the item doesn't set use their declared defaults.
+*/
+class VertexInputWriter
+    /*
+    This action writes an item's input values into each of its vertices,
+    where the layout places them. Values the item doesn't set use the
+    declared defaults.
+    */
+    action Write(ShaderDefinition definition, InputLayout layout, Drawable drawable, DrawableShape shape)
+        ShaderInputs inputs = drawable:GetShaderInputsIfSet()
+        if inputs not= undefined
+            inputs:Check(definition)
+        else
+            CheckNoRequiredInputs(definition)
+        end
+
+        Array<InputSlot> slots = layout:GetSlots()
+        integer i = 0
+        repeat while i < slots:GetSize()
+            InputSlot slot = slots:Get(i)
+            ShaderValue value = undefined
+            if slot:IsProvidedValue()
+                value = GetProvidedValueData(slot, layout, drawable)
+            elseif inputs not= undefined
+                value = inputs:Get(slot:GetName())
+            end
+            if value = undefined
+                value = slot:GetDeclaration():GetDefaultValue()
+            end
+            WriteSlot(slot, value, shape)
+            i = i + 1
+        end
+    end
+
+    /*
+    This action returns the value of a provided value the engine fills in.
+    */
+    private action GetProvidedValueData(InputSlot slot, InputLayout layout, Drawable drawable) returns ShaderValue
+        ShaderValue value
+        if slot:GetProvidedValue() = layout:ITEM_SIZE
+            value:SetVector2(drawable:GetWidth() * drawable:GetScaleX(), drawable:GetHeight() * drawable:GetScaleY())
+            return value
+        end
+        alert("The shader uses the provided value " + slot:GetProvidedValue() + ", which 2D items can't fill in yet.")
+        return undefined
+    end
+
+    private action WriteSlot(InputSlot slot, ShaderValue value, DrawableShape shape)
+        integer offset = slot:GetVertexOffset()
+        if slot:IsPackedColor()
+            Color color
+            color:SetColor(value:GetX(), value:GetY(), value:GetZ(), value:GetW())
+            shape:SetDataForAllVertices(offset, color:EncodeColorAsNumber())
+            return now
+        end
+        integer component = 0
+        repeat while component < slot:GetWordCount()
+            shape:SetDataForAllVertices(offset + component, value:GetComponent(component))
+            component = component + 1
+        end
+    end
+
+
+    private action CheckNoRequiredInputs(ShaderDefinition definition)
+        Array<InputDeclaration> declarations = definition:GetInputs()
+        integer i = 0
+        repeat while i < declarations:GetSize()
+            InputDeclaration declaration = declarations:Get(i)
+            if declaration:IsRequired()
+                alert("The shader " + definition:GetName() + " needs a value for " + declaration:GetName() + ", but the item drawn with it has no shader inputs. Set " + declaration:GetName() + " on the item with SetShaderInput.")
+            end
+            i = i + 1
+        end
+    end
+end

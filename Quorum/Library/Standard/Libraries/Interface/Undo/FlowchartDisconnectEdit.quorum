@@ -1,0 +1,54 @@
+package Libraries.Interface.Undo
+
+use Libraries.Containers.Array
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPort
+use Libraries.Interface.Controls.Charts.Flowcharts.Flowchart
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartArrow
+
+/*
+    Undoes and redoes removing one or more port-to-port connections.
+*/
+class FlowchartDisconnectEdit is FlowchartEdit
+    Array<FlowchartPort> origins
+    Array<FlowchartPort> destinations
+
+
+    /*
+    This action records a removed connection.
+    Attribute: Parameter originPort The outgoing port.
+    Attribute: Parameter destinationPort The incoming port.
+    */
+    action Add(FlowchartPort originPort, FlowchartPort destinationPort)
+        origins:Add(originPort)
+        destinations:Add(destinationPort)
+    end
+
+    /*
+    This action says whether no connection was recorded.
+    Attribute: Returns True if it is empty.
+    */
+    action IsEmpty returns boolean
+        return origins:IsEmpty()
+    end
+
+    action Undo
+        Flowchart chart = GetFlowchart()
+        integer i = 0
+        repeat while i < origins:GetSize()
+            FlowchartArrow arrow = chart:Connect(origins:Get(i), destinations:Get(i))
+            i = i + 1
+        end
+    end
+
+    action Redo
+        Flowchart chart = GetFlowchart()
+        integer i = 0
+        repeat while i < origins:GetSize()
+            FlowchartArrow arrow = chart:FindArrow(origins:Get(i), destinations:Get(i))
+            if arrow not= undefined
+                chart:Disconnect(arrow)
+            end
+            i = i + 1
+        end
+    end
+end

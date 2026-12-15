@@ -1,0 +1,217 @@
+package Libraries.Containers.AbstractConceptTree
+
+use Libraries.Containers.Array
+use Libraries.Data.Formats.JavaScriptObjectNotation
+
+/*
+The ConceptGraphRules class is what a domain fills in so its trees can be
+shown and edited as graphs. The general classes, ConceptGraph,
+ConceptGraphToTree and ConceptTreeToGraph, know nothing about any domain;
+they ask the rules:
+
+- which output types can be wired to which input types;
+- how to make a shared value, a read of it, and a part of a value, for a
+  box whose value is used more than once or through a part output;
+- how to put the shared values and the roots together into one tree;
+- and, going back, what kind of box a tree node is, which nodes are
+  shared values and reads, and which nodes a graph can't show.
+
+A tree made from a graph is a container holding the shared values, in
+order, then the roots. For example, in a shader domain a shared value is a
+Variable, a read is a read of the variable it makes, a part is a Components box, and the
+container is the stage's block.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptGraphRules
+use Libraries.Containers.AbstractConceptTree.ConceptPortDescription
+
+class MathGraphRules is ConceptGraphRules
+    action CanConnect(ConceptPortDescription outputPort, ConceptPortDescription inputPort) returns boolean
+        return outputPort:GetTypeKey() = inputPort:GetTypeKey()
+    end
+    // ... and the other blueprint actions
+end
+*/
+class ConceptGraphRules
+    /*
+    This action says whether a wire may go from an output to an input,
+    judging by their type keys. ConceptGraph asks it before every
+    connection, after checking that the ports exist and face the right
+    ways.
+    Attribute: Parameter outputPort The output the wire would leave.
+    Attribute: Parameter inputPort The input the wire would enter.
+    Attribute: Returns True if the types can be wired together.
+    */
+    blueprint action CanConnect(ConceptPortDescription outputPort, ConceptPortDescription inputPort) returns boolean
+
+    /*
+    This action makes a shared value: a node that stores a value once
+    under a name, so it can be read in several places, such as a Let.
+    Attribute: Parameter name The value's name.
+    Attribute: Parameter value The tree that computes the value. It has no parent, and becomes a child of the new node.
+    Attribute: Returns The shared value's node.
+    */
+    blueprint action CreateShared(text name, ConceptNode value) returns ConceptNode
+
+    /*
+    This action makes a read of a shared value.
+    Attribute: Parameter name The shared value's name.
+    Attribute: Returns The read's node.
+    */
+    blueprint action CreateSharedRead(text name) returns ConceptNode
+
+    /*
+    This action makes a node that takes a part of a value, for a wire
+    from an output that gives a part, such as a Components box for "rgb".
+    Attribute: Parameter value The whole value. It has no parent.
+    Attribute: Parameter part The part, as an output's GetPart gives it.
+    Attribute: Returns The node for the part.
+    */
+    blueprint action CreatePart(ConceptNode value, text part) returns ConceptNode
+
+    /*
+    This action puts a converted graph together into one tree.
+    Attribute: Parameter sharedValues The shared values, each before any value that reads it.
+    Attribute: Parameter roots The trees made from the root boxes, in the graph's order.
+    Attribute: Returns The container.
+    */
+    blueprint action CreateContainer(Array<ConceptNode> sharedValues, Array<ConceptNode> roots) returns ConceptNode
+
+    /*
+    This action says what kind of box shows a tree node.
+    Attribute: Parameter node The node.
+    Attribute: Returns The kind, or undefined if the node isn't shown as a box, such as a shared value or a read.
+    */
+    blueprint action GetKind(ConceptNode node) returns ConceptKind
+
+    /*
+    This action says whether a tree node is a shared value, and its name.
+    Attribute: Parameter node The node.
+    Attribute: Returns The shared value's name, or "" if the node isn't a shared value.
+    */
+    blueprint action GetSharedName(ConceptNode node) returns text
+
+    /*
+    This action returns the tree a shared value stores.
+    Attribute: Parameter node A node for which GetSharedName isn't "".
+    Attribute: Returns The value's tree.
+    */
+    blueprint action GetSharedValue(ConceptNode node) returns ConceptNode
+
+    /*
+    This action says whether a tree node is a read of a shared value, and
+    which one.
+    Attribute: Parameter node The node.
+    Attribute: Returns The name it reads, or "" if the node isn't a read.
+    */
+    blueprint action GetReadName(ConceptNode node) returns text
+
+    /*
+    This action says why a graph can't show a tree node, such as a
+    statement graphs have no box for yet.
+    Attribute: Parameter node The node.
+    Attribute: Returns A sentence saying why not, or "" if it can be shown.
+    */
+    blueprint action WhyNotShown(ConceptNode node) returns text
+
+    /*
+    This action says whether a tree node is the same value as an input's
+    default, so converting a tree to a graph can leave that input unwired
+    instead of making a box for it. It is only asked about nodes with no
+    children. By default it returns false, so every child gets a box; a
+    domain overrides it to compare its literals.
+    Attribute: Parameter node A node with no children.
+    Attribute: Parameter inputPort The input it fills, which has a default value.
+    Attribute: Returns True if the input can be left unwired.
+    */
+    action IsDefaultValue(ConceptNode node, ConceptPortDescription inputPort) returns boolean
+        return false
+    end
+
+    /*
+    This action reads a box's settings from a saved graph, such as a
+    constant's number, into the box's settings node. It is called for every
+    box read, with undefined when the file gives no settings, so a kind
+    that needs settings can say so. By default no kind has settings: any
+    non-empty settings are a problem.
+    Attribute: Parameter box The box, with its kind and default settings.
+    Attribute: Parameter settings The settings object from the file, or undefined.
+    Attribute: Returns "" if they were read, or a sentence saying what is wrong.
+    */
+    action ReadSettings(ConceptGraphNode box, JavaScriptObjectNotation settings) returns text
+        if settings = undefined or settings:GetSize() = 0
+            return ""
+        end
+        return "A " + box:GetKind():GetName() + " box has no settings, so 'settings' should be left out."
+    end
+
+    /*
+    This action writes a box's settings for a saved graph, the reverse of
+    ReadSettings. By default boxes have none.
+    Attribute: Parameter box The box.
+    Attribute: Returns The settings object, or undefined if the box has none to save.
+    */
+    action WriteSettings(ConceptGraphNode box) returns JavaScriptObjectNotation
+        return undefined
+    end
+
+    /*
+    This action makes a name for the shared value of a box with no label.
+    It is the kind's name with its first letter in lower case and
+    everything but letters and digits removed, followed by the first
+    number from 1 that gives a name not in the taken list. A kind with no
+    usable name gives "value".
+    Attribute: Parameter node The box.
+    Attribute: Parameter taken The names already in use.
+    Attribute: Returns The new name.
+
+    Attribute: Example
+    // for a box of the kind "Multiply Add", with "multiplyAdd1" taken
+    output rules:CreateName(box, taken)       // multiplyAdd2
+    */
+    action CreateName(ConceptGraphNode node, Array<text> taken) returns text
+        text source = ""
+        if node not= undefined and node:GetKind() not= undefined
+            source = node:GetKind():GetName()
+        end
+        text lower = source:ToLowerCase()
+        text upper = source:ToUpperCase()
+        text digits = "0123456789"
+        text base = ""
+        integer i = 0
+        repeat while i < source:GetSize()
+            text piece = source:GetSubtext(i, i + 1)
+            boolean letter = lower:GetSubtext(i, i + 1) not= upper:GetSubtext(i, i + 1)
+            if letter or digits:Contains(piece)
+                if base = ""
+                    base = lower:GetSubtext(i, i + 1)
+                else
+                    base = base + piece
+                end
+            end
+            i = i + 1
+        end
+        if base = "" or digits:Contains(base:GetSubtext(0, 1))
+            base = "value" + base
+        end
+        integer count = 1
+        repeat while IsTaken(base + count, taken)
+            count = count + 1
+        end
+        return base + count
+    end
+
+    private action IsTaken(text name, Array<text> taken) returns boolean
+        if taken = undefined
+            return false
+        end
+        integer i = 0
+        repeat while i < taken:GetSize()
+            if taken:Get(i) = name
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+end

@@ -1,0 +1,70 @@
+package Libraries.Containers.AbstractConceptTree
+
+use Libraries.Containers.Array
+
+/*
+The ConceptTreeWalker class walks a whole concept tree in one pass. It
+starts at a root, enters it, walks each child in order the same way, and
+exits a node once all of its children are done. A listener is told about
+every enter and exit.
+
+The walker keeps its own list of nodes still to visit instead of calling
+itself, so even very deep trees can be walked. Don't add or remove nodes
+in the part of the tree being walked while the walk runs.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+use Libraries.Containers.AbstractConceptTree.ConceptTreeWalker
+
+ConceptNode root
+root:SetName("Recipe")
+ConceptNode step
+step:SetName("Knead")
+root:Add(step)
+Outline outline              // a ConceptListener, as in its example
+ConceptTreeWalker walker
+walker:Walk(root, outline)
+output outline:result        // (Recipe(Knead))
+*/
+class ConceptTreeWalker
+    /*
+    This action walks the tree under a node, including the node itself.
+    Attribute: Parameter root Where to start. It doesn't need to be the root of its tree.
+    Attribute: Parameter listener What to tell about each enter and exit.
+    */
+    action Walk(ConceptNode root, ConceptListener listener)
+        if root = undefined
+            alert("I can't walk a tree from undefined. Give the node to start from.")
+        end
+        if listener = undefined
+            alert("I can't walk a tree without a listener.")
+        end
+        // Each node waits here twice: once to be entered, then, after its
+        // children, to be exited. The two lists move together.
+        Array<ConceptNode> nodes
+        Array<boolean> entered
+        nodes:Add(root)
+        entered:Add(false)
+        repeat while not nodes:IsEmpty()
+            ConceptNode node = nodes:RemoveFromEnd()
+            boolean wasEntered = entered:RemoveFromEnd()
+            if wasEntered
+                listener:SetEntering(false)
+                node:Accept(listener)
+            else
+                listener:SetEntering(true)
+                node:Accept(listener)
+                nodes:Add(node)
+                entered:Add(true)
+                // Reversed, so the first child is taken next.
+                integer i = node:GetSize() - 1
+                repeat while i >= 0
+                    nodes:Add(node:Get(i))
+                    entered:Add(false)
+                    i = i - 1
+                end
+            end
+        end
+        listener:SetEntering(true)
+    end
+end

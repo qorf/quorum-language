@@ -1,0 +1,358 @@
+package Libraries.Containers.AbstractConceptTree
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+
+/*
+The ConceptGraphToTree class converts a ConceptGraph to a concept tree,
+using the graph's ConceptGraphRules. It works like this:
+
+- It starts from the root boxes, such as outputs, and keeps only the boxes
+  some root depends on. The others are skipped, so an unfinished graph can
+  still be converted.
+- A box becomes a shared value, such as a Let, if more than one wire
+  leaves it, if wires leave more than one of its outputs, or if it has a
+  label. Each wire from it becomes a read of that value. A shared value is
+  named after the box's label, or, without one, by the rules' CreateName,
+  such as "add1".
+- Each box's node is a copy of its settings. Its inputs become its
+  children, in the order of their child positions: the tree of the box
+  wired to it, a read of that box's shared value, or, if nothing is wired,
+  a copy of the input's default value. A wire from an output that gives a
+  part is wrapped with the rules' CreatePart.
+- Every node made records the box and port it came from, as its origin, so
+  errors found in the tree can point at the graph.
+- Last, the rules' CreateContainer puts the shared values, each before its
+  reads, and the roots' trees together.
+
+Problems, such as a required input with nothing wired, are collected
+rather than raised as errors, since a graph being edited is unfinished
+most of the time. Convert returns the tree only if there are none.
+
+The conversion keeps its own lists instead of calling itself, so very
+deep graphs can be converted.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptGraphToTree
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+
+ConceptGraphToTree converter
+ConceptNode tree = converter:Convert(graph)
+if converter:HasProblems()
+    output converter:GetProblems():Get(0):GetMessage()
+end
+*/
+class ConceptGraphToTree
+    Array<ConceptGraphProblem> problems
+
+    /*
+    This action converts a graph to a tree. It is an error if the graph
+    is undefined or has no rules; anything wrong with the graph itself is
+    a problem, read with GetProblems.
+    Attribute: Parameter graph The graph, with its rules set.
+    Attribute: Returns The container the rules make, or undefined if there are problems.
+    */
+    action Convert(ConceptGraph graph) returns ConceptNode
+        problems:Empty()
+        if graph = undefined
+            alert("I can't convert an undefined graph to a tree.")
+        end
+        ConceptGraphRules rules = graph:GetRules()
+        if rules = undefined
+            alert("I can't convert a graph to a tree without the domain's rules. Set them with the graph's SetRules action.")
+        end
+        Array<ConceptGraphNode> roots = graph:GetRoots()
+        if roots:IsEmpty()
+            AddProblem(undefined, "", "The graph has no root box, such as an output, so there is nothing to convert.")
+            return undefined
+        end
+
+        Array<ConceptGraphNode> order = OrderBoxes(graph, roots)
+        HashTable<integer, boolean> reached
+        integer i = 0
+        repeat while i < order:GetSize()
+            reached:Add(order:Get(i):GetIdentifier(), true)
+            i = i + 1
+        end
+
+        // Which boxes are shared, and the names already taken by labels.
+        HashTable<integer, boolean> sharedBoxes
+        Array<text> taken
+        HashTable<text, ConceptGraphNode> labelled
+        i = 0
+        repeat while i < order:GetSize()
+            ConceptGraphNode box = order:Get(i)
+            if IsShared(graph, box, reached)
+                sharedBoxes:Add(box:GetIdentifier(), true)
+                text label = box:GetLabel()
+                if label not= ""
+                    if labelled:HasKey(label)
+                        AddProblem(box, "", "The label '" + label + "' of " + box:Describe() + " is also the label of " + labelled:GetValue(label):Describe() + ". Each value used more than once, or labelled, needs its own name.")
+                    else
+                        labelled:Add(label, box)
+                        taken:Add(label)
+                    end
+                end
+            end
+            i = i + 1
+        end
+
+        // Inputs first, so each box's inputs are ready when it is reached.
+        HashTable<integer, ConceptNode> trees
+        HashTable<integer, text> names
+        Array<ConceptNode> sharedValues
+        i = 0
+        repeat while i < order:GetSize()
+            ConceptGraphNode box = order:Get(i)
+            ConceptNode node = MakeNode(graph, rules, box, trees, names)
+            if sharedBoxes:HasKey(box:GetIdentifier())
+                text name = box:GetLabel()
+                if name = ""
+                    name = rules:CreateName(box, taken)
+                    taken:Add(name)
+                end
+                ConceptNode value = rules:CreateShared(name, node)
+                value:SetOrigin(box)
+                value:SetOriginPort("")
+                sharedValues:Add(value)
+                names:Add(box:GetIdentifier(), name)
+            else
+                trees:Add(box:GetIdentifier(), node)
+            end
+            i = i + 1
+        end
+
+        Array<ConceptNode> rootTrees
+        i = 0
+        repeat while i < roots:GetSize()
+            ConceptGraphNode root = roots:Get(i)
+            if names:HasKey(root:GetIdentifier())
+                ConceptNode read = rules:CreateSharedRead(names:GetValue(root:GetIdentifier()))
+                read:SetOrigin(root)
+                read:SetOriginPort("")
+                rootTrees:Add(read)
+            else
+                rootTrees:Add(trees:GetValue(root:GetIdentifier()))
+            end
+            i = i + 1
+        end
+
+        if not problems:IsEmpty()
+            return undefined
+        end
+        return rules:CreateContainer(sharedValues, rootTrees)
+    end
+
+    /*
+    This action returns the problems the last conversion found, in the
+    order found. The array is a copy.
+    Attribute: Returns The problems, which may be none.
+    */
+    action GetProblems returns Array<ConceptGraphProblem>
+        Array<ConceptGraphProblem> result
+        integer i = 0
+        repeat while i < problems:GetSize()
+            result:Add(problems:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action says whether the last conversion found problems.
+    Attribute: Returns True if it found any.
+    */
+    action HasProblems returns boolean
+        return not problems:IsEmpty()
+    end
+
+    /*
+    The boxes some root depends on, each after the boxes wired to its
+    inputs. Inputs are followed in the order of their child positions,
+    so shared values come out in the order a reader meets them.
+    */
+    private action OrderBoxes(ConceptGraph graph, Array<ConceptGraphNode> roots) returns Array<ConceptGraphNode>
+        Array<ConceptGraphNode> order
+        HashTable<integer, boolean> started
+        Array<ConceptGraphNode> boxes
+        Array<boolean> expanded
+        integer i = roots:GetSize() - 1
+        repeat while i >= 0
+            boxes:Add(roots:Get(i))
+            expanded:Add(false)
+            i = i - 1
+        end
+        repeat while not boxes:IsEmpty()
+            ConceptGraphNode box = boxes:RemoveFromEnd()
+            boolean wasExpanded = expanded:RemoveFromEnd()
+            if wasExpanded
+                order:Add(box)
+            elseif not started:HasKey(box:GetIdentifier())
+                started:Add(box:GetIdentifier(), true)
+                boxes:Add(box)
+                expanded:Add(true)
+                Array<ConceptPortDescription> inputs = SortInputs(box:GetKind())
+                integer j = inputs:GetSize() - 1
+                repeat while j >= 0
+                    ConceptConnection connection = graph:GetConnectionTo(box, inputs:Get(j):GetKey())
+                    if connection not= undefined and not started:HasKey(connection:GetFromNode():GetIdentifier())
+                        boxes:Add(connection:GetFromNode())
+                        expanded:Add(false)
+                    end
+                    j = j - 1
+                end
+            end
+        end
+        return order
+    end
+
+    /*
+    Whether a reached box's value is stored once and read where it is
+    used: it has a label, more than one wire leaves it, or wires leave
+    more than one of its outputs. A root's own use counts as one use.
+    Wires into skipped boxes don't count.
+    */
+    private action IsShared(ConceptGraph graph, ConceptGraphNode box, HashTable<integer, boolean> reached) returns boolean
+        integer uses = 0
+        Array<text> ports
+        if box:GetKind():IsRoot()
+            uses = 1
+            ports:Add("")
+        elseif box:GetLabel() not= ""
+            return true
+        end
+        Array<ConceptConnection> wires = graph:GetConnectionsFrom(box)
+        integer i = 0
+        repeat while i < wires:GetSize()
+            ConceptConnection wire = wires:Get(i)
+            if reached:HasKey(wire:GetToNode():GetIdentifier())
+                uses = uses + 1
+                if not HasText(ports, wire:GetFromPort())
+                    ports:Add(wire:GetFromPort())
+                end
+            end
+            i = i + 1
+        end
+        return uses > 1 or ports:GetSize() > 1
+    end
+
+    /*
+    Makes one box's node: a copy of its settings, with a child for each
+    input. Records a problem for each required input with nothing wired.
+    */
+    private action MakeNode(ConceptGraph graph, ConceptGraphRules rules, ConceptGraphNode box, HashTable<integer, ConceptNode> trees, HashTable<integer, text> names) returns ConceptNode
+        ConceptNode node = box:GetSettings():CopyNode()
+        node:SetOrigin(box)
+        node:SetOriginPort("")
+        boolean complete = true
+        boolean skipped = false
+        Array<ConceptPortDescription> inputs = SortInputs(box:GetKind())
+        integer i = 0
+        repeat while i < inputs:GetSize()
+            ConceptPortDescription inputPort = inputs:Get(i)
+            ConceptNode child = undefined
+            ConceptConnection connection = graph:GetConnectionTo(box, inputPort:GetKey())
+            if connection not= undefined
+                ConceptGraphNode source = connection:GetFromNode()
+                if names:HasKey(source:GetIdentifier())
+                    child = rules:CreateSharedRead(names:GetValue(source:GetIdentifier()))
+                    child:SetOrigin(source)
+                    child:SetOriginPort(connection:GetFromPort())
+                elseif trees:HasKey(source:GetIdentifier())
+                    child = trees:GetValue(source:GetIdentifier())
+                end
+                ConceptPortDescription outputPort = source:GetKind():GetOutput(connection:GetFromPort())
+                if child not= undefined and outputPort not= undefined and outputPort:GetPart() not= ""
+                    child = rules:CreatePart(child, outputPort:GetPart())
+                    child:SetOrigin(source)
+                    child:SetOriginPort(connection:GetFromPort())
+                end
+            elseif inputPort:GetDefaultValue() not= undefined
+                child = inputPort:GetDefaultValue():CopyTree()
+                MarkOrigin(child, box, inputPort:GetKey())
+            elseif inputPort:IsOptional()
+                // Left out: the node has fewer children.
+                skipped = true
+            else
+                AddProblem(box, inputPort:GetKey(), "The input '" + inputPort:GetLabel() + "' of " + box:Describe() + " needs a wire, because it has no default value.")
+            end
+            if skipped
+                skipped = false
+            elseif child = undefined
+                complete = false
+            elseif complete
+                if inputPort:GetChildIndex() not= node:GetSize()
+                    AddProblem(box, inputPort:GetKey(), "The input '" + inputPort:GetLabel() + "' of the kind '" + box:GetKind():GetName() + "' fills child position " + inputPort:GetChildIndex() + ", but no input fills position " + node:GetSize() + ".")
+                    complete = false
+                else
+                    node:Add(child)
+                end
+            end
+            i = i + 1
+        end
+        return node
+    end
+
+    /*
+    Sets the origin of a copied default value and everything under it.
+    */
+    private action MarkOrigin(ConceptNode top, ConceptGraphNode box, text port)
+        Array<ConceptNode> waiting
+        waiting:Add(top)
+        repeat while not waiting:IsEmpty()
+            ConceptNode node = waiting:RemoveFromEnd()
+            node:SetOrigin(box)
+            node:SetOriginPort(port)
+            integer i = 0
+            repeat while i < node:GetSize()
+                waiting:Add(node:Get(i))
+                i = i + 1
+            end
+        end
+    end
+
+    /*
+    A kind's inputs, ordered by the child positions they fill.
+    */
+    private action SortInputs(ConceptKind kind) returns Array<ConceptPortDescription>
+        Array<ConceptPortDescription> result = kind:GetInputs()
+        integer i = 1
+        repeat while i < result:GetSize()
+            ConceptPortDescription moving = result:Get(i)
+            integer j = i - 1
+            boolean shifting = true
+            repeat while shifting
+                if j < 0
+                    shifting = false
+                elseif result:Get(j):GetChildIndex() > moving:GetChildIndex()
+                    result:Set(j + 1, result:Get(j))
+                    j = j - 1
+                else
+                    shifting = false
+                end
+            end
+            result:Set(j + 1, moving)
+            i = i + 1
+        end
+        return result
+    end
+
+    private action HasText(Array<text> items, text value) returns boolean
+        integer i = 0
+        repeat while i < items:GetSize()
+            if items:Get(i) = value
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    private action AddProblem(ConceptGraphNode node, text port, text message)
+        ConceptGraphProblem problem
+        problem:SetNode(node)
+        problem:SetPort(port)
+        problem:SetMessage(message)
+        problems:Add(problem)
+    end
+end

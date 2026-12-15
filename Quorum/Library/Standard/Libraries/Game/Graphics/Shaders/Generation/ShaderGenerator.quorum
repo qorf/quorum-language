@@ -1,0 +1,122 @@
+package Libraries.Game.Graphics.Shaders.Generation
+
+use Libraries.Game.Graphics.Shaders.Generation.Support.LayoutPlanner
+use Libraries.Game.Graphics.Shaders.Tree.ShaderProvidedValue
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.Drawable2DKind
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypeChecker
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+use Libraries.Game.Graphics.Shaders.Tree.Structure.FunctionNode
+use Libraries.Game.Graphics.Shaders.Tree.Structure.ShaderProgramNode
+use Libraries.Game.Graphics.Shaders.Writers.GLSLWriter
+
+/*
+The ShaderGenerator class turns a ShaderDefinition into shader text for a
+backend:
+- it finds what the shader uses, such as the item's size, from its tree;
+- it plans the layout of the shader's inputs;
+- the shader's kind puts the definition's statements into a whole tree;
+- it checks the tree, and that the backend can do everything it uses;
+- a writer for the backend's language writes each stage.
+
+It doesn't need a running game, so generation can be checked for every
+backend on any machine.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.Generation.ShaderGenerator
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Shaders.Generation.GeneratedShaderSource
+
+ShaderDefinition shader
+shader:SetName("Plain")
+ShaderGenerator generator
+BackendKind backends
+GeneratedShaderSource source = generator:Generate(shader, backends:VULKAN_GLSL_450)
+output source:GetFragmentCode()
+*/
+class ShaderGenerator
+    BackendKind backends
+    ShaderStage stages
+
+    /*
+    This action generates the code of both stages for one backend.
+    Attribute: Parameter definition The shader's definition.
+    Attribute: Parameter backend A BackendKind constant.
+    Attribute: Returns The code, with the layout of the inputs.
+    */
+    action Generate(ShaderDefinition definition, integer backend) returns GeneratedShaderSource
+        ShaderKind kinds
+        if definition:GetKind() not= kinds:DRAWABLE_2D
+            alert("I can't generate the shader " + definition:GetName() + ": only Drawable2D shaders can be generated so far.")
+        end
+        definition:CheckFinished()
+
+        Drawable2DKind kind
+        ShaderFeatureCollector collector = Collect(definition, kind)
+        Array<text> unavailable = collector:GetUnavailable(backend)
+        if not unavailable:IsEmpty()
+            alert("I can't generate the shader " + definition:GetName() + " for " + backends:GetName(backend) + ": " + Join(unavailable) + ".")
+        end
+
+        ShaderProvidedValue providedValues
+        LayoutPlanner planner
+        InputLayout layout = planner:Plan(definition, backend, collector:UsesProvidedValue(providedValues:ITEM_SIZE))
+        ShaderProgramNode program = kind:Build(definition, layout)
+
+        ShaderTypeChecker checker
+        Array<text> problems = checker:Check(program)
+        if not problems:IsEmpty()
+            alert("The shader " + definition:GetName() + " has problems: " + Join(problems) + ".")
+        end
+
+        GeneratedShaderSource source
+        source:SetBackend(backend)
+        source:SetLayout(layout)
+        if backend = backends:GLSL_410 or backend = backends:GLSL_ES_300 or backend = backends:VULKAN_GLSL_450
+            GLSLWriter writer
+            writer:Write(program, backend, layout)
+            source:SetVertexCode(writer:GetStageText(stages:VERTEX))
+            source:SetFragmentCode(writer:GetStageText(stages:FRAGMENT))
+        else
+            alert("I can't generate shaders for " + backends:GetName(backend) + " yet.")
+        end
+        return source
+    end
+
+    /*
+    This action finds what a shader uses: everything in its statements and
+    helper functions.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter kind Its kind, which gives the default statements.
+    Attribute: Returns What was found.
+    */
+    private action Collect(ShaderDefinition definition, Drawable2DKind kind) returns ShaderFeatureCollector
+        ShaderFeatureCollector collector
+        collector:Collect(definition:GetVertexBlock())
+        collector:Collect(kind:GetFragmentStatements(definition))
+        Array<FunctionNode> functions = definition:GetFunctionNodes()
+        integer i = 0
+        repeat while i < functions:GetSize()
+            collector:Collect(functions:Get(i))
+            i = i + 1
+        end
+        return collector
+    end
+
+    private action Join(Array<text> parts) returns text
+        text result = ""
+        integer i = 0
+        repeat while i < parts:GetSize()
+            if i > 0
+                result = result + "; "
+            end
+            result = result + parts:Get(i)
+            i = i + 1
+        end
+        return result
+    end
+end

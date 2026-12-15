@@ -1,0 +1,400 @@
+package Libraries.Interface.Controls.Charts.Flowcharts
+
+use Libraries.Interface.Layouts.ManualLayout
+use Libraries.Interface.Layouts.LayoutProperties
+use Libraries.Interface.Views.ControlShaderView
+use Libraries.Game.Graphics.Label
+use Libraries.Game.Graphics.Drawable
+use Libraries.Game.Graphics.Color
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.ColorGroup
+use Libraries.Interface.Controls.Charts.Flowcharts.Flowchart
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartArrow
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartNode
+
+/*
+    A FlowchartPortNode is a box with a title and a list of rows. Each row
+    can have an incoming port on its left, an outgoing port on its right, a
+    label and a Control for a value. Arrows join an outgoing port of one
+    node to an incoming port of another (see Flowchart:Connect).
+
+    Nodes are placed in pixels from the bottom left of the Flowchart, with
+    SetLocation. Their height follows from the number of rows.
+
+    The design follows Godot's GraphNode (MIT licensed,
+    scene/gui/graph_node.cpp).
+
+    Attribute: Example
+    use Libraries.Game.Game
+    use Libraries.Interface.Controls.Charts.Flowcharts.Flowchart
+    use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPortNode
+    use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartRow
+
+    class Main is Game
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            Flowchart chart
+            chart:SetPixelWidth(800)
+            chart:SetPixelHeight(600)
+
+            FlowchartPortNode number
+            number:SetName("Number")
+            number:SetLocation(40, 400)
+            FlowchartRow value = number:AddRow("Value", -1, 0)
+
+            FlowchartPortNode result
+            result:SetName("Result")
+            result:SetLocation(400, 380)
+            FlowchartRow amount = result:AddRow("Amount", 0, -1)
+
+            chart:Add(number)
+            chart:Add(result)
+            chart:Connect(value:GetOutgoingPort(), amount:GetIncomingPort())
+            Add(chart)
+        end
+    end
+*/
+class FlowchartPortNode is FlowchartNode
+    public constant integer TITLE_HEIGHT = 30
+    public constant integer PADDING = 6
+    public constant integer DEFAULT_WIDTH = 200
+    // These match ROW_HEIGHT, PORT_INSET and PORT_SIZE.
+    public constant integer ROW_HEIGHT = 30
+    public constant integer PORT_INSET = 4
+    public constant integer PORT_SIZE = 14
+
+    Array<FlowchartRow> rows
+    Label title
+    Drawable separator
+    number nodeWidth = DEFAULT_WIDTH
+    boolean separatorLoaded = false
+
+    on create
+        ManualLayout layout
+        layout:SetIgnoreInterfaceScale(true)
+        SetLayout(layout)
+
+        SetPercentageX(0)
+        SetPercentageY(0)
+        SetPercentageOriginX(0)
+        SetPercentageOriginY(0)
+        SetPercentageWidth(0)
+        SetPercentageHeight(0)
+        SetPixelWidth(nodeWidth)
+        SetCornerPixelRounding(8, 8, 8, 8)
+        SetBorderThickness(2)
+
+        title:SetFontSize(15)
+        title:SetPercentageY(1)
+        title:SetPercentageOriginY(1)
+        title:SetPixelY(-6)
+        title:SetPixelX(10)
+        Add(title)
+
+        RefreshSize()
+    end
+
+    action LoadGraphics(LayoutProperties properties)
+        if GetView2D() = undefined
+            ControlShaderView view
+            view:Initialize()
+            SetView2D(view)
+        end
+        if not separatorLoaded
+            Color line
+            line:SetColor(0.35, 0.35, 0.35, 1)
+            separator:LoadFilledRectangle(1, 1, line)
+            separator:SetAcceptsMouseInput(false)
+            Add(separator)
+            separatorLoaded = true
+        end
+        RefreshTextColor()
+    end
+
+    /*
+    Gives the title and the row labels the node's font color if it has its
+    own, or else the Flowchart's (SetFontColor on the chart). Without this
+    they kept the Label default, black, whatever the chart asked for.
+    */
+    private action RefreshTextColor
+        ColorGroup color = undefined
+        if HasColorPropertyOverride("fontColor")
+            color = GetFontColor()
+        else
+            Flowchart chart = GetFlowchart()
+            if chart not= undefined
+                color = chart:GetFontColor()
+            end
+        end
+        if color = undefined
+            return now
+        end
+        title:SetFontColor(color)
+        integer i = 0
+        repeat while i < rows:GetSize()
+            rows:Get(i):GetLabel():SetFontColor(color)
+            i = i + 1
+        end
+    end
+
+    action Resize
+        if separatorLoaded
+            separator:SetPosition(1, GetHeight() - TITLE_HEIGHT)
+            separator:SetSize(GetWidth() - 2, 1)
+        end
+        parent:FlowchartNode:Resize()
+    end
+
+    action ConvertToScalableVectorGraphics returns text
+        return ""
+    end
+
+    /* Sets the node's title, which is also its name for screen readers. */
+    action SetName(text name)
+        title:SetText(name)
+        parent:FlowchartNode:SetName(name)
+    end
+
+    /*
+    This action returns the label that shows the node's title.
+    Attribute: Returns The label that shows the node's title.
+    */
+    action GetTitleLabel returns Label
+        return title
+    end
+
+    /*
+        Adds a row at the bottom of the node. Pass a port type of -1 for no
+        port on that side.
+
+        Attribute: Parameter name The row's label.
+        Attribute: Parameter incomingType The type of the incoming port, or -1 for none.
+        Attribute: Parameter outgoingType The type of the outgoing port, or -1 for none.
+        Attribute: Returns The new row.
+    */
+    action AddRow(text name, integer incomingType, integer outgoingType) returns FlowchartRow
+        FlowchartRow row
+        row:SetName(name)
+        row:SetNode(me)
+        if incomingType >= 0
+            FlowchartPort incoming = row:SetIncomingPort(incomingType)
+        end
+        if outgoingType >= 0
+            FlowchartPort outgoing = row:SetOutgoingPort(outgoingType)
+        end
+        rows:Add(row)
+        Add(row)
+        RefreshSize()
+        RefreshTextColor()
+        return row
+    end
+
+    /*
+    This action returns the node's rows, top to bottom.
+    Attribute: Returns The node's rows, top to bottom.
+    */
+    action GetRows returns Array<FlowchartRow>
+        return rows
+    end
+
+    /*
+    This action returns how many rows the node has.
+    Attribute: Returns How many rows the node has.
+    */
+    action GetRowCount returns integer
+        return rows:GetSize()
+    end
+
+    /*
+    This action returns the node's incoming ports, top to bottom.
+    Attribute: Returns The node's incoming ports, top to bottom.
+    */
+    action GetIncomingPorts returns Array<FlowchartPort>
+        Array<FlowchartPort> result
+        integer i = 0
+        repeat while i < rows:GetSize()
+            FlowchartPort port = rows:Get(i):GetIncomingPort()
+            if port not= undefined
+                result:Add(port)
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action returns the node's outgoing ports, top to bottom.
+    Attribute: Returns The node's outgoing ports, top to bottom.
+    */
+    action GetOutgoingPorts returns Array<FlowchartPort>
+        Array<FlowchartPort> result
+        integer i = 0
+        repeat while i < rows:GetSize()
+            FlowchartPort port = rows:Get(i):GetOutgoingPort()
+            if port not= undefined
+                result:Add(port)
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /* Ports on the same side as the given port, top to bottom. */
+    action GetPortsOnSide(FlowchartPort port) returns Array<FlowchartPort>
+        if port:IsIncoming()
+            return GetIncomingPorts()
+        end
+        return GetOutgoingPorts()
+    end
+
+    /*
+    This action returns the node's width, in pixels.
+    Attribute: Returns The node's width, in pixels.
+    */
+    action GetNodeWidth returns number
+        return nodeWidth
+    end
+
+    /*
+    This action sets the node's width, in pixels, and redraws its arrows.
+    Attribute: Parameter width The node's width, in pixels, and redraws its arrows.
+    */
+    action SetNodeWidth(number width)
+        nodeWidth = width
+        SetPixelWidth(width)
+        RefreshArrows()
+    end
+
+    /*
+    This action returns the node's height, in pixels, from its title and rows.
+    Attribute: Returns The node's height, in pixels, from its title and rows.
+    */
+    action GetNodeHeight returns number
+        return PADDING + rows:GetSize() * ROW_HEIGHT + TITLE_HEIGHT
+    end
+
+    /* Places the node's bottom left corner, in pixels from the Flowchart's bottom left. */
+    action SetLocation(number x, number y)
+        SetPixelX(x)
+        SetPixelY(y)
+        RefreshArrows()
+        RequestLayout()
+    end
+
+    /*
+    This action returns the x coordinate of the node's bottom left corner, in pixels.
+    Attribute: Returns The x coordinate of the node's bottom left corner, in pixels.
+    */
+    action GetLocationX returns number
+        return GetDefaultLayoutProperties():GetPixelX()
+    end
+
+    /*
+    This action returns the y coordinate of the node's bottom left corner, in pixels.
+    Attribute: Returns The y coordinate of the node's bottom left corner, in pixels.
+    */
+    action GetLocationY returns number
+        return GetDefaultLayoutProperties():GetPixelY()
+    end
+
+    /* The centre of a port of this node, in the Flowchart's coordinates. */
+    action GetPortCenterX(FlowchartPort port) returns number
+        number half = PORT_SIZE / 2.0
+        if port:IsIncoming()
+            return GetLocationX() + PORT_INSET + half
+        end
+        return GetLocationX() + nodeWidth - PORT_INSET - half
+    end
+
+    /*
+    This action returns the y coordinate of a port's centre, in the
+    flowchart's coordinates.
+    Attribute: Parameter port A port of this node.
+    Attribute: Returns The y coordinate.
+    */
+    action GetPortCenterY(FlowchartPort port) returns number
+        integer index = rows:GetFirstLocation(port:GetRow())
+        if index < 0
+            return GetLocationY()
+        end
+        integer fromBottom = rows:GetSize() - 1 - index
+        return GetLocationY() + PADDING + fromBottom * ROW_HEIGHT + ROW_HEIGHT / 2.0
+    end
+
+    /* Redraws every arrow attached to this node's ports. */
+    action RefreshArrows
+        Array<FlowchartArrow> all = GetInArrows()
+        integer i = 0
+        repeat while i < all:GetSize()
+            all:Get(i):RefreshGeometry()
+            i = i + 1
+        end
+        all = GetOutArrows()
+        i = 0
+        repeat while i < all:GetSize()
+            all:Get(i):RefreshGeometry()
+            i = i + 1
+        end
+    end
+
+    /* Rebuilds the screen reader text for the node and all its ports. */
+    action RefreshAccessibilityText
+        integer incoming = 0
+        integer outgoing = 0
+        integer i = 0
+        repeat while i < rows:GetSize()
+            FlowchartRow row = rows:Get(i)
+            if row:GetIncomingPort() not= undefined
+                row:GetIncomingPort():RefreshAccessibilityText()
+                if row:GetIncomingPort():IsConnected()
+                    incoming = incoming + 1
+                end
+            end
+            if row:GetOutgoingPort() not= undefined
+                row:GetOutgoingPort():RefreshAccessibilityText()
+                if row:GetOutgoingPort():IsConnected()
+                    outgoing = outgoing + 1
+                end
+            end
+            i = i + 1
+        end
+
+        integer inputs = GetIncomingPorts():GetSize()
+        integer outputs = GetOutgoingPorts():GetSize()
+        text description = Count(inputs, "input", "inputs") + ", " + incoming + " connected; " + Count(outputs, "output", "outputs") + ", " + outgoing + " connected. "
+        if inputs > 0 and outputs > 0
+            description = description + "Press LEFT for inputs, RIGHT for outputs, "
+        elseif inputs > 0
+            description = description + "Press LEFT for inputs, "
+        elseif outputs > 0
+            description = description + "Press RIGHT for outputs, "
+        else
+            description = description + "Press "
+        end
+        description = description + "UP and DOWN to follow connections, Delete to remove the node."
+        SetDescription(description)
+    end
+
+    private action Count(integer amount, text one, text many) returns text
+        if amount = 1
+            return amount + " " + one
+        end
+        return amount + " " + many
+    end
+
+    private action RefreshSize
+        integer count = rows:GetSize()
+        integer i = 0
+        repeat while i < count
+            FlowchartRow row = rows:Get(i)
+            row:SetPixelY(PADDING + (count - 1 - i) * ROW_HEIGHT)
+            i = i + 1
+        end
+        SetPixelHeight(GetNodeHeight())
+        RefreshArrows()
+        RequestLayout()
+    end
+end

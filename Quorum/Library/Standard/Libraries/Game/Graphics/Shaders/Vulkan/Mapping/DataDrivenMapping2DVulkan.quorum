@@ -1,0 +1,66 @@
+package Libraries.Game.Graphics.Shaders.Vulkan.Mapping
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Drawable
+use Libraries.Game.Graphics.DrawableShape
+use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
+use Libraries.Game.Graphics.Shaders.Vulkan.VulkanShaderProgram
+use Libraries.Game.Graphics.Vulkan.VulkanDevice
+use Libraries.Game.Graphics.Vulkan.VulkanPipelineInfo
+use Libraries.Game.Graphics.Vulkan.VulkanPipelineInfoCreator
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
+use Libraries.Game.Graphics.Shaders.Generation.Support.VertexInputWriter
+
+/*
+The DataDrivenMapping2DVulkan class connects a generated 2D shader to
+Quorum's Vulkan 2D painter. It builds the pipeline from the InputLayout:
+the standard 2D inputs and resources (AddDefaultInfo2D), then one vertex
+input per moved value, in layout order. It checks that the offsets the
+pipeline creator returns are the ones the layout planned, so the shader
+and the vertex data can't disagree. Each item's values are written into its
+vertices by VertexInputWriter.
+*/
+class DataDrivenMapping2DVulkan is VulkanShaderMapping
+    ShaderDefinition definition = undefined
+    InputLayout layout = undefined
+    VertexInputWriter writer
+
+    on create
+        UseDefaultResources2D(true)
+    end
+
+    /*
+    This action gives the mapping its shader's definition and layout. Call
+    it before the mapping is used.
+    Attribute: Parameter shaderDefinition The shader's definition.
+    Attribute: Parameter inputLayout How each input reaches the shader.
+    */
+    action Setup(ShaderDefinition shaderDefinition, InputLayout inputLayout)
+        definition = shaderDefinition
+        layout = inputLayout
+    end
+
+    action GetVertexSize returns integer
+        return layout:GetVertexSize()
+    end
+
+    action CreatePipelineInfo(VulkanShaderProgram program, VulkanDevice device) returns VulkanPipelineInfo
+        VulkanPipelineInfoCreator creator
+        creator:Begin(device)
+        creator:AddDefaultInfo2D()
+        Array<InputSlot> slots = layout:GetSlots()
+        integer i = 0
+        repeat while i < slots:GetSize()
+            InputSlot slot = slots:Get(i)
+            layout:CheckOffset(slot, creator:AddVertexInput(slot:GetVulkanFormat()), "Vulkan pipeline", definition:GetName())
+            i = i + 1
+        end
+        return creator:Finish()
+    end
+
+    action SetVertexData(ShaderProgram program, Drawable drawable, DrawableShape shape)
+        writer:Write(definition, layout, drawable, shape)
+    end
+end

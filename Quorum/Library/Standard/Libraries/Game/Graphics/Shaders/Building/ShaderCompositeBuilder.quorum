@@ -1,0 +1,185 @@
+package Libraries.Game.Graphics.Shaders.Building
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+
+/*
+The ShaderCompositeBuilder class adds composites: common steps made of
+several library functions, such as Saturate and Luminance. Each is a
+helper function in the shader, made the first time it is used with
+values of a type and called after that, so a shader that uses one many
+times has its steps written once. ShaderDefinition inherits these actions.
+
+A composite is an ordinary helper function, so a graph editor shows it as
+one box, and its own steps can be opened like any function's.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+ShaderDefinition shader
+shader:Fragment()
+ShaderExpression color = shader:Variable("color", shader:ItemColor())
+ShaderExpression gray = shader:Variable("gray", shader:Luminance(color))
+shader:OutputColor(shader:Vector(shader:Fill(gray, 3), color:A()))
+*/
+class ShaderCompositeBuilder is ShaderTreeBuilder
+    // The key the function for these arguments is found by, as ShaderTypeRules makes it.
+    private action Key(text name, Array<ShaderExpression> arguments) returns text
+        Array<ShaderType> argumentTypes
+        integer i = 0
+        repeat while i < arguments:GetSize()
+            ShaderExpression argument = arguments:Get(i)
+            if argument = undefined
+                argumentTypes:Add(undefined)
+            else
+                argumentTypes:Add(argument:GetType())
+            end
+            i = i + 1
+        end
+        return GetTypeRules():MakeFunctionKey(name, argumentTypes)
+    end
+
+    private action TypeOf(ShaderExpression value, text where) returns ShaderType
+        if value = undefined or value:GetType() = undefined or not value:GetType():IsNumberOrVector()
+            text name = "nothing"
+            if value not= undefined and value:GetType() not= undefined
+                name = "a " + value:GetType():GetName()
+            end
+            Fail(where + " works on a Number or a vector, but it was given " + name + ".")
+        end
+        return value:GetType()
+    end
+
+    /*
+    This action returns 1 minus a value, for each component: the opposite
+    of an amount from 0 to 1.
+    Attribute: Parameter value A Number or a vector.
+    */
+    action OneMinus(ShaderExpression value) returns ShaderExpression
+        Array<ShaderExpression> arguments
+        arguments:Add(value)
+        ShaderFunction function = FindFunction(Key("oneMinus", arguments))
+        if function = undefined
+            ShaderType type = TypeOf(value, "OneMinus")
+            function = Function("oneMinus", type)
+            ShaderExpression x = Parameter("value", type)
+            Return(Subtract(1.0, x))
+            End()
+        end
+        return Call(function, arguments)
+    end
+
+    /*
+    This action limits a value to the range from 0 to 1, for each component.
+    Attribute: Parameter value A Number or a vector.
+    */
+    action Saturate(ShaderExpression value) returns ShaderExpression
+        Array<ShaderExpression> arguments
+        arguments:Add(value)
+        ShaderFunction function = FindFunction(Key("saturate", arguments))
+        if function = undefined
+            ShaderType type = TypeOf(value, "Saturate")
+            function = Function("saturate", type)
+            ShaderExpression x = Parameter("value", type)
+            Return(Clamp(x, 0.0, 1.0))
+            End()
+        end
+        return Call(function, arguments)
+    end
+
+    /*
+    This action moves a value from one range to another, for each
+    component: fromLow becomes toLow, fromHigh becomes toHigh, and values
+    between move in proportion. Values outside the range aren't limited.
+    Attribute: Parameter value A Number or a vector.
+    Attribute: Parameter fromLow The low end of the value's range, the value's type or a Number.
+    Attribute: Parameter fromHigh The high end of the value's range.
+    Attribute: Parameter toLow The low end of the new range.
+    Attribute: Parameter toHigh The high end of the new range.
+    */
+    action Remap(ShaderExpression value, ShaderExpression fromLow, ShaderExpression fromHigh, ShaderExpression toLow, ShaderExpression toHigh) returns ShaderExpression
+        Array<ShaderExpression> arguments
+        arguments:Add(value)
+        arguments:Add(fromLow)
+        arguments:Add(fromHigh)
+        arguments:Add(toLow)
+        arguments:Add(toHigh)
+        ShaderFunction function = FindFunction(Key("remap", arguments))
+        if function = undefined
+            ShaderType type = TypeOf(value, "Remap")
+            function = Function("remap", type)
+            ShaderExpression x = Parameter("value", type)
+            ShaderExpression a = Parameter("fromLow", TypeOf(fromLow, "Remap"))
+            ShaderExpression b = Parameter("fromHigh", TypeOf(fromHigh, "Remap"))
+            ShaderExpression c = Parameter("toLow", TypeOf(toLow, "Remap"))
+            ShaderExpression d = Parameter("toHigh", TypeOf(toHigh, "Remap"))
+            ShaderExpression amount = Divide(Subtract(x, a), Subtract(b, a))
+            Return(Add(Multiply(amount, Subtract(d, c)), c))
+            End()
+        end
+        return Call(function, arguments)
+    end
+
+    /*
+    This action moves a value from one range to another, given as numbers.
+    */
+    action Remap(ShaderExpression value, number fromLow, number fromHigh, number toLow, number toHigh) returns ShaderExpression
+        return Remap(value, Number(fromLow), Number(fromHigh), Number(toLow), Number(toHigh))
+    end
+
+    /*
+    This action returns how bright a color looks, from 0 to 1, weighting
+    red, green and blue the way eyes do (the Rec. 709 weights).
+    Attribute: Parameter color A Vector3 or Vector4 color. Alpha is ignored.
+    */
+    action Luminance(ShaderExpression color) returns ShaderExpression
+        Array<ShaderExpression> arguments
+        arguments:Add(color)
+        ShaderFunction function = FindFunction(Key("luminance", arguments))
+        if function = undefined
+            ShaderType type = TypeOf(color, "Luminance")
+            if not (type:IsSameAs(parent:ShaderTreeBuilder:types:Vector(3)) or type:IsSameAs(parent:ShaderTreeBuilder:types:Vector(4)))
+                Fail("Luminance needs a Vector3 or Vector4 color, but it was given a " + type:GetName() + ".")
+            end
+            function = Function("luminance", parent:ShaderTreeBuilder:types:Number())
+            ShaderExpression c = Parameter("color", type)
+            ShaderExpression rgb = c
+            if type:GetSize() = 4
+                rgb = c:RGB()
+            end
+            Return(Dot(rgb, Vector(0.2126, 0.7152, 0.0722)))
+            End()
+        end
+        return Call(function, arguments)
+    end
+
+    /*
+    This action returns how much of a dashed pattern covers a point: 1 in a
+    dash, 0 in a gap, and a smooth step over one pixel where a dash ends.
+    Attribute: Parameter position Where the point is along the pattern, a Number.
+    Attribute: Parameter dashLength How long each dash is, in the same units.
+    Attribute: Parameter gapLength How long each gap is.
+    Attribute: Parameter pixel How long one pixel is, for the smooth edge.
+    */
+    action DashPattern(ShaderExpression position, ShaderExpression dashLength, ShaderExpression gapLength, ShaderExpression pixel) returns ShaderExpression
+        Array<ShaderExpression> arguments
+        arguments:Add(position)
+        arguments:Add(dashLength)
+        arguments:Add(gapLength)
+        arguments:Add(pixel)
+        ShaderFunction function = FindFunction(Key("dashPattern", arguments))
+        if function = undefined
+            ShaderType scalar = parent:ShaderTreeBuilder:types:Number()
+            function = Function("dashPattern", scalar)
+            ShaderExpression x = Parameter("position", scalar)
+            ShaderExpression dash = Parameter("dashLength", scalar)
+            ShaderExpression gap = Parameter("gapLength", scalar)
+            ShaderExpression size = Parameter("pixel", scalar)
+            ShaderExpression patternPoint = Variable("patternPoint", Modulo(x, Add(dash, gap)))
+            Return(Subtract(1.0, SmoothStep(dash, Add(dash, size), patternPoint)))
+            End()
+        end
+        return Call(function, arguments)
+    end
+end

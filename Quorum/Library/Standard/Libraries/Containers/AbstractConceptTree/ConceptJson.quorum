@@ -1,0 +1,326 @@
+package Libraries.Containers.AbstractConceptTree
+
+use Libraries.Containers.Array
+use Libraries.Containers.Iterator
+use Libraries.Data.Formats.JavaScriptObjectNotation
+
+/*
+The ConceptJson class reads values out of JavaScriptObjectNotation objects
+for the graph readers, smoothing over how the library stores them:
+
+- A number, text or boolean under a key isn't an object, so GetObject
+  returns undefined for it. GetEntry finds any value by key, with its type.
+- A whole number such as 1 is stored as an integer, and GetNumber on it is
+  an error. IsNumeric and GetNumber here accept both.
+- An array under a key is stored as an object holding one unnamed array.
+  IsArray and GetItems see through that.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptJson
+
+ConceptJson json
+JavaScriptObjectNotation position = json:GetEntry(node, "position")
+if json:IsArray(position)
+    Array<JavaScriptObjectNotation> items = json:GetItems(position)
+    output json:GetNumber(items:Get(0))
+end
+*/
+class ConceptJson
+    // How close a misspelling must be for FindClosest to suggest a key: at
+    // most this fraction of its length in changed letters, and at least the
+    // minimum.
+    public constant integer CLOSE_FRACTION = 3
+    public constant integer CLOSE_MINIMUM = 2
+
+    /*
+    This action returns the value stored under a key in an object, of any
+    type, or undefined if there is none.
+    Attribute: Parameter object The object.
+    Attribute: Parameter key The key.
+    Attribute: Returns The value, or undefined.
+    */
+    action GetEntry(JavaScriptObjectNotation object, text key) returns JavaScriptObjectNotation
+        if object = undefined
+            return undefined
+        end
+        Iterator<JavaScriptObjectNotation> entries = object:GetIterator()
+        repeat while entries:HasNext()
+            JavaScriptObjectNotation entry = entries:Next()
+            if entry:GetKey() = key
+                return entry
+            end
+        end
+        return undefined
+    end
+
+    /*
+    This action returns an object's keys, in the order they appear.
+    Attribute: Parameter object The object.
+    Attribute: Returns The keys.
+    */
+    action GetKeys(JavaScriptObjectNotation object) returns Array<text>
+        Array<text> keys
+        if object = undefined
+            return keys
+        end
+        Iterator<JavaScriptObjectNotation> entries = object:GetIterator()
+        repeat while entries:HasNext()
+            keys:Add(entries:Next():GetKey())
+        end
+        return keys
+    end
+
+    /*
+    This action says whether a value is an array.
+    Attribute: Parameter value The value.
+    Attribute: Returns True for an array.
+    */
+    action IsArray(JavaScriptObjectNotation value) returns boolean
+        if value = undefined
+            return false
+        end
+        if value:IsArray()
+            return true
+        end
+        if value:IsObject() and value:GetSize() = 1
+            JavaScriptObjectNotation inner = value:Get(0)
+            return inner:GetKey() = "" and inner:IsArray()
+        end
+        return false
+    end
+
+    /*
+    This action says whether a value is an object with keys (not an array).
+    The top of a file counts as an object.
+    Attribute: Parameter value The value.
+    Attribute: Returns True for an object.
+    */
+    action IsObject(JavaScriptObjectNotation value) returns boolean
+        if value = undefined or IsArray(value)
+            return false
+        end
+        return value:IsObject() or value:IsParent()
+    end
+
+    /*
+    This action returns the items of an array, in order. It is an error if
+    the value isn't an array; check with IsArray first.
+    Attribute: Parameter value The array.
+    Attribute: Returns The items.
+    */
+    action GetItems(JavaScriptObjectNotation value) returns Array<JavaScriptObjectNotation>
+        if not IsArray(value)
+            alert("I can't list the items of a JSON value that isn't an array.")
+        end
+        JavaScriptObjectNotation array = value
+        if not value:IsArray()
+            array = value:Get(0)
+        end
+        Array<JavaScriptObjectNotation> items
+        integer i = 0
+        repeat while i < array:GetSize()
+            items:Add(array:Get(i))
+            i = i + 1
+        end
+        return items
+    end
+
+    /*
+    This action says whether a value is a number, whole or not.
+    Attribute: Parameter value The value.
+    Attribute: Returns True for a number.
+    */
+    action IsNumeric(JavaScriptObjectNotation value) returns boolean
+        return value not= undefined and (value:IsNumber() or value:IsInteger())
+    end
+
+    /*
+    This action says whether a value is a whole number, written without a
+    decimal point.
+    Attribute: Parameter value The value.
+    Attribute: Returns True for an integer.
+    */
+    action IsInteger(JavaScriptObjectNotation value) returns boolean
+        return value not= undefined and value:IsInteger()
+    end
+
+    /*
+    This action returns a numeric value as a number, whether it was
+    written as 1 or 1.0. Check with IsNumeric first.
+    Attribute: Parameter value The value.
+    Attribute: Returns The number.
+    */
+    action GetNumber(JavaScriptObjectNotation value) returns number
+        if value:IsInteger()
+            return value:GetInteger()
+        end
+        return value:GetNumber()
+    end
+
+    /*
+    This action says whether a value is text.
+    Attribute: Parameter value The value.
+    Attribute: Returns True for text.
+    */
+    action IsText(JavaScriptObjectNotation value) returns boolean
+        return value not= undefined and value:IsText()
+    end
+
+    /*
+    This action says whether a value is true or false.
+    Attribute: Parameter value The value.
+    Attribute: Returns True for a boolean.
+    */
+    action IsBoolean(JavaScriptObjectNotation value) returns boolean
+        return value not= undefined and value:IsBoolean()
+    end
+
+    /*
+    This action says what kind of value something is, for messages, such
+    as "a number" or "an array".
+    Attribute: Parameter value The value.
+    Attribute: Returns The description.
+    */
+    action Describe(JavaScriptObjectNotation value) returns text
+        if value = undefined or value:IsUndefined()
+            return "nothing"
+        elseif IsArray(value)
+            return "an array"
+        elseif IsObject(value)
+            return "an object"
+        elseif value:IsText()
+            return "text"
+        elseif value:IsBoolean()
+            return "true or false"
+        elseif IsNumeric(value)
+            return "a number"
+        end
+        return "an unknown value"
+    end
+
+    /*
+    This action says whether text is a name: a letter followed by letters,
+    digits and underscores.
+    Attribute: Parameter name The text.
+    Attribute: Returns True if it is a name.
+    */
+    action IsName(text name) returns boolean
+        if name = undefined or name = ""
+            return false
+        end
+        text lower = name:ToLowerCase()
+        text upper = name:ToUpperCase()
+        text digits = "0123456789"
+        integer i = 0
+        repeat while i < name:GetSize()
+            text piece = name:GetSubtext(i, i + 1)
+            boolean letter = lower:GetSubtext(i, i + 1) not= upper:GetSubtext(i, i + 1)
+            if i = 0 and not letter
+                return false
+            end
+            if not letter and not digits:Contains(piece) and piece not= "_"
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+    This action returns the candidate closest to some text, by the number
+    of letters added, removed or changed, or "" if none is close: at most
+    a third of the text's length, and at least 2.
+    Attribute: Parameter value The text, such as a misspelled key.
+    Attribute: Parameter candidates The keys it might have meant.
+    Attribute: Returns The closest candidate, or "".
+    */
+    action FindClosest(text value, Array<text> candidates) returns text
+        text best = ""
+        integer bestDistance = value:GetSize() / CLOSE_FRACTION
+        if bestDistance < CLOSE_MINIMUM
+            bestDistance = CLOSE_MINIMUM
+        end
+        bestDistance = bestDistance + 1
+        integer i = 0
+        repeat while i < candidates:GetSize()
+            integer distance = GetDistance(value:ToLowerCase(), candidates:Get(i):ToLowerCase())
+            if distance < bestDistance
+                bestDistance = distance
+                best = candidates:Get(i)
+            end
+            i = i + 1
+        end
+        return best
+    end
+
+    /*
+    This action lists text items for a sentence: "a", "a and b", or
+    "a, b and c".
+    Attribute: Parameter items The items.
+    Attribute: Returns The list.
+    */
+    action JoinList(Array<text> items) returns text
+        return JoinList(items, "and")
+    end
+
+    /*
+    This action lists text items for a sentence with a word of your choice
+    before the last, such as "a, b or c".
+    Attribute: Parameter items The items.
+    Attribute: Parameter last The word before the last item, such as "or".
+    Attribute: Returns The list.
+    */
+    action JoinList(Array<text> items, text last) returns text
+        text result = ""
+        integer i = 0
+        repeat while i < items:GetSize()
+            if i > 0 and i = items:GetSize() - 1
+                result = result + " " + last + " "
+            elseif i > 0
+                result = result + ", "
+            end
+            result = result + items:Get(i)
+            i = i + 1
+        end
+        return result
+    end
+
+    // The Levenshtein distance, with two rows.
+    private action GetDistance(text a, text b) returns integer
+        Array<integer> previous
+        Array<integer> current
+        integer j = 0
+        repeat while j <= b:GetSize()
+            previous:Add(j)
+            current:Add(0)
+            j = j + 1
+        end
+        integer i = 1
+        repeat while i <= a:GetSize()
+            current:Set(0, i)
+            j = 1
+            repeat while j <= b:GetSize()
+                integer cost = 1
+                if a:GetSubtext(i - 1, i) = b:GetSubtext(j - 1, j)
+                    cost = 0
+                end
+                integer best = previous:Get(j) + 1
+                if current:Get(j - 1) + 1 < best
+                    best = current:Get(j - 1) + 1
+                end
+                if previous:Get(j - 1) + cost < best
+                    best = previous:Get(j - 1) + cost
+                end
+                current:Set(j, best)
+                j = j + 1
+            end
+            j = 0
+            repeat while j <= b:GetSize()
+                previous:Set(j, current:Get(j))
+                j = j + 1
+            end
+            i = i + 1
+        end
+        return previous:Get(b:GetSize())
+    end
+end

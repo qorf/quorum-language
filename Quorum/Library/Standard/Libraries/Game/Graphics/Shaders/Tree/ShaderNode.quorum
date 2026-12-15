@@ -1,0 +1,154 @@
+package Libraries.Game.Graphics.Shaders.Tree
+
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+use Libraries.Containers.AbstractConceptTree.ConceptVisitor
+
+/*
+The ShaderNode class is the base of every node in a shader tree: a
+description of a shader that names no shader language. Stages and
+functions hold statements, and statements hold expressions, all as
+children, so a ConceptTreeWalker sees the whole shader. Writers, such as
+GLSLWriter, walk the tree and write one language.
+
+A shader node also has a type: the ShaderType of the value an expression
+gives, set when the node is built and checked by ShaderTypeChecker.
+Statements and structure have no type.
+
+Each kind of node is its own class, such as AddNode or IfNode. Most are
+written by Scripts/generate_shader_nodes.py. Every kind fills in two
+blueprints: AcceptShader, which calls the visitor action for its kind,
+and CopyShaderNode, which copies its own values.
+
+Users rarely make nodes directly: a ShaderDefinition builds them as its
+actions are called.
+*/
+class ShaderNode is ConceptNode
+    ShaderType shaderType = undefined
+
+    /*
+    This action returns the type of the value this node gives, or
+    undefined for a node that gives none, such as a statement.
+    Attribute: Returns The type, or undefined.
+    */
+    action GetShaderType returns ShaderType
+        return shaderType
+    end
+
+    /*
+    This action sets the type of the value this node gives. The builder and
+    ShaderTypeChecker set it; a type isn't changed afterwards.
+    Attribute: Parameter type The type.
+    */
+    action SetShaderType(ShaderType type)
+        shaderType = type
+    end
+
+    /*
+    This action lets a visitor handle this node. A ShaderVisitor reaches
+    the action for this node's kind; any other visitor reaches its general
+    Visit action.
+    Attribute: Parameter visitor The visitor.
+    */
+    action Accept(ConceptVisitor visitor)
+        if visitor is ShaderVisitor
+            AcceptShader(cast(ShaderVisitor, visitor))
+        else
+            parent:ConceptNode:Accept(visitor)
+        end
+    end
+
+    /*
+    This action calls the visitor action for this node's kind, such as
+    VisitAdd.
+    Attribute: Parameter visitor The visitor.
+    */
+    blueprint action AcceptShader(ShaderVisitor visitor)
+
+    /*
+    This action copies this node's own values, without its children.
+    Attribute: Returns The copy.
+    */
+    action CopyNode returns ConceptNode
+        return CopyShaderNode()
+    end
+
+    /*
+    This action returns a new node of the same kind with the same values,
+    but no children, parent or origin.
+    Attribute: Returns The copy.
+    */
+    blueprint action CopyShaderNode returns ShaderNode
+
+    /*
+    This action copies the values every shader node has, its name,
+    description and type, into a copy. Each kind's CopyShaderNode calls it.
+    Attribute: Parameter copy The new node.
+    */
+    action CopyBaseInto(ShaderNode copy)
+        copy:SetName(GetName())
+        copy:SetDescription(GetDescription())
+        copy:SetShaderType(shaderType)
+    end
+
+    /*
+    This action returns a child as a ShaderNode.
+    Attribute: Parameter index The position of the child.
+    Attribute: Returns The child.
+    */
+    action GetShaderChild(integer index) returns ShaderNode
+        return cast(ShaderNode, Get(index))
+    end
+
+    /*
+    This action says whether the node is an expression, which gives a value.
+    */
+    action IsExpression returns boolean
+        return false
+    end
+
+    /*
+    This action says whether the node is a statement, which goes in a block.
+    */
+    action IsStatement returns boolean
+        return false
+    end
+
+    /*
+    This action says whether the node is a declaration, which goes in a
+    stage's interface.
+    */
+    action IsDeclaration returns boolean
+        return false
+    end
+
+    /*
+    This action returns a short label for the node, its name and what makes
+    it this one, such as "Variable fill" or "Number 2.0". Outlines and messages
+    use it.
+    Attribute: Returns The label.
+    */
+    action GetLabel returns text
+        return GetName()
+    end
+
+    /*
+    This action returns the node's name and the settings that tell nodes
+    of the same class apart, such as a library function's operation or a
+    vector's type. Nodes with the same signature are the same kind of box
+    in a shader graph.
+    Attribute: Returns The signature, which is the name alone for most nodes.
+    */
+    action GetSignature returns text
+        return GetName()
+    end
+
+    /*
+    This action says whether the node can be the target of a Set: a
+    variable, a single component of a variable, a passed value or a stage
+    output.
+    Attribute: Returns True if a Set can change it.
+    */
+    action IsAssignable returns boolean
+        return false
+    end
+end

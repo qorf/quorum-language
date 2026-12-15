@@ -1,0 +1,323 @@
+package Libraries.Game.Graphics.Shaders.Tree
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.AbstractConceptTree.ConceptKind
+use Libraries.Containers.AbstractConceptTree.ConceptKindCatalog
+use Libraries.Containers.AbstractConceptTree.ConceptPortDescription
+use Libraries.Game.Graphics.Shaders.Tree.Statements.OutputNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.all
+
+/*
+The ShaderKindCatalog class lists the kinds of box a shader graph can
+have, with their ports:
+- one for each library function, such as Mix, with ports named after its
+  arguments;
+- the operators, such as Multiply and Choose, and conversions;
+- sources: Number, Integer, Boolean, Vector2 to Vector4, Texture Coordinates, Vertex Color,
+  Item Size, Fragment Position, Position, Item Texture, and Sample;
+- one for each input the shader declares, added with AddInputKind;
+- the roots: Output Color in the fragment stage and Output Position in
+  the vertex stage.
+
+Ports carry type keys, the names of ShaderType, such as "Vector3". A port
+that takes any number or vector has the key NUMBER_OR_VECTOR, and one
+whose type the shader checker decides has the key ANY. Vector outputs
+also offer parts, such as x and rgb.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Tree.ShaderKindCatalog
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
+
+ShaderKindCatalog catalog
+ShaderTypes types
+catalog:AddInputKind("tint", types:Vector(4))
+*/
+class ShaderKindCatalog is ConceptKindCatalog
+    public constant text NUMBER_OR_VECTOR = "Number or Vector"
+    public constant text ANY = "Any"
+
+    // Every key starts with "shader.". The keys other classes test for are
+    // named here; the rest are written once, where their kind is made.
+    public constant text KEY_PREFIX = "shader."
+    public constant text INPUT_KEY_PREFIX = "shader.input."
+    public constant text NUMBER_KEY = "shader.number"
+    public constant text INTEGER_KEY = "shader.integer"
+    public constant text BOOLEAN_KEY = "shader.boolean"
+    public constant text COMPONENTS_KEY = "shader.components"
+    public constant text OUTPUT_COLOR_KEY = "shader.outputColor"
+    public constant text OUTPUT_POSITION_KEY = "shader.outputPosition"
+
+    // The key of each kind, by what makes its prototype that kind: see ShaderNode:GetSignature.
+    HashTable<text, text> keysBySignature
+
+    ShaderTypes types
+    ShaderOperations operations
+    ShaderTreeFactory factory
+    ShaderProvidedValue providedValues
+    ShaderResource resources
+    ShaderStage stages
+
+    on create
+        AddOperators()
+        AddSources()
+        AddOperations()
+        AddRoots()
+    end
+
+    /*
+    This action returns the key of the kind for an operation, such as
+    "shader.smoothStep".
+    */
+    action GetOperationKey(integer operation) returns text
+        ShaderOperation entry = operations:Get(operation)
+        return KEY_PREFIX + entry:GetGraphKey()
+    end
+
+    /*
+    This action returns the key of the kind a node of a tree is shown as:
+    the kind whose prototype is the same class with the same settings that
+    matter, such as the same library function or the same vector size.
+    Both outputs share one class, so the stage decides between them, and
+    a caller asks for those itself.
+    Attribute: Parameter node A node of a shader tree.
+    Attribute: Returns The key, or "" if no kind shows the node.
+    */
+    action GetKeyFor(ShaderNode node) returns text
+        text signature = node:GetSignature()
+        if keysBySignature:HasKey(signature)
+            return keysBySignature:GetValue(signature)
+        end
+        return ""
+    end
+
+    /*
+    This action adds the kind of box that reads a shader input.
+    Attribute: Parameter inputName The input's name, as declared.
+    Attribute: Parameter type The type it reads as.
+    Attribute: Returns The kind, whose key is "shader.input." and the name.
+    */
+    action AddInputKind(text inputName, ShaderType type) returns ConceptKind
+        ConceptKind kind = Make(INPUT_KEY_PREFIX + inputName, "Input: " + inputName, "Inputs", "Reads the shader's input " + inputName + ".", factory:ParameterRead(inputName, type))
+        AddValueOutput(kind, type:GetName(), type:IsVector())
+        return kind
+    end
+
+    private action Make(text key, text name, text category, text description, ShaderNode prototype) returns ConceptKind
+        ConceptKind kind
+        kind:SetKey(key)
+        kind:SetName(name)
+        kind:SetCategory(category)
+        kind:SetDescription(description)
+        kind:SetPrototype(prototype)
+        Add(kind)
+        if not (prototype is OutputNode)
+            text signature = prototype:GetSignature()
+            if keysBySignature:HasKey(signature)
+                alert("The shader kinds " + keysBySignature:GetValue(signature) + " and " + key + " have prototypes that can't be told apart.")
+            end
+            keysBySignature:Add(signature, key)
+        end
+        return kind
+    end
+
+    // The whole value, and for vectors, their parts.
+    private action AddValueOutput(ConceptKind kind, text typeKey, boolean parts)
+        kind:AddOutput("value", "Value", typeKey, "")
+        if parts
+            kind:AddOutput("x", "X", types:Number():GetName(), "x")
+            kind:AddOutput("y", "Y", types:Number():GetName(), "y")
+            kind:AddOutput("z", "Z", types:Number():GetName(), "z")
+            kind:AddOutput("w", "W", types:Number():GetName(), "w")
+            kind:AddOutput("xy", "XY", types:Vector(2):GetName(), "xy")
+            kind:AddOutput("rgb", "RGB", types:Vector(3):GetName(), "rgb")
+        end
+    end
+
+    private action Input(ConceptKind kind, text key, text label, text typeKey, integer child) returns ConceptPortDescription
+        return kind:AddInput(key, label, typeKey, child)
+    end
+
+    private action Binary(text key, text name, text description, ShaderNode prototype, text inputType, text outputType, number defaultRight, boolean hasDefault)
+        ConceptKind kind = Make(key, name, "Math", description, prototype)
+        Input(kind, "a", "A", inputType, 0)
+        ConceptPortDescription right = Input(kind, "b", "B", inputType, 1)
+        if hasDefault
+            right:SetDefaultValue(factory:Number(defaultRight))
+        end
+        AddValueOutput(kind, outputType, outputType not= types:Boolean():GetName())
+    end
+
+    private action AddOperators
+        text numeric = NUMBER_OR_VECTOR
+        text truth = types:Boolean():GetName()
+        AddNode add
+        Binary("shader.add", "Add", "Adds B to A.", add, numeric, numeric, 0, true)
+        SubtractNode subtract
+        Binary("shader.subtract", "Subtract", "Subtracts B from A.", subtract, numeric, numeric, 0, true)
+        MultiplyNode multiply
+        Binary("shader.multiply", "Multiply", "Multiplies A by B. A matrix times a vector transforms it.", multiply, ANY, numeric, 1, true)
+        DivideNode divide
+        Binary("shader.divide", "Divide", "Divides A by B.", divide, numeric, numeric, 1, true)
+        RemainderNode remainder
+        Binary("shader.remainder", "Remainder", "The remainder of dividing one integer by another.", remainder, types:Integer():GetName(), types:Integer():GetName(), 0, false)
+        EqualNode equal
+        Binary("shader.equal", "Equal", "True if A equals B.", equal, ANY, truth, 0, false)
+        NotEqualNode notEqual
+        Binary("shader.notEqual", "Not Equal", "True if A differs from B.", notEqual, ANY, truth, 0, false)
+        LessNode less
+        Binary("shader.lessThan", "Less Than", "True if A is less than B.", less, ANY, truth, 0, false)
+        LessOrEqualNode lessOrEqual
+        Binary("shader.lessOrEqual", "Less or Equal", "True if A is less than or equal to B.", lessOrEqual, ANY, truth, 0, false)
+        GreaterNode greater
+        Binary("shader.greaterThan", "Greater Than", "True if A is greater than B.", greater, ANY, truth, 0, false)
+        GreaterOrEqualNode greaterOrEqual
+        Binary("shader.greaterOrEqual", "Greater or Equal", "True if A is greater than or equal to B.", greaterOrEqual, ANY, truth, 0, false)
+        AndNode andNode
+        Binary("shader.and", "And", "True if A and B are both true.", andNode, truth, truth, 0, false)
+        OrNode orNode
+        Binary("shader.or", "Or", "True if A or B is true.", orNode, truth, truth, 0, false)
+
+        NegateNode negate
+        ConceptKind negateKind = Make("shader.negate", "Negate", "Math", "Reverses the sign of a value.", negate)
+        Input(negateKind, "value", "Value", numeric, 0)
+        AddValueOutput(negateKind, numeric, true)
+
+        NotNode notNode
+        ConceptKind notKind = Make("shader.not", "Not", "Logic", "True if the value is false.", notNode)
+        Input(notKind, "value", "Value", truth, 0)
+        AddValueOutput(notKind, truth, false)
+
+        ChooseNode chooser
+        ConceptKind choose = Make("shader.choose", "Choose", "Logic", "Chooses between two values by a condition. Both are worked out.", chooser)
+        Input(choose, "condition", "Condition", truth, 0)
+        Input(choose, "whenTrue", "When True", ANY, 1)
+        Input(choose, "whenFalse", "When False", ANY, 2)
+        AddValueOutput(choose, ANY, true)
+
+        ComponentsNode picked
+        picked:SetComponents("xyzw")
+        ConceptKind components = Make(COMPONENTS_KEY, "Components", "Vectors", "Takes components of a vector, in any order, such as zyx. Its settings name them.", picked)
+        Input(components, "value", "Value", numeric, 0)
+        AddValueOutput(components, numeric, true)
+
+        AddConversion("shader.toNumber", "To Number", types:Number())
+        AddConversion("shader.toInteger", "To Integer", types:Integer())
+        AddConversion("shader.toBoolean", "To Boolean", types:Boolean())
+    end
+
+    private action AddConversion(text key, text name, ShaderType type)
+        ConvertNode convert
+        convert:SetShaderType(type)
+        ConceptKind kind = Make(key, name, "Conversions", "Turns a value into a " + type:GetName() + ".", convert)
+        Input(kind, "value", "Value", ANY, 0)
+        AddValueOutput(kind, type:GetName(), false)
+    end
+
+    private action AddSources
+        ConceptKind numberKind = Make(NUMBER_KEY, "Number", "Values", "A constant number. Its settings hold the number.", factory:Number(0))
+        AddValueOutput(numberKind, types:Number():GetName(), false)
+        ConceptKind integerKind = Make(INTEGER_KEY, "Integer", "Values", "A constant whole number.", factory:Integer(0))
+        AddValueOutput(integerKind, types:Integer():GetName(), false)
+        ConceptKind booleanKind = Make(BOOLEAN_KEY, "Boolean", "Values", "True or false.", factory:Boolean(false))
+        AddValueOutput(booleanKind, types:Boolean():GetName(), false)
+
+        integer size = 2
+        repeat while size <= 4
+            VectorNode construct
+            construct:SetShaderType(types:Vector(size))
+            ConceptKind vector = Make("shader.vector" + size, "Vector" + size, "Vectors", "Makes a vector of " + size + " components from numbers and smaller vectors, in order.", construct)
+            Input(vector, "first", "First", NUMBER_OR_VECTOR, 0)
+            Input(vector, "second", "Second", NUMBER_OR_VECTOR, 1)
+            // A vector can be made of fewer, larger parts, such as an rgb and an alpha.
+            if size >= 3
+                Input(vector, "third", "Third", NUMBER_OR_VECTOR, 2):SetOptional(true)
+            end
+            if size >= 4
+                Input(vector, "fourth", "Fourth", NUMBER_OR_VECTOR, 3):SetOptional(true)
+            end
+            AddValueOutput(vector, types:Vector(size):GetName(), true)
+            size = size + 1
+        end
+
+        AddProvidedValue("shader.textureCoordinates", "Texture Coordinates", "The texture coordinates of the pixel.", providedValues:TEXTURE_COORDINATES)
+        AddProvidedValue("shader.vertexColor", "Vertex Color", "The item's color, with its tint.", providedValues:VERTEX_COLOR)
+        AddProvidedValue("shader.itemSize", "Item Size", "The item's width and height, in world units.", providedValues:ITEM_SIZE)
+        AddProvidedValue("shader.fragmentPosition", "Fragment Position", "The pixel's position on the screen. Fragment stage only.", providedValues:FRAGMENT_POSITION)
+
+        ConceptKind position = Make("shader.position", "Position", "Values", "The corner being drawn, before the camera moves it. Vertex stage only.", factory:VariableRead(stages:POSITION_NAME, types:Vector(4)))
+        AddValueOutput(position, types:Vector(4):GetName(), true)
+
+        ConceptKind texture = Make("shader.itemTexture", "Item Texture", "Textures", "The item's own texture.", factory:ResourceRead(resources:ITEM_TEXTURE))
+        AddValueOutput(texture, types:Texture2D():GetName(), false)
+
+        SampleNode sample
+        sample:SetShaderType(types:Vector(4))
+        ConceptKind sampleKind = Make("shader.sample", "Sample", "Textures", "Reads a texture's color at some coordinates.", sample)
+        Input(sampleKind, "texture", "Texture", types:Texture2D():GetName(), 0)
+        Input(sampleKind, "coordinates", "Coordinates", types:Vector(2):GetName(), 1)
+        AddValueOutput(sampleKind, types:Vector(4):GetName(), true)
+        sampleKind:AddOutput("a", "Alpha", types:Number():GetName(), "a")
+    end
+
+    private action AddProvidedValue(text key, text name, text description, integer providedValue)
+        ShaderNode read = factory:ProvidedValue(providedValue)
+        ConceptKind kind = Make(key, name, "Values", description, read)
+        AddValueOutput(kind, read:GetShaderType():GetName(), true)
+    end
+
+    private action AddOperations
+        integer i = 1
+        repeat while i <= operations:GetSize()
+            ShaderOperation operation = operations:Get(i)
+            LibraryCallNode call
+            call:SetOperation(i)
+            ConceptKind kind = Make(GetOperationKey(i), operation:GetName(), operation:GetCategory(), operation:GetDescription(), call)
+            // The ports follow the operation's argument kinds: the main
+            // argument's port also serves the arguments of the same type.
+            integer main = operation:GetArgumentKind(operation:GetMainArgument())
+            text mainType = ANY
+            if main = operation:MAIN_NUMBER_OR_VECTOR
+                mainType = NUMBER_OR_VECTOR
+            elseif main = operation:MAIN_VECTOR3
+                mainType = types:Vector(3):GetName()
+            end
+            Array<text> names = operation:GetArgumentNames()
+            integer a = 0
+            repeat while a < names:GetSize()
+                text type = mainType
+                integer argumentKind = operation:GetArgumentKind(a)
+                if argumentKind = operation:NUMBER_ONLY
+                    type = types:Number():GetName()
+                elseif argumentKind = operation:SAME_AS_MAIN_OR_NUMBER
+                    type = NUMBER_OR_VECTOR
+                end
+                Input(kind, names:Get(a), names:Get(a), type, a)
+                a = a + 1
+            end
+            text outputType = mainType
+            integer result = operation:GetResult()
+            if result = operation:RESULT_NUMBER
+                outputType = types:Number():GetName()
+            elseif result = operation:RESULT_BOOLEAN
+                outputType = types:Boolean():GetName()
+            elseif result = operation:RESULT_BOOLEAN_VECTOR
+                outputType = ANY
+            end
+            AddValueOutput(kind, outputType, outputType = NUMBER_OR_VECTOR or outputType = ANY)
+            i = i + 1
+        end
+    end
+
+    private action AddRoots
+        OutputNode colorOutput
+        ConceptKind color = Make(OUTPUT_COLOR_KEY, "Output Color", "Outputs", "Sets the pixel's color. Fragment stage.", colorOutput)
+        color:SetRoot(true)
+        Input(color, "color", "Color", types:Vector(4):GetName(), 0)
+
+        OutputNode positionOutput
+        ConceptKind position = Make(OUTPUT_POSITION_KEY, "Output Position", "Outputs", "Sets the corner's position before the camera moves it. Vertex stage.", positionOutput)
+        position:SetRoot(true)
+        Input(position, "position", "Position", types:Vector(4):GetName(), 0)
+    end
+end

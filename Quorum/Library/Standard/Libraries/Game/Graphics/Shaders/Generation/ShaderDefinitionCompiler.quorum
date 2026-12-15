@@ -1,0 +1,31 @@
+package Libraries.Game.Graphics.Shaders.Generation
+
+use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Features.GraphicsFeatures
+use Libraries.Game.Graphics.Shaders.Programs.GeneratedShaderProgram
+
+/*
+The ShaderDefinitionCompiler class makes a ready program from a ShaderDefinition for
+the graphics system the running game uses: it finds the backend, generates
+the code and compiles it. ShaderDefinition:Compile uses it. The game must
+have started first.
+*/
+class ShaderDefinitionCompiler
+    /*
+    This action makes a shader program the engine can draw with from a
+    definition, for the graphics system the game is running on.
+    Attribute: Parameter definition The shader's definition.
+    Attribute: Returns The program.
+    */
+    action Compile(ShaderDefinition definition) returns ShaderProgram
+        GraphicsFeatures features
+        features:Detect()
+        ShaderGenerator generator
+        GeneratedShaderSource source = generator:Generate(definition, features:GetBackend())
+        GeneratedShaderProgram program
+        program:Setup(definition, source)
+        program:Compile()
+        return program
+    end
+end

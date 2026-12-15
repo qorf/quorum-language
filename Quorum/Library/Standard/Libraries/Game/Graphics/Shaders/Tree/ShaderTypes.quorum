@@ -1,0 +1,126 @@
+package Libraries.Game.Graphics.Shaders.Tree
+
+/*
+The ShaderTypes class makes ShaderType values. ShaderValueType:ToShaderType
+gives the type an input is read as.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+
+ShaderTypes types
+ShaderType color = types:Vector(4)
+ShaderType number = types:Number()
+*/
+class ShaderTypes
+    /*
+    This action returns the type of no value.
+    */
+    action None returns ShaderType
+        ShaderType type
+        type:Set(type:NONE, 1)
+        return type
+    end
+
+    /*
+    This action returns the Boolean type.
+    */
+    action Boolean returns ShaderType
+        ShaderType type
+        type:Set(type:BOOLEAN, 1)
+        return type
+    end
+
+    /*
+    This action returns the Integer type.
+    */
+    action Integer returns ShaderType
+        ShaderType type
+        type:Set(type:INTEGER, 1)
+        return type
+    end
+
+    /*
+    This action returns the unsigned integer type, used only by the
+    engine's own values, such as a texture's index in a texture table.
+    */
+    action UnsignedInteger returns ShaderType
+        ShaderType type
+        type:Set(type:UNSIGNED_INTEGER, 1)
+        return type
+    end
+
+    /*
+    This action returns the Number type.
+    */
+    action Number returns ShaderType
+        ShaderType type
+        type:Set(type:NUMBER, 1)
+        return type
+    end
+
+    /*
+    This action returns a vector of numbers.
+    Attribute: Parameter size The number of components, from 2 to 4.
+    Attribute: Returns The vector type.
+    */
+    action Vector(integer size) returns ShaderType
+        CheckSize(size, "A vector")
+        ShaderType type
+        type:Set(type:VECTOR, size)
+        return type
+    end
+
+    /*
+    This action returns a vector of booleans, the result of comparing two
+    vectors component by component.
+    Attribute: Parameter size The number of components, from 2 to 4.
+    Attribute: Returns The type.
+    */
+    action BooleanVector(integer size) returns ShaderType
+        CheckSize(size, "A boolean vector")
+        ShaderType type
+        type:Set(type:BOOLEAN_VECTOR, size)
+        return type
+    end
+
+    /*
+    This action returns a square matrix of numbers.
+    Attribute: Parameter size The number of columns and rows, from 2 to 4.
+    Attribute: Returns The type.
+    */
+    action Matrix(integer size) returns ShaderType
+        CheckSize(size, "A matrix")
+        ShaderType type
+        type:Set(type:MATRIX, size)
+        return type
+    end
+
+    /*
+    This action returns the type of a 2D texture.
+    */
+    action Texture2D returns ShaderType
+        ShaderType type
+        type:Set(type:TEXTURE2D, 1)
+        return type
+    end
+
+    /*
+    This action returns a Number for a size of 1, and a vector otherwise:
+    the type with that many number components.
+    Attribute: Parameter size From 1 to 4.
+    Attribute: Returns The type.
+    */
+    action Components(integer size) returns ShaderType
+        if size = 1
+            return Number()
+        end
+        return Vector(size)
+    end
+
+    private action CheckSize(integer size, text what)
+        if size < 2 or size > 4
+            alert(what + " has from 2 to 4 components, but " + size + " was asked for.")
+        end
+    end
+end

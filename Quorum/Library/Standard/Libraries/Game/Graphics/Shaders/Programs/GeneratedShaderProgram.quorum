@@ -1,0 +1,68 @@
+package Libraries.Game.Graphics.Shaders.Programs
+
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Generation.GeneratedShaderSource
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Shaders.Generation.GeneratedShader
+use Libraries.Game.Graphics.Shaders.OpenGL.Mapping.DataDrivenMapping2DOpenGL
+use Libraries.Game.Graphics.Shaders.ShaderInputs
+use Libraries.Game.Graphics.Shaders.Vulkan.Mapping.DataDrivenMapping2DVulkan
+
+/*
+The GeneratedShaderProgram class is an engine ShaderProgram made from a
+ShaderDefinition. It holds the generated stages and a data-driven mapping
+that puts each item's ShaderInputs where the generated code reads them.
+Give it to a Drawable with SetShaderProgram; the engine's painters draw it
+like any other program.
+*/
+class GeneratedShaderProgram is ShaderProgram
+    ShaderDefinition definition = undefined
+    GeneratedShaderSource source = undefined
+
+    /*
+    This action fills the program from generated source. The names of the
+    program and its stages include the backend and a hash of the code, so
+    they never collide in the engine's shader registry.
+    */
+    action Setup(ShaderDefinition shaderDefinition, GeneratedShaderSource shaderSource)
+        definition = shaderDefinition
+        source = shaderSource
+        BackendKind backends
+        text suffix = " [" + backends:GetName(source:GetBackend()) + " " + source:GetHash() + "]"
+        SetName(definition:GetName() + " program" + suffix)
+
+        GeneratedShader vertex
+        vertex:SetupVertex(definition:GetName() + " vertex" + suffix, source:GetVertexCode())
+        Add(vertex)
+        GeneratedShader fragment
+        fragment:SetupFragment(definition:GetName() + " fragment" + suffix, source:GetFragmentCode())
+        Add(fragment)
+
+        if IsVulkanProgram()
+            DataDrivenMapping2DVulkan mapping
+            mapping:Setup(definition, source:GetLayout())
+            SetShaderMapping(mapping)
+        else
+            DataDrivenMapping2DOpenGL mapping
+            mapping:Setup(definition, source:GetLayout())
+            SetShaderMapping(mapping)
+        end
+    end
+
+    /*
+    This action returns the definition the program was generated from.
+    Attribute: Returns The definition the program was generated from.
+    */
+    action GetDefinition returns ShaderDefinition
+        return definition
+    end
+
+    /*
+    This action returns how each input reaches the program's shaders.
+    Attribute: Returns How each input reaches the program's shaders.
+    */
+    action GetLayout returns InputLayout
+        return source:GetLayout()
+    end
+end

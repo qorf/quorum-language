@@ -1,0 +1,211 @@
+package Libraries.Game.Graphics.Shaders.Tree.Support
+
+use Libraries.Game.Graphics.Shaders.Tree.ShaderVisitorDefault
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+use Libraries.Game.Graphics.Shaders.Tree.Structure.BlockNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.VariableNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.OutputNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.RawCodeNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.VariableReadNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.CallNode
+use Libraries.Game.Graphics.Shaders.Tree.ShaderKindCatalog
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+
+/*
+The ShaderGraphClassifier class says what part a node of a shader tree
+plays in a shader graph: the kind of box it is, the variable it declares or
+reads, the output it sets, or why a graph can't show it. Each kind of node
+answers through its own Visit action, so no code tests a node's class.
+
+A graph shows a stage's Variables and outputs, and the values that feed
+them. A node directly in a block is a statement; any other node is part of
+a value.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderGraphClassifier
+
+ShaderKindCatalog catalog
+ShaderStage stages
+ShaderGraphClassifier classifier
+classifier:Setup(catalog, stages:FRAGMENT)
+// classifier:Classify(node), then classifier:GetKey() or classifier:GetProblem()
+*/
+class ShaderGraphClassifier is ShaderVisitorDefault
+    ShaderStage stages
+    ShaderKindCatalog catalog = undefined
+    integer stage = 0
+    boolean statement = false
+    text key = ""
+    text readName = ""
+    text problem = ""
+    VariableNode variable = undefined
+    OutputNode outputNode = undefined
+
+    /*
+    This action sets the catalog that names the kinds of box, and the stage
+    the graph shows. Without a catalog, every key is empty, which is enough
+    to find a node's Variable or output.
+    Attribute: Parameter kinds The catalog of kinds, or undefined.
+    Attribute: Parameter stageValue ShaderStage's VERTEX or FRAGMENT.
+    */
+    action Setup(ShaderKindCatalog kinds, integer stageValue)
+        catalog = kinds
+        stage = stageValue
+    end
+
+    /*
+    This action classifies a node. Read the results with GetKey,
+    GetReadName, GetVariable, GetOutput and GetProblem.
+    Attribute: Parameter node The node to classify.
+    */
+    action Classify(ShaderNode node)
+        key = ""
+        readName = ""
+        problem = ""
+        variable = undefined
+        outputNode = undefined
+        statement = false
+        ConceptNode above = node:GetParent()
+        if above not= undefined
+            statement = above is BlockNode
+        end
+        node:AcceptShader(me)
+    end
+
+    /*
+    This action returns the key of the node's kind of box.
+    Attribute: Returns The key, or "" if the node has no kind of box.
+    */
+    action GetKey returns text
+        return key
+    end
+
+    /*
+    This action returns the name of the variable the node reads, when the
+    graph shows it as a wire from that Variable rather than as a box.
+    Attribute: Returns The name, or "".
+    */
+    action GetReadName returns text
+        return readName
+    end
+
+    /*
+    This action returns the node if it is a Variable.
+    Attribute: Returns The Variable, or undefined.
+    */
+    action GetVariable returns VariableNode
+        return variable
+    end
+
+    /*
+    This action returns the node if it is an output.
+    Attribute: Returns The output, or undefined.
+    */
+    action GetOutput returns OutputNode
+        return outputNode
+    end
+
+    /*
+    This action returns why a graph can't show the node.
+    Attribute: Returns The reason, or "" if a graph can show it.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+    This action classifies any node without a Visit action of its own: a
+    value with a kind of box, or a statement a graph can't show.
+    */
+    action Visit(ConceptNode node)
+        ShaderNode shaderNode = cast(ShaderNode, node)
+        key = KeyOf(shaderNode)
+        if statement
+            problem = StatementNotShown(shaderNode)
+        elseif shaderNode:IsStatement()
+            problem = NotAtTop(shaderNode)
+        elseif key = ""
+            problem = "The value '" + shaderNode:GetLabel() + "' has no kind of box in a shader graph."
+        end
+    end
+
+    action VisitVariable(VariableNode node)
+        variable = node
+        key = KeyOf(node)
+        if not statement
+            problem = NotAtTop(node)
+        end
+    end
+
+    action VisitOutput(OutputNode node)
+        outputNode = node
+        if catalog not= undefined
+            if stage = stages:VERTEX
+                key = catalog:OUTPUT_POSITION_KEY
+            else
+                key = catalog:OUTPUT_COLOR_KEY
+            end
+        end
+        if not statement
+            problem = NotAtTop(node)
+        end
+    end
+
+    // The vertex stage's position is a variable the kind declares, shown as
+    // its own box. Any other variable is read through a wire.
+    action VisitVariableRead(VariableReadNode node)
+        if stage = stages:VERTEX and node:GetVariableName() = stages:POSITION_NAME
+            Visit(node)
+            return now
+        end
+        readName = node:GetVariableName()
+        if statement
+            problem = StatementNotShown(node)
+        end
+    end
+
+    action VisitBlock(BlockNode node)
+        key = KeyOf(node)
+        if statement
+            problem = StatementNotShown(node)
+        else
+            problem = NotAtTop(node)
+        end
+    end
+
+    action VisitCall(CallNode node)
+        key = KeyOf(node)
+        if statement
+            problem = StatementNotShown(node)
+        else
+            problem = "Calls of helper functions, such as " + node:GetLabel() + ", can't be shown as a graph yet."
+        end
+    end
+
+    action VisitRawCode(RawCodeNode node)
+        key = KeyOf(node)
+        if statement
+            problem = StatementNotShown(node)
+        elseif node:IsStatement()
+            problem = NotAtTop(node)
+        else
+            problem = "Code written in GLSL can't be shown as a graph."
+        end
+    end
+
+    private action KeyOf(ShaderNode node) returns text
+        if catalog = undefined
+            return ""
+        end
+        return catalog:GetKeyFor(node)
+    end
+
+    private action StatementNotShown(ShaderNode node) returns text
+        return "The statement '" + node:GetLabel() + "' can't be shown as a graph yet: graphs show Variables and outputs, so this stage is shown as code."
+    end
+
+    private action NotAtTop(ShaderNode node) returns text
+        return "The node '" + node:GetLabel() + "' is a statement, and a graph can only show it at the top of a stage."
+    end
+end

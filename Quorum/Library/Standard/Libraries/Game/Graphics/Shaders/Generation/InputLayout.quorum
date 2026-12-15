@@ -1,0 +1,167 @@
+package Libraries.Game.Graphics.Shaders.Generation
+
+use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
+use Libraries.Containers.Array
+
+/*
+The InputLayout class is the plan for how a shader's inputs reach it on
+one backend: where each value sits in the vertex data, and the names and
+locations the generated code uses. The same layout drives the generated
+declarations, the Vulkan pipeline's vertex inputs and the OpenGL vertex
+attributes, so they can't disagree.
+*/
+class InputLayout
+    // The names, locations and sizes the generated code shares with the
+    // engine and the drawing code. The attribute names for the position,
+    // color and texture coordinates are the engine's DefaultAttributeNames.
+    public constant text PROJECTION_UNIFORM = "u_projTrans"
+    public constant text TEXTURE_UNIFORM = "u_texture"
+    public constant text TEXTURE_INDEX_ATTRIBUTE = "a_textureIndex"
+    public constant text COLOR_PASS = "v_color"
+    public constant text TEXTURE_COORDINATES_PASS = "v_texCoords"
+    public constant text TEXTURE_INDEX_PASS = "v_textureIndex"
+    public constant text COLOR_OUTPUT = "outputColor"
+
+    public constant integer POSITION_LOCATION = 0
+    public constant integer COLOR_LOCATION = 1
+    public constant integer TEXTURE_COORDINATES_LOCATION = 2
+    public constant integer TEXTURE_INDEX_LOCATION = 3
+    public constant integer COLOR_PASS_LOCATION = 0
+    public constant integer TEXTURE_COORDINATES_PASS_LOCATION = 1
+    public constant integer TEXTURE_INDEX_PASS_LOCATION = 2
+    public constant integer COLOR_OUTPUT_LOCATION = 0
+    // On Vulkan, inputs' own locations follow the standard ones.
+    public constant integer VULKAN_FIRST_INPUT_LOCATION = TEXTURE_INDEX_LOCATION + 1
+    public constant integer VULKAN_FIRST_INPUT_PASS_LOCATION = TEXTURE_INDEX_PASS_LOCATION + 1
+
+    // The words of each vertex before the inputs: the position, color and
+    // texture coordinates, and on Vulkan the texture index too.
+    public constant integer BASE_VERTEX_SIZE = 6
+    public constant integer VULKAN_BASE_VERTEX_SIZE = 7
+
+    // The prefixes of names made for inputs and provided values.
+    public constant text INPUT_ATTRIBUTE_PREFIX = "a_in_"
+    public constant text INPUT_PASS_PREFIX = "v_in_"
+    public constant text INPUT_ACCESSOR_PREFIX = "input_"
+    public constant text PROVIDED_ATTRIBUTE_PREFIX = "a_provided_"
+    public constant text PROVIDED_PASS_PREFIX = "v_provided_"
+    public constant text PROVIDED_ACCESSOR_PREFIX = "provided_"
+
+    // The provided item size: the item's width and height, scale included, in world units.
+    public constant text ITEM_SIZE = "itemSize"
+
+    integer backend = 0
+    integer baseVertexSize = BASE_VERTEX_SIZE
+    Array<InputSlot> slots
+
+    /*
+    This action returns the backend this layout is for, a BackendKind constant.
+    Attribute: Returns The backend this layout is for, a BackendKind constant.
+    */
+    action GetBackend returns integer
+        return backend
+    end
+
+    /*
+    This action sets the backend this layout is for.
+    Attribute: Parameter value The backend this layout is for.
+    */
+    action SetBackend(integer value)
+        backend = value
+    end
+
+    /*
+    This action returns how many 32-bit words each vertex has before the
+    shader's own values: 6 on OpenGL (position, color, texture
+    coordinates) and 7 on Vulkan (plus the texture index).
+    */
+    action GetBaseVertexSize returns integer
+        return baseVertexSize
+    end
+
+    /*
+    This action sets how many 32-bit words each vertex has before the shader's own values.
+    Attribute: Parameter value How many 32-bit words each vertex has before the shader's own values.
+    */
+    action SetBaseVertexSize(integer value)
+        baseVertexSize = value
+    end
+
+    /*
+    This action adds an input's slot. Slots are kept in the order their
+    values appear in each vertex.
+    Attribute: Parameter slot The slot.
+    */
+    action AddSlot(InputSlot slot)
+        slots:Add(slot)
+    end
+
+    /*
+    This action returns the slots, in the order their values appear in each vertex.
+    Attribute: Returns The slots, in the order their values appear in each vertex.
+    */
+    action GetSlots returns Array<InputSlot>
+        return slots
+    end
+
+    /*
+    This action finds the slot of an input.
+    Attribute: Parameter name The input's name.
+    Attribute: Returns The slot, or undefined.
+    */
+    action GetSlot(text name) returns InputSlot
+        integer i = 0
+        repeat while i < slots:GetSize()
+            if slots:Get(i):GetName() = name
+                return slots:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action returns the size of each vertex in 32-bit words, with the
+    shader's own values included.
+    */
+    action GetVertexSize returns integer
+        integer size = baseVertexSize
+        integer i = 0
+        repeat while i < slots:GetSize()
+            size = size + slots:Get(i):GetWordCount()
+            i = i + 1
+        end
+        return size
+    end
+
+    /*
+    This action describes the layout in words, one line per slot.
+    */
+    action Describe returns text
+        BackendKind backends
+        text lf = ""
+        lf = lf:GetLineFeed()
+        text result = "Layout for " + backends:GetName(backend) + ": " + GetVertexSize() + " words per vertex (" + baseVertexSize + " standard)."
+        integer i = 0
+        repeat while i < slots:GetSize()
+            result = result + lf + "  " + slots:Get(i):Describe()
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action stops with a message if a backend put an input somewhere
+    other than where this layout planned it, which would make the shader
+    read the wrong words.
+    Attribute: Parameter slot The input's slot.
+    Attribute: Parameter actualOffset The word the backend put it at.
+    Attribute: Parameter where What placed it, such as "Vulkan pipeline", for the message.
+    Attribute: Parameter shaderName The shader's name, for the message.
+    */
+    action CheckOffset(InputSlot slot, integer actualOffset, text where, text shaderName)
+        if actualOffset not= slot:GetVertexOffset()
+            alert("The " + where + " put the input " + slot:GetName() + " of the shader " + shaderName + " at word " + actualOffset + ", but the layout planned word " + slot:GetVertexOffset() + ".")
+        end
+    end
+end

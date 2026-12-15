@@ -1,0 +1,146 @@
+package Libraries.Interface.Events
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPort
+use Libraries.Interface.Controls.Charts.Flowcharts.Flowchart
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartArrow
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartNode
+
+
+/*
+    A FlowchartEvent says what changed in a Flowchart: a node was added,
+    removed or moved, or an arrow was added or removed. FlowchartListeners
+    receive them. For port-to-port arrows, the event also carries the two
+    ports, which stay valid after the arrow itself is gone.
+
+    Attribute: Example
+    use Libraries.Interface.Events.FlowchartEvent
+    use Libraries.Interface.Events.FlowchartListener
+
+    class ChangeCounter is FlowchartListener
+        integer changes = 0
+
+        action FlowchartChanged(FlowchartEvent event)
+            changes = changes + 1
+        end
+    end
+*/
+class FlowchartEvent
+    public constant integer NODE_ADDED = 0
+    public constant integer NODE_REMOVED = 1
+    public constant integer NODE_MOVED = 2
+    public constant integer ARROW_ADDED = 3
+    public constant integer ARROW_REMOVED = 4
+
+    integer eventType = NODE_ADDED
+    Flowchart chart = undefined
+    FlowchartNode node = undefined
+    FlowchartArrow arrow = undefined
+    FlowchartPort originPort = undefined
+    FlowchartPort destinationPort = undefined
+
+    /*
+    This action sets what changed. For an arrow between ports, it also
+    records the two ports.
+    Attribute: Parameter eventType One of the constants, such as NODE_ADDED.
+    Attribute: Parameter chart The flowchart.
+    Attribute: Parameter node The node, or undefined.
+    Attribute: Parameter arrow The arrow, or undefined.
+    */
+    action Set(integer eventType, Flowchart chart, FlowchartNode node, FlowchartArrow arrow)
+        me:eventType = eventType
+        me:chart = chart
+        me:node = node
+        me:arrow = arrow
+        if arrow not= undefined
+            originPort = arrow:GetOriginPort()
+            destinationPort = arrow:GetDestinationPort()
+        end
+    end
+
+    /*
+    This action returns what changed, one of the constants.
+    Attribute: Returns What changed, one of the constants.
+    */
+    action GetEventType returns integer
+        return eventType
+    end
+
+    /*
+    This action returns the flowchart that changed.
+    Attribute: Returns The flowchart that changed.
+    */
+    action GetFlowchart returns Flowchart
+        return chart
+    end
+
+    /*
+    This action returns the node that was added, removed or moved, or undefined.
+    Attribute: Returns The node that was added, removed or moved, or undefined.
+    */
+    action GetNode returns FlowchartNode
+        return node
+    end
+
+    /*
+    This action returns the arrow that was added or removed, or undefined.
+    Attribute: Returns The arrow that was added or removed, or undefined.
+    */
+    action GetArrow returns FlowchartArrow
+        return arrow
+    end
+
+    /*
+    This action returns the port the arrow started from, or undefined.
+    Attribute: Returns The port the arrow started from, or undefined.
+    */
+    action GetOriginPort returns FlowchartPort
+        return originPort
+    end
+
+    /*
+    This action returns the port the arrow ended at, or undefined.
+    Attribute: Returns The port the arrow ended at, or undefined.
+    */
+    action GetDestinationPort returns FlowchartPort
+        return destinationPort
+    end
+
+    /*
+    This action says whether a node was added.
+    Attribute: Returns True if one was.
+    */
+    action IsNodeAdded returns boolean
+        return eventType = NODE_ADDED
+    end
+
+    /*
+    This action says whether a node was removed.
+    Attribute: Returns True if one was.
+    */
+    action IsNodeRemoved returns boolean
+        return eventType = NODE_REMOVED
+    end
+
+    /*
+    This action says whether a node was moved.
+    Attribute: Returns True if one was.
+    */
+    action IsNodeMoved returns boolean
+        return eventType = NODE_MOVED
+    end
+
+    /*
+    This action says whether an arrow was added.
+    Attribute: Returns True if one was.
+    */
+    action IsArrowAdded returns boolean
+        return eventType = ARROW_ADDED
+    end
+
+    /*
+    This action says whether an arrow was removed.
+    Attribute: Returns True if one was.
+    */
+    action IsArrowRemoved returns boolean
+        return eventType = ARROW_REMOVED
+    end
+end

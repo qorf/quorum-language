@@ -1,0 +1,191 @@
+package Libraries.Game.Graphics.Shaders.Validation
+
+use Libraries.Containers.Array
+
+/*
+The NameSuggester class finds the names someone probably meant when they
+used a name that doesn't exist, for "did you mean" messages. It compares
+names without regard to case, spaces, underscores or hyphens, then by how
+many single-letter changes turn one into the other (insert, delete,
+replace, or swap two neighboring letters), then by prefix.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.Validation.NameSuggester
+
+NameSuggester suggester
+Array<text> names
+names:Add("cornerRadius")
+names:Add("borderColor")
+Array<text> suggestions = suggester:Suggest("cornerRadus", names)
+output suggestions:Get(0)
+*/
+class NameSuggester
+    public constant integer MAXIMUM_SUGGESTIONS = 3
+
+    /*
+    This action lowercases a name and removes spaces, underscores and
+    hyphens, so "Corner_Radius" and "corner radius" compare as equal.
+    Attribute: Parameter name The name.
+    Attribute: Returns The normalized name.
+    */
+    action Normalize(text name) returns text
+        text result = name:ToLowerCase()
+        result = result:Replace(" ", "")
+        result = result:Replace("_", "")
+        result = result:Replace("-", "")
+        return result
+    end
+
+    /*
+    This action returns how many single-letter changes turn one name into
+    the other, counting a swap of two neighboring letters as one change.
+    Attribute: Parameter a The first name.
+    Attribute: Parameter b The second name.
+    Attribute: Returns The number of changes.
+    */
+    action Distance(text a, text b) returns integer
+        integer rows = a:GetSize() + 1
+        integer columns = b:GetSize() + 1
+        Array<integer> table
+        table:SetSize(rows * columns)
+        integer i = 0
+        repeat while i < rows
+            table:Set(i * columns, i)
+            i = i + 1
+        end
+        integer j = 0
+        repeat while j < columns
+            table:Set(j, j)
+            j = j + 1
+        end
+        i = 1
+        repeat while i < rows
+            j = 1
+            repeat while j < columns
+                integer cost = 1
+                if a:GetCharacter(i - 1) = b:GetCharacter(j - 1)
+                    cost = 0
+                end
+                integer best = table:Get((i - 1) * columns + j) + 1
+                integer insertion = table:Get(i * columns + j - 1) + 1
+                if insertion < best
+                    best = insertion
+                end
+                integer substitution = table:Get((i - 1) * columns + j - 1) + cost
+                if substitution < best
+                    best = substitution
+                end
+                if i > 1 and j > 1
+                    if a:GetCharacter(i - 1) = b:GetCharacter(j - 2) and a:GetCharacter(i - 2) = b:GetCharacter(j - 1)
+                        integer swap = table:Get((i - 2) * columns + j - 2) + 1
+                        if swap < best
+                            best = swap
+                        end
+                    end
+                end
+                table:Set(i * columns + j, best)
+                j = j + 1
+            end
+            i = i + 1
+        end
+        return table:Get(rows * columns - 1)
+    end
+
+    /*
+    This action returns the largest distance at which a name of this length
+    still counts as close: 1 up to 4 letters, 2 up to 8, and 3 beyond.
+    Attribute: Parameter length The name's length.
+    Attribute: Returns The largest close distance.
+    */
+    private action GetCloseDistance(integer length) returns integer
+        if length <= 4
+            return 1
+        elseif length <= 8
+            return 2
+        end
+        return 3
+    end
+
+    /*
+    This action returns true if two names are close enough that one is
+    probably a misspelling of the other.
+    Attribute: Parameter typed The name that was used.
+    Attribute: Parameter candidate A name that exists.
+    Attribute: Returns True if they are close.
+    */
+    action IsClose(text typed, text candidate) returns boolean
+        return CloseDistance(Normalize(typed), Normalize(candidate)) >= 0
+    end
+
+    // The edit distance between two normalized names, if they are close enough to suggest, or -1.
+    private action CloseDistance(text a, text b) returns integer
+        if a = b
+            return 0
+        end
+        integer length = b:GetSize()
+        if a:GetSize() > length
+            length = a:GetSize()
+        end
+        integer distance = Distance(a, b)
+        if distance <= GetCloseDistance(length)
+            return distance
+        end
+        return -1
+    end
+
+    /*
+    This action returns up to three names from the candidates that the
+    typed name probably meant, best first. Names equal after normalizing
+    come first, then close names by distance, then names that start with or
+    contain the typed name. Ties are broken alphabetically, so the result
+    is always the same for the same names.
+    Attribute: Parameter typed The name that was used.
+    Attribute: Parameter candidates The names that exist.
+    Attribute: Returns The suggestions, possibly empty.
+    */
+    action Suggest(text typed, Array<text> candidates) returns Array<text>
+        text normalizedTyped = Normalize(typed)
+        Array<text> names
+        Array<integer> scores
+        integer i = 0
+        repeat while i < candidates:GetSize()
+            text candidate = candidates:Get(i)
+            text normalized = Normalize(candidate)
+            integer score = CloseDistance(normalizedTyped, normalized)
+            if score < 0 and normalizedTyped:GetSize() > 0 and normalized:Contains(normalizedTyped)
+                score = 10
+            end
+            if score >= 0
+                Insert(names, scores, candidate, score)
+            end
+            i = i + 1
+        end
+        Array<text> result
+        i = 0
+        repeat while i < names:GetSize() and i < MAXIMUM_SUGGESTIONS
+            result:Add(names:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    private action Insert(Array<text> names, Array<integer> scores, text name, integer score)
+        integer position = 0
+        repeat while position < names:GetSize()
+            integer existing = scores:Get(position)
+            if score < existing
+                names:Add(position, name)
+                scores:Add(position, score)
+                return now
+            elseif score = existing and name:Compare(names:Get(position)) < 0
+                names:Add(position, name)
+                scores:Add(position, score)
+                return now
+            end
+            position = position + 1
+        end
+        names:Add(name)
+        scores:Add(score)
+    end
+end

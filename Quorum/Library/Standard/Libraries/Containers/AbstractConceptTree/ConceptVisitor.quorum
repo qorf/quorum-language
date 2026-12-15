@@ -1,0 +1,56 @@
+package Libraries.Containers.AbstractConceptTree
+
+/*
+The ConceptVisitor class does work on the nodes of a concept tree, one
+kind of node at a time, through double dispatch: a visitor calls
+node:Accept(me), and the node calls the visitor action for its kind.
+
+Every visitor implements Visit, which handles any node that has no more
+specific action. A kind of tree, such as a shader's syntax tree, adds its
+own visitor class with one action per kind of node, named Visit and the
+kind, such as VisitAdd(AddNode node).
+
+A visitor chooses whether, when and in what order to visit a node's
+children. To visit a child, call child:Accept(me), not a Visit action
+directly: Accept is what finds the action for the child's kind. A visitor
+keeps its results in its own fields, such as the text a writer produces,
+and the caller reads them when the visitor is done.
+
+To react to every node in order without choosing the order, extend
+ConceptListener and use ConceptTreeWalker instead.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+use Libraries.Containers.AbstractConceptTree.ConceptVisitor
+
+class NameCounter is ConceptVisitor
+    integer count = 0
+    action Visit(ConceptNode node)
+        if node:GetName() not= ""
+            count = count + 1
+        end
+        VisitChildren(node)
+    end
+end
+*/
+class ConceptVisitor
+    /*
+    This action handles a node that has no more specific visitor action.
+    Attribute: Parameter node The node.
+    */
+    blueprint action Visit(ConceptNode node)
+
+    /*
+    This action visits each child of a node, in order, by calling
+    child:Accept(me). Don't add or remove the node's children while it
+    runs.
+    Attribute: Parameter node The node whose children to visit.
+    */
+    action VisitChildren(ConceptNode node)
+        integer i = 0
+        repeat while i < node:GetSize()
+            node:Get(i):Accept(me)
+            i = i + 1
+        end
+    end
+end

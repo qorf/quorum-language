@@ -1,0 +1,373 @@
+package Libraries.Game.Graphics.Shaders.Tree
+
+use Libraries.Game.Graphics.Shaders.Tree.ShaderProvidedValue
+use Libraries.Game.Graphics.Shaders.Tree.ShaderResource
+use Libraries.Game.Graphics.Shaders.Tree.Structure.all
+use Libraries.Game.Graphics.Shaders.Tree.Declarations.all
+use Libraries.Game.Graphics.Shaders.Tree.Statements.all
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.all
+
+/*
+The ShaderTreeFactory class makes the small nodes of shader trees that
+are made often: literals, reads, declarations and simple statements, each
+with its type set. The builder and the shader kinds' templates use it, so
+each kind of node is set up the same way everywhere.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTreeFactory
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+
+ShaderTreeFactory factory
+ShaderNode half = factory:Number(0.5)
+*/
+class ShaderTreeFactory
+    ShaderResource resources
+    ShaderProvidedValue providedValues
+    ShaderTypes types
+
+    /*
+    This action makes a Number literal.
+    Attribute: Parameter value The number.
+    Attribute: Returns The node.
+    */
+    action Number(number value) returns ShaderNode
+        NumberLiteralNode node
+        node:SetValue(value)
+        node:SetShaderType(types:Number())
+        return node
+    end
+
+    /*
+    This action makes an Integer literal.
+    Attribute: Parameter value The integer.
+    Attribute: Returns The node.
+    */
+    action Integer(integer value) returns ShaderNode
+        IntegerLiteralNode node
+        node:SetValue(value)
+        node:SetShaderType(types:Integer())
+        return node
+    end
+
+    /*
+    This action makes a Boolean literal.
+    Attribute: Parameter value The value.
+    Attribute: Returns The node.
+    */
+    action Boolean(boolean value) returns ShaderNode
+        BooleanLiteralNode node
+        node:SetValue(value)
+        node:SetShaderType(types:Boolean())
+        return node
+    end
+
+    /*
+    This action makes a read of a variable.
+    Attribute: Parameter name The variable's name.
+    Attribute: Parameter type Its type.
+    Attribute: Returns The node.
+    */
+    action VariableRead(text name, ShaderType type) returns ShaderNode
+        VariableReadNode node
+        node:SetVariableName(name)
+        node:SetShaderType(type)
+        return node
+    end
+
+    /*
+    This action makes a read of a user input.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter type Its type.
+    Attribute: Returns The node.
+    */
+    action ParameterRead(text name, ShaderType type) returns ShaderNode
+        ParameterReadNode node
+        node:SetParameterName(name)
+        node:SetShaderType(type)
+        return node
+    end
+
+    /*
+    This action makes a read of a value the engine gives each vertex.
+    Attribute: Parameter name The value's name.
+    Attribute: Parameter type Its type.
+    Attribute: Returns The node.
+    */
+    action StageInputRead(text name, ShaderType type) returns ShaderNode
+        StageInputReadNode node
+        node:SetInputName(name)
+        node:SetShaderType(type)
+        return node
+    end
+
+    /*
+    This action makes a read of a value passed from the vertex stage.
+    Attribute: Parameter name The value's name.
+    Attribute: Parameter type Its type.
+    Attribute: Returns The node.
+    */
+    action PassRead(text name, ShaderType type) returns ShaderNode
+        PassReadNode node
+        node:SetPassName(name)
+        node:SetShaderType(type)
+        return node
+    end
+
+    /*
+    This action names a stage output, as the target of a Set.
+    Attribute: Parameter name The output's name.
+    Attribute: Parameter type Its type.
+    Attribute: Returns The node.
+    */
+    action StageOutputRead(text name, ShaderType type) returns ShaderNode
+        StageOutputReadNode node
+        node:SetOutputName(name)
+        node:SetShaderType(type)
+        return node
+    end
+
+    /*
+    This action reads a resource: the camera's matrix, or the item's texture.
+    Attribute: Parameter resource A ShaderResource constant.
+    */
+    action ResourceRead(integer resource) returns ShaderNode
+        ShaderType type = resources:GetType(resource)
+        if type = undefined
+            alert("There's no resource " + resource + " to read.")
+        end
+        ResourceReadNode node
+        node:SetResource(resource)
+        node:SetShaderType(type)
+        return node
+    end
+
+    /*
+    This action reads a value the shader's kind provides.
+    Attribute: Parameter providedValue A ShaderProvidedValue constant.
+    */
+    action ProvidedValue(integer providedValue) returns ShaderNode
+        ShaderType type = providedValues:GetType(providedValue)
+        if type = undefined
+            alert("There's no provided value " + providedValue + ".")
+        end
+        ProvidedValueNode node
+        node:SetProvidedValue(providedValue)
+        node:SetShaderType(type)
+        return node
+    end
+
+    /*
+    This action declares a value the engine gives each vertex.
+    Attribute: Parameter name The value's name in the tree.
+    Attribute: Parameter bindingName Its name in the generated code.
+    Attribute: Parameter location Its location, or -1.
+    Attribute: Parameter type Its type.
+    Attribute: Parameter textureTableOnly True if only backends with a texture table declare it.
+    Attribute: Returns The node.
+    */
+    action StageInput(text name, text bindingName, integer location, ShaderType type, boolean textureTableOnly) returns ShaderNode
+        StageInputNode node
+        node:SetInputName(name)
+        node:SetBindingName(bindingName)
+        node:SetLocation(location)
+        node:SetShaderType(type)
+        node:SetTextureTableOnly(textureTableOnly)
+        return node
+    end
+
+    /*
+    This action declares a value passed from the vertex stage to the
+    fragment stage.
+    Attribute: Parameter name The value's name in the tree.
+    Attribute: Parameter bindingName Its name in the generated code.
+    Attribute: Parameter location Its location, or -1.
+    Attribute: Parameter type Its type.
+    Attribute: Parameter flat True if the value isn't blended between corners.
+    Attribute: Parameter textureTableOnly True if only backends with a texture table declare it.
+    Attribute: Returns The node.
+    */
+    action Pass(text name, text bindingName, integer location, ShaderType type, boolean flat, boolean textureTableOnly) returns ShaderNode
+        PassNode node
+        node:SetPassName(name)
+        node:SetBindingName(bindingName)
+        node:SetLocation(location)
+        node:SetShaderType(type)
+        node:SetFlat(flat)
+        node:SetTextureTableOnly(textureTableOnly)
+        return node
+    end
+
+    /*
+    This action declares a stage output.
+    Attribute: Parameter name The output's name in the tree.
+    Attribute: Parameter bindingName Its name in the generated code, or "" for a built-in output.
+    Attribute: Parameter location Its location, or -1.
+    Attribute: Parameter type Its type.
+    Attribute: Returns The node.
+    */
+    action StageOutput(text name, text bindingName, integer location, ShaderType type) returns ShaderNode
+        StageOutputNode node
+        node:SetOutputName(name)
+        node:SetBindingName(bindingName)
+        node:SetLocation(location)
+        node:SetShaderType(type)
+        return node
+    end
+
+    /*
+    This action declares something the engine provides to a stage.
+    Attribute: Parameter resource A ShaderResource constant.
+    Attribute: Returns The node.
+    */
+    action Resource(integer resource) returns ShaderNode
+        ResourceNode node
+        node:SetResource(resource)
+        return node
+    end
+
+    /*
+    This action declares a variable with its first value. The variable has
+    the value's type.
+    Attribute: Parameter name The variable's name.
+    Attribute: Parameter value The first value.
+    Attribute: Returns The node.
+    */
+    action Variable(text name, ShaderNode value) returns ShaderNode
+        VariableNode node
+        node:SetVariableName(name)
+        node:SetShaderType(value:GetShaderType())
+        node:Add(value)
+        return node
+    end
+
+    /*
+    This action sets a variable, a component, a passed value or an output.
+    Attribute: Parameter target What is set.
+    Attribute: Parameter value The new value.
+    Attribute: Returns The node.
+    */
+    action Assign(ShaderNode target, ShaderNode value) returns ShaderNode
+        AssignNode node
+        node:Add(target)
+        node:Add(value)
+        return node
+    end
+
+    /*
+    This action leaves a function, with a result if one is given.
+    Attribute: Parameter value The result, or undefined.
+    Attribute: Returns The node.
+    */
+    action Return(ShaderNode value) returns ShaderNode
+        ReturnNode node
+        if value not= undefined
+            node:Add(value)
+        end
+        return node
+    end
+
+    /*
+    This action multiplies two values.
+    Attribute: Parameter left A value.
+    Attribute: Parameter right A value.
+    Attribute: Parameter type The product's type.
+    Attribute: Returns The node.
+    */
+    action Multiply(ShaderNode left, ShaderNode right, ShaderType type) returns ShaderNode
+        MultiplyNode node
+        node:Add(left)
+        node:Add(right)
+        node:SetShaderType(type)
+        return node
+    end
+
+    /*
+    This action reads a texture's color.
+    Attribute: Parameter texture The texture.
+    Attribute: Parameter coordinates The texture coordinates, a Vector2.
+    Attribute: Returns The node, a Vector4.
+    */
+    action Sample(ShaderNode texture, ShaderNode coordinates) returns ShaderNode
+        SampleNode node
+        node:Add(texture)
+        node:Add(coordinates)
+        node:SetShaderType(types:Vector(4))
+        return node
+    end
+
+    /*
+    This action reads the item's texture at the texture coordinates: the
+    item's own color, before its tint.
+    */
+    action SampleItemTexture returns ShaderNode
+        return Sample(ResourceRead(resources:ITEM_TEXTURE), ProvidedValue(providedValues:TEXTURE_COORDINATES))
+    end
+
+    /*
+    This action sets the stage's result: the color in the fragment stage,
+    or the position in the vertex stage.
+    Attribute: Parameter value The result, a Vector4.
+    Attribute: Returns The node.
+    */
+    action Output(ShaderNode value) returns ShaderNode
+        OutputNode node
+        node:Add(value)
+        return node
+    end
+
+    /*
+    This action makes a statement of GLSL code, used as is.
+    Attribute: Parameter glsl The code.
+    Attribute: Returns The node.
+    */
+    action RawCode(text glsl) returns ShaderNode
+        RawCodeNode node
+        node:SetGlslCode(glsl)
+        node:SetShaderType(types:None())
+        return node
+    end
+
+    /*
+    This action makes a function with an empty block, ready for statements.
+    Parameters go before the block: use AddParameter.
+    Attribute: Parameter name The function's name.
+    Attribute: Parameter returnType Its type, or undefined if it gives back nothing.
+    */
+    action Function(text name, ShaderType returnType) returns FunctionNode
+        FunctionNode node
+        node:SetFunctionName(name)
+        node:SetReturnType(returnType)
+        BlockNode block
+        node:Add(block)
+        return node
+    end
+
+    /*
+    This action adds a parameter to a function, before its block.
+    */
+    action AddParameter(FunctionNode function, text name, ShaderType type)
+        FunctionParameterNode parameter
+        parameter:SetParameterName(name)
+        parameter:SetShaderType(type)
+        function:Add(function:GetSize() - 1, parameter)
+    end
+
+    /*
+    This action makes a stage with an empty interface, functions and entry
+    block.
+    */
+    action Stage(integer stage, text title) returns StageNode
+        StageNode node
+        node:SetStage(stage)
+        node:SetStageTitle(title)
+        InterfaceNode interface
+        FunctionsNode functions
+        EntryNode entry
+        BlockNode block
+        entry:Add(block)
+        node:Add(interface)
+        node:Add(functions)
+        node:Add(entry)
+        return node
+    end
+end

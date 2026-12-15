@@ -1,0 +1,96 @@
+package Libraries.Containers.AbstractConceptTree
+
+use Libraries.Containers.Array
+
+/*
+The ConceptKindCatalog class holds a domain's kinds of box, found by key.
+An editor's palette lists them, and converting a tree to a graph looks up
+each node's kind here.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptKind
+use Libraries.Containers.AbstractConceptTree.ConceptKindCatalog
+
+ConceptKindCatalog catalog
+ConceptKind add
+add:SetKey("math.add")
+add:SetName("Add")
+catalog:Add(add)
+output catalog:Get("math.add"):GetName()     // Add
+*/
+class ConceptKindCatalog
+    Array<ConceptKind> kinds
+
+    /*
+    This action adds a kind. It is an error if the kind is undefined, or
+    if the catalog already has a kind with its key.
+    Attribute: Parameter kind The kind to add.
+    */
+    action Add(ConceptKind kind)
+        if kind = undefined
+            alert("I can't add undefined to a catalog of kinds.")
+        end
+        if Has(kind:GetKey())
+            alert("I can't add the kind '" + kind:GetName() + "' to the catalog, because the key '" + kind:GetKey() + "' is already taken by the kind '" + Get(kind:GetKey()):GetName() + "'. Each kind needs its own key.")
+        end
+        kinds:Add(kind)
+    end
+
+    /*
+    This action finds a kind by its key.
+    Attribute: Parameter key The kind's key.
+    Attribute: Returns The kind, or undefined if the catalog has none with that key.
+    */
+    action Get(text key) returns ConceptKind
+        integer i = 0
+        repeat while i < kinds:GetSize()
+            if kinds:Get(i):GetKey() = key
+                return kinds:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action says whether the catalog has a kind with a key.
+    Attribute: Parameter key The key.
+    Attribute: Returns True if it has one.
+    */
+    action Has(text key) returns boolean
+        return Get(key) not= undefined
+    end
+
+    /*
+    This action returns every kind, in the order they were added. The
+    array is a copy.
+    Attribute: Returns The kinds.
+    */
+    action GetKinds returns Array<ConceptKind>
+        Array<ConceptKind> result
+        integer i = 0
+        repeat while i < kinds:GetSize()
+            result:Add(kinds:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action returns the kinds in one category, in the order they were
+    added.
+    Attribute: Parameter category The category, such as "Math".
+    Attribute: Returns The kinds in it, which may be none.
+    */
+    action GetCategory(text category) returns Array<ConceptKind>
+        Array<ConceptKind> result
+        integer i = 0
+        repeat while i < kinds:GetSize()
+            if kinds:Get(i):GetCategory() = category
+                result:Add(kinds:Get(i))
+            end
+            i = i + 1
+        end
+        return result
+    end
+end

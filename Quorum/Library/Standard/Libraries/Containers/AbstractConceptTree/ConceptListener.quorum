@@ -1,0 +1,80 @@
+package Libraries.Containers.AbstractConceptTree
+
+/*
+The ConceptListener class reacts to every node of a concept tree as a
+ConceptTreeWalker walks it. The walker enters a node, walks all of its
+children, then exits the node. Override Enter, Exit or both; they do
+nothing by default.
+
+A listener is a visitor, so each call reaches the node's own kind. A kind
+of tree, such as a shader's syntax tree, adds a listener class that is
+both a ConceptListener and its own visitor, with an enter and an exit
+action for each kind of node, such as EnterAdd and ExitAdd. Those pass on
+to Enter and Exit by default. In such a class, override the enter and exit
+actions only, never the Visit actions: the Visit actions are what choose
+between entering and exiting.
+
+A listener should be used by one walk at a time.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+use Libraries.Containers.AbstractConceptTree.ConceptListener
+
+class Outline is ConceptListener
+    text result = ""
+    action Enter(ConceptNode node)
+        result = result + "(" + node:GetName()
+    end
+    action Exit(ConceptNode node)
+        result = result + ")"
+    end
+end
+*/
+class ConceptListener is ConceptVisitor
+    boolean entering = true
+
+    /*
+    The walker calls this action before each call, to say whether it is
+    entering or exiting the node.
+    Attribute: Parameter value True when entering, false when exiting.
+    */
+    action SetEntering(boolean value)
+        entering = value
+    end
+
+    /*
+    This action says whether the current call is entering a node.
+    Attribute: Returns True when entering, false when exiting.
+    */
+    action IsEntering returns boolean
+        return entering
+    end
+
+    /*
+    This action calls Enter or Exit. Don't override it.
+    Attribute: Parameter node The node.
+    */
+    action Visit(ConceptNode node)
+        if entering
+            Enter(node)
+        else
+            Exit(node)
+        end
+    end
+
+    /*
+    This action is called when the walk reaches a node, before its
+    children. It does nothing by default.
+    Attribute: Parameter node The node.
+    */
+    action Enter(ConceptNode node)
+    end
+
+    /*
+    This action is called after a node's children have all been walked.
+    It does nothing by default.
+    Attribute: Parameter node The node.
+    */
+    action Exit(ConceptNode node)
+    end
+end

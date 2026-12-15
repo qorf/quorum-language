@@ -1,0 +1,411 @@
+package Libraries.Containers.AbstractConceptTree
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Iterator
+use Libraries.Data.Formats.JavaScriptObjectNotation
+
+/*
+The ConceptGraphReader class reads one graph saved as JSON into a
+ConceptGraph, for any domain: the domain gives the kind catalog and the
+rules. The graph is an object with two arrays:
+
+    {
+      "nodes": [ { "id": "sum", "kind": "math.add", "label": "total",
+                   "position": [300, 200], "settings": { ... } } ],
+      "wires": [ { "from": "first", "output": "value", "to": "sum", "input": "a" } ]
+    }
+
+- A node needs an "id", unique in the graph, which wires use, and a "kind"
+  from the catalog. "label", "settings", "position" and "outputs" (extra
+  outputs to show) are optional. The rules read the settings.
+- A wire needs "from", "to" and "input". "output" defaults to "value".
+- Keys starting with "_", such as "_comment", are ignored. Other unknown
+  keys are problems, so a misspelled key isn't silently lost.
+
+Problems are collected, each starting with where it is, such as
+"stages.fragment.nodes[4]: ...". Read returns the graph only if there are
+none.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptGraphReader
+
+ConceptGraphReader reader
+ConceptGraph graph = reader:Read(graphObject, catalog, rules, "graph")
+if reader:HasProblems()
+    output reader:GetProblems():Get(0):GetMessage()
+end
+*/
+class ConceptGraphReader
+    Array<ConceptGraphProblem> problems
+    HashTable<text, ConceptGraphNode> boxes
+    HashTable<integer, text> identifiers
+    ConceptJson json
+
+    /*
+    This action reads a graph. Anything wrong is a problem, read with
+    GetProblems.
+    Attribute: Parameter graphObject The graph's object, with "nodes" and "wires".
+    Attribute: Parameter catalog The kinds boxes may have.
+    Attribute: Parameter rules The rules for the new graph.
+    Attribute: Parameter place Where the graph is in the file, for messages, such as "stages.fragment".
+    Attribute: Returns The graph, or undefined if there are problems.
+    */
+    action Read(JavaScriptObjectNotation graphObject, ConceptKindCatalog catalog, ConceptGraphRules rules, text place) returns ConceptGraph
+        problems:Empty()
+        boxes:Empty()
+        identifiers:Empty()
+        if not json:IsObject(graphObject)
+            Problem(undefined, "", place, "This should be an object with 'nodes' and 'wires', but it is " + json:Describe(graphObject) + ".")
+            return undefined
+        end
+        CheckKeys(graphObject, place, "nodes,wires", "a graph")
+        ConceptGraph graph
+        graph:SetRules(rules)
+
+        JavaScriptObjectNotation nodes = json:GetEntry(graphObject, "nodes")
+        if nodes = undefined
+            Problem(undefined, "", place, "A graph needs a 'nodes' array.")
+        elseif not json:IsArray(nodes)
+            Problem(undefined, "", place + ".nodes", "This should be an array of nodes, but it is " + json:Describe(nodes) + ".")
+        else
+            Array<JavaScriptObjectNotation> items = json:GetItems(nodes)
+            integer i = 0
+            repeat while i < items:GetSize()
+                ReadNode(graph, items:Get(i), catalog, rules, place + ".nodes[" + i + "]")
+                i = i + 1
+            end
+        end
+
+        JavaScriptObjectNotation wires = json:GetEntry(graphObject, "wires")
+        if wires not= undefined
+            if not json:IsArray(wires)
+                Problem(undefined, "", place + ".wires", "This should be an array of wires, but it is " + json:Describe(wires) + ".")
+            else
+                Array<JavaScriptObjectNotation> items = json:GetItems(wires)
+                integer i = 0
+                repeat while i < items:GetSize()
+                    ReadWire(graph, items:Get(i), place + ".wires[" + i + "]")
+                    i = i + 1
+                end
+            end
+        end
+
+        if problems:IsEmpty()
+            return graph
+        end
+        return undefined
+    end
+
+    /*
+    This action returns the problems the last Read found.
+    Attribute: Returns The problems, in the order found.
+    */
+    action GetProblems returns Array<ConceptGraphProblem>
+        return problems
+    end
+
+    /*
+    This action says whether the last Read found problems.
+    Attribute: Returns True if there were problems.
+    */
+    action HasProblems returns boolean
+        return not problems:IsEmpty()
+    end
+
+    /*
+    This action returns the box the file called by an id, after Read.
+    Attribute: Parameter id The node's "id" in the file.
+    Attribute: Returns The box, or undefined.
+    */
+    action GetBox(text id) returns ConceptGraphNode
+        if boxes:HasKey(id)
+            return boxes:GetValue(id)
+        end
+        return undefined
+    end
+
+    /*
+    This action returns the "id" the file gave a box, after Read.
+    Attribute: Parameter box A box of the graph read.
+    Attribute: Returns The id, or "" if the box wasn't read from the file.
+    */
+    action GetIdentifier(ConceptGraphNode box) returns text
+        if box not= undefined and identifiers:HasKey(box:GetIdentifier())
+            return identifiers:GetValue(box:GetIdentifier())
+        end
+        return ""
+    end
+
+    /*
+    This action returns the "id" of every box read, keyed by the box's
+    identifier in the graph, after Read.
+    Attribute: Returns The table of ids.
+    */
+    action GetIdentifiers returns HashTable<integer, text>
+        return identifiers
+    end
+
+    /*
+    This action records a problem. The shader reader and other domain
+    readers use it too, so all problems look the same.
+    Attribute: Parameter box The box it concerns, or undefined.
+    Attribute: Parameter port The port it concerns, or "".
+    Attribute: Parameter place Where it is in the file.
+    Attribute: Parameter message The sentence.
+    */
+    action Problem(ConceptGraphNode box, text port, text place, text message)
+        ConceptGraphProblem problem
+        problem:SetNode(box)
+        problem:SetPort(port)
+        if place = ""
+            problem:SetMessage(message)
+        else
+            problem:SetMessage(place + ": " + message)
+        end
+        problems:Add(problem)
+    end
+
+    /*
+    This action records a problem for each key of an object that isn't in
+    a comma-separated list of allowed keys and doesn't start with "_".
+    Attribute: Parameter object The object.
+    Attribute: Parameter place Where it is in the file.
+    Attribute: Parameter allowed The allowed keys, such as "id,kind,label".
+    Attribute: Parameter what What the object is, for the message, such as "a node".
+    */
+    action CheckKeys(JavaScriptObjectNotation object, text place, text allowed, text what)
+        Array<text> allowedKeys = allowed:Split(",")
+        Array<text> keys = json:GetKeys(object)
+        integer i = 0
+        repeat while i < keys:GetSize()
+            text key = keys:Get(i)
+            if not key:StartsWith("_") and not allowedKeys:Has(key)
+                text message = "There is no key called '" + key + "' in " + what + "."
+                text closest = json:FindClosest(key, allowedKeys)
+                if closest not= ""
+                    message = message + " Did you mean '" + closest + "'?"
+                end
+                Problem(undefined, "", place, message + " The keys are " + json:JoinList(allowedKeys) + ".")
+            end
+            i = i + 1
+        end
+    end
+
+    private action ReadNode(ConceptGraph graph, JavaScriptObjectNotation node, ConceptKindCatalog catalog, ConceptGraphRules rules, text place)
+        if not json:IsObject(node)
+            Problem(undefined, "", place, "A node should be an object, but this is " + json:Describe(node) + ".")
+            return now
+        end
+        CheckKeys(node, place, "id,kind,label,settings,position,outputs", "a node")
+
+        JavaScriptObjectNotation idValue = json:GetEntry(node, "id")
+        text id = ""
+        if idValue = undefined
+            Problem(undefined, "", place, "A node needs an 'id', the name wires use for it, such as " + Quote("mix") + ".")
+        elseif not json:IsText(idValue) or not json:IsName(idValue:GetText())
+            Problem(undefined, "", place, "A node's 'id' should be a name made of letters, digits and _, starting with a letter.")
+        else
+            id = idValue:GetText()
+            if boxes:HasKey(id)
+                Problem(undefined, "", place, "The id '" + id + "' is used by two nodes. Each node needs its own.")
+                id = ""
+            end
+        end
+
+        JavaScriptObjectNotation kindValue = json:GetEntry(node, "kind")
+        ConceptKind kind = undefined
+        if kindValue = undefined
+            Problem(undefined, "", place, "A node needs a 'kind', the key of its kind of box.")
+        elseif not json:IsText(kindValue)
+            Problem(undefined, "", place, "A node's 'kind' should be text, but it is " + json:Describe(kindValue) + ".")
+        elseif not catalog:Has(kindValue:GetText())
+            text message = "There is no kind of box called '" + kindValue:GetText() + "'."
+            text closest = json:FindClosest(kindValue:GetText(), GetKindKeys(catalog))
+            if closest not= ""
+                message = message + " Did you mean '" + closest + "'?"
+            end
+            Problem(undefined, "", place, message)
+        else
+            kind = catalog:Get(kindValue:GetText())
+        end
+
+        if kind = undefined
+            return now
+        end
+        ConceptGraphNode box = graph:Add(kind)
+        if id not= ""
+            boxes:Add(id, box)
+            identifiers:Add(box:GetIdentifier(), id)
+        end
+
+        JavaScriptObjectNotation labelValue = json:GetEntry(node, "label")
+        if labelValue not= undefined
+            if not json:IsText(labelValue) or not json:IsName(labelValue:GetText())
+                Problem(box, "", place, "A node's 'label' should be a name made of letters, digits and _, starting with a letter.")
+            else
+                box:SetLabel(labelValue:GetText())
+            end
+        end
+
+        JavaScriptObjectNotation settingsValue = json:GetEntry(node, "settings")
+        if settingsValue not= undefined and not json:IsObject(settingsValue)
+            Problem(box, "", place, "A node's 'settings' should be an object, but it is " + json:Describe(settingsValue) + ".")
+        else
+            text settingsProblem = rules:ReadSettings(box, settingsValue)
+            if settingsProblem not= ""
+                Problem(box, "", place, settingsProblem)
+            end
+        end
+
+        JavaScriptObjectNotation positionValue = json:GetEntry(node, "position")
+        if positionValue not= undefined
+            boolean good = json:IsArray(positionValue)
+            Array<JavaScriptObjectNotation> numbers
+            if good
+                numbers = json:GetItems(positionValue)
+                good = numbers:GetSize() = 2 and json:IsNumeric(numbers:Get(0)) and json:IsNumeric(numbers:Get(1))
+            end
+            if good
+                box:SetPosition(json:GetNumber(numbers:Get(0)), json:GetNumber(numbers:Get(1)))
+            else
+                Problem(box, "", place, "A node's 'position' should be two numbers, like [60, 900].")
+            end
+        end
+
+        JavaScriptObjectNotation outputsValue = json:GetEntry(node, "outputs")
+        if outputsValue not= undefined
+            if not json:IsArray(outputsValue)
+                Problem(box, "", place, "A node's 'outputs' should be an array of output keys, like [" + Quote("rgb") + "].")
+            else
+                Array<JavaScriptObjectNotation> keys = json:GetItems(outputsValue)
+                integer i = 0
+                repeat while i < keys:GetSize()
+                    JavaScriptObjectNotation key = keys:Get(i)
+                    if not json:IsText(key) or kind:GetOutput(key:GetText()) = undefined
+                        Problem(box, "", place, "A " + kind:GetName() + " box has no output called " + json:Describe(key) + " '" + key:GetValue() + "'. Its outputs are " + json:JoinList(GetPortKeys(kind:GetOutputs())) + ".")
+                    else
+                        box:ShowOutput(key:GetText())
+                    end
+                    i = i + 1
+                end
+            end
+        end
+    end
+
+    private action ReadWire(ConceptGraph graph, JavaScriptObjectNotation wire, text place)
+        if not json:IsObject(wire)
+            Problem(undefined, "", place, "A wire should be an object, but this is " + json:Describe(wire) + ".")
+            return now
+        end
+        CheckKeys(wire, place, "from,output,to,input", "a wire")
+        ConceptGraphNode fromBox = ReadEnd(wire, "from", place)
+        ConceptGraphNode toBox = ReadEnd(wire, "to", place)
+        text outputKey = "value"
+        JavaScriptObjectNotation outputValue = json:GetEntry(wire, "output")
+        if outputValue not= undefined
+            if json:IsText(outputValue)
+                outputKey = outputValue:GetText()
+            else
+                Problem(toBox, "", place, "A wire's 'output' should be text, the key of an output, but it is " + json:Describe(outputValue) + ".")
+                return now
+            end
+        end
+        JavaScriptObjectNotation inputValue = json:GetEntry(wire, "input")
+        text inputKey = ""
+        if inputValue = undefined
+            Problem(toBox, "", place, "A wire needs an 'input', the key of the input it goes into.")
+            return now
+        elseif not json:IsText(inputValue)
+            Problem(toBox, "", place, "A wire's 'input' should be text, but it is " + json:Describe(inputValue) + ".")
+            return now
+        end
+        inputKey = inputValue:GetText()
+        if fromBox = undefined or toBox = undefined
+            return now
+        end
+
+        text described = "The wire from '" + GetIdentifier(fromBox) + "' to '" + GetIdentifier(toBox) + "'"
+        if fromBox:GetKind():GetOutput(outputKey) = undefined
+            Problem(fromBox, outputKey, place, described + " leaves from the output '" + outputKey + "', but a " + fromBox:GetKind():GetName() + " box has no such output. Its outputs are " + json:JoinList(GetPortKeys(fromBox:GetKind():GetOutputs())) + ".")
+            return now
+        end
+        if toBox:GetKind():GetInput(inputKey) = undefined
+            text message = described + " goes into the input '" + inputKey + "', but a " + toBox:GetKind():GetName() + " box has no such input."
+            if toBox:GetKind():GetInputs():IsEmpty()
+                message = message + " It has no inputs."
+            else
+                message = message + " Its inputs are " + json:JoinList(GetPortKeys(toBox:GetKind():GetInputs())) + "."
+            end
+            Problem(toBox, inputKey, place, message)
+            return now
+        end
+        if graph:GetConnectionTo(toBox, inputKey) not= undefined
+            Problem(toBox, inputKey, place, described + " goes into the input '" + inputKey + "', which already has a wire. An input takes one wire.")
+            return now
+        end
+        if not graph:CanConnect(fromBox, outputKey, toBox, inputKey)
+            Problem(toBox, inputKey, place, described + " can't be made: " + graph:WhyNotConnect(fromBox, outputKey, toBox, inputKey))
+            return now
+        end
+        ConceptConnection connection = graph:Connect(fromBox, outputKey, toBox, inputKey)
+    end
+
+    // Reads "from" or "to": the box with that id.
+    private action ReadEnd(JavaScriptObjectNotation wire, text key, text place) returns ConceptGraphNode
+        JavaScriptObjectNotation value = json:GetEntry(wire, key)
+        if value = undefined
+            Problem(undefined, "", place, "A wire needs '" + key + "', the id of a node.")
+            return undefined
+        end
+        if not json:IsText(value)
+            Problem(undefined, "", place, "A wire's '" + key + "' should be the id of a node, but it is " + json:Describe(value) + ".")
+            return undefined
+        end
+        if not boxes:HasKey(value:GetText())
+            text message = "A wire's '" + key + "' is '" + value:GetText() + "', but no node has that id."
+            Array<text> values = GetIdTexts()
+            text closest = json:FindClosest(value:GetText(), values)
+            if closest not= ""
+                message = message + " Did you mean '" + closest + "'?"
+            end
+            Problem(undefined, "", place, message)
+            return undefined
+        end
+        return boxes:GetValue(value:GetText())
+    end
+
+    private action GetIdTexts returns Array<text>
+        Array<text> result
+        Iterator<text> values = identifiers:GetValueIterator()
+        repeat while values:HasNext()
+            result:Add(values:Next())
+        end
+        return result
+    end
+
+    private action GetKindKeys(ConceptKindCatalog catalog) returns Array<text>
+        Array<text> keys
+        Array<ConceptKind> kinds = catalog:GetKinds()
+        integer i = 0
+        repeat while i < kinds:GetSize()
+            keys:Add(kinds:Get(i):GetKey())
+            i = i + 1
+        end
+        return keys
+    end
+
+    private action GetPortKeys(Array<ConceptPortDescription> ports) returns Array<text>
+        Array<text> keys
+        integer i = 0
+        repeat while i < ports:GetSize()
+            keys:Add(ports:Get(i):GetKey())
+            i = i + 1
+        end
+        return keys
+    end
+
+    private action Quote(text value) returns text
+        return value:GetDoubleQuote() + value + value:GetDoubleQuote()
+    end
+end

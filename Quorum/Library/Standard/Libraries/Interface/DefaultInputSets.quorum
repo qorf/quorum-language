@@ -2341,7 +2341,68 @@ table:Add3D(GetLeftClick(), selectScene3DItemBehavior)
         flowchartTable:Add(GetDownArrowKey(), flowchartDown)
         flowchartTable:Add(GetUpArrowKey(), flowchartUp)
 
+        // Editing, which an editable Flowchart uses.
+        FlowchartActivateBehavior flowchartActivate
+        flowchartTable:Add(FlowchartKey(keys:ENTER), flowchartActivate)
+        flowchartTable:Add(FlowchartKey(keys:NUMPAD_ENTER), flowchartActivate)
+
+        FlowchartCancelBehavior flowchartCancel
+        flowchartTable:Add(FlowchartKey(keys:ESCAPE), flowchartCancel)
+
+        FlowchartDeleteBehavior flowchartDelete
+        flowchartTable:Add(FlowchartKey(keys:BACKSPACE), flowchartDelete)
+        flowchartTable:Add(FlowchartKey(keys:FORWARD_DELETE), flowchartDelete)
+
+        FlowchartToggleSelectionBehavior flowchartToggle
+        InputSet shiftSpace = FlowchartKey(keys:SPACE)
+        shiftSpace:AddModifier(shiftSpace:SHIFT)
+        flowchartTable:Add(shiftSpace, flowchartToggle)
+
+        FlowchartMoveBehavior moveLeft
+        moveLeft:SetDirection(-1, 0)
+        flowchartTable:Add(FlowchartAltKey(keys:LEFT), moveLeft)
+        FlowchartMoveBehavior moveRight
+        moveRight:SetDirection(1, 0)
+        flowchartTable:Add(FlowchartAltKey(keys:RIGHT), moveRight)
+        FlowchartMoveBehavior moveUp
+        moveUp:SetDirection(0, 1)
+        flowchartTable:Add(FlowchartAltKey(keys:UP), moveUp)
+        FlowchartMoveBehavior moveDown
+        moveDown:SetDirection(0, -1)
+        flowchartTable:Add(FlowchartAltKey(keys:DOWN), moveDown)
+
+        // Undo and redo with Command (Mac) or Control (others); both are bound.
+        FlowchartUndoBehavior flowchartUndo
+        FlowchartRedoBehavior flowchartRedo
+        InputSet metaZ = FlowchartKey(keys:Z)
+        metaZ:AddModifier(metaZ:META)
+        flowchartTable:Add(metaZ, flowchartUndo)
+        InputSet controlZ = FlowchartKey(keys:Z)
+        controlZ:AddModifier(controlZ:CONTROL)
+        flowchartTable:Add(controlZ, flowchartUndo)
+        InputSet metaShiftZ = FlowchartKey(keys:Z)
+        metaShiftZ:AddModifier(metaShiftZ:META)
+        metaShiftZ:AddModifier(metaShiftZ:SHIFT)
+        flowchartTable:Add(metaShiftZ, flowchartRedo)
+        InputSet controlShiftZ = FlowchartKey(keys:Z)
+        controlShiftZ:AddModifier(controlShiftZ:CONTROL)
+        controlShiftZ:AddModifier(controlShiftZ:SHIFT)
+        flowchartTable:Add(controlShiftZ, flowchartRedo)
+
         gameInput:AddInputTable(flowchartTable)
+    end
+
+    private action FlowchartKey(integer keyCode) returns InputSet
+        InputSet inputSet
+        inputSet:SetKeyboardInput(keyCode)
+        return inputSet
+    end
+
+    private action FlowchartAltKey(integer keyCode) returns InputSet
+        InputSet inputSet
+        inputSet:SetKeyboardInput(keyCode)
+        inputSet:AddModifier(inputSet:ALT)
+        return inputSet
     end
 
     action SetupChartInput(GameInput gameInput)

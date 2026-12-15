@@ -10,6 +10,10 @@ use Libraries.Compute.Vector2
 use Libraries.Game.Graphics.TextureFilter
 use Libraries.Compute.Math
 use Libraries.Game.Graphics.ColorGroup
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.BezierCurve
+use Libraries.Interface.Events.FocusEvent
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPort
 
 /*
     The Flowchart class is a chart type that contains nodes and arrows that are traversable. 
@@ -66,6 +70,19 @@ class FlowchartArrow is Control
 
     Math math
 
+    // Port-to-port arrows (Bezier wires). Both ports are undefined for node-to-node arrows.
+    FlowchartPort originPort = undefined
+    FlowchartPort destinationPort = undefined
+    BezierCurve curve
+    boolean hovered = false
+    // True while RefreshGeometry runs, since setting the size calls Resize, which calls RefreshGeometry.
+    boolean refreshing = false
+    boolean arrowHeadVisible = true
+    // Points along the wire, in this arrow's coordinates, for testing mouse clicks.
+    Array<Vector2> samples
+    public constant integer SAMPLE_COUNT = 32
+    public constant number CLICK_TOLERANCE = 5
+
     on create
         SetName("Arrow")
         SetInterfaceOptionsKey("FlowchartArrow")
@@ -97,6 +114,11 @@ class FlowchartArrow is Control
         // Add the LinePath and arrowhead so they'll be drawn.
         Add(lines)
         Add(arrowHead)
+
+        // Mouse clicks are tested against the drawn line (see Contains), never the rectangles of these parts.
+        lines:SetAcceptsMouseInput(false)
+        arrowHead:SetAcceptsMouseInput(false)
+        curve:SetAcceptsMouseInput(false)
 
         SetFocusable(true)
         SetAccessibilityCode(parent:Item:ITEM)
@@ -147,6 +169,7 @@ class FlowchartArrow is Control
             lines:SetBackgroundColor(GetBackgroundColor())
             arrowHead:SetColor(GetIconColor())
         end
+        RefreshCurveColor()
 
         parent:Control:LoadGraphics(properties)
     end
@@ -209,6 +232,7 @@ class FlowchartArrow is Control
         arrowHead:SetColor(GetSelectionColor())
 
         parent:Control:GainedSelection()
+        RefreshCurveColor()
     end
     /*
         This action updates the arrow when it loses selection status.
@@ -218,6 +242,7 @@ class FlowchartArrow is Control
         arrowHead:SetColor(GetIconColor())
 
         parent:Control:LostSelection()
+        RefreshCurveColor()
     end
     /*
         This action recalculates and resizes the arrow.
@@ -228,7 +253,11 @@ class FlowchartArrow is Control
             return now
         end
 
-        RecalculateArrow()
+        if IsPortArrow()
+            RefreshGeometry()
+        else
+            RecalculateArrow()
+        end
 
         parent:Item2D:Resize()
     end
@@ -532,6 +561,269 @@ class FlowchartArrow is Control
     end
 
     /*
+        This action makes this arrow a wire from an outgoing port to an incoming
+        port, drawn as a Bezier curve with no arrowhead. Flowchart:Connect calls
+        it; most programs use that instead.
+
+        Attribute: Parameter fromPort The outgoing port the wire starts at.
+        Attribute: Parameter toPort The incoming port the wire ends at.
+    */
+    action SetPorts(FlowchartPort fromPort, FlowchartPort toPort)
+        originPort = fromPort
+        destinationPort = toPort
+        origin = fromPort:GetNode()
+        destination = toPort:GetNode()
+        arrowHeadVisible = false
+        lines:Hide()
+        arrowHead:Hide()
+
+        SetPercentageX(0)
+        SetPercentageY(0)
+        SetPercentageWidth(0)
+        SetPercentageHeight(0)
+
+        curve:SetPercentageX(0)
+        curve:SetPercentageY(0)
+        curve:SetPercentageWidth(1)
+        curve:SetPercentageHeight(1)
+        Add(curve)
+        RefreshGeometry()
+    end
+
+    /* Returns true if this arrow joins two ports, rather than two nodes. */
+    action IsPortArrow returns boolean
+        return originPort not= undefined and destinationPort not= undefined
+    end
+
+    action GetOriginPort returns FlowchartPort
+        return originPort
+    end
+
+    action GetDestinationPort returns FlowchartPort
+        return destinationPort
+    end
+
+    action GetCurve returns BezierCurve
+        return curve
+    end
+
+    action IsArrowHeadVisible returns boolean
+        return arrowHeadVisible
+    end
+
+    /*
+        Recomputes where a port-to-port wire is drawn, from the current port
+        positions. The wire leaves its outgoing port to the right and enters its
+        incoming port from the left, as in Godot's graph editor. Node-to-node
+        arrows are recalculated as before.
+    */
+    action RefreshGeometry
+        if not IsPortArrow()
+            RecalculateArrow()
+            return now
+        end
+        if refreshing
+            return now
+        end
+        refreshing = true
+
+        Flowchart chart = GetFlowchart()
+        number thickness = 3
+        if chart not= undefined
+            thickness = chart:GetWireThickness()
+        end
+
+        number x1 = originPort:GetChartCenterX()
+        number y1 = originPort:GetChartCenterY()
+        number x2 = destinationPort:GetChartCenterX()
+        number y2 = destinationPort:GetChartCenterY()
+        number pull = math:AbsoluteValue(x2 - x1) * 0.5
+        if pull < 50
+            pull = 50
+        end
+        number cx1 = x1 + pull
+        number cx2 = x2 - pull
+
+        number minX = Smallest(Smallest(x1, x2), Smallest(cx1, cx2))
+        number maxX = Largest(Largest(x1, x2), Largest(cx1, cx2))
+        number minY = Smallest(y1, y2)
+        number maxY = Largest(y1, y2)
+        number pad = thickness * 2 + CLICK_TOLERANCE
+
+        number left = minX - pad
+        number bottom = minY - pad
+        number width = maxX - minX + 2 * pad
+        number height = maxY - minY + 2 * pad
+
+        SetPixelX(left)
+        SetPixelY(bottom)
+        SetPixelWidth(width)
+        SetPixelHeight(height)
+        SetPosition(left, bottom)
+        SetSize(width, height)
+
+        curve:SetPosition(0, 0)
+        curve:SetSize(width, height)
+        curve:SetLineThickness(thickness)
+        curve:Set(x1 - left, y1 - bottom, cx1 - left, y1 - bottom, cx2 - left, y2 - bottom, x2 - left, y2 - bottom)
+
+        samples:Empty()
+        integer i = 0
+        repeat while i <= SAMPLE_COUNT
+            number t = i / cast(number, SAMPLE_COUNT)
+            number u = 1 - t
+            number a = u * u * u
+            number b = 3 * u * u * t
+            number c = 3 * u * t * t
+            number d = t * t * t
+            Vector2 point
+            point:Set(a * x1 + b * cx1 + c * cx2 + d * x2 - left, a * y1 + b * y1 + c * y2 + d * y2 - bottom)
+            samples:Add(point)
+            i = i + 1
+        end
+        RefreshCurveColor()
+        refreshing = false
+    end
+
+    private action Smallest(number a, number b) returns number
+        if a < b
+            return a
+        end
+        return b
+    end
+
+    private action Largest(number a, number b) returns number
+        if a > b
+            return a
+        end
+        return b
+    end
+
+    /*
+        A point is inside an arrow only when it is near the drawn line, not
+        anywhere in the arrow's rectangle. This keeps arrows, whose rectangles
+        can cover nodes, from taking clicks meant for those nodes.
+    */
+    action Contains(number containsX, number containsY) returns boolean
+        if not IsShowing()
+            return false
+        end
+        number localX = containsX - GetOffsetX() - GetX()
+        number localY = containsY - GetOffsetY() - GetY()
+        number tolerance = CLICK_TOLERANCE
+
+        if IsPortArrow()
+            tolerance = tolerance + curve:GetLineThickness() / 2.0
+            return IsNearPolyline(samples, localX, localY, tolerance)
+        end
+
+        tolerance = tolerance + lines:GetLineThickness() / 2.0
+        Array<Vector2> points
+        integer i = 0
+        repeat while i < lines:GetPointCount()
+            Vector2 point = lines:GetPixelPoint(i)
+            Vector2 copy
+            copy:Set(point:GetX() + lines:GetX(), point:GetY() + lines:GetY())
+            points:Add(copy)
+            i = i + 1
+        end
+        return IsNearPolyline(points, localX, localY, tolerance)
+    end
+
+    private action IsNearPolyline(Array<Vector2> points, number x, number y, number tolerance) returns boolean
+        integer i = 1
+        repeat while i < points:GetSize()
+            if DistanceToSegment(points:Get(i - 1), points:Get(i), x, y) <= tolerance
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    private action DistanceToSegment(Vector2 start, Vector2 finish, number x, number y) returns number
+        number dx = finish:GetX() - start:GetX()
+        number dy = finish:GetY() - start:GetY()
+        number lengthSquared = dx * dx + dy * dy
+        number t = 0
+        if lengthSquared > 0
+            t = ((x - start:GetX()) * dx + (y - start:GetY()) * dy) / lengthSquared
+            if t < 0
+                t = 0
+            elseif t > 1
+                t = 1
+            end
+        end
+        number nearX = start:GetX() + t * dx - x
+        number nearY = start:GetY() + t * dy - y
+        return math:SquareRoot(nearX * nearX + nearY * nearY)
+    end
+
+    /* Marks the arrow as under the mouse, which draws it brighter. */
+    action SetHovered(boolean hovered)
+        if me:hovered = hovered
+            return now
+        end
+        me:hovered = hovered
+        RefreshCurveColor()
+    end
+
+    action IsHovered returns boolean
+        return hovered
+    end
+
+    private action RefreshCurveColor
+        if not IsPortArrow()
+            return now
+        end
+        if IsRenderingSelection()
+            curve:SetBackgroundColor(GetSelectionColor())
+        elseif hovered
+            Color bright
+            bright:SetColor(1, 1, 1, 1)
+            curve:SetBackgroundColor(bright)
+        else
+            curve:SetBackgroundColor(originPort:GetPortColor())
+        end
+    end
+
+    /*
+        Sets the name and description of a port-to-port arrow, depending on which
+        port it was reached from. Like SetNavigationText, but for wires.
+
+        Attribute: Parameter sourcePort The port the arrow was reached from.
+    */
+    action SetPortNavigationText(FlowchartPort sourcePort)
+        if not IsPortArrow()
+            return now
+        end
+        Array<FlowchartArrow> siblings = sourcePort:GetArrows()
+        integer position = siblings:GetFirstLocation(me) + 1
+        integer size = siblings:GetSize()
+        text description = ""
+        if sourcePort = originPort
+            SetName("To " + destinationPort:GetShortName() + ", connection " + position + " of " + size)
+            description = "Press RIGHT to go to " + destinationPort:GetShortName()
+            if size > 1
+                description = description + ", UP and DOWN for the other connections"
+            end
+            description = description + ", LEFT to return to " + originPort:GetShortName()
+        else
+            SetName("From " + originPort:GetShortName())
+            description = "Press LEFT to go to " + originPort:GetShortName() + ", RIGHT to return to " + destinationPort:GetShortName()
+        end
+        SetDescription(description + ", Delete to remove this connection.")
+    end
+
+    action GainedFocus(FocusEvent event)
+        Flowchart chart = GetFlowchart()
+        if chart not= undefined
+            chart:FocusArrived(me)
+        end
+        parent:Control:GainedFocus(event)
+    end
+
+    /*
     This action updates the name/description of the arrow to have the full accessibility information
     it needs, depending on whether the arrow is an input or output (as determined by the
     source node, e.g. the node this arrow was accessed from).
@@ -572,7 +864,7 @@ class FlowchartArrow is Control
                     description = description + "use LEFT and RIGHT to move to the other input arrows, "
                 end
             end
-            description = description + "or press UP to return to " + destination:GetName()
+            description = description + "or press DOWN to return to " + destination:GetName()
 
             SetDescription(description)
         end

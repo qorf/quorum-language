@@ -1,0 +1,173 @@
+package Libraries.Game.Graphics.Shaders.Tree
+
+/*
+The ShaderType class is the type of a value in a shader tree: a kind, such
+as NUMBER or VECTOR, and a size, which is the number of components of a
+vector or the number of columns of a square matrix. It names no shader
+language: each writer spells types its own way, such as vec3 in GLSL and
+vec3<f32> in WGSL.
+
+A type is a value: once a node has been given a type, the type isn't
+changed. Make types with ShaderTypes.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
+
+ShaderTypes types
+ShaderType uv = types:Vector(2)
+output uv:GetName()          // Vector2
+*/
+class ShaderType
+    public constant integer NONE = 0
+    public constant integer BOOLEAN = 1
+    public constant integer INTEGER = 2
+    public constant integer UNSIGNED_INTEGER = 3
+    public constant integer NUMBER = 4
+    public constant integer VECTOR = 5
+    public constant integer BOOLEAN_VECTOR = 6
+    public constant integer MATRIX = 7
+    public constant integer TEXTURE2D = 8
+
+    integer kind = 0
+    integer size = 1
+
+    /*
+    This action sets the kind and size. Use ShaderTypes to make types
+    instead, which checks the size.
+    Attribute: Parameter kindValue One of the kind constants, such as VECTOR.
+    Attribute: Parameter sizeValue The number of components, or 1 for a single value.
+    */
+    action Set(integer kindValue, integer sizeValue)
+        kind = kindValue
+        size = sizeValue
+    end
+
+    /*
+    This action returns the kind, one of the constants such as VECTOR.
+    Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        return kind
+    end
+
+    /*
+    This action returns the number of components of a vector, the number of
+    columns of a square matrix, or 1 for any other type.
+    Attribute: Returns The size.
+    */
+    action GetSize returns integer
+        return size
+    end
+
+    /*
+    This action says whether two types are the same.
+    Attribute: Parameter other The other type.
+    Attribute: Returns True if both the kind and the size match.
+    */
+    action IsSameAs(ShaderType other) returns boolean
+        if other = undefined
+            return false
+        end
+        return kind = other:GetKind() and size = other:GetSize()
+    end
+
+    /*
+    This action says whether the type is a single number.
+    */
+    action IsNumber returns boolean
+        return kind = NUMBER
+    end
+
+    /*
+    This action says whether the type is a vector of numbers.
+    */
+    action IsVector returns boolean
+        return kind = VECTOR
+    end
+
+    /*
+    This action says whether the type is a number or a vector of numbers,
+    the types most library functions accept.
+    */
+    action IsNumberOrVector returns boolean
+        return kind = NUMBER or kind = VECTOR
+    end
+
+    /*
+    This action says whether the type is an integer.
+    */
+    action IsInteger returns boolean
+        return kind = INTEGER
+    end
+
+    /*
+    This action says whether the type is a boolean.
+    */
+    action IsBoolean returns boolean
+        return kind = BOOLEAN
+    end
+
+    /*
+    This action says whether the type is a vector of booleans.
+    */
+    action IsBooleanVector returns boolean
+        return kind = BOOLEAN_VECTOR
+    end
+
+    /*
+    This action says whether the type is a square matrix of numbers.
+    */
+    action IsMatrix returns boolean
+        return kind = MATRIX
+    end
+
+    /*
+    This action says whether the type is a texture.
+    */
+    action IsTexture returns boolean
+        return kind = TEXTURE2D
+    end
+
+    /*
+    This action says whether the type is no value, as a statement or a
+    function that returns nothing has.
+    */
+    action IsNone returns boolean
+        return kind = NONE
+    end
+
+    /*
+    This action says whether arithmetic works on the type: numbers,
+    integers, vectors and matrices.
+    */
+    action IsArithmetic returns boolean
+        return kind = NUMBER or kind = INTEGER or kind = VECTOR or kind = MATRIX
+    end
+
+    /*
+    This action returns the type's name, as error messages and screen
+    readers say it, such as "Number", "Vector3" or "Matrix4".
+    Attribute: Returns The name.
+    */
+    action GetName returns text
+        if kind = BOOLEAN
+            return "Boolean"
+        elseif kind = INTEGER
+            return "Integer"
+        elseif kind = UNSIGNED_INTEGER
+            return "Unsigned Integer"
+        elseif kind = NUMBER
+            return "Number"
+        elseif kind = VECTOR
+            return "Vector" + size
+        elseif kind = BOOLEAN_VECTOR
+            return "BooleanVector" + size
+        elseif kind = MATRIX
+            return "Matrix" + size
+        elseif kind = TEXTURE2D
+            return "Texture2D"
+        end
+        return "None"
+    end
+end

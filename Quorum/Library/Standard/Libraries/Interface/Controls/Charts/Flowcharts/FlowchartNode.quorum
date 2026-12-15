@@ -3,6 +3,7 @@ package Libraries.Interface.Controls.Charts.Flowcharts
 use Libraries.Interface.Controls.Control
 use Libraries.Game.Graphics.ColorGroup
 use Libraries.Containers.Array
+use Libraries.Interface.Events.FocusEvent
 
 /*
     The FlowchartNode class is a blueprint class laying out the functionality of
@@ -220,6 +221,41 @@ class FlowchartNode is Control
         end
 
         return parent:Control:GetTopRightRounding()
+    end
+
+    /*
+        This action adds an arrow pointing out of this node to the outArrows array.
+
+        Attribute: Parameter arrow the Flowchart arrow object that points out of this node.
+    */
+    action AddOutArrow(FlowchartArrow arrow)
+        if not outArrows:Has(arrow)
+            outArrows:Add(arrow)
+        end
+    end
+    /*
+        This action removes an arrow from this node's incoming and outgoing arrows.
+
+        Attribute: Parameter arrow the Flowchart arrow to remove.
+    */
+    action RemoveArrow(FlowchartArrow arrow)
+        inArrows:Remove(arrow)
+        outArrows:Remove(arrow)
+    end
+    /*
+        This action rebuilds the text a screen reader reads for this node. The
+        Flowchart calls it whenever a connection changes. Nodes without ports
+        have nothing to rebuild.
+    */
+    action RefreshAccessibilityText
+    end
+
+    action GainedFocus(FocusEvent event)
+        Flowchart chart = GetFlowchart()
+        if chart not= undefined
+            chart:FocusArrived(me)
+        end
+        parent:Control:GainedFocus(event)
     end
 
     blueprint action ConvertToScalableVectorGraphics returns text

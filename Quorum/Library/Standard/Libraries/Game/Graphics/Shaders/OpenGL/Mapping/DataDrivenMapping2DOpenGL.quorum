@@ -1,0 +1,108 @@
+package Libraries.Game.Graphics.Shaders.OpenGL.Mapping
+
+use Libraries.Containers.Array
+use Libraries.Containers.Integer32BitArray
+use Libraries.Game.Graphics.DefaultVertexAttributes2D
+use Libraries.Game.Graphics.Drawable
+use Libraries.Game.Graphics.DrawableShape
+use Libraries.Game.Graphics.Mesh
+use Libraries.Game.Graphics.VertexAttribute
+use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
+use Libraries.Game.Graphics.Shaders.Generation.Support.VertexInputWriter
+
+/*
+The DataDrivenMapping2DOpenGL class connects a generated 2D shader to
+Quorum's OpenGL 2D painter, drawing items in batches. It builds the batch
+mesh's vertex attributes from the InputLayout (the standard 2D attributes,
+then one attribute per moved value) and checks their offsets against the
+layout. Each item's values are written into its vertices by
+VertexInputWriter.
+
+Its mesh depends on the layout, which Setup gives it after it is created,
+so it initializes the mesh on first use.
+*/
+class DataDrivenMapping2DOpenGL is BatchingShaderMapping2DOpenGL
+    // How many items a batch holds.
+    public constant integer BATCH_SIZE = 200
+    // Each item is a rectangle: four corners, drawn as two triangles.
+    public constant integer VERTICES_PER_ITEM = 4
+    public constant integer INDICES_PER_ITEM = 6
+    // Vertex data is counted in 32-bit words of four bytes.
+    public constant integer BYTES_PER_WORD = 4
+
+    ShaderDefinition definition = undefined
+    InputLayout layout = undefined
+    VertexInputWriter writer
+
+    /*
+    This action gives the mapping its shader's definition and layout. Call
+    it before the mapping is used.
+    Attribute: Parameter shaderDefinition The shader's definition.
+    Attribute: Parameter inputLayout How each input reaches the shader.
+    */
+    action Setup(ShaderDefinition shaderDefinition, InputLayout inputLayout)
+        definition = shaderDefinition
+        layout = inputLayout
+    end
+
+    action DefersMeshInitialization returns boolean
+        return true
+    end
+
+    private action InitializeMesh(Mesh mesh)
+        DefaultVertexAttributes2D attributes
+        Array<VertexAttribute> extraAttributes
+        VertexAttribute maker
+        Array<InputSlot> slots = layout:GetSlots()
+        integer i = 0
+        repeat while i < slots:GetSize()
+            InputSlot slot = slots:Get(i)
+            if slot:IsPackedColor()
+                extraAttributes:Add(maker:CustomColorAttribute(slot:GetAttributeName()))
+            elseif slot:GetWordCount() = 1
+                extraAttributes:Add(maker:CustomNumberAttribute(slot:GetAttributeName()))
+            else
+                extraAttributes:Add(maker:CustomVectorAttribute(slot:GetAttributeName(), slot:GetWordCount()))
+            end
+            i = i + 1
+        end
+        attributes:SetAttributes(extraAttributes)
+        i = 0
+        repeat while i < slots:GetSize()
+            layout:CheckOffset(slots:Get(i), extraAttributes:Get(i):offset / BYTES_PER_WORD, "OpenGL vertex attributes", definition:GetName())
+            i = i + 1
+        end
+
+        integer words = layout:GetVertexSize()
+        integer length = INDICES_PER_ITEM * BATCH_SIZE
+        mesh:Load(false, words * VERTICES_PER_ITEM * BATCH_SIZE, length, attributes)
+
+        // Each item's two triangles share the diagonal from its third corner to its first.
+        Integer32BitArray indices
+        indices:SetSize(length)
+        integer indexCounter = 0
+        integer vertexCounter = 0
+        repeat while indexCounter < length
+            indices:Set(indexCounter, vertexCounter)
+            indices:Set(indexCounter + 1, vertexCounter + 1)
+            indices:Set(indexCounter + 2, vertexCounter + 2)
+            indices:Set(indexCounter + 3, vertexCounter + 2)
+            indices:Set(indexCounter + 4, vertexCounter + 3)
+            indices:Set(indexCounter + 5, vertexCounter)
+            indexCounter = indexCounter + INDICES_PER_ITEM
+            vertexCounter = vertexCounter + VERTICES_PER_ITEM
+        end
+        mesh:SetIndices(indices)
+    end
+
+    action GetVertexSize returns integer
+        return layout:GetVertexSize()
+    end
+
+    action SetVertexData(ShaderProgram program, Drawable drawable, DrawableShape shape)
+        writer:Write(definition, layout, drawable, shape)
+    end
+end

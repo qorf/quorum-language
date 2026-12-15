@@ -30,8 +30,30 @@ class BatchingShaderMapping2DOpenGL is ShaderMapping
     integer projectionTransformID = -1
     integer textureID = -1
 
+    boolean meshInitialized = false
+
     on create
-        InitializeMesh(mesh)
+        if not DefersMeshInitialization()
+            PrepareMesh()
+        end
+    end
+
+    /*
+    This action says whether the mesh waits to be initialized until it is
+    first used, instead of being initialized when the mapping is created. A
+    subclass whose mesh depends on settings given after creation, such as a
+    vertex layout, returns true. By default, it returns false.
+    Attribute: Returns True if the mesh is initialized on first use.
+    */
+    action DefersMeshInitialization returns boolean
+        return false
+    end
+
+    private action PrepareMesh
+        if not meshInitialized
+            meshInitialized = true
+            InitializeMesh(mesh)
+        end
     end
 
     /*
@@ -41,7 +63,7 @@ class BatchingShaderMapping2DOpenGL is ShaderMapping
     private blueprint action InitializeMesh(Mesh mesh)
 
     action GetVertexSize returns integer
-        return mesh:GetVertexAttributes():vertexSize / 4
+        return GetBatchingMesh():GetVertexAttributes():vertexSize / 4
     end
 
     action Begin(ShaderProgram program, Camera camera)
@@ -82,6 +104,7 @@ openGL:SetDepthMask(true)
     using this ShaderMapping.
     */
     action GetBatchingMesh returns Mesh
+        PrepareMesh()
         return mesh
     end
 
@@ -125,11 +148,12 @@ openGL:SetDepthMask(true)
     This action is called when it is time for the ShaderMapping to render its current batch with the given ShaderProgram.
     */
     action RenderBatch(ShaderProgram program, Camera camera)
-        Array<integer> locations = GetCachedVertexLocations(program, mesh:GetVertexAttributes())
+        Mesh batchMesh = GetBatchingMesh()
+        Array<integer> locations = GetCachedVertexLocations(program, batchMesh:GetVertexAttributes())
         if locations not= undefined
-            program:Draw(mesh, camera, 0, indexCount, locations)
+            program:Draw(batchMesh, camera, 0, indexCount, locations)
         else
-            program:Draw(mesh, camera, 0, indexCount)
+            program:Draw(batchMesh, camera, 0, indexCount)
         end
 
         vertexOffset = 0
@@ -157,7 +181,7 @@ openGL:SetDepthMask(true)
     that doesn't support batching will return false from this action.
     */
     action CanIncludeInBatch(ShaderProgram program, Drawable drawable) returns boolean
-        return vertexOffset + drawable:GetDrawableShape():GetDataCount() < mesh:GetVertexData():GetMaxSize()
+        return vertexOffset + drawable:GetDrawableShape():GetDataCount() < GetBatchingMesh():GetVertexData():GetMaxSize()
     end
 
     /*

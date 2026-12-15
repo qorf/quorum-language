@@ -1,0 +1,259 @@
+package Libraries.Game.Graphics.Shaders.Tree
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Shaders.Features.GraphicsFeatures
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+
+/*
+The ShaderOperation class is one library function of the shader tree,
+such as Smooth Step: its name and description for people, the names of
+its arguments, the rule that gives its result type, the stages it can be
+used in, and how each target language spells it.
+
+Every LibraryCallNode holds one of these, by its key in ShaderOperations.
+Writers read the spelling for their own language, and whether the
+language has it natively, writes it from other operations (EMULATED), or
+doesn't have it at all (UNAVAILABLE).
+
+The rules use "Number or Vector" for the types most functions accept:
+one number, or a vector of 2 to 4 numbers.
+*/
+class ShaderOperation
+    // The rules, which name a row of RULE_TYPES in the operations script:
+    // what the arguments may be and what the result is.
+    public constant integer UNARY = 1                  // (x) Number or Vector, returns the same
+    public constant integer BINARY_SAME = 2            // (x, y) both the same Number or Vector, returns the same
+    public constant integer BINARY_NUMBER_SECOND = 3   // (x, y) y the same as x, or a Number; returns x's type
+    public constant integer CLAMP = 4                  // (x, low, high) low and high the same as x, or Numbers
+    public constant integer MIX = 5                    // (a, b, t) a and b the same; t the same, or a Number
+    public constant integer STEP = 6                   // (edge, x) edge the same as x, or a Number; returns x's type
+    public constant integer SMOOTH_STEP = 7            // (edge0, edge1, x) edges the same as x, or Numbers
+    public constant integer LENGTH = 8                 // (x) Number or Vector, returns a Number
+    public constant integer DISTANCE = 9               // (a, b) the same Number or Vector, returns a Number
+    public constant integer CROSS = 10                 // (a, b) Vector3s, returns a Vector3
+    public constant integer SAME_THREE = 11            // (a, b, c) all the same Number or Vector, returns the same
+    public constant integer REFRACT = 12               // (i, n, eta) i and n the same, eta a Number
+    public constant integer VECTOR_COMPARE = 13        // (a, b) the same Vector, returns a BooleanVector of its size
+    public constant integer BOOLEAN_REDUCE = 14        // (v) a BooleanVector, returns a Boolean
+    public constant integer BOOLEAN_VECTOR = 15        // (v) a BooleanVector, returns the same
+    public constant integer MATRIX_SAME = 16           // (m) a Matrix, returns the same
+    public constant integer DETERMINANT = 17           // (m) a Matrix, returns a Number
+    public constant integer MATRIX_BINARY = 18         // (a, b) the same Matrix, returns the same
+
+    // What an argument may be. One argument is the main one, and the
+    // others are compared to its type.
+    public constant integer MAIN_NUMBER_OR_VECTOR = 1
+    public constant integer MAIN_VECTOR3 = 2
+    public constant integer MAIN_VECTOR = 3
+    public constant integer MAIN_BOOLEAN_VECTOR = 4
+    public constant integer MAIN_MATRIX = 5
+    public constant integer SAME_AS_MAIN = 6
+    public constant integer SAME_AS_MAIN_OR_NUMBER = 7
+    public constant integer NUMBER_ONLY = 8
+
+    // What the result is: the main argument's type, a Number, a Boolean,
+    // or a vector of booleans the main argument's size.
+    public constant integer RESULT_SAME_AS_MAIN = 1
+    public constant integer RESULT_NUMBER = 2
+    public constant integer RESULT_BOOLEAN = 3
+    public constant integer RESULT_BOOLEAN_VECTOR = 4
+
+    integer key = 0
+    text graphKey = ""
+    text name = ""
+    text description = ""
+    text category = ""
+    integer rule = 0
+    Array<text> argumentNames
+    Array<integer> argumentKinds
+    integer mainArgument = -1
+    integer result = 0
+    boolean fragmentOnly = false
+    text glslName = ""
+    text wgslName = ""
+    integer wgslSupport = 1
+
+    /*
+    This action sets up the operation. ShaderOperations calls it for each
+    entry of its table.
+    */
+    action Setup(integer keyValue, text graphKeyValue, text nameValue, text categoryValue, text glsl, text wgsl, integer wgslSupportValue, integer ruleValue, text arguments, text kinds, integer resultValue, boolean fragmentOnlyValue, text descriptionValue)
+        graphKey = graphKeyValue
+        key = keyValue
+        name = nameValue
+        category = categoryValue
+        glslName = glsl
+        wgslName = wgsl
+        wgslSupport = wgslSupportValue
+        rule = ruleValue
+        argumentNames = arguments:Split(",")
+        result = resultValue
+        fragmentOnly = fragmentOnlyValue
+        description = descriptionValue
+        SetArgumentKinds(kinds)
+    end
+
+    // Reads the words of RULE_TYPES, such as "main sameOrNumber".
+    private action SetArgumentKinds(text kinds)
+        Array<text> words = kinds:Split(" ")
+        integer i = 0
+        repeat while i < words:GetSize()
+            text word = words:Get(i)
+            integer kind = 0
+            if word = "main"
+                kind = MAIN_NUMBER_OR_VECTOR
+            elseif word = "mainVector3"
+                kind = MAIN_VECTOR3
+            elseif word = "mainVector"
+                kind = MAIN_VECTOR
+            elseif word = "mainBooleanVector"
+                kind = MAIN_BOOLEAN_VECTOR
+            elseif word = "mainMatrix"
+                kind = MAIN_MATRIX
+            elseif word = "same"
+                kind = SAME_AS_MAIN
+            elseif word = "sameOrNumber"
+                kind = SAME_AS_MAIN_OR_NUMBER
+            elseif word = "number"
+                kind = NUMBER_ONLY
+            else
+                alert("The operation " + name + " has an argument kind " + word + " that isn't known.")
+            end
+            if kind <= MAIN_MATRIX
+                mainArgument = i
+            end
+            argumentKinds:Add(kind)
+            i = i + 1
+        end
+        if argumentKinds:GetSize() not= argumentNames:GetSize() or mainArgument < 0
+            alert("The operation " + name + " needs one kind for each argument, one of them the main argument.")
+        end
+    end
+
+    /*
+    This action returns what an argument may be, such as SAME_AS_MAIN.
+    Attribute: Parameter index The argument's position, from 0.
+    Attribute: Returns One of the argument constants.
+    */
+    action GetArgumentKind(integer index) returns integer
+        return argumentKinds:Get(index)
+    end
+
+    /*
+    This action returns the position of the main argument, whose type the
+    other arguments are compared to and the result usually has.
+    */
+    action GetMainArgument returns integer
+        return mainArgument
+    end
+
+    /*
+    This action returns what the result is, such as RESULT_NUMBER.
+    */
+    action GetResult returns integer
+        return result
+    end
+
+    /*
+    This action returns the name a graph box of this operation has, after
+    "shader.", such as "smoothStep": the builder action's name with a
+    lowercase first letter. Saved graph files refer to it.
+    */
+    action GetGraphKey returns text
+        return graphKey
+    end
+
+    /*
+    This action returns the operation's key, a constant of ShaderOperations.
+    */
+    action GetKey returns integer
+        return key
+    end
+
+    /*
+    This action returns the operation's name for people, such as "Smooth Step".
+    */
+    action GetName returns text
+        return name
+    end
+
+    /*
+    This action returns a sentence saying what the operation computes.
+    */
+    action GetDescription returns text
+        return description
+    end
+
+    /*
+    This action returns the operation's group, such as "Trigonometry", for
+    lists of operations such as a graph editor's palette.
+    */
+    action GetCategory returns text
+        return category
+    end
+
+    /*
+    This action returns the rule for the result type, one of the constants
+    such as UNARY.
+    */
+    action GetRule returns integer
+        return rule
+    end
+
+    /*
+    This action returns the names of the arguments, in order, such as
+    "edge0", "edge1" and "x".
+    */
+    action GetArgumentNames returns Array<text>
+        return argumentNames
+    end
+
+    /*
+    This action returns the number of arguments.
+    */
+    action GetArgumentCount returns integer
+        return argumentNames:GetSize()
+    end
+
+    /*
+    This action says whether the operation can only be used in the
+    fragment stage, as the derivatives can.
+    */
+    action IsFragmentOnly returns boolean
+        return fragmentOnly
+    end
+
+    /*
+    This action returns how a language spells the operation, such as
+    "inversesqrt" in GLSL and "inverseSqrt" in WGSL. For an EMULATED or
+    UNAVAILABLE operation it is the name the writer's own code uses.
+    Attribute: Parameter backend A BackendKind constant.
+    Attribute: Returns The spelling.
+    */
+    action GetSpelling(integer backend) returns text
+        BackendKind backends
+        if backend = backends:WGSL
+            return wgslName
+        end
+        return glslName
+    end
+
+    /*
+    This action says how a language supports the operation:
+    GraphicsFeatures NATIVE, EMULATED (written with other operations) or
+    UNAVAILABLE.
+    Attribute: Parameter backend A BackendKind constant.
+    Attribute: Returns The support.
+    */
+    action GetSupport(integer backend) returns integer
+        BackendKind backends
+        GraphicsFeatures features
+        if backend = backends:WGSL
+            return wgslSupport
+        end
+        if backend = backends:GLSL_410 or backend = backends:GLSL_ES_300 or backend = backends:VULKAN_GLSL_450
+            return features:NATIVE
+        end
+        return features:UNAVAILABLE
+    end
+end

@@ -22,6 +22,11 @@ use Libraries.Game.Scenes.SceneProperties
 use Libraries.Data.Formats.JavaScriptObjectNotation
 use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
 use Libraries.Game.Graphics.Shaders.ShaderMapping
+use Libraries.Game.Graphics.Shaders.ShaderInputs
+use Libraries.Game.Graphics.Shaders.Programs.GeneratedShaderProgram
+use Libraries.Game.Graphics.Shaders.Generation.ShaderInputsVertexUpdater
+use Libraries.Compute.Vector3
+use Libraries.Compute.Vector4
 
 /*
     The Drawable class is an Item2D that can be drawn on the
@@ -81,6 +86,14 @@ class Drawable is TextureRegion, Item2D
     how this data should be used. The default shaders/mappings will typically ignore this value.
     */
     Object shaderData = undefined
+
+    /*
+    The values a generated shader reads for this item, by name, and the
+    object that rebuilds the item's vertices when they change. Both stay
+    undefined until the item is given inputs, so ordinary items pay nothing.
+    */
+    ShaderInputs shaderInputs = undefined
+    ShaderInputsVertexUpdater shaderInputsUpdater = undefined
 
     // The mesh used to render this object to the screen.
     Mesh mesh = undefined
@@ -1854,8 +1867,152 @@ GameStateManager manager
         return shaderProgram
     end
 
+    /*
+    This action sets the program used to draw this item, instead of the
+    default one, and asks for the item's vertices to be rebuilt: a program
+    may expect a different vertex layout, as generated shaders that store
+    their inputs in the vertices do.
+    Attribute: Parameter shaderProgram The program, or undefined for the default.
+    */
     action SetShaderProgram(ShaderProgram shaderProgram)
         me:shaderProgram = shaderProgram
+        if GetDrawableShape() not= undefined
+            GetDrawableShape():RequestUpdate()
+        end
+    end
+
+    /*
+    This action returns the values the item's generated shader reads,
+    making them the first time. If the item's program was generated from a
+    ShaderDefinition, new inputs are bound to it, so each value is checked
+    as soon as it is set.
+    Attribute: Returns The item's inputs.
+    Attribute: Example
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Color
+
+    Drawable sprite
+    sprite:LoadFilledRectangle(100, 100)
+    Color red
+    red:SetColor(1, 0, 0, 1)
+    sprite:GetShaderInputs():Set("tint", red)
+    */
+    action GetShaderInputs returns ShaderInputs
+        if shaderInputs = undefined
+            ShaderInputs inputs
+            SetShaderInputs(inputs)
+            ShaderProgram program = GetShaderProgram()
+            if program is GeneratedShaderProgram
+                GeneratedShaderProgram generated = cast(GeneratedShaderProgram, program)
+                inputs:Bind(generated:GetDefinition())
+            end
+        end
+        return shaderInputs
+    end
+
+    /*
+    This action returns the item's shader inputs without making them.
+    Attribute: Returns The inputs, or undefined if the item has none.
+    */
+    action GetShaderInputsIfSet returns ShaderInputs
+        return shaderInputs
+    end
+
+    /*
+    This action gives the item a set of shader inputs, which may be shared
+    with other items. Pass undefined to remove the item's inputs, which also
+    lets shared inputs stop referring to this item.
+    Attribute: Parameter inputs The inputs, or undefined.
+    */
+    action SetShaderInputs(ShaderInputs inputs)
+        if shaderInputsUpdater = undefined
+            ShaderInputsVertexUpdater updater
+            updater:SetDrawable(me)
+            shaderInputsUpdater = updater
+        end
+        if shaderInputs not= undefined
+            shaderInputs:RemoveListener(shaderInputsUpdater)
+        end
+        shaderInputs = inputs
+        if inputs not= undefined
+            inputs:AddListener(shaderInputsUpdater)
+        end
+        shaderInputsUpdater:RequestUpdate()
+    end
+
+    /*
+    This action sets a Number input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    */
+    action SetShaderInput(text name, number value)
+        GetShaderInputs():Set(name, value)
+    end
+
+    /*
+    This action sets an Integer input of the item's generated shader. An
+    integer can also set a Number input.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    */
+    action SetShaderInput(text name, integer value)
+        GetShaderInputs():Set(name, value)
+    end
+
+    /*
+    This action sets a Boolean input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    */
+    action SetShaderInput(text name, boolean value)
+        GetShaderInputs():Set(name, value)
+    end
+
+    /*
+    This action sets a Vector2 input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    */
+    action SetShaderInput(text name, Vector2 value)
+        GetShaderInputs():Set(name, value)
+    end
+
+    /*
+    This action sets a Vector3 input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    */
+    action SetShaderInput(text name, Vector3 value)
+        GetShaderInputs():Set(name, value)
+    end
+
+    /*
+    This action sets a Vector4 input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    */
+    action SetShaderInput(text name, Vector4 value)
+        GetShaderInputs():Set(name, value)
+    end
+
+    /*
+    This action sets a Color input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    */
+    action SetShaderInput(text name, Color value)
+        GetShaderInputs():Set(name, value)
+    end
+
+    /*
+    This action sets a texture input of the item's generated shader. For
+    now, texture inputs are checked by name, and items draw with their own
+    texture.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter texture The texture.
+    */
+    action SetShaderTexture(text name, Texture texture)
+        GetShaderInputs():SetTexture(name, texture)
     end
 
     action GetShaderMapping returns ShaderMapping

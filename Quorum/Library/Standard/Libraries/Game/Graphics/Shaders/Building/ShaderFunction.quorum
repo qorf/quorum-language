@@ -1,0 +1,73 @@
+package Libraries.Game.Graphics.Shaders.Building
+
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+use Libraries.Game.Graphics.Shaders.Tree.Structure.FunctionNode
+
+/*
+The ShaderFunction class is a helper function in a shader being built,
+returned by a ShaderDefinition's Function action. Pass it to Call to use
+it. A function is written into each stage that calls it, and only there.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+use Libraries.Game.Graphics.Shaders.Building.ShaderFunction
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
+
+ShaderDefinition shader
+ShaderTypes types
+ShaderFunction brighten = shader:Function("brighten", types:Vector(4))
+ShaderExpression color = shader:Parameter("color", types:Vector(4))
+shader:Return(shader:Vector(color:RGB():Times(1.5), color:A()))
+shader:End()
+
+shader:Fragment()
+shader:OutputColor(shader:Call(brighten, shader:ItemColor()))
+*/
+class ShaderFunction
+    FunctionNode node = undefined
+    boolean finished = false
+
+    /*
+    This action sets up the function. The builder calls it.
+    */
+    action Setup(FunctionNode value)
+        node = value
+    end
+
+    /*
+    This action returns the function's tree.
+    */
+    action GetNode returns FunctionNode
+        return node
+    end
+
+    /*
+    This action returns the function's name.
+    */
+    action GetName returns text
+        return node:GetFunctionName()
+    end
+
+    /*
+    This action returns the type the function gives back, or undefined if
+    it gives back nothing.
+    */
+    action GetReturnType returns ShaderType
+        return node:GetReturnType()
+    end
+
+    /*
+    This action says whether End has finished the function.
+    */
+    action IsFinished returns boolean
+        return finished
+    end
+
+    /*
+    This action marks the function finished. The builder calls it.
+    */
+    action Finish
+        finished = true
+    end
+end

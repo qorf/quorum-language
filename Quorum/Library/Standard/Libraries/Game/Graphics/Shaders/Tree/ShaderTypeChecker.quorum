@@ -1,0 +1,315 @@
+package Libraries.Game.Graphics.Shaders.Tree
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+use Libraries.Containers.AbstractConceptTree.ConceptTreeWalker
+use Libraries.Game.Graphics.Shaders.Tree.Structure.all
+use Libraries.Game.Graphics.Shaders.Tree.Statements.all
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.all
+
+/*
+The ShaderTypeChecker class checks a whole shader tree, or any part of
+one: every expression's type, by ShaderTypeRules, and the rules of
+statements:
+- conditions are Booleans, and a Repeat counts with Integers;
+- locals are read only where they are in scope, with the type they were
+  given, and set only to values of that type;
+- only a local, a single component of one, a passed value or a stage
+  output can be set;
+- outputs are Vector4s;
+- a Return gives what its function returns;
+- Break and Continue are inside a Repeat;
+- Discard, the derivatives and the fragment position are in the fragment
+  stage only.
+
+Trees made by a ShaderDefinition's actions are checked as they are built,
+so this class is for trees made by hand, or converted from a graph. It
+collects every problem instead of stopping at the first.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypeChecker
+
+ShaderTypeChecker checker
+Array<text> problems = checker:Check(program)
+*/
+class ShaderTypeChecker is ShaderListener
+    ShaderTypeRules rules
+    ShaderTypes types
+    ShaderStage stages
+    ShaderProvidedValue providedValues
+    ShaderOperations operations
+    Array<text> problems
+    Array<ShaderNode> problemNodes
+    Array<HashTable<text, ShaderType>> scopes
+    integer stage = 0
+    integer repeats = 0
+    FunctionNode currentFunction = undefined
+
+    /*
+    This action checks a tree and returns its problems.
+    Attribute: Parameter root The tree, or part of one.
+    Attribute: Returns A sentence for each problem, or an empty array.
+    */
+    action Check(ShaderNode root) returns Array<text>
+        Array<text> found
+        problems = found
+        Array<ShaderNode> foundNodes
+        problemNodes = foundNodes
+        scopes:Empty()
+        HashTable<text, ShaderType> outer
+        scopes:Add(outer)
+        repeats = 0
+        currentFunction = undefined
+        if root is StageNode
+            StageNode stageNode = cast(StageNode, root)
+            stage = stageNode:GetStage()
+        end
+        ConceptTreeWalker walker
+        walker:Walk(root, me)
+        return problems
+    end
+
+    /*
+    This action returns the node each problem of the last Check is about,
+    in the same order as the problems. A node made from a graph box knows
+    its box through GetOrigin, so an editor can point at it.
+    Attribute: Returns The nodes.
+    */
+    action GetProblemNodes returns Array<ShaderNode>
+        return problemNodes
+    end
+
+    /*
+    This action sets the stage a part of a tree belongs to, for checking a
+    part that isn't a whole stage.
+    Attribute: Parameter value A ShaderStage constant.
+    */
+    action SetStage(integer value)
+        stage = value
+    end
+
+    /*
+    This action declares a local the checked part can read without
+    declaring it, such as the 2D vertex stage's position.
+    Attribute: Parameter name The local's name.
+    Attribute: Parameter type Its type.
+    */
+    action DeclareOuterLocal(text name, ShaderType type)
+        HashTable<text, ShaderType> outer
+        if scopes:IsEmpty()
+            scopes:Add(outer)
+        end
+        scopes:Get(0):Set(name, type)
+    end
+
+    private action Problem(ShaderNode node, text message)
+        text where = ""
+        if currentFunction not= undefined
+            where = " (in the function " + currentFunction:GetFunctionName() + ")"
+        elseif stage not= stages:NONE
+            where = " (in the " + stages:GetName(stage) + " stage)"
+        end
+        problems:Add(node:GetLabel() + ": " + message + where)
+        problemNodes:Add(node)
+    end
+
+    private action Declare(text name, ShaderType type)
+        scopes:Get(scopes:GetSize() - 1):Set(name, type)
+    end
+
+    private action Find(text name) returns ShaderType
+        integer i = scopes:GetSize() - 1
+        repeat while i >= 0
+            HashTable<text, ShaderType> scope = scopes:Get(i)
+            if scope:HasKey(name)
+                return scope:GetValue(name)
+            end
+            i = i - 1
+        end
+        return undefined
+    end
+
+    private action Open
+        HashTable<text, ShaderType> scope
+        scopes:Add(scope)
+    end
+
+    private action Close
+        if scopes:GetSize() > 1
+            scopes:RemoveFromEnd()
+        end
+    end
+
+    action Exit(ConceptNode node)
+        if not (node is ShaderNode)
+            return now
+        end
+        ShaderNode shaderNode = cast(ShaderNode, node)
+        if shaderNode:IsExpression() and not (shaderNode is RawCodeNode)
+            text problem = rules:Resolve(shaderNode)
+            if problem not= ""
+                Problem(shaderNode, problem)
+            end
+        end
+    end
+
+    action EnterStage(StageNode node)
+        stage = node:GetStage()
+        rules:ClearFunctions()
+    end
+
+    action EnterBlock(BlockNode node)
+        Open()
+    end
+
+    action ExitBlock(BlockNode node)
+        Close()
+    end
+
+    action EnterFunction(FunctionNode node)
+        currentFunction = node
+        Open()
+    end
+
+    action ExitFunction(FunctionNode node)
+        Close()
+        currentFunction = undefined
+        rules:AddFunction(node)
+    end
+
+    action ExitFunctionParameter(FunctionParameterNode node)
+        if node:GetShaderType() = undefined
+            Problem(node, "A parameter needs a type.")
+            return now
+        end
+        Declare(node:GetParameterName(), node:GetShaderType())
+    end
+
+    action ExitVariable(VariableNode node)
+        ShaderType value = node:GetValue():GetShaderType()
+        if value = undefined or value:IsNone()
+            Problem(node, "A variable needs a value with a type.")
+            return now
+        end
+        node:SetShaderType(value)
+        Declare(node:GetVariableName(), value)
+    end
+
+    action ExitVariableRead(VariableReadNode node)
+        ShaderType declared = Find(node:GetVariableName())
+        if declared = undefined
+            Problem(node, "There's no variable named " + node:GetVariableName() + " here.")
+            return now
+        end
+        if node:GetShaderType() = undefined
+            node:SetShaderType(declared)
+        elseif not declared:IsSameAs(node:GetShaderType())
+            Problem(node, "The variable " + node:GetVariableName() + " is a " + declared:GetName() + ", but it is read as a " + node:GetShaderType():GetName() + ".")
+        end
+    end
+
+    action ExitAssign(AssignNode node)
+        ShaderNode target = node:GetTarget()
+        if not target:IsAssignable()
+            if target is ComponentsNode
+                Problem(node, "Only a single component of a variable, such as its x, can be set. Set the whole variable to a new vector instead.")
+            else
+                Problem(node, "Only a variable, a component of a variable, a passed value or a stage output can be set.")
+            end
+            return now
+        end
+        ShaderType targetType = target:GetShaderType()
+        ShaderType valueType = node:GetValue():GetShaderType()
+        if targetType = undefined or not targetType:IsSameAs(valueType)
+            Problem(node, "A " + TypeName(targetType) + " can't be set to a " + TypeName(valueType) + ".")
+        end
+    end
+
+    private action TypeName(ShaderType type) returns text
+        if type = undefined
+            return "value with no type"
+        end
+        return type:GetName()
+    end
+
+    action ExitOutput(OutputNode node)
+        ShaderType value = node:GetValue():GetShaderType()
+        if value = undefined or not value:IsSameAs(types:Vector(4))
+            Problem(node, "An output is a Vector4, but this is a " + TypeName(value) + ".")
+        end
+    end
+
+    action ExitIf(IfNode node)
+        ShaderType condition = node:GetCondition():GetShaderType()
+        if condition = undefined or not condition:IsBoolean()
+            Problem(node, "The condition needs to be a Boolean, but it is a " + TypeName(condition) + ".")
+        end
+    end
+
+    action EnterRepeat(RepeatNode node)
+        repeats = repeats + 1
+        Open()
+        Declare(node:GetIndexName(), types:Integer())
+    end
+
+    action ExitRepeat(RepeatNode node)
+        repeats = repeats - 1
+        Close()
+        ShaderType start = node:GetStart():GetShaderType()
+        ShaderType finish = node:GetFinish():GetShaderType()
+        if start = undefined or finish = undefined or not start:IsInteger() or not finish:IsInteger()
+            Problem(node, "A Repeat counts from one Integer to another, but it was given a " + TypeName(start) + " and a " + TypeName(finish) + ".")
+        end
+    end
+
+    action ExitBreak(BreakNode node)
+        if repeats = 0
+            Problem(node, "Stop Repeating is only allowed inside a Repeat.")
+        end
+    end
+
+    action ExitContinue(ContinueNode node)
+        if repeats = 0
+            Problem(node, "Next Repetition is only allowed inside a Repeat.")
+        end
+    end
+
+    action ExitReturn(ReturnNode node)
+        if currentFunction = undefined
+            if node:HasValue()
+                Problem(node, "A stage's main returns nothing, so its Return can't give a value.")
+            end
+            return now
+        end
+        ShaderType expected = currentFunction:GetReturnType()
+        boolean returnsNothing = expected = undefined or expected:IsNone()
+        if returnsNothing and node:HasValue()
+            Problem(node, "The function " + currentFunction:GetFunctionName() + " returns nothing, so its Return can't give a value.")
+        elseif not returnsNothing and not node:HasValue()
+            Problem(node, "The function " + currentFunction:GetFunctionName() + " returns a " + expected:GetName() + ", so its Return needs a value.")
+        elseif not returnsNothing and not expected:IsSameAs(node:GetValue():GetShaderType())
+            Problem(node, "The function " + currentFunction:GetFunctionName() + " returns a " + expected:GetName() + ", but this gives a " + TypeName(node:GetValue():GetShaderType()) + ".")
+        end
+    end
+
+    action ExitDiscard(DiscardNode node)
+        if stage = stages:VERTEX
+            Problem(node, "Discard is only allowed in the fragment stage.")
+        end
+    end
+
+    action ExitLibraryCall(LibraryCallNode node)
+        Exit(node)
+        ShaderOperation operation = operations:Get(node:GetOperation())
+        if operation:IsFragmentOnly() and stage = stages:VERTEX
+            Problem(node, operation:GetName() + " is only allowed in the fragment stage.")
+        end
+    end
+
+    action ExitProvidedValue(ProvidedValueNode node)
+        if node:GetProvidedValue() = providedValues:FRAGMENT_POSITION and stage = stages:VERTEX
+            Problem(node, "The fragment position is only known in the fragment stage.")
+        end
+    end
+end

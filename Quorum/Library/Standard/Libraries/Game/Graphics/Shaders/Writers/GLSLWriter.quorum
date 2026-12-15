@@ -1,0 +1,819 @@
+package Libraries.Game.Graphics.Shaders.Writers
+
+use Libraries.Game.Graphics.Shaders.Tree.ShaderProvidedValue
+use Libraries.Game.Graphics.Shaders.Tree.ShaderResource
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.AbstractConceptTree.ConceptTreeWalker
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
+use Libraries.Game.Graphics.Shaders.Tree.ShaderListener
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+use Libraries.Game.Graphics.Shaders.Tree.ShaderOperation
+use Libraries.Game.Graphics.Shaders.Tree.ShaderOperations
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+use Libraries.Game.Graphics.Shaders.Tree.Structure.all
+use Libraries.Game.Graphics.Shaders.Tree.Declarations.all
+use Libraries.Game.Graphics.Shaders.Tree.Statements.all
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.all
+
+/*
+The GLSLWriter class writes a shader tree as GLSL, in one of three
+dialects: GLSL 410 for desktop OpenGL, GLSL ES 300 for WebGL 2 and OpenGL
+ES, and Vulkan GLSL 450. Everything that differs between them is here:
+version lines, precision, extensions, locations, the camera, and how the
+item's texture is read.
+
+It is a listener: a ConceptTreeWalker walks the tree once, and the writer
+builds each node's text when the node exits, from the text its children
+left on a stack. An expression pops its children's text and pushes its
+own, with parentheses only where the order of operations needs them. So
+no part of writing calls itself, and deep expressions can't overflow.
+
+Inputs are read where they live in the InputLayout: the vertex stage reads
+an input's attribute and the fragment stage its passed value, turning
+integers and booleans back from the numbers they are stored as. In the
+vertex stage, an OutputNode sets the local "position", which the 2D kind
+then transforms by the camera.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Writers.GLSLWriter
+
+GLSLWriter writer
+BackendKind backends
+ShaderStage stages
+writer:Write(program, backends:GLSL_410, layout)
+output writer:GetStageText(stages:FRAGMENT)
+*/
+class GLSLWriter is ShaderListener
+    // How tightly each kind of expression holds together: a smaller number
+    // holds more tightly. Children that hold less tightly than their
+    // parent needs are put in parentheses.
+    constant integer PRIMARY = 1
+    constant integer UNARY = 2
+    constant integer MULTIPLICATIVE = 3
+    constant integer ADDITIVE = 4
+    constant integer RELATIONAL = 6
+    constant integer EQUALITY = 7
+    constant integer LOGICAL_AND = 11
+    constant integer LOGICAL_OR = 13
+    constant integer SELECTION = 15
+    constant integer STATEMENT = 99
+
+    BackendKind backends
+    ShaderStage stages
+    ShaderValueType valueTypes
+    ShaderResource resources
+    ShaderProvidedValue providedValues
+    ShaderOperations operations
+    integer backend = 1
+    InputLayout layout = undefined
+    integer stage = 0
+    text lf = ""
+    Array<text> texts
+    Array<integer> precedences
+    HashTable<text, StageInputNode> stageInputs
+    HashTable<text, PassNode> passes
+    HashTable<text, StageOutputNode> stageOutputs
+    HashTable<text, boolean> reserved
+    boolean usesItemTexture = false
+    text vertexText = ""
+    text fragmentText = ""
+
+    on create
+        lf = lf:GetLineFeed()
+        text words = "attribute const uniform varying layout centroid flat smooth noperspective break continue do for while switch case default if else in out inout float int void bool true false invariant discard return mat2 mat3 mat4 vec2 vec3 vec4 ivec2 ivec3 ivec4 bvec2 bvec3 bvec4 uint uvec2 uvec3 uvec4 lowp mediump highp precision sampler2D sampler3D samplerCube struct texture textureLod main input output gl_Position gl_FragCoord outputColor camera immutableSampler globalTextures sampler texture2D common partition active asm class union enum typedef template this resource goto inline noinline public static extern external interface long short double half fixed unsigned superp filter sizeof cast namespace using"
+        Array<text> list = words:Split(" ")
+        integer i = 0
+        repeat while i < list:GetSize()
+            reserved:Add(list:Get(i), true)
+            i = i + 1
+        end
+    end
+
+    /*
+    This action writes every stage of a shader.
+    Attribute: Parameter program The shader tree.
+    Attribute: Parameter backendValue GLSL_410, GLSL_ES_300 or VULKAN_GLSL_450, from BackendKind.
+    Attribute: Parameter layoutValue Where each input lives on this backend.
+    */
+    action Write(ShaderProgramNode program, integer backendValue, InputLayout layoutValue)
+        if backendValue not= backends:GLSL_410 and backendValue not= backends:GLSL_ES_300 and backendValue not= backends:VULKAN_GLSL_450
+            alert("GLSLWriter writes GLSL, but it was asked for " + backends:GetName(backendValue) + ".")
+        end
+        backend = backendValue
+        layout = layoutValue
+        texts:Empty()
+        precedences:Empty()
+        vertexText = ""
+        fragmentText = ""
+        ConceptTreeWalker walker
+        walker:Walk(program, me)
+    end
+
+    /*
+    This action returns the text written for a stage.
+    Attribute: Parameter stageValue ShaderStage VERTEX or FRAGMENT.
+    Attribute: Returns The GLSL text, or "" if the shader has no such stage.
+    */
+    action GetStageText(integer stageValue) returns text
+        if stageValue = stages:VERTEX
+            return vertexText
+        end
+        return fragmentText
+    end
+
+    /*
+    This action returns the GLSL name of a type, such as vec3.
+    Attribute: Parameter type The type.
+    Attribute: Returns The name.
+    */
+    action GetTypeName(ShaderType type) returns text
+        if type = undefined
+            return "void"
+        end
+        integer kind = type:GetKind()
+        if kind = type:BOOLEAN
+            return "bool"
+        elseif kind = type:INTEGER
+            return "int"
+        elseif kind = type:UNSIGNED_INTEGER
+            return "uint"
+        elseif kind = type:NUMBER
+            return "float"
+        elseif kind = type:VECTOR
+            return "vec" + type:GetSize()
+        elseif kind = type:BOOLEAN_VECTOR
+            return "bvec" + type:GetSize()
+        elseif kind = type:MATRIX
+            return "mat" + type:GetSize()
+        elseif kind = type:TEXTURE2D
+            return "sampler2D"
+        end
+        return "void"
+    end
+
+    /*
+    This action returns the name a user's local, parameter or function is
+    written with: its own name, or, if that is a GLSL word or a name the
+    generated code uses, the name with an underscore after it.
+    Attribute: Parameter name The name in the tree.
+    Attribute: Returns The name in GLSL.
+    */
+    action GetSafeName(text name) returns text
+        if reserved:HasKey(name) or name:StartsWith("gl_") or name:StartsWith("a_") or name:StartsWith("v_") or name:StartsWith("u_")
+            return name + "_"
+        end
+        return name
+    end
+
+    // Vulkan GLSL reads textures from a table and places every input and passed value itself.
+    private action IsVulkan returns boolean
+        return backend = backends:VULKAN_GLSL_450
+    end
+
+    private action HasTextureTable returns boolean
+        return IsVulkan()
+    end
+
+    private action Push(text value, integer precedence)
+        texts:Add(value)
+        precedences:Add(precedence)
+    end
+
+    private action PopText returns text
+        precedences:RemoveFromEnd()
+        return texts:RemoveFromEnd()
+    end
+
+    // Pops a child's text, in parentheses if it holds less tightly than allowed.
+    private action PopWithin(integer allowed) returns text
+        integer precedence = precedences:RemoveFromEnd()
+        text value = texts:RemoveFromEnd()
+        if precedence > allowed
+            return "(" + value + ")"
+        end
+        return value
+    end
+
+    // Pops a node's children, first child first, joined with a separator.
+    // Pops the last count texts, and returns them in the order they were
+    // pushed. Arguments are popped within SELECTION, so a choice is
+    // bracketed.
+    private action PopInOrder(integer count, boolean arguments) returns Array<text>
+        Array<text> parts
+        integer i = 0
+        repeat while i < count
+            if arguments
+                parts:AddToFront(PopWithin(SELECTION))
+            else
+                parts:AddToFront(PopText())
+            end
+            i = i + 1
+        end
+        return parts
+    end
+
+    // Joins the parts that aren't empty, with a separator between them.
+    private action Join(Array<text> parts, text separator) returns text
+        text result = ""
+        boolean first = true
+        integer i = 0
+        repeat while i < parts:GetSize()
+            text part = parts:Get(i)
+            if part not= ""
+                if not first
+                    result = result + separator
+                end
+                result = result + part
+                first = false
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    private action PopChildren(ShaderNode node, text separator) returns text
+        return Join(PopInOrder(node:GetSize(), false), separator)
+    end
+
+    private action PopArguments(ShaderNode node) returns text
+        return Join(PopInOrder(node:GetSize(), true), ", ")
+    end
+
+    private action Indent(text body) returns text
+        if body = ""
+            return ""
+        end
+        Array<text> lines = body:Split(lf)
+        text result = ""
+        integer i = 0
+        repeat while i < lines:GetSize()
+            text line = lines:Get(i)
+            if i > 0
+                result = result + lf
+            end
+            if line not= ""
+                result = result + "    " + line
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    private action Braced(text body) returns text
+        if body = ""
+            return "{" + lf + "}"
+        end
+        return "{" + lf + Indent(body) + lf + "}"
+    end
+
+    private action Binary(text operator, integer precedence)
+        text right = PopWithin(precedence - 1)
+        text left = PopWithin(precedence)
+        Push(left + " " + operator + " " + right, precedence)
+    end
+
+    // An input's or passed value's location, which only Vulkan GLSL writes.
+    private action Location(integer location) returns text
+        if IsVulkan()
+            return AnyLocation(location)
+        end
+        return ""
+    end
+
+    // A location written for every backend, as outputs have.
+    private action AnyLocation(integer location) returns text
+        if location >= 0
+            return "layout(location = " + location + ") "
+        end
+        return ""
+    end
+
+    // Structure
+
+    action EnterStage(StageNode node)
+        stage = node:GetStage()
+        stageInputs:Empty()
+        passes:Empty()
+        stageOutputs:Empty()
+        usesItemTexture = false
+    end
+
+    action ExitStage(StageNode node)
+        text main = PopText()
+        text functions = PopText()
+        text interface = PopText()
+        text result = ""
+        Array<text> header = GetHeader()
+        integer i = 0
+        repeat while i < header:GetSize()
+            result = result + header:Get(i) + lf
+            i = i + 1
+        end
+        if node:GetStageTitle() not= ""
+            result = result + "// Generated " + node:GetStageTitle() + " shader. Don't edit: change the ShaderDefinition." + lf
+        end
+        result = result + lf
+        if interface not= ""
+            result = result + interface + lf + lf
+        end
+        result = result + functions
+        result = result + main + lf
+        if stage = stages:VERTEX
+            vertexText = result
+        else
+            fragmentText = result
+        end
+        Push("", STATEMENT)
+    end
+
+    private action GetHeader returns Array<text>
+        Array<text> header
+        if backend = backends:GLSL_410
+            header:Add("#version 410")
+        elseif backend = backends:GLSL_ES_300
+            header:Add("#version 300 es")
+            header:Add("precision highp float;")
+            header:Add("precision highp int;")
+        else
+            header:Add("#version 450")
+            if usesItemTexture
+                header:Add("// Adds support for nonuniformEXT and unsized descriptor arrays.")
+                header:Add("#extension GL_EXT_nonuniform_qualifier : require")
+            end
+        end
+        return header
+    end
+
+    action ExitShaderProgram(ShaderProgramNode node)
+        PopChildren(node, "")
+        Push("", STATEMENT)
+    end
+
+    action ExitInterface(InterfaceNode node)
+        Push(PopChildren(node, lf), STATEMENT)
+    end
+
+    action ExitFunctions(FunctionsNode node)
+        text result = ""
+        Array<text> parts = PopInOrder(node:GetSize(), false)
+        integer i = 0
+        repeat while i < parts:GetSize()
+            result = result + parts:Get(i) + lf + lf
+            i = i + 1
+        end
+        Push(result, STATEMENT)
+    end
+
+    action ExitEntry(EntryNode node)
+        Push("void main()" + lf + Braced(PopText()), STATEMENT)
+    end
+
+    action ExitBlock(BlockNode node)
+        Push(PopChildren(node, lf), STATEMENT)
+    end
+
+    action ExitFunction(FunctionNode node)
+        text body = PopText()
+        text parameters = Join(PopInOrder(node:GetParameterCount(), false), ", ")
+        text returnName = "void"
+        if node:GetReturnType() not= undefined
+            returnName = GetTypeName(node:GetReturnType())
+        end
+        Push(returnName + " " + GetSafeName(node:GetFunctionName()) + "(" + parameters + ")" + lf + Braced(body), STATEMENT)
+    end
+
+    action ExitFunctionParameter(FunctionParameterNode node)
+        Push(GetTypeName(node:GetShaderType()) + " " + GetSafeName(node:GetParameterName()), STATEMENT)
+    end
+
+    // Declarations
+
+    action ExitParameter(ParameterNode node)
+        Push("", STATEMENT)
+    end
+
+    action ExitStageInput(StageInputNode node)
+        stageInputs:Add(node:GetInputName(), node)
+        if node:IsTextureTableOnly() and not HasTextureTable()
+            Push("", STATEMENT)
+            return now
+        end
+        Push(Location(node:GetLocation()) + "in " + GetTypeName(node:GetShaderType()) + " " + node:GetBindingName() + ";", STATEMENT)
+    end
+
+    action ExitPass(PassNode node)
+        passes:Add(node:GetPassName(), node)
+        if node:IsTextureTableOnly() and not HasTextureTable()
+            Push("", STATEMENT)
+            return now
+        end
+        text flat = ""
+        if node:IsFlat()
+            flat = "flat "
+        end
+        text direction = "in "
+        if stage = stages:VERTEX
+            direction = "out "
+        end
+        Push(Location(node:GetLocation()) + flat + direction + GetTypeName(node:GetShaderType()) + " " + node:GetBindingName() + ";", STATEMENT)
+    end
+
+    action ExitStageOutput(StageOutputNode node)
+        stageOutputs:Add(node:GetOutputName(), node)
+        if node:GetBindingName() = ""
+            Push("", STATEMENT)
+            return now
+        end
+        Push(AnyLocation(node:GetLocation()) + "out " + GetTypeName(node:GetShaderType()) + " " + node:GetBindingName() + ";", STATEMENT)
+    end
+
+    action ExitResource(ResourceNode node)
+        if node:GetResource() = resources:CAMERA
+            if HasTextureTable()
+                Push("layout(set = 0, binding = 0) uniform Camera" + lf + "{" + lf + "    mat4 projectionViewMatrix;" + lf + "} camera;", STATEMENT)
+            else
+                Push("uniform mat4 " + layout:PROJECTION_UNIFORM + ";", STATEMENT)
+            end
+        elseif node:GetResource() = resources:ITEM_TEXTURE
+            usesItemTexture = true
+            if HasTextureTable()
+                Push("layout(set = 0, binding = 1) uniform sampler immutableSampler;" + lf + "layout(set = 1, binding = 0) uniform texture2D globalTextures[];", STATEMENT)
+            else
+                Push("uniform sampler2D " + layout:TEXTURE_UNIFORM + ";", STATEMENT)
+            end
+        else
+            alert("GLSLWriter doesn't know the resource " + node:GetResource() + ".")
+        end
+    end
+
+    // Statements
+
+    action ExitVariable(VariableNode node)
+        text value = PopWithin(SELECTION)
+        Push(GetTypeName(node:GetShaderType()) + " " + GetSafeName(node:GetVariableName()) + " = " + value + ";", STATEMENT)
+    end
+
+    action ExitAssign(AssignNode node)
+        text value = PopWithin(SELECTION)
+        text target = PopText()
+        ShaderNode targetNode = node:GetTarget()
+        if targetNode is PassReadNode
+            PassReadNode read = cast(PassReadNode, targetNode)
+            if passes:HasKey(read:GetPassName())
+                PassNode pass = passes:GetValue(read:GetPassName())
+                if pass:IsTextureTableOnly() and not HasTextureTable()
+                    Push("", STATEMENT)
+                    return now
+                end
+            end
+        end
+        Push(target + " = " + value + ";", STATEMENT)
+    end
+
+    action ExitOutput(OutputNode node)
+        text value = PopWithin(SELECTION)
+        if stage = stages:VERTEX
+            Push(stages:POSITION_NAME + " = " + value + ";", STATEMENT)
+        else
+            Push(GetOutputName(stages:COLOR_OUTPUT_NAME) + " = " + value + ";", STATEMENT)
+        end
+    end
+
+    private action GetOutputName(text name) returns text
+        if not stageOutputs:HasKey(name)
+            alert("The " + stages:GetName(stage) + " stage has no output named " + name + ".")
+        end
+        StageOutputNode declaration = stageOutputs:GetValue(name)
+        if declaration:GetBindingName() = ""
+            if name = stages:CLIP_POSITION_NAME
+                return "gl_Position"
+            end
+            alert("GLSLWriter doesn't know the built-in output " + name + ".")
+        end
+        return declaration:GetBindingName()
+    end
+
+    action ExitIf(IfNode node)
+        text otherwise = ""
+        if node:HasElse()
+            otherwise = PopText()
+        end
+        text then = PopText()
+        text condition = PopText()
+        text result = "if (" + condition + ")" + lf + Braced(then)
+        if node:HasElse()
+            ShaderNode elseBlock = node:GetElse()
+            if elseBlock:GetSize() = 1 and elseBlock:Get(0) is IfNode
+                result = result + lf + "else " + otherwise
+            else
+                result = result + lf + "else" + lf + Braced(otherwise)
+            end
+        end
+        Push(result, STATEMENT)
+    end
+
+    action ExitRepeat(RepeatNode node)
+        text body = PopText()
+        text finish = PopWithin(RELATIONAL - 1)
+        text start = PopWithin(SELECTION)
+        text index = GetSafeName(node:GetIndexName())
+        Push("for (int " + index + " = " + start + "; " + index + " < " + finish + "; " + index + "++)" + lf + Braced(body), STATEMENT)
+    end
+
+    action ExitBreak(BreakNode node)
+        Push("break;", STATEMENT)
+    end
+
+    action ExitContinue(ContinueNode node)
+        Push("continue;", STATEMENT)
+    end
+
+    action ExitDiscard(DiscardNode node)
+        Push("discard;", STATEMENT)
+    end
+
+    action ExitReturn(ReturnNode node)
+        if node:HasValue()
+            Push("return " + PopWithin(SELECTION) + ";", STATEMENT)
+        else
+            Push("return;", STATEMENT)
+        end
+    end
+
+    action ExitCallStatement(CallStatementNode node)
+        Push(PopText() + ";", STATEMENT)
+    end
+
+    action ExitRawCode(RawCodeNode node)
+        if not node:HasGLSL()
+            alert("The code '" + node:GetWgslCode() + "' has no GLSL version, so it can't be written for " + backends:GetName(backend) + ".")
+        end
+        Array<text> inputs
+        integer i = 0
+        repeat while i < node:GetSize()
+            inputs:Add(PopWithin(SELECTION))
+            i = i + 1
+        end
+        if node:IsExpression()
+            Push("(" + node:GetGlslCode() + ")", PRIMARY)
+            return now
+        end
+        text result = ""
+        Array<text> names = node:GetInputNames()
+        i = 0
+        repeat while i < node:GetSize()
+            if result not= ""
+                result = result + lf
+            end
+            ShaderNode inputNode = node:GetShaderChild(i)
+            result = result + GetTypeName(inputNode:GetShaderType()) + " " + names:Get(i) + " = " + inputs:Get(node:GetSize() - 1 - i) + ";"
+            i = i + 1
+        end
+        // Each line of the code is written as it is, without its own indentation.
+        Array<text> lines = node:GetGlslCode():SplitIntoLines()
+        i = 0
+        repeat while i < lines:GetSize()
+            if result not= "" or i > 0
+                result = result + lf
+            end
+            result = result + lines:Get(i):Trim()
+            i = i + 1
+        end
+        Push(result, STATEMENT)
+    end
+
+    // Expressions: values and reads
+
+    action ExitNumberLiteral(NumberLiteralNode node)
+        PushLiteral("" + node:GetValue(), node:GetValue() < 0)
+    end
+
+    action ExitIntegerLiteral(IntegerLiteralNode node)
+        PushLiteral("" + node:GetValue(), node:GetValue() < 0)
+    end
+
+    // A negative literal binds like a unary minus, so it is bracketed where that matters.
+    private action PushLiteral(text value, boolean negative)
+        if negative
+            Push(value, UNARY)
+        else
+            Push(value, PRIMARY)
+        end
+    end
+
+    action ExitBooleanLiteral(BooleanLiteralNode node)
+        if node:IsValue()
+            Push("true", PRIMARY)
+        else
+            Push("false", PRIMARY)
+        end
+    end
+
+    action ExitVector(VectorNode node)
+        Push(GetTypeName(node:GetShaderType()) + "(" + PopArguments(node) + ")", PRIMARY)
+    end
+
+    action ExitVariableRead(VariableReadNode node)
+        Push(GetSafeName(node:GetVariableName()), PRIMARY)
+    end
+
+    action ExitParameterRead(ParameterReadNode node)
+        InputSlot slot = GetSlot(node:GetParameterName())
+        text stored = GetStoredName(slot)
+        integer type = slot:GetDeclaration():GetValueType()
+        if type = valueTypes:INTEGER
+            Push("int(round(" + stored + "))", PRIMARY)
+        elseif type = valueTypes:BOOLEAN
+            Push(stored + " > 0.5", RELATIONAL)
+        else
+            Push(stored, PRIMARY)
+        end
+    end
+
+    private action GetSlot(text name) returns InputSlot
+        InputSlot slot = undefined
+        if layout not= undefined
+            slot = layout:GetSlot(name)
+        end
+        if slot = undefined
+            alert("The input " + name + " isn't in this shader's layout, so I can't read it.")
+        end
+        return slot
+    end
+
+    private action GetStoredName(InputSlot slot) returns text
+        if stage = stages:VERTEX
+            return slot:GetAttributeName()
+        end
+        return slot:GetVaryingName()
+    end
+
+    action ExitStageInputRead(StageInputReadNode node)
+        if not stageInputs:HasKey(node:GetInputName())
+            alert("The " + stages:GetName(stage) + " stage has no input named " + node:GetInputName() + ".")
+        end
+        Push(stageInputs:GetValue(node:GetInputName()):GetBindingName(), PRIMARY)
+    end
+
+    action ExitPassRead(PassReadNode node)
+        if not passes:HasKey(node:GetPassName())
+            alert("The " + stages:GetName(stage) + " stage has no passed value named " + node:GetPassName() + ".")
+        end
+        Push(passes:GetValue(node:GetPassName()):GetBindingName(), PRIMARY)
+    end
+
+    action ExitStageOutputRead(StageOutputReadNode node)
+        Push(GetOutputName(node:GetOutputName()), PRIMARY)
+    end
+
+    action ExitResourceRead(ResourceReadNode node)
+        if node:GetResource() = resources:CAMERA
+            if HasTextureTable()
+                Push("camera.projectionViewMatrix", PRIMARY)
+            else
+                Push(layout:PROJECTION_UNIFORM, PRIMARY)
+            end
+        elseif node:GetResource() = resources:ITEM_TEXTURE
+            if HasTextureTable()
+                Push("nonuniformEXT(sampler2D(globalTextures[" + GetPassOrInput(stages:TEXTURE_INDEX_NAME) + "], immutableSampler))", PRIMARY)
+            else
+                Push(layout:TEXTURE_UNIFORM, PRIMARY)
+            end
+        else
+            alert("GLSLWriter doesn't know the resource " + node:GetResource() + ".")
+        end
+    end
+
+    // The name of a standard value: the stage's input in the vertex stage, or
+    // the passed value in the fragment stage.
+    private action GetPassOrInput(text name) returns text
+        if stage = stages:VERTEX
+            if not stageInputs:HasKey(name)
+                alert("The vertex stage has no input named " + name + ".")
+            end
+            return stageInputs:GetValue(name):GetBindingName()
+        end
+        if not passes:HasKey(name)
+            alert("The fragment stage has no passed value named " + name + ".")
+        end
+        return passes:GetValue(name):GetBindingName()
+    end
+
+    action ExitProvidedValue(ProvidedValueNode node)
+        integer providedValue = node:GetProvidedValue()
+        if providedValue = providedValues:TEXTURE_COORDINATES
+            Push(GetPassOrInput(stages:TEXTURE_COORDINATES_NAME), PRIMARY)
+        elseif providedValue = providedValues:VERTEX_COLOR
+            Push(GetPassOrInput(stages:COLOR_NAME), PRIMARY)
+        elseif providedValue = providedValues:ITEM_SIZE
+            Push(GetStoredName(GetSlot(layout:ITEM_SIZE)), PRIMARY)
+        elseif providedValue = providedValues:FRAGMENT_POSITION
+            Push("gl_FragCoord", PRIMARY)
+        else
+            alert("GLSLWriter doesn't know the provided value " + providedValue + ".")
+        end
+    end
+
+    // Expressions: operators
+
+    action ExitAdd(AddNode node)
+        Binary("+", ADDITIVE)
+    end
+
+    action ExitSubtract(SubtractNode node)
+        Binary("-", ADDITIVE)
+    end
+
+    action ExitMultiply(MultiplyNode node)
+        Binary("*", MULTIPLICATIVE)
+    end
+
+    action ExitDivide(DivideNode node)
+        Binary("/", MULTIPLICATIVE)
+    end
+
+    action ExitRemainder(RemainderNode node)
+        Binary("%", MULTIPLICATIVE)
+    end
+
+    action ExitNegate(NegateNode node)
+        text value = PopWithin(UNARY)
+        if value:StartsWith("-")
+            value = "(" + value + ")"
+        end
+        Push("-" + value, UNARY)
+    end
+
+    action ExitEqual(EqualNode node)
+        Binary("==", EQUALITY)
+    end
+
+    action ExitNotEqual(NotEqualNode node)
+        Binary("!=", EQUALITY)
+    end
+
+    action ExitLess(LessNode node)
+        Binary("<", RELATIONAL)
+    end
+
+    action ExitLessOrEqual(LessOrEqualNode node)
+        Binary("<=", RELATIONAL)
+    end
+
+    action ExitGreater(GreaterNode node)
+        Binary(">", RELATIONAL)
+    end
+
+    action ExitGreaterOrEqual(GreaterOrEqualNode node)
+        Binary(">=", RELATIONAL)
+    end
+
+    action ExitAnd(AndNode node)
+        Binary("&&", LOGICAL_AND)
+    end
+
+    action ExitOr(OrNode node)
+        Binary("||", LOGICAL_OR)
+    end
+
+    action ExitNot(NotNode node)
+        Push("!" + PopWithin(UNARY), UNARY)
+    end
+
+    action ExitChoose(ChooseNode node)
+        text no = PopWithin(SELECTION)
+        text yes = PopWithin(SELECTION - 1)
+        text condition = PopWithin(LOGICAL_OR)
+        Push(condition + " ? " + yes + " : " + no, SELECTION)
+    end
+
+    action ExitComponents(ComponentsNode node)
+        Push(PopWithin(PRIMARY) + "." + node:GetComponents(), PRIMARY)
+    end
+
+    action ExitConvert(ConvertNode node)
+        Push(GetTypeName(node:GetShaderType()) + "(" + PopWithin(SELECTION) + ")", PRIMARY)
+    end
+
+    action ExitCall(CallNode node)
+        Push(GetSafeName(node:GetFunctionName()) + "(" + PopArguments(node) + ")", PRIMARY)
+    end
+
+    action ExitLibraryCall(LibraryCallNode node)
+        ShaderOperation operation = operations:Get(node:GetOperation())
+        Push(operation:GetSpelling(backend) + "(" + PopArguments(node) + ")", PRIMARY)
+    end
+
+    action ExitSample(SampleNode node)
+        Push("texture(" + PopArguments(node) + ")", PRIMARY)
+    end
+
+    action ExitSampleLevel(SampleLevelNode node)
+        Push("textureLod(" + PopArguments(node) + ")", PRIMARY)
+    end
+end

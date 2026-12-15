@@ -1,0 +1,294 @@
+package Libraries.Interface.Controls.Charts.Flowcharts
+
+use Libraries.Interface.Events.MouseEvent
+use Libraries.Interface.Events.MouseListener
+use Libraries.Interface.Events.MouseMovementListener
+use Libraries.Interface.Events.KeyboardEvent
+use Libraries.Game.InputMonitor
+use Libraries.Containers.Array
+use Libraries.Interface.Undo.FlowchartCompoundEdit
+use Libraries.Interface.Undo.FlowchartConnectEdit
+use Libraries.Interface.Undo.FlowchartDisconnectEdit
+use Libraries.Interface.Undo.FlowchartMoveEdit
+use Libraries.Interface.Controls.Charts.Flowcharts.Flowchart
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartArrow
+use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartNode
+
+/*
+    FlowchartMouseHandler does the mouse editing of an editable Flowchart:
+    dragging nodes, drawing connections between ports, selecting arrows,
+    box-selecting nodes and panning with the middle button. The Flowchart
+    makes one and adds it when SetEditable(true) is called.
+
+    Mouse events reach it from any part of the Flowchart that has no
+    listener of its own. Controls inside rows, such as TextFields, handle
+    their own clicks.
+
+    The behavior follows Godot's GraphEdit (MIT licensed,
+    scene/gui/graph_edit.cpp).
+*/
+class FlowchartMouseHandler is MouseListener, MouseMovementListener
+    public constant integer IDLE = 0
+    public constant integer MOVING = 1
+    public constant integer CONNECTING = 2
+    public constant integer BOX_SELECTING = 3
+    public constant integer PANNING = 4
+
+    Flowchart chart = undefined
+    integer mode = IDLE
+    number startX = 0
+    number startY = 0
+    number lastX = 0
+    number lastY = 0
+
+    // For MOVING.
+    Array<FlowchartPortNode> movingNodes
+    Array<number> movingStartX
+    Array<number> movingStartY
+
+    // For CONNECTING.
+    FlowchartPort dragSource = undefined
+    FlowchartPort detachedOrigin = undefined
+    FlowchartPort detachedDestination = undefined
+
+    // For BOX_SELECTING.
+    boolean addingToSelection = false
+
+    InputMonitor monitor
+    KeyboardEvent keys
+
+    /*
+    This action sets the flowchart whose mouse input this handles.
+    Attribute: Parameter chart The flowchart whose mouse input this handles.
+    */
+    action SetFlowchart(Flowchart chart)
+        me:chart = chart
+    end
+
+    private action LocalX(MouseEvent event) returns number
+        return event:GetX() - chart:GetGlobalX()
+    end
+
+    private action LocalY(MouseEvent event) returns number
+        return event:GetY() - chart:GetGlobalY()
+    end
+
+    private action IsShiftDown returns boolean
+        return monitor:IsKeyPressed(keys:SHIFT_LEFT) or monitor:IsKeyPressed(keys:SHIFT_RIGHT)
+    end
+
+    action ClickedMouse(MouseEvent event)
+        if chart = undefined or not chart:IsEditable()
+            return now
+        end
+        number x = LocalX(event)
+        number y = LocalY(event)
+        startX = x
+        startY = y
+        lastX = x
+        lastY = y
+
+        if event:IsMiddleButtonEvent()
+            mode = PANNING
+            return now
+        end
+        if not event:IsLeftButtonEvent()
+            return now
+        end
+
+        FlowchartPort port = chart:GetPortAt(x, y)
+        if port not= undefined
+            BeginConnecting(port, x, y)
+            return now
+        end
+
+        FlowchartNode node = chart:GetNodeAt(x, y)
+        if node not= undefined
+            BeginMoving(node, x, y)
+            return now
+        end
+
+        FlowchartArrow arrow = chart:GetArrowAt(x, y)
+        if arrow not= undefined
+            if arrow:IsPortArrow()
+                chart:Select(arrow:GetOrigin(), arrow:GetOriginPort(), arrow)
+            else
+                chart:Select(arrow:GetOrigin(), arrow)
+            end
+            mode = IDLE
+            return now
+        end
+
+        addingToSelection = IsShiftDown()
+        if not addingToSelection
+            chart:ClearSelection()
+        end
+        chart:Focus()
+        mode = BOX_SELECTING
+    end
+
+    private action BeginConnecting(FlowchartPort port, number x, number y)
+        detachedOrigin = undefined
+        detachedDestination = undefined
+        dragSource = port
+
+        // Grabbing a connected input picks up its arrow, as in Godot: the
+        // arrow comes away from the input and follows the mouse from its output.
+        if port:IsIncoming() and port:IsConnected()
+            FlowchartArrow arrow = port:GetArrows():Get(0)
+            detachedOrigin = arrow:GetOriginPort()
+            detachedDestination = port
+            chart:Disconnect(arrow)
+            dragSource = detachedOrigin
+        end
+
+        chart:CancelConnecting()
+        chart:HighlightTargets(dragSource)
+        chart:ShowDragCurve(dragSource, x, y)
+        mode = CONNECTING
+    end
+
+    private action BeginMoving(FlowchartNode node, number x, number y)
+        if IsShiftDown()
+            chart:ToggleNodeSelection(node)
+            chart:Select(node)
+        elseif not chart:GetSelectedNodes():Has(node)
+            chart:SelectOnly(node)
+        else
+            chart:Select(node)
+        end
+
+        movingNodes:Empty()
+        movingStartX:Empty()
+        movingStartY:Empty()
+        Array<FlowchartNode> nodes = chart:GetNodesForAction()
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            if nodes:Get(i) is FlowchartPortNode
+                FlowchartPortNode portNode = cast(FlowchartPortNode, nodes:Get(i))
+                movingNodes:Add(portNode)
+                movingStartX:Add(portNode:GetLocationX())
+                movingStartY:Add(portNode:GetLocationY())
+            end
+            i = i + 1
+        end
+        mode = MOVING
+    end
+
+    action DraggedMouse(MouseEvent event)
+        if chart = undefined or mode = IDLE
+            return now
+        end
+        number x = LocalX(event)
+        number y = LocalY(event)
+
+        if mode = PANNING
+            // The view moves with the content, so use screen distances.
+            chart:PanBy(event:GetMovementX(), event:GetMovementY())
+        elseif mode = CONNECTING
+            chart:ShowDragCurve(dragSource, x, y)
+        elseif mode = MOVING
+            number dx = x - startX
+            number dy = y - startY
+            integer i = 0
+            repeat while i < movingNodes:GetSize()
+                chart:MoveNode(movingNodes:Get(i), chart:Snap(movingStartX:Get(i) + dx), chart:Snap(movingStartY:Get(i) + dy))
+                i = i + 1
+            end
+        elseif mode = BOX_SELECTING
+            chart:ShowSelectionBox(startX, startY, x, y)
+        end
+        lastX = x
+        lastY = y
+    end
+
+    action ReleasedMouse(MouseEvent event)
+        if chart = undefined or mode = IDLE
+            return now
+        end
+        number x = LocalX(event)
+        number y = LocalY(event)
+
+        if mode = CONNECTING
+            FinishConnecting(x, y)
+        elseif mode = MOVING
+            FinishMoving()
+        elseif mode = BOX_SELECTING
+            if startX not= x or startY not= y
+                chart:FinishSelectionBox(startX, startY, x, y, addingToSelection)
+            else
+                chart:FinishSelectionBox(x, y, x, y, true)
+            end
+        end
+        mode = IDLE
+    end
+
+    private action FinishConnecting(number x, number y)
+        chart:HideDragCurve()
+        chart:HighlightTargets(undefined)
+        FlowchartPort target = chart:GetPortAt(x, y)
+
+        FlowchartCompoundEdit compound
+        compound:SetFlowchart(chart)
+        if detachedOrigin not= undefined
+            FlowchartDisconnectEdit detach
+            detach:SetFlowchart(chart)
+            detach:Add(detachedOrigin, detachedDestination)
+            compound:Add(detach)
+        end
+
+        if target not= undefined and chart:CanConnect(dragSource, target)
+            FlowchartPort fromPort = dragSource
+            FlowchartPort toPort = target
+            if dragSource:IsIncoming()
+                fromPort = target
+                toPort = dragSource
+            end
+            FlowchartPort replaced = undefined
+            if toPort:IsConnected()
+                replaced = toPort:GetArrows():Get(0):GetOriginPort()
+            end
+            FlowchartArrow arrow = chart:Connect(fromPort, toPort)
+            if arrow not= undefined
+                FlowchartConnectEdit connect
+                connect:SetFlowchart(chart)
+                connect:Set(fromPort, toPort, replaced)
+                compound:Add(connect)
+                chart:Select(toPort:GetNode(), toPort, undefined)
+            end
+        elseif detachedOrigin not= undefined
+            chart:Select(detachedDestination:GetNode(), detachedDestination, undefined)
+        end
+
+        if not compound:IsEmpty()
+            chart:AddEdit(compound)
+        end
+        dragSource = undefined
+        detachedOrigin = undefined
+        detachedDestination = undefined
+    end
+
+    private action FinishMoving
+        FlowchartMoveEdit edit
+        edit:SetFlowchart(chart)
+        integer i = 0
+        repeat while i < movingNodes:GetSize()
+            FlowchartPortNode node = movingNodes:Get(i)
+            edit:Add(node, movingStartX:Get(i), movingStartY:Get(i), node:GetLocationX(), node:GetLocationY())
+            i = i + 1
+        end
+        if not edit:IsEmpty()
+            chart:AddEdit(edit)
+        end
+        movingNodes:Empty()
+        movingStartX:Empty()
+        movingStartY:Empty()
+    end
+
+    action MovedMouse(MouseEvent event)
+        if chart = undefined or not chart:IsEditable()
+            return now
+        end
+        chart:SetHoveredArrow(chart:GetArrowAt(LocalX(event), LocalY(event)))
+    end
+end

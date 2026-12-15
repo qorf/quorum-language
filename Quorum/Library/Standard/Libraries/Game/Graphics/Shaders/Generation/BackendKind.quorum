@@ -1,0 +1,47 @@
+package Libraries.Game.Graphics.Shaders.Generation
+
+/*
+The BackendKind class lists the shader languages the generator writes:
+GLSL 4.1 for desktop OpenGL, GLSL ES 3.0 for WebGL 2 and mobile OpenGL ES,
+Vulkan GLSL 4.5 (compiled to SPIR-V), and later WGSL for WebGPU.
+*/
+shared class BackendKind
+    public constant integer GLSL_410 = 1
+    public constant integer GLSL_ES_300 = 2
+    public constant integer VULKAN_GLSL_450 = 3
+    public constant integer WGSL = 4
+
+    /*
+    This action returns the name of a backend.
+    Attribute: Parameter backend One of the constants.
+    Attribute: Returns The name, such as "Vulkan GLSL 450".
+    */
+    action GetName(integer backend) returns text
+        if backend = GLSL_410
+            return "OpenGL GLSL 410"
+        elseif backend = GLSL_ES_300
+            return "OpenGL ES GLSL 300"
+        elseif backend = VULKAN_GLSL_450
+            return "Vulkan GLSL 450"
+        elseif backend = WGSL
+            return "WebGPU WGSL"
+        end
+        return "unknown backend"
+    end
+
+    /*
+    This action returns a short name without spaces, for file names.
+    */
+    action GetShortName(integer backend) returns text
+        if backend = GLSL_410
+            return "GLSL410"
+        elseif backend = GLSL_ES_300
+            return "GLSLES300"
+        elseif backend = VULKAN_GLSL_450
+            return "VulkanGLSL450"
+        elseif backend = WGSL
+            return "WGSL"
+        end
+        return "Unknown"
+    end
+end

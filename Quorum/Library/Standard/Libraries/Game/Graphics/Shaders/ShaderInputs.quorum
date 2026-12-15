@@ -1,0 +1,358 @@
+package Libraries.Game.Graphics.Shaders
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Iterator
+use Libraries.Compute.Vector2
+use Libraries.Compute.Vector3
+use Libraries.Compute.Vector4
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Texture
+use Libraries.Game.Graphics.Shaders.Validation.ShaderInputsValidationOptions
+use Libraries.Game.Graphics.Shaders.Validation.ShaderInputsValidator
+
+/*
+The ShaderInputs class holds the values one item gives its shader, by
+name: numbers, integers, booleans, vectors, colors and textures. The names
+must be inputs the shader declares. A name the shader doesn't declare is an
+error, with a "did you mean" suggestion, unless AllowExtraInputs is turned
+on in the validation options.
+
+A ShaderInputs can be bound to a ShaderDefinition (Bind, or the
+definition's CreateInputs action). Then every Set is checked at once.
+Otherwise the inputs are checked the first time an item using them is drawn.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.ShaderInputs
+
+ShaderInputs inputs
+Color red
+red:SetColor(1, 0, 0, 1)
+inputs:Set("tint", red)
+inputs:Set("strength", 0.5)
+*/
+class ShaderInputs
+    HashTable<text, ShaderValue> values
+    HashTable<text, Texture> textures
+    ShaderInputsValidationOptions options
+    Array<ShaderInputsListener> listeners
+    ShaderDefinition definition = undefined
+    integer version = 0
+
+    // The version and definition last checked successfully, so a check runs once per change.
+    integer checkedVersion = -1
+    ShaderDefinition checkedDefinition = undefined
+
+    /*
+    This action binds these inputs to a shader, so later Set actions are
+    checked immediately, and checks the values already set. Required inputs
+    aren't checked here, since they may not be set yet: they are checked
+    when the item is drawn.
+    Attribute: Parameter shader The shader these inputs are for.
+    */
+    action Bind(ShaderDefinition shader)
+        definition = shader
+        if shader = undefined
+            return now
+        end
+        ShaderInputsValidator validator
+        Array<text> problems = validator:CheckSetInputs(shader, me)
+        if not problems:IsEmpty()
+            text lf = ""
+            alert(Join(problems, lf:GetLineFeed()))
+        end
+    end
+
+    /*
+    This action returns the shader these inputs are bound to, or undefined.
+    */
+    action GetDefinition returns ShaderDefinition
+        return definition
+    end
+
+    /*
+    This action sets a Number input.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action Set(text name, number value)
+        ShaderValue item
+        item:SetNumber(value)
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets an Integer input. An integer can also set a Number input.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action Set(text name, integer value)
+        ShaderValue item
+        item:SetInteger(value)
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets a Boolean input.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action Set(text name, boolean value)
+        ShaderValue item
+        item:SetBoolean(value)
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets a Vector2 input.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action Set(text name, Vector2 value)
+        ShaderValue item
+        item:SetVector2(value:GetX(), value:GetY())
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets a Vector3 input.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action Set(text name, Vector3 value)
+        ShaderValue item
+        item:SetVector3(value:GetX(), value:GetY(), value:GetZ())
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets a Vector4 input.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action Set(text name, Vector4 value)
+        ShaderValue item
+        item:SetVector4(value:GetX(), value:GetY(), value:GetZ(), value:GetW())
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets a Color input.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action Set(text name, Color value)
+        ShaderValue item
+        item:SetColor(value)
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets an input to a ShaderValue. The value is copied. If
+    these inputs are bound to a shader, the name and type are checked first.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action SetValue(text name, ShaderValue value)
+        ShaderValue copy
+        copy:CopyFrom(value)
+        if definition not= undefined
+            ShaderInputsValidator validator
+            text problem = validator:CheckOne(definition, me, name, copy)
+            if problem not= ""
+                alert(problem)
+            end
+        end
+        values:Set(name, copy)
+        Changed()
+    end
+
+    /*
+    This action sets a texture input. Texture inputs are recorded and
+    checked by name, but for now items draw with their own texture.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter texture The texture.
+    */
+    action SetTexture(text name, Texture texture)
+        if definition not= undefined
+            ShaderInputsValidator validator
+            text problem = validator:CheckTextureName(definition, me, name)
+            if problem not= ""
+                alert(problem)
+            end
+        end
+        textures:Set(name, texture)
+        Changed()
+    end
+
+    /*
+    This action returns the value set for a name, or undefined if none is
+    set.
+    */
+    action Get(text name) returns ShaderValue
+        if values:HasKey(name)
+            return values:GetValue(name)
+        end
+        return undefined
+    end
+
+    /*
+    This action returns a texture input's texture.
+    Attribute: Parameter name The input's name.
+    Attribute: Returns The texture, or undefined if it isn't set.
+    */
+    action GetTexture(text name) returns Texture
+        if textures:HasKey(name)
+            return textures:GetValue(name)
+        end
+        return undefined
+    end
+
+    /*
+    This action says whether an input is set, as a value or a texture.
+    Attribute: Parameter name The input's name.
+    Attribute: Returns True if it is set.
+    */
+    action Has(text name) returns boolean
+        return values:HasKey(name) or textures:HasKey(name)
+    end
+
+    /*
+    This action removes a value or texture by name. Removing a name that
+    isn't set does nothing.
+    */
+    action Remove(text name)
+        boolean removed = false
+        if values:HasKey(name)
+            values:RemoveKey(name)
+            removed = true
+        end
+        if textures:HasKey(name)
+            textures:RemoveKey(name)
+            removed = true
+        end
+        if removed
+            Changed()
+        end
+    end
+
+    /*
+    This action returns the names of every value and texture set, in no
+    particular order.
+    */
+    action GetNames returns Array<text>
+        Array<text> names
+        Iterator<text> keys = values:GetKeyIterator()
+        repeat while keys:HasNext()
+            names:Add(keys:Next())
+        end
+        keys = textures:GetKeyIterator()
+        repeat while keys:HasNext()
+            names:Add(keys:Next())
+        end
+        return names
+    end
+
+    /*
+    This action returns the options that decide how strictly these inputs are checked.
+    Attribute: Returns The options that decide how strictly these inputs are checked.
+    */
+    action GetValidationOptions returns ShaderInputsValidationOptions
+        return options
+    end
+
+    /*
+    This action turns AllowExtraInputs on or off. It is off by default.
+    When on, names the shader doesn't declare are ignored instead of being
+    errors, except close misspellings of declared inputs that weren't set.
+    */
+    action SetAllowExtraInputs(boolean allow)
+        options:SetAllowExtraInputs(allow)
+        checkedVersion = -1
+    end
+
+    /*
+    This action says whether inputs the shader doesn't declare are allowed.
+    Attribute: Returns True if they are allowed.
+    */
+    action IsAllowingExtraInputs returns boolean
+        return options:IsAllowingExtraInputs()
+    end
+
+    /*
+    This action returns a number that goes up every time a value changes.
+    */
+    action GetVersion returns integer
+        return version
+    end
+
+    /*
+    This action returns every problem with these inputs for a shader, as
+    sentences, or an empty array if there are none.
+    Attribute: Parameter shader The shader to check against.
+    Attribute: Returns The problems.
+    */
+    action Validate(ShaderDefinition shader) returns Array<text>
+        ShaderInputsValidator validator
+        return validator:Validate(shader, me)
+    end
+
+    /*
+    This action checks these inputs against a shader and raises an error
+    describing every problem, if there are any. A check that passed isn't
+    repeated until the inputs change.
+    Attribute: Parameter shader The shader to check against.
+    */
+    action Check(ShaderDefinition shader)
+        if checkedVersion = version and checkedDefinition = shader
+            return now
+        end
+        Array<text> problems = Validate(shader)
+        if problems:GetSize() > 0
+            alert(Join(problems, " "))
+        end
+        checkedVersion = version
+        checkedDefinition = shader
+    end
+
+    /*
+    This action adds a listener that is told whenever an input changes.
+    Attribute: Parameter listener The listener.
+    */
+    action AddListener(ShaderInputsListener listener)
+        if not listeners:Has(listener)
+            listeners:Add(listener)
+        end
+    end
+
+    /*
+    This action removes a listener.
+    Attribute: Parameter listener The listener.
+    */
+    action RemoveListener(ShaderInputsListener listener)
+        boolean removed = listeners:Remove(listener)
+    end
+
+    private action Join(Array<text> parts, text separator) returns text
+        text result = ""
+        integer i = 0
+        repeat while i < parts:GetSize()
+            if i > 0
+                result = result + separator
+            end
+            result = result + parts:Get(i)
+            i = i + 1
+        end
+        return result
+    end
+
+    private action Changed
+        version = version + 1
+        integer i = 0
+        repeat while i < listeners:GetSize()
+            listeners:Get(i):ShaderInputsChanged(me)
+            i = i + 1
+        end
+    end
+end

@@ -1,0 +1,196 @@
+package Libraries.Game.Graphics.Shaders.Building
+
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+
+/*
+The ShaderExpression class is a value in a shader being built, such as an
+input, a local, or the result of Multiply or Mix. The actions of a
+ShaderDefinition make them and take them, and each one holds the part of
+the shader tree it stands for, with its type.
+
+A value made by a calculation can be used once. To use it twice, name it
+with Variable, and use the name: it is worked out once, and reading a name can
+be repeated. Names, inputs, provided values such as TextureCoordinates(), and plain
+numbers can be used any number of times.
+
+The chain actions, such as X() and Times, are short ways to call the
+ShaderDefinition's actions.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+ShaderDefinition shader
+shader:Fragment()
+ShaderExpression color = shader:Variable("color", shader:ItemColor())
+shader:OutputColor(shader:Vector(color:RGB():Times(0.5), color:W()))
+*/
+class ShaderExpression
+    ShaderNode node = undefined
+    boolean reference = false
+    boolean used = false
+    ShaderTreeBuilder builder = undefined
+
+    /*
+    This action sets up the value. The builder calls it.
+    Attribute: Parameter value The tree it stands for.
+    Attribute: Parameter isReference True if it can be used any number of times.
+    Attribute: Parameter owner The builder that made it.
+    */
+    action Setup(ShaderNode value, boolean isReference, ShaderTreeBuilder owner)
+        node = value
+        reference = isReference
+        builder = owner
+    end
+
+    /*
+    This action returns the tree this value stands for, without using it.
+    */
+    action GetNode returns ShaderNode
+        return node
+    end
+
+    /*
+    This action returns the value's type.
+    */
+    action GetType returns ShaderType
+        return node:GetShaderType()
+    end
+
+    /*
+    This action returns the tree to put into a bigger one, and marks the
+    value used. A reference gives a new copy each time. The builder calls
+    it, and raises an error naming the value if it was already used.
+    Attribute: Returns The tree, or undefined if it was used already.
+    */
+    action Take returns ShaderNode
+        if reference
+            return cast(ShaderNode, node:CopyTree())
+        end
+        if used
+            return undefined
+        end
+        used = true
+        return node
+    end
+
+    /*
+    This action returns the x component, the first.
+    */
+    action X returns ShaderExpression
+        return builder:Components(me, "x")
+    end
+
+    /*
+    This action returns the y component, the second.
+    */
+    action Y returns ShaderExpression
+        return builder:Components(me, "y")
+    end
+
+    /*
+    This action returns the z component, the third.
+    */
+    action Z returns ShaderExpression
+        return builder:Components(me, "z")
+    end
+
+    /*
+    This action returns the w component, the fourth.
+    */
+    action W returns ShaderExpression
+        return builder:Components(me, "w")
+    end
+
+    /*
+    This action returns the first two components, as a Vector2.
+    */
+    action XY returns ShaderExpression
+        return builder:Components(me, "xy")
+    end
+
+    /*
+    This action returns the first three components, as a Vector3.
+    */
+    action XYZ returns ShaderExpression
+        return builder:Components(me, "xyz")
+    end
+
+    /*
+    This action returns a color's red, green and blue, as a Vector3.
+    */
+    action RGB returns ShaderExpression
+        return builder:Components(me, "rgb")
+    end
+
+    /*
+    This action returns a color's alpha, its fourth component.
+    */
+    action A returns ShaderExpression
+        return builder:Components(me, "a")
+    end
+
+    /*
+    This action returns some components, such as "zyx".
+    */
+    action Components(text components) returns ShaderExpression
+        return builder:Components(me, components)
+    end
+
+    /*
+    This action adds another value to this one.
+    */
+    action Plus(ShaderExpression other) returns ShaderExpression
+        return builder:Add(me, other)
+    end
+
+    /*
+    This action adds a number to this value.
+    */
+    action Plus(number other) returns ShaderExpression
+        return builder:Add(me, other)
+    end
+
+    /*
+    This action subtracts another value from this one.
+    */
+    action Minus(ShaderExpression other) returns ShaderExpression
+        return builder:Subtract(me, other)
+    end
+
+    /*
+    This action subtracts a number from this value.
+    */
+    action Minus(number other) returns ShaderExpression
+        return builder:Subtract(me, other)
+    end
+
+    /*
+    This action multiplies this value by another.
+    */
+    action Times(ShaderExpression other) returns ShaderExpression
+        return builder:Multiply(me, other)
+    end
+
+    /*
+    This action multiplies this value by a number.
+    */
+    action Times(number other) returns ShaderExpression
+        return builder:Multiply(me, other)
+    end
+
+    /*
+    This action divides this value by another.
+    */
+    action DividedBy(ShaderExpression other) returns ShaderExpression
+        return builder:Divide(me, other)
+    end
+
+    /*
+    This action divides this value by a number.
+    */
+    action DividedBy(number other) returns ShaderExpression
+        return builder:Divide(me, other)
+    end
+end

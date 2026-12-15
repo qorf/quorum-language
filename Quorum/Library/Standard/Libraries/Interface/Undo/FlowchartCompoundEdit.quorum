@@ -1,0 +1,45 @@
+package Libraries.Interface.Undo
+
+use Libraries.Containers.Array
+use Libraries.Interface.Undo.Edit
+
+/*
+    Groups several edits so one undo takes them all back, in reverse order.
+    Dragging a connection from one port to another is a disconnect followed
+    by a connect, and undoes as one step.
+*/
+class FlowchartCompoundEdit is FlowchartEdit
+    Array<Edit> edits
+
+    /*
+    This action adds an edit, which is undone and redone with the others.
+    Attribute: Parameter edit The edit.
+    */
+    action Add(Edit edit)
+        edits:Add(edit)
+    end
+
+    /*
+    This action says whether the edit holds no edits.
+    Attribute: Returns True if it is empty.
+    */
+    action IsEmpty returns boolean
+        return edits:IsEmpty()
+    end
+
+    action Undo
+        integer i = edits:GetSize()
+        repeat while i > 0
+            i = i - 1
+            edits:Get(i):Undo()
+        end
+    end
+
+    action Redo
+        integer i = 0
+        repeat while i < edits:GetSize()
+            edits:Get(i):Redo()
+            i = i + 1
+        end
+    end
+end

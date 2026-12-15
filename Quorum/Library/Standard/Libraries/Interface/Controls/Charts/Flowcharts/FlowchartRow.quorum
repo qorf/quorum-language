@@ -1,0 +1,179 @@
+package Libraries.Interface.Controls.Charts.Flowcharts
+
+use Libraries.Interface.Controls.Control
+use Libraries.Interface.Layouts.ManualLayout
+use Libraries.Game.Graphics.Label
+
+/*
+    A FlowchartRow is one line inside a FlowchartPortNode. It can have an
+    incoming port on its left edge, an outgoing port on its right edge, a
+    label, and one Control (such as a TextField, ComboBox or SliderField)
+    for a value. Rows are made by FlowchartPortNode:AddRow.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartPortNode
+    use Libraries.Interface.Controls.Charts.Flowcharts.FlowchartRow
+    use Libraries.Interface.Controls.TextField
+
+    FlowchartPortNode node
+    node:SetName("Number")
+    FlowchartRow row = node:AddRow("Value", -1, 0)
+    TextField field
+    field:SetText("0.5")
+    row:SetControl(field)
+*/
+class FlowchartRow is Control
+    public constant integer HEIGHT = 30
+    public constant integer PORT_INSET = 4
+    public constant integer TEXT_INSET = 24
+    public constant integer CONTROL_WIDTH = 80
+
+    FlowchartPortNode node = undefined
+    FlowchartPort incomingPort = undefined
+    FlowchartPort outgoingPort = undefined
+    Control valueControl = undefined
+    Label label
+
+    on create
+        ManualLayout layout
+        SetLayout(layout)
+        SetPercentageX(0)
+        SetPercentageWidth(1)
+        SetPixelHeight(HEIGHT)
+        label:SetFontSize(14)
+        label:SetPercentageY(0.5)
+        label:SetPercentageOriginY(0.5)
+        label:SetPixelX(TEXT_INSET)
+        Add(label)
+    end
+
+    /*
+    This action sets the row's name, which its label shows.
+    Attribute: Parameter name The row's name, which its label shows.
+    */
+    action SetName(text name)
+        label:SetText(name)
+        parent:Control:SetName(name)
+    end
+
+    /*
+    This action returns the node the row belongs to.
+    Attribute: Returns The node the row belongs to.
+    */
+    action GetNode returns FlowchartPortNode
+        return node
+    end
+
+    /*
+    This action sets the node the row belongs to.
+    Attribute: Parameter node The node the row belongs to.
+    */
+    action SetNode(FlowchartPortNode node)
+        me:node = node
+    end
+
+    /*
+    This action returns the label that shows the row's name.
+    Attribute: Returns The label that shows the row's name.
+    */
+    action GetLabel returns Label
+        return label
+    end
+
+    /*
+    This action returns the row's incoming port, or undefined.
+    Attribute: Returns The row's incoming port, or undefined.
+    */
+    action GetIncomingPort returns FlowchartPort
+        return incomingPort
+    end
+
+    /*
+    This action returns the row's outgoing port, or undefined.
+    Attribute: Returns The row's outgoing port, or undefined.
+    */
+    action GetOutgoingPort returns FlowchartPort
+        return outgoingPort
+    end
+
+    /* Gives the row an incoming port of the given type, replacing any it had. */
+    action SetIncomingPort(integer portType) returns FlowchartPort
+        if incomingPort not= undefined
+            Remove(incomingPort)
+        end
+        FlowchartPort port
+        port:SetDirection(port:INCOMING)
+        port:SetPortType(portType)
+        port:SetRow(me)
+        port:SetPixelX(PORT_INSET)
+        port:SetPercentageY(0.5)
+        port:SetPercentageOriginY(0.5)
+        incomingPort = port
+        Add(port)
+        RefreshPlacement()
+        return port
+    end
+
+    /* Gives the row an outgoing port of the given type, replacing any it had. */
+    action SetOutgoingPort(integer portType) returns FlowchartPort
+        if outgoingPort not= undefined
+            Remove(outgoingPort)
+        end
+        FlowchartPort port
+        port:SetDirection(port:OUTGOING)
+        port:SetPortType(portType)
+        port:SetRow(me)
+        port:SetPercentageX(1)
+        port:SetPercentageOriginX(1)
+        port:SetPixelX(-PORT_INSET)
+        port:SetPercentageY(0.5)
+        port:SetPercentageOriginY(0.5)
+        outgoingPort = port
+        Add(port)
+        RefreshPlacement()
+        return port
+    end
+
+    /*
+    This action returns the control that edits the row's value, or undefined.
+    Attribute: Returns The control that edits the row's value, or undefined.
+    */
+    action GetControl returns Control
+        return valueControl
+    end
+
+    /*
+    This action sets the control that edits the row's value, such as a TextField.
+    Attribute: Parameter control The control that edits the row's value, such as a TextField.
+    */
+    action SetControl(Control control)
+        if valueControl not= undefined
+            Remove(valueControl)
+        end
+        valueControl = control
+        if control not= undefined
+            control:SetPercentageX(1)
+            control:SetPercentageOriginX(1)
+            control:SetPixelX(-TEXT_INSET)
+            control:SetPercentageY(0.5)
+            control:SetPercentageOriginY(0.5)
+            control:SetPixelWidth(CONTROL_WIDTH)
+            control:SetPixelHeight(HEIGHT - 6)
+            Add(control)
+        end
+        RefreshPlacement()
+    end
+
+    /* A row with only an outgoing port and no control puts its label on the right. */
+    private action RefreshPlacement
+        if outgoingPort not= undefined and incomingPort = undefined and valueControl = undefined
+            label:SetPercentageX(1)
+            label:SetPercentageOriginX(1)
+            label:SetPixelX(-TEXT_INSET)
+        else
+            label:SetPercentageX(0)
+            label:SetPercentageOriginX(0)
+            label:SetPixelX(TEXT_INSET)
+        end
+    end
+end

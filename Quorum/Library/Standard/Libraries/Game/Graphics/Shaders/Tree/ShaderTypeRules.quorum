@@ -1,0 +1,500 @@
+package Libraries.Game.Graphics.Shaders.Tree
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.all
+use Libraries.Game.Graphics.Shaders.Tree.Structure.FunctionNode
+
+/*
+The ShaderTypeRules class works out the type of an expression node from
+the types of its children, and says in a sentence why, if the types don't
+go together. The builder uses it as each node is made, so a mistake is
+reported at the action that caused it, and ShaderTypeChecker uses it on
+whole trees.
+
+The rules, in short:
+- Arithmetic needs the same type on both sides, except that a Number goes
+  with a vector or matrix. Integers and Numbers don't mix.
+- A matrix times a vector, or a vector times a matrix, gives a vector.
+- Comparing numbers or integers gives a Boolean.
+- And, Or and Not take Booleans.
+- Library functions follow their rule in ShaderOperations.
+
+Reads, such as VariableReadNode, already have their type when they're made,
+and keep it.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypeRules
+
+ShaderTypeRules rules
+text problem = rules:Resolve(node)    // "" if the node's type was set
+*/
+class ShaderTypeRules is ShaderVisitorDefault
+    ShaderTypes types
+    ShaderOperations operations
+    HashTable<text, FunctionNode> functions
+    text problem = ""
+
+    /*
+    This action tells the rules about one more helper function.
+    Attribute: Parameter function The function, with its parameters.
+    */
+    action AddFunction(FunctionNode function)
+        functions:Set(GetFunctionKey(function), function)
+    end
+
+    /*
+    This action forgets every helper function.
+    */
+    action ClearFunctions
+        functions:Empty()
+    end
+
+    /*
+    This action works out an expression node's type from its children,
+    which must already have theirs, and sets it.
+    Attribute: Parameter node The node.
+    Attribute: Returns "" if the type was set, or a sentence saying what is wrong.
+    */
+    action Resolve(ShaderNode node) returns text
+        problem = ""
+        node:Accept(me)
+        return problem
+    end
+
+    action Visit(ConceptNode node)
+    end
+
+    private action Child(ShaderNode node, integer index) returns ShaderType
+        return node:GetShaderChild(index):GetShaderType()
+    end
+
+    private action Fail(text message)
+        if problem = ""
+            problem = message
+        end
+    end
+
+    private action Name(ShaderType type) returns text
+        if type = undefined
+            return "nothing"
+        end
+        return "a " + type:GetName()
+    end
+
+    private action Arithmetic(ShaderNode node, text verb, boolean matrixProduct)
+        ShaderType left = Child(node, 0)
+        ShaderType right = Child(node, 1)
+        if left = undefined or right = undefined or not left:IsArithmetic() or not right:IsArithmetic()
+            Fail("I can't " + verb + " " + Name(left) + " and " + Name(right) + ": " + verb + " works on numbers, integers, vectors and matrices.")
+            return now
+        end
+        if left:IsSameAs(right)
+            node:SetShaderType(left)
+            return now
+        end
+        if left:IsNumber() and (right:IsVector() or right:IsMatrix())
+            node:SetShaderType(right)
+            return now
+        end
+        if right:IsNumber() and (left:IsVector() or left:IsMatrix())
+            node:SetShaderType(left)
+            return now
+        end
+        if matrixProduct
+            if left:IsMatrix() and right:IsVector() and left:GetSize() = right:GetSize()
+                node:SetShaderType(right)
+                return now
+            end
+            if left:IsVector() and right:IsMatrix() and left:GetSize() = right:GetSize()
+                node:SetShaderType(left)
+                return now
+            end
+        end
+        if left:IsInteger() or right:IsInteger()
+            Fail("I can't " + verb + " " + Name(left) + " and " + Name(right) + ": integers and numbers don't mix. Convert one with ToNumber or ToInteger.")
+            return now
+        end
+        Fail("I can't " + verb + " " + Name(left) + " and " + Name(right) + ": they need to be the same size. Use Components or Vector to make them match.")
+    end
+
+    action VisitNumberLiteral(NumberLiteralNode node)
+        node:SetShaderType(types:Number())
+    end
+
+    action VisitIntegerLiteral(IntegerLiteralNode node)
+        node:SetShaderType(types:Integer())
+    end
+
+    action VisitBooleanLiteral(BooleanLiteralNode node)
+        node:SetShaderType(types:Boolean())
+    end
+
+    action VisitAdd(AddNode node)
+        Arithmetic(node, "add", false)
+    end
+
+    action VisitSubtract(SubtractNode node)
+        Arithmetic(node, "subtract", false)
+    end
+
+    action VisitMultiply(MultiplyNode node)
+        Arithmetic(node, "multiply", true)
+    end
+
+    action VisitDivide(DivideNode node)
+        Arithmetic(node, "divide", false)
+    end
+
+    action VisitRemainder(RemainderNode node)
+        ShaderType left = Child(node, 0)
+        ShaderType right = Child(node, 1)
+        if left = undefined or right = undefined or not left:IsInteger() or not right:IsInteger()
+            Fail("Remainder works on two integers, but it was given " + Name(left) + " and " + Name(right) + ". For numbers, use Modulo.")
+            return now
+        end
+        node:SetShaderType(left)
+    end
+
+    action VisitNegate(NegateNode node)
+        ShaderType value = Child(node, 0)
+        if value = undefined or not value:IsArithmetic()
+            Fail("I can't negate " + Name(value) + ": only numbers, integers, vectors and matrices have a sign.")
+            return now
+        end
+        node:SetShaderType(value)
+    end
+
+    private action Compare(ShaderNode node, text verb)
+        ShaderType left = Child(node, 0)
+        ShaderType right = Child(node, 1)
+        if left = undefined or right = undefined or not left:IsSameAs(right) or not (left:IsNumber() or left:IsInteger())
+            Fail("I can't check whether " + Name(left) + " " + verb + " " + Name(right) + ": comparing needs two numbers or two integers. To compare vectors component by component, use the Components comparisons.")
+            return now
+        end
+        node:SetShaderType(types:Boolean())
+    end
+
+    private action Equality(ShaderNode node, text verb)
+        ShaderType left = Child(node, 0)
+        ShaderType right = Child(node, 1)
+        if left = undefined or right = undefined or not left:IsSameAs(right) or left:IsTexture() or left:IsNone()
+            Fail("I can't check whether " + Name(left) + " " + verb + " " + Name(right) + ": they need to be the same type.")
+            return now
+        end
+        node:SetShaderType(types:Boolean())
+    end
+
+    action VisitEqual(EqualNode node)
+        Equality(node, "equals")
+    end
+
+    action VisitNotEqual(NotEqualNode node)
+        Equality(node, "differs from")
+    end
+
+    action VisitLess(LessNode node)
+        Compare(node, "is less than")
+    end
+
+    action VisitLessOrEqual(LessOrEqualNode node)
+        Compare(node, "is less than or equal to")
+    end
+
+    action VisitGreater(GreaterNode node)
+        Compare(node, "is greater than")
+    end
+
+    action VisitGreaterOrEqual(GreaterOrEqualNode node)
+        Compare(node, "is greater than or equal to")
+    end
+
+    private action Logic(ShaderNode node, text word)
+        ShaderType left = Child(node, 0)
+        ShaderType right = Child(node, 1)
+        if left = undefined or right = undefined or not left:IsBoolean() or not right:IsBoolean()
+            Fail(word + " needs two Booleans, but it was given " + Name(left) + " and " + Name(right) + ".")
+            return now
+        end
+        node:SetShaderType(left)
+    end
+
+    action VisitAnd(AndNode node)
+        Logic(node, "And")
+    end
+
+    action VisitOr(OrNode node)
+        Logic(node, "Or")
+    end
+
+    action VisitNot(NotNode node)
+        ShaderType value = Child(node, 0)
+        if value = undefined or not value:IsBoolean()
+            Fail("Not needs a Boolean, but it was given " + Name(value) + ". For a boolean vector, use the Not (Components) function.")
+            return now
+        end
+        node:SetShaderType(value)
+    end
+
+    action VisitChoose(ChooseNode node)
+        ShaderType condition = Child(node, 0)
+        ShaderType yes = Child(node, 1)
+        ShaderType no = Child(node, 2)
+        if condition = undefined or not condition:IsBoolean()
+            Fail("Choose needs a Boolean condition, but it was given " + Name(condition) + ".")
+            return now
+        end
+        if yes = undefined or not yes:IsSameAs(no) or yes:IsTexture()
+            Fail("Choose needs two values of the same type to choose between, but it was given " + Name(yes) + " and " + Name(no) + ".")
+            return now
+        end
+        node:SetShaderType(yes)
+    end
+
+    action VisitComponents(ComponentsNode node)
+        ShaderType value = Child(node, 0)
+        text components = node:GetComponents()
+        if value = undefined or not value:IsVector()
+            Fail("I can only take components of a vector, but this is " + Name(value) + ".")
+            return now
+        end
+        text problem = node:FindProblem(components)
+        if problem not= ""
+            Fail(problem)
+            return now
+        end
+        integer i = 0
+        repeat while i < components:GetSize()
+            text character = components:GetCharacter(i)
+            if node:GetIndex(character) >= value:GetSize()
+                Fail(Name(value) + " has no '" + character + "' component: it has " + value:GetSize() + " components.")
+                return now
+            end
+            i = i + 1
+        end
+        node:SetShaderType(types:Components(components:GetSize()))
+    end
+
+    action VisitConvert(ConvertNode node)
+        ShaderType target = node:GetShaderType()
+        ShaderType value = Child(node, 0)
+        if target = undefined or value = undefined
+            Fail("A conversion needs a value and a type to convert it to.")
+            return now
+        end
+        boolean scalarValue = value:IsNumber() or value:IsInteger() or value:IsBoolean() or value:GetKind() = value:UNSIGNED_INTEGER
+        boolean scalarTarget = target:IsNumber() or target:IsInteger() or target:IsBoolean()
+        if scalarValue and scalarTarget
+            return now
+        end
+        if value:IsNumber() and target:IsVector()
+            return now
+        end
+        if value:IsVector() and target:IsVector() and target:GetSize() <= value:GetSize()
+            return now
+        end
+        Fail("I can't convert " + Name(value) + " to " + Name(target) + ". Numbers, integers and booleans convert to each other; a number fills a vector; a vector converts to a smaller one.")
+    end
+
+    action VisitVector(VectorNode node)
+        ShaderType target = node:GetShaderType()
+        if target = undefined or not target:IsVector()
+            Fail("Vector needs to know the size of the vector to make.")
+            return now
+        end
+        integer count = 0
+        integer i = 0
+        repeat while i < node:GetSize()
+            ShaderType part = Child(node, i)
+            if part = undefined or not part:IsNumberOrVector()
+                Fail("A vector is made of numbers and vectors, but one of the parts is " + Name(part) + ".")
+                return now
+            end
+            count = count + part:GetSize()
+            i = i + 1
+        end
+        if node:GetSize() = 1 and Child(node, 0):IsNumber()
+            return now
+        end
+        if count not= target:GetSize()
+            Fail("A " + target:GetName() + " needs " + target:GetSize() + " components, but the parts given have " + count + ".")
+        end
+    end
+
+    /*
+    This action returns the key a helper function is found by: its name and
+    its parameters' types, such as "saturate(Vector3)". Functions can share
+    a name if their parameters differ.
+    Attribute: Parameter function The function.
+    Attribute: Returns The key.
+    */
+    action GetFunctionKey(FunctionNode function) returns text
+        Array<ShaderType> parameterTypes
+        integer i = 0
+        repeat while i < function:GetParameterCount()
+            parameterTypes:Add(function:GetParameter(i):GetShaderType())
+            i = i + 1
+        end
+        return MakeFunctionKey(function:GetFunctionName(), parameterTypes)
+    end
+
+    /*
+    This action returns the key of the function a call reaches: its name
+    and its arguments' types, such as "saturate(Vector3)".
+    Attribute: Parameter call The call, whose arguments have their types.
+    Attribute: Returns The key.
+    */
+    action GetCallKey(CallNode call) returns text
+        Array<ShaderType> argumentTypes
+        integer i = 0
+        repeat while i < call:GetSize()
+            argumentTypes:Add(Child(call, i))
+            i = i + 1
+        end
+        return MakeFunctionKey(call:GetFunctionName(), argumentTypes)
+    end
+
+    /*
+    This action makes a function's key from its name and its parameters'
+    types, such as "saturate(Vector3)". A missing type is written None.
+    GetFunctionKey and GetCallKey use it, and so does anything that looks
+    up a function before calling it.
+    Attribute: Parameter name The function's name.
+    Attribute: Parameter parameterTypes The types, in order.
+    Attribute: Returns The key.
+    */
+    action MakeFunctionKey(text name, Array<ShaderType> parameterTypes) returns text
+        text key = name + "("
+        integer i = 0
+        repeat while i < parameterTypes:GetSize()
+            if i > 0
+                key = key + ", "
+            end
+            ShaderType type = parameterTypes:Get(i)
+            if type = undefined
+                key = key + "None"
+            else
+                key = key + type:GetName()
+            end
+            i = i + 1
+        end
+        return key + ")"
+    end
+
+    action VisitCall(CallNode node)
+        text key = GetCallKey(node)
+        if not functions:HasKey(key)
+            Fail("There's no helper function " + key + ". A function is called with arguments of the types it was made with.")
+            return now
+        end
+        FunctionNode function = functions:GetValue(key)
+        node:SetShaderType(function:GetReturnType())
+    end
+
+    action VisitSample(SampleNode node)
+        ShaderType texture = Child(node, 0)
+        ShaderType coordinates = Child(node, 1)
+        if texture = undefined or not texture:IsTexture()
+            Fail("Sampling needs a texture, but it was given " + Name(texture) + ".")
+            return now
+        end
+        if coordinates = undefined or not coordinates:IsSameAs(types:Vector(2))
+            Fail("Sampling a texture needs Vector2 coordinates, but it was given " + Name(coordinates) + ".")
+            return now
+        end
+        node:SetShaderType(types:Vector(4))
+    end
+
+    action VisitSampleLevel(SampleLevelNode node)
+        ShaderType texture = Child(node, 0)
+        ShaderType coordinates = Child(node, 1)
+        ShaderType level = Child(node, 2)
+        if texture = undefined or not texture:IsTexture()
+            Fail("Sampling needs a texture, but it was given " + Name(texture) + ".")
+            return now
+        end
+        if coordinates = undefined or not coordinates:IsSameAs(types:Vector(2))
+            Fail("Sampling a texture needs Vector2 coordinates, but it was given " + Name(coordinates) + ".")
+            return now
+        end
+        if level = undefined or not level:IsNumber()
+            Fail("The level of detail is a Number, but it was given " + Name(level) + ".")
+            return now
+        end
+        node:SetShaderType(types:Vector(4))
+    end
+
+    action VisitLibraryCall(LibraryCallNode node)
+        ShaderOperation operation = operations:Get(node:GetOperation())
+        text what = operation:GetName()
+        if node:GetSize() not= operation:GetArgumentCount()
+            Fail(what + " takes " + operation:GetArgumentCount() + " arguments, but it was given " + node:GetSize() + ".")
+            return now
+        end
+        Array<text> names = operation:GetArgumentNames()
+        integer mainIndex = operation:GetMainArgument()
+        ShaderType main = Child(node, mainIndex)
+        if not IsMain(operation, main)
+            Fail(what + " needs " + DescribeMain(operation) + " for its " + names:Get(mainIndex) + ", but it was given " + Name(main) + ".")
+            return now
+        end
+        integer i = 0
+        repeat while i < node:GetSize()
+            integer kind = operation:GetArgumentKind(i)
+            ShaderType given = Child(node, i)
+            if kind = operation:SAME_AS_MAIN and (given = undefined or not main:IsSameAs(given))
+                Fail(what + " needs " + Name(main) + " for its " + names:Get(i) + ", the same as its " + names:Get(mainIndex) + ", but it was given " + Name(given) + ".")
+                return now
+            elseif kind = operation:SAME_AS_MAIN_OR_NUMBER and (given = undefined or not (main:IsSameAs(given) or given:IsNumber()))
+                Fail(what + " needs " + Name(main) + " or a Number for its " + names:Get(i) + ", but it was given " + Name(given) + ".")
+                return now
+            elseif kind = operation:NUMBER_ONLY and (given = undefined or not given:IsNumber())
+                Fail(what + " needs a Number for its " + names:Get(i) + ", but it was given " + Name(given) + ".")
+                return now
+            end
+            i = i + 1
+        end
+        integer result = operation:GetResult()
+        if result = operation:RESULT_NUMBER
+            node:SetShaderType(types:Number())
+        elseif result = operation:RESULT_BOOLEAN
+            node:SetShaderType(types:Boolean())
+        elseif result = operation:RESULT_BOOLEAN_VECTOR
+            node:SetShaderType(types:BooleanVector(main:GetSize()))
+        else
+            node:SetShaderType(main)
+        end
+    end
+
+    // Whether a type can be the main argument of a library function.
+    private action IsMain(ShaderOperation operation, ShaderType type) returns boolean
+        integer kind = operation:GetArgumentKind(operation:GetMainArgument())
+        if type = undefined
+            return false
+        elseif kind = operation:MAIN_VECTOR3
+            return type:IsSameAs(types:Vector(3))
+        elseif kind = operation:MAIN_VECTOR
+            return type:IsVector()
+        elseif kind = operation:MAIN_BOOLEAN_VECTOR
+            return type:IsBooleanVector()
+        elseif kind = operation:MAIN_MATRIX
+            return type:IsMatrix()
+        end
+        return type:IsNumberOrVector()
+    end
+
+    private action DescribeMain(ShaderOperation operation) returns text
+        integer kind = operation:GetArgumentKind(operation:GetMainArgument())
+        if kind = operation:MAIN_VECTOR3
+            return "a Vector3"
+        elseif kind = operation:MAIN_VECTOR
+            return "a vector"
+        elseif kind = operation:MAIN_BOOLEAN_VECTOR
+            return "a boolean vector"
+        elseif kind = operation:MAIN_MATRIX
+            return "a matrix"
+        end
+        return "a Number or a vector"
+    end
+end

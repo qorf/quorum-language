@@ -1,0 +1,358 @@
+package Libraries.Containers.AbstractConceptTree
+
+use Libraries.Containers.Array
+
+/*
+The ConceptGraph class is a graph of boxes and wires, the form a concept
+tree takes in a visual editor. Each box is a ConceptGraphNode of some
+ConceptKind, and each wire is a ConceptConnection from an output of one
+box to an input of another.
+
+The graph keeps these rules, and refuses a connection that breaks one:
+both ports exist on their boxes' kinds, the wire goes from an output to
+an input, the two boxes are different and both in this graph, the same
+wire isn't made twice, the domain's ConceptGraphRules accept the types,
+and the wire doesn't make a cycle. WhyNotConnect says which rule a
+connection breaks, in a sentence.
+
+An input takes one wire: connecting another to it replaces the old one.
+An output can feed any number of wires.
+
+A graph is converted to a tree with ConceptGraphToTree, and a tree to a
+graph with ConceptTreeToGraph.
+
+Attribute: Example
+use Libraries.Containers.AbstractConceptTree.ConceptGraph
+use Libraries.Containers.AbstractConceptTree.ConceptGraphNode
+
+ConceptGraph graph
+graph:SetRules(rules)                 // the domain's ConceptGraphRules
+ConceptGraphNode two = graph:Add(numberKind)
+ConceptGraphNode add = graph:Add(addKind)
+if graph:CanConnect(two, "value", add, "left")
+    graph:Connect(two, "value", add, "left")
+else
+    output graph:WhyNotConnect(two, "value", add, "left")
+end
+*/
+class ConceptGraph
+    Array<ConceptGraphNode> nodes
+    Array<ConceptConnection> connections
+    ConceptGraphRules rules = undefined
+    integer nextIdentifier = 1
+
+    /*
+    This action sets the domain's rules, which check the types of wires
+    and say how to convert the graph to a tree. Without rules, any types
+    can be wired, and the graph can't be converted.
+    Attribute: Parameter rules The rules, or undefined.
+    */
+    action SetRules(ConceptGraphRules rules)
+        me:rules = rules
+    end
+
+    /*
+    This action returns the domain's rules.
+    Attribute: Returns The rules, or undefined if none were set.
+    */
+    action GetRules returns ConceptGraphRules
+        return rules
+    end
+
+    /*
+    This action adds a new box of a kind, with settings copied from the
+    kind's prototype and the next unused identifier.
+    Attribute: Parameter kind The kind of box.
+    Attribute: Returns The new box.
+    */
+    action Add(ConceptKind kind) returns ConceptGraphNode
+        if kind = undefined
+            alert("I can't add a box of an undefined kind to a graph.")
+        end
+        ConceptGraphNode node
+        node:Setup(me, nextIdentifier, kind)
+        nextIdentifier = nextIdentifier + 1
+        nodes:Add(node)
+        return node
+    end
+
+    /*
+    This action removes a box and every wire to or from it. It is an
+    error if the box isn't in this graph.
+    Attribute: Parameter node The box to remove.
+    */
+    action Remove(ConceptGraphNode node)
+        if node = undefined or node:GetGraph() not= me
+            alert("I can't remove a box that isn't in this graph.")
+        end
+        integer i = connections:GetSize() - 1
+        repeat while i >= 0
+            ConceptConnection connection = connections:Get(i)
+            if connection:GetFromNode() = node or connection:GetToNode() = node
+                connections:RemoveAt(i)
+            end
+            i = i - 1
+        end
+        nodes:Remove(node)
+        node:SetGraph(undefined)
+    end
+
+    /*
+    This action says whether a wire can be made from an output of one box
+    to an input of another.
+    Attribute: Parameter fromNode The box the wire would leave.
+    Attribute: Parameter fromPort The key of an output of that box.
+    Attribute: Parameter toNode The box the wire would enter.
+    Attribute: Parameter toPort The key of an input of that box.
+    Attribute: Returns True if Connect would make the wire.
+    */
+    action CanConnect(ConceptGraphNode fromNode, text fromPort, ConceptGraphNode toNode, text toPort) returns boolean
+        return WhyNotConnect(fromNode, fromPort, toNode, toPort) = ""
+    end
+
+    /*
+    This action says, in a sentence, why a wire can't be made, or returns
+    "" if it can. An input that already has a wire can still be connected:
+    the new wire replaces the old one.
+    Attribute: Parameter fromNode The box the wire would leave.
+    Attribute: Parameter fromPort The key of an output of that box.
+    Attribute: Parameter toNode The box the wire would enter.
+    Attribute: Parameter toPort The key of an input of that box.
+    Attribute: Returns The reason, or "".
+
+    Attribute: Example
+    text reason = graph:WhyNotConnect(add, "value", add, "left")
+    output reason     // I can't connect the box 'Add' (number 2) to itself.
+    */
+    action WhyNotConnect(ConceptGraphNode fromNode, text fromPort, ConceptGraphNode toNode, text toPort) returns text
+        if fromNode = undefined or toNode = undefined
+            return "I can't connect a wire to or from undefined. Give both boxes."
+        end
+        if fromNode:GetGraph() not= me
+            return "I can't connect from " + fromNode:Describe() + ", because it isn't in this graph."
+        end
+        if toNode:GetGraph() not= me
+            return "I can't connect to " + toNode:Describe() + ", because it isn't in this graph."
+        end
+        if fromNode = toNode
+            return "I can't connect " + fromNode:Describe() + " to itself."
+        end
+        ConceptPortDescription outputPort = fromNode:GetKind():GetOutput(fromPort)
+        if outputPort = undefined
+            if fromNode:GetKind():GetInput(fromPort) not= undefined
+                return "I can't connect from '" + fromPort + "' on " + fromNode:Describe() + ", because it is an input. A wire goes from an output to an input."
+            end
+            return "I can't connect from '" + fromPort + "' on " + fromNode:Describe() + ", because it has no output with that key."
+        end
+        ConceptPortDescription inputPort = toNode:GetKind():GetInput(toPort)
+        if inputPort = undefined
+            if toNode:GetKind():GetOutput(toPort) not= undefined
+                return "I can't connect to '" + toPort + "' on " + toNode:Describe() + ", because it is an output. A wire goes from an output to an input."
+            end
+            return "I can't connect to '" + toPort + "' on " + toNode:Describe() + ", because it has no input with that key."
+        end
+        ConceptConnection existing = GetConnectionTo(toNode, toPort)
+        if existing not= undefined and existing:GetFromNode() = fromNode and existing:GetFromPort() = fromPort
+            return "The output '" + outputPort:GetLabel() + "' of " + fromNode:Describe() + " is already connected to the input '" + inputPort:GetLabel() + "' of " + toNode:Describe() + "."
+        end
+        if rules not= undefined and not rules:CanConnect(outputPort, inputPort)
+            return "I can't connect the output '" + outputPort:GetLabel() + "' of " + fromNode:Describe() + " to the input '" + inputPort:GetLabel() + "' of " + toNode:Describe() + ", because the input takes " + inputPort:GetTypeKey() + " and the output gives " + outputPort:GetTypeKey() + "."
+        end
+        if Leads(toNode, fromNode)
+            return "I can't connect " + fromNode:Describe() + " to " + toNode:Describe() + ", because " + fromNode:Describe() + " already uses the value of " + toNode:Describe() + ". That would make a loop."
+        end
+        return ""
+    end
+
+    /*
+    This action makes a wire from an output of one box to an input of
+    another. If the input already has a wire, the new one replaces it. It
+    is an error if the wire can't be made, and the error is the sentence
+    WhyNotConnect gives.
+    Attribute: Parameter fromNode The box the wire leaves.
+    Attribute: Parameter fromPort The key of an output of that box.
+    Attribute: Parameter toNode The box the wire enters.
+    Attribute: Parameter toPort The key of an input of that box.
+    Attribute: Returns The new connection.
+    */
+    action Connect(ConceptGraphNode fromNode, text fromPort, ConceptGraphNode toNode, text toPort) returns ConceptConnection
+        text reason = WhyNotConnect(fromNode, fromPort, toNode, toPort)
+        if reason not= ""
+            alert(reason)
+        end
+        ConceptConnection existing = GetConnectionTo(toNode, toPort)
+        if existing not= undefined
+            connections:Remove(existing)
+        end
+        ConceptConnection connection
+        connection:Setup(fromNode, fromPort, toNode, toPort)
+        connections:Add(connection)
+        return connection
+    end
+
+    /*
+    This action removes a wire. It does nothing if the wire isn't in this
+    graph.
+    Attribute: Parameter connection The wire to remove.
+    */
+    action Disconnect(ConceptConnection connection)
+        if connection not= undefined
+            connections:Remove(connection)
+        end
+    end
+
+    /*
+    This action finds the wire into an input.
+    Attribute: Parameter node The box.
+    Attribute: Parameter inputPort The key of one of its inputs.
+    Attribute: Returns The wire, or undefined if nothing is wired to that input.
+    */
+    action GetConnectionTo(ConceptGraphNode node, text inputPort) returns ConceptConnection
+        integer i = 0
+        repeat while i < connections:GetSize()
+            ConceptConnection connection = connections:Get(i)
+            if connection:GetToNode() = node and connection:GetToPort() = inputPort
+                return connection
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action finds the wires leaving an output, in the order they were
+    made.
+    Attribute: Parameter node The box.
+    Attribute: Parameter outputPort The key of one of its outputs.
+    Attribute: Returns The wires, which may be none.
+    */
+    action GetConnectionsFrom(ConceptGraphNode node, text outputPort) returns Array<ConceptConnection>
+        Array<ConceptConnection> result
+        integer i = 0
+        repeat while i < connections:GetSize()
+            ConceptConnection connection = connections:Get(i)
+            if connection:GetFromNode() = node and connection:GetFromPort() = outputPort
+                result:Add(connection)
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action finds the wires leaving any output of a box, in the order
+    they were made.
+    Attribute: Parameter node The box.
+    Attribute: Returns The wires, which may be none.
+    */
+    action GetConnectionsFrom(ConceptGraphNode node) returns Array<ConceptConnection>
+        Array<ConceptConnection> result
+        integer i = 0
+        repeat while i < connections:GetSize()
+            ConceptConnection connection = connections:Get(i)
+            if connection:GetFromNode() = node
+                result:Add(connection)
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action returns every box, in the order they were added. The
+    array is a copy.
+    Attribute: Returns The boxes.
+    */
+    action GetNodes returns Array<ConceptGraphNode>
+        Array<ConceptGraphNode> result
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            result:Add(nodes:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action returns every wire, in the order they were made. The array
+    is a copy.
+    Attribute: Returns The wires.
+    */
+    action GetConnections returns Array<ConceptConnection>
+        Array<ConceptConnection> result
+        integer i = 0
+        repeat while i < connections:GetSize()
+            result:Add(connections:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action returns the boxes whose kind is a root, such as outputs,
+    in the order they were added. Conversion to a tree starts from them.
+    Attribute: Returns The root boxes, which may be none.
+    */
+    action GetRoots returns Array<ConceptGraphNode>
+        Array<ConceptGraphNode> result
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            if nodes:Get(i):GetKind():IsRoot()
+                result:Add(nodes:Get(i))
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action finds a box by its identifier.
+    Attribute: Parameter identifier The identifier.
+    Attribute: Returns The box, or undefined if the graph has none with that identifier.
+    */
+    action Get(integer identifier) returns ConceptGraphNode
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            if nodes:Get(i):GetIdentifier() = identifier
+                return nodes:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action returns the number of boxes.
+    Attribute: Returns The number of boxes.
+    */
+    action GetSize returns integer
+        return nodes:GetSize()
+    end
+
+    /*
+    Whether the value of start reaches target by following wires forward.
+    It keeps its own list instead of calling itself.
+    */
+    private action Leads(ConceptGraphNode start, ConceptGraphNode target) returns boolean
+        Array<ConceptGraphNode> waiting
+        Array<ConceptGraphNode> seen
+        waiting:Add(start)
+        seen:Add(start)
+        repeat while not waiting:IsEmpty()
+            ConceptGraphNode node = waiting:RemoveFromEnd()
+            if node = target
+                return true
+            end
+            integer i = 0
+            repeat while i < connections:GetSize()
+                ConceptConnection connection = connections:Get(i)
+                if connection:GetFromNode() = node and not seen:Has(connection:GetToNode())
+                    seen:Add(connection:GetToNode())
+                    waiting:Add(connection:GetToNode())
+                end
+                i = i + 1
+            end
+        end
+        return false
+    end
+end

@@ -1,0 +1,130 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Vulkan.VulkanConstants
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputKind
+use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+/*
+The LayoutPlanner class decides how each input of a ShaderDefinition
+reaches the shader on a backend, and records it in an InputLayout.
+
+For 2D shaders, which are drawn in batches, every
+object value is moved into the vertex data, the same way Quorum's control
+shaders do it by hand: each item writes its values into all of its
+vertices, so items with different values still share one batch.
+
+Storage: numbers, integers and booleans take one 32-bit number; vectors
+take one number per component; a Color is packed into one 32-bit word as
+four bytes, like the vertex color.
+*/
+class LayoutPlanner
+    BackendKind backends
+    ShaderValueType types
+    InputKind kinds
+    InputFrequency frequencies
+    VulkanConstants vulkan
+
+    /*
+    This action plans the layout of a definition's inputs on a backend.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter backend A BackendKind value.
+    Attribute: Parameter usesItemSize True if the shader reads the item's size, which then gets a slot.
+    Attribute: Returns The layout.
+    */
+    action Plan(ShaderDefinition definition, integer backend, boolean usesItemSize) returns InputLayout
+        InputLayout layout
+        layout:SetBackend(backend)
+        if backend = backends:VULKAN_GLSL_450
+            layout:SetBaseVertexSize(layout:VULKAN_BASE_VERTEX_SIZE)
+        else
+            layout:SetBaseVertexSize(layout:BASE_VERTEX_SIZE)
+        end
+
+        integer offset = layout:GetBaseVertexSize()
+        integer vertexLocation = layout:VULKAN_FIRST_INPUT_LOCATION
+        integer varyingLocation = layout:VULKAN_FIRST_INPUT_PASS_LOCATION
+        Array<InputDeclaration> declarations = definition:GetInputs()
+        integer i = 0
+        repeat while i < declarations:GetSize()
+            InputDeclaration declaration = declarations:Get(i)
+            if declaration:GetKind() = kinds:VALUE
+                if declaration:GetFrequency() not= frequencies:OBJECT
+                    alert("The input " + declaration:GetName() + " of the shader " + definition:GetName() + " changes per " + frequencies:GetName(declaration:GetFrequency()) + ", but only per-object values can be delivered so far. Declare it with the OBJECT frequency.")
+                end
+                InputSlot slot = PlanValue(declaration)
+                slot:SetAttributeName(layout:INPUT_ATTRIBUTE_PREFIX + declaration:GetName())
+                slot:SetVaryingName(layout:INPUT_PASS_PREFIX + declaration:GetName())
+                slot:SetAccessorName(layout:INPUT_ACCESSOR_PREFIX + declaration:GetName())
+                slot:SetVertexOffset(offset)
+                offset = offset + slot:GetWordCount()
+                if backend = backends:VULKAN_GLSL_450
+                    slot:SetVertexLocation(vertexLocation)
+                    slot:SetVaryingLocation(varyingLocation)
+                    vertexLocation = vertexLocation + 1
+                    varyingLocation = varyingLocation + 1
+                end
+                layout:AddSlot(slot)
+            end
+            i = i + 1
+        end
+
+        // Provided values are added only when the shader reads them.
+        if usesItemSize
+            InputDeclaration sizeDeclaration
+            sizeDeclaration:SetName(layout:ITEM_SIZE)
+            sizeDeclaration:SetValueType(types:VECTOR2)
+            InputSlot slot = PlanValue(sizeDeclaration)
+            slot:SetProvidedValue(layout:ITEM_SIZE)
+            slot:SetAttributeName(layout:PROVIDED_ATTRIBUTE_PREFIX + layout:ITEM_SIZE)
+            slot:SetVaryingName(layout:PROVIDED_PASS_PREFIX + layout:ITEM_SIZE)
+            slot:SetAccessorName(layout:PROVIDED_ACCESSOR_PREFIX + layout:ITEM_SIZE)
+            slot:SetVertexOffset(offset)
+            offset = offset + slot:GetWordCount()
+            if backend = backends:VULKAN_GLSL_450
+                slot:SetVertexLocation(vertexLocation)
+                slot:SetVaryingLocation(varyingLocation)
+            end
+            layout:AddSlot(slot)
+        end
+        return layout
+    end
+
+    private action PlanValue(InputDeclaration declaration) returns InputSlot
+        InputSlot slot
+        slot:SetDeclaration(declaration)
+        integer type = declaration:GetValueType()
+        if type = types:COLOR
+            slot:SetWordCount(1)
+            slot:SetStorageType("vec4")
+            slot:SetPackedColor(true)
+            slot:SetVulkanFormat(vulkan:FORMAT_R8G8B8A8_UNORM)
+        elseif type = types:VECTOR2
+            PlanVector(slot, type, vulkan:FORMAT_R32G32_SFLOAT)
+        elseif type = types:VECTOR3
+            PlanVector(slot, type, vulkan:FORMAT_R32G32B32_SFLOAT)
+        elseif type = types:VECTOR4
+            PlanVector(slot, type, vulkan:FORMAT_R32G32B32A32_SFLOAT)
+        else
+            // Numbers, integers and booleans are all stored as one float; the
+            // accessor turns them back into int or bool.
+            slot:SetWordCount(1)
+            slot:SetStorageType("float")
+            slot:SetVulkanFormat(vulkan:FORMAT_R32_SFLOAT)
+        end
+        return slot
+    end
+
+    // A vector takes one 32-bit word per component.
+    private action PlanVector(InputSlot slot, integer type, integer vulkanFormat)
+        integer size = types:ToShaderType(type):GetSize()
+        slot:SetWordCount(size)
+        slot:SetStorageType("vec" + size)
+        slot:SetVulkanFormat(vulkanFormat)
+    end
+end

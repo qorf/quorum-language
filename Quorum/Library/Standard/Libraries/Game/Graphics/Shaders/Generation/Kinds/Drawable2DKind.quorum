@@ -1,0 +1,264 @@
+package Libraries.Game.Graphics.Shaders.Generation.Kinds
+
+use Libraries.Game.Graphics.Shaders.Tree.ShaderProvidedValue
+use Libraries.Game.Graphics.Shaders.Tree.ShaderResource
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Game.Graphics.Shaders.DefaultAttributeNames
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypeRules
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTreeFactory
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
+use Libraries.Game.Graphics.Shaders.Tree.Structure.all
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+/*
+The Drawable2DKind class is the template for 2D shaders for Drawables. It
+puts a definition's statements into a whole shader tree, with what every
+2D shader has, in terms no graphics system owns:
+- the vertex stage reads the corner's position, color and texture
+  coordinates, and on Vulkan the texture's index;
+- each input in the layout is read from the vertex data and passed,
+  unchanged, to the fragment stage;
+- the vertex stage runs the definition's vertex statements on a copy of
+  the position, passes the standard values on, and transforms the position
+  by the camera;
+- the fragment stage reads the passed values and the item's texture, runs
+  the definition's fragment statements, and outputs a color.
+
+Without fragment statements, the shader draws like Quorum's default 2D
+shader: the vertex color times the texture's color.
+
+Statements written in GLSL with Code read values through accessor
+functions, such as input_tint(), provided_textureCoordinates(), provided_vertexColor(),
+provided_texture(coordinates) and provided_itemSize(). They are added only when a
+stage has such code.
+
+A writer for a graphics system, such as GLSLWriter, turns the tree into
+text.
+*/
+class Drawable2DKind
+    ShaderTypes types
+    ShaderValueType valueTypes
+    ShaderStage stages
+    ShaderTreeFactory factory
+    ShaderResource resources
+    ShaderProvidedValue providedValues
+    DefaultAttributeNames attributeNames
+
+    /*
+    This action builds the shader's tree.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter layout How its inputs reach it on the backend.
+    Attribute: Returns The tree, with a vertex and a fragment stage.
+    */
+    action Build(ShaderDefinition definition, InputLayout layout) returns ShaderProgramNode
+        ShaderProgramNode program
+        program:SetShaderName(definition:GetName())
+
+        BlockNode fragmentStatements = GetFragmentStatements(definition)
+        ShaderFeatureCollector raw
+        raw:Collect(definition:GetVertexBlock())
+        raw:Collect(fragmentStatements)
+        boolean accessors = raw:HasRawCode()
+
+        StageNode vertex = factory:Stage(stages:VERTEX, definition:GetName() + " vertex")
+        StageNode fragment = factory:Stage(stages:FRAGMENT, definition:GetName() + " fragment")
+        BuildVertex(definition, layout, vertex, accessors)
+        BuildFragment(definition, layout, fragment, fragmentStatements, accessors)
+        program:Add(vertex)
+        program:Add(fragment)
+        return program
+    end
+
+    /*
+    This action returns the fragment statements: the definition's, or the
+    default 2D shader's if it has none.
+    */
+    action GetFragmentStatements(ShaderDefinition definition) returns BlockNode
+        BlockNode block = definition:GetFragmentBlock()
+        if not block:IsEmpty()
+            return block
+        end
+        BlockNode fallback
+        ShaderNode color = factory:Multiply(factory:ProvidedValue(providedValues:VERTEX_COLOR), factory:SampleItemTexture(), types:Vector(4))
+        fallback:Add(factory:Output(color))
+        return fallback
+    end
+
+    private action GetStorageType(InputSlot slot) returns ShaderType
+        text storage = slot:GetStorageType()
+        if storage = "vec2"
+            return types:Vector(2)
+        elseif storage = "vec3"
+            return types:Vector(3)
+        elseif storage = "vec4"
+            return types:Vector(4)
+        end
+        return types:Number()
+    end
+
+    private action BuildVertex(ShaderDefinition definition, InputLayout layout, StageNode stage, boolean accessors)
+        ShaderNode interface = stage:GetInterface()
+        interface:Add(factory:StageInput(stages:POSITION_NAME, attributeNames:POSITION, layout:POSITION_LOCATION, types:Vector(4), false))
+        interface:Add(factory:StageInput(stages:COLOR_NAME, attributeNames:COLOR, layout:COLOR_LOCATION, types:Vector(4), false))
+        interface:Add(factory:StageInput(stages:TEXTURE_COORDINATES_NAME, attributeNames:TEXTURE_COORDINATES + "0", layout:TEXTURE_COORDINATES_LOCATION, types:Vector(2), false))
+        interface:Add(factory:StageInput(stages:TEXTURE_INDEX_NAME, layout:TEXTURE_INDEX_ATTRIBUTE, layout:TEXTURE_INDEX_LOCATION, types:UnsignedInteger(), true))
+        Array<InputSlot> slots = layout:GetSlots()
+        integer i = 0
+        repeat while i < slots:GetSize()
+            InputSlot slot = slots:Get(i)
+            interface:Add(factory:StageInput(slot:GetAttributeName(), slot:GetAttributeName(), slot:GetVertexLocation(), GetStorageType(slot), false))
+            i = i + 1
+        end
+        interface:Add(factory:Resource(resources:CAMERA))
+        AddPasses(layout, interface)
+        interface:Add(factory:StageOutput(stages:CLIP_POSITION_NAME, "", -1, types:Vector(4)))
+
+        ShaderNode functions = stage:GetFunctions()
+        if accessors
+            AddAccessors(layout, functions)
+        end
+        AddCalledFunctions(definition, definition:GetVertexBlock(), functions)
+
+        ShaderNode block = stage:GetEntry():GetShaderChild(0)
+        block:Add(factory:Variable(stages:POSITION_NAME, factory:StageInputRead(stages:POSITION_NAME, types:Vector(4))))
+        AddCopies(definition:GetVertexBlock(), block)
+        block:Add(factory:Assign(factory:PassRead(stages:COLOR_NAME, types:Vector(4)), factory:StageInputRead(stages:COLOR_NAME, types:Vector(4))))
+        block:Add(factory:Assign(factory:PassRead(stages:TEXTURE_COORDINATES_NAME, types:Vector(2)), factory:StageInputRead(stages:TEXTURE_COORDINATES_NAME, types:Vector(2))))
+        block:Add(factory:Assign(factory:PassRead(stages:TEXTURE_INDEX_NAME, types:UnsignedInteger()), factory:StageInputRead(stages:TEXTURE_INDEX_NAME, types:UnsignedInteger())))
+        i = 0
+        repeat while i < slots:GetSize()
+            InputSlot slot = slots:Get(i)
+            ShaderType storage = GetStorageType(slot)
+            block:Add(factory:Assign(factory:PassRead(slot:GetVaryingName(), storage), factory:StageInputRead(slot:GetAttributeName(), storage)))
+            i = i + 1
+        end
+        ShaderNode transformed = factory:Multiply(factory:ResourceRead(resources:CAMERA), factory:VariableRead(stages:POSITION_NAME, types:Vector(4)), types:Vector(4))
+        block:Add(factory:Assign(factory:StageOutputRead(stages:CLIP_POSITION_NAME, types:Vector(4)), transformed))
+    end
+
+    // The values passed from the vertex stage to the fragment stage, which both declare.
+    private action AddPasses(InputLayout layout, ShaderNode interface)
+        interface:Add(factory:Pass(stages:COLOR_NAME, layout:COLOR_PASS, layout:COLOR_PASS_LOCATION, types:Vector(4), false, false))
+        interface:Add(factory:Pass(stages:TEXTURE_COORDINATES_NAME, layout:TEXTURE_COORDINATES_PASS, layout:TEXTURE_COORDINATES_PASS_LOCATION, types:Vector(2), false, false))
+        interface:Add(factory:Pass(stages:TEXTURE_INDEX_NAME, layout:TEXTURE_INDEX_PASS, layout:TEXTURE_INDEX_PASS_LOCATION, types:UnsignedInteger(), true, true))
+        Array<InputSlot> slots = layout:GetSlots()
+        integer i = 0
+        repeat while i < slots:GetSize()
+            InputSlot slot = slots:Get(i)
+            interface:Add(factory:Pass(slot:GetVaryingName(), slot:GetVaryingName(), slot:GetVaryingLocation(), GetStorageType(slot), true, false))
+            i = i + 1
+        end
+    end
+
+    private action BuildFragment(ShaderDefinition definition, InputLayout layout, StageNode stage, BlockNode statements, boolean accessors)
+        ShaderNode interface = stage:GetInterface()
+        AddPasses(layout, interface)
+        interface:Add(factory:Resource(resources:ITEM_TEXTURE))
+        interface:Add(factory:StageOutput(stages:COLOR_OUTPUT_NAME, layout:COLOR_OUTPUT, layout:COLOR_OUTPUT_LOCATION, types:Vector(4)))
+
+        ShaderNode functions = stage:GetFunctions()
+        if accessors
+            AddAccessors(layout, functions)
+            FunctionNode texture = factory:Function(layout:PROVIDED_ACCESSOR_PREFIX + "texture", types:Vector(4))
+            factory:AddParameter(texture, "coordinates", types:Vector(2))
+            texture:GetBlock():Add(factory:Return(factory:Sample(factory:ResourceRead(resources:ITEM_TEXTURE), factory:VariableRead("coordinates", types:Vector(2)))))
+            functions:Add(texture)
+            FunctionNode coordinates = factory:Function(layout:PROVIDED_ACCESSOR_PREFIX + "textureCoordinates", types:Vector(2))
+            coordinates:GetBlock():Add(factory:Return(factory:ProvidedValue(providedValues:TEXTURE_COORDINATES)))
+            functions:Add(coordinates)
+            FunctionNode color = factory:Function(layout:PROVIDED_ACCESSOR_PREFIX + "vertexColor", types:Vector(4))
+            color:GetBlock():Add(factory:Return(factory:ProvidedValue(providedValues:VERTEX_COLOR)))
+            functions:Add(color)
+        end
+        AddCalledFunctions(definition, statements, functions)
+
+        AddCopies(statements, stage:GetEntry():GetShaderChild(0))
+    end
+
+    // Adds input_name() for each input, and provided_name() for each provided value, in the layout.
+    private action AddAccessors(InputLayout layout, ShaderNode functions)
+        Array<InputSlot> slots = layout:GetSlots()
+        integer i = 0
+        repeat while i < slots:GetSize()
+            InputSlot slot = slots:Get(i)
+            ShaderType type = valueTypes:ToShaderType(slot:GetDeclaration():GetValueType())
+            FunctionNode accessor = factory:Function(slot:GetAccessorName(), type)
+            ShaderNode value = undefined
+            if slot:IsProvidedValue()
+                value = factory:ProvidedValue(providedValues:ITEM_SIZE)
+            else
+                value = factory:ParameterRead(slot:GetName(), type)
+            end
+            accessor:GetBlock():Add(factory:Return(value))
+            functions:Add(accessor)
+            i = i + 1
+        end
+    end
+
+    private action AddCopies(ShaderNode from, ShaderNode into)
+        integer i = 0
+        repeat while i < from:GetSize()
+            into:Add(from:Get(i):CopyTree())
+            i = i + 1
+        end
+    end
+
+    // Adds copies of the helper functions the statements call, and those
+    // they call in turn, in the order they were made.
+    private action AddCalledFunctions(ShaderDefinition definition, ShaderNode statements, ShaderNode functions)
+        Array<FunctionNode> made = definition:GetFunctionNodes()
+        if made:IsEmpty()
+            return now
+        end
+        ShaderTypeRules rules = definition:GetTypeRules()
+        HashTable<text, FunctionNode> byKey
+        integer i = 0
+        repeat while i < made:GetSize()
+            byKey:Add(rules:GetFunctionKey(made:Get(i)), made:Get(i))
+            i = i + 1
+        end
+
+        HashTable<text, boolean> needed
+        Array<text> waiting
+        ShaderFeatureCollector collector
+        collector:Collect(statements)
+        AddKeys(collector:GetCalls(), needed, waiting)
+        repeat while not waiting:IsEmpty()
+            text key = waiting:RemoveFromEnd()
+            if byKey:HasKey(key)
+                ShaderFeatureCollector inner
+                inner:Collect(byKey:GetValue(key))
+                AddKeys(inner:GetCalls(), needed, waiting)
+            end
+        end
+
+        i = 0
+        repeat while i < made:GetSize()
+            FunctionNode function = made:Get(i)
+            if needed:HasKey(rules:GetFunctionKey(function))
+                functions:Add(function:CopyTree())
+            end
+            i = i + 1
+        end
+    end
+
+    private action AddKeys(Array<text> keys, HashTable<text, boolean> needed, Array<text> waiting)
+        integer i = 0
+        repeat while i < keys:GetSize()
+            text key = keys:Get(i)
+            if not needed:HasKey(key)
+                needed:Add(key, true)
+                waiting:Add(key)
+            end
+            i = i + 1
+        end
+    end
+end

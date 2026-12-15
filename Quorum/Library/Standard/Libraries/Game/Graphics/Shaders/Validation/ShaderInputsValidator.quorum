@@ -1,0 +1,225 @@
+package Libraries.Game.Graphics.Shaders.Validation
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputKind
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.ShaderInputs
+use Libraries.Game.Graphics.Shaders.ShaderValue
+
+/*
+The ShaderInputsValidator class checks a ShaderInputs against the inputs a
+ShaderDefinition declares and writes each problem as a sentence. Messages
+put the most important part first and name the shader and input, so they
+read well aloud.
+
+The rules:
+    An undeclared name is an error, with up to three suggestions, unless
+    AllowExtraInputs is on. With it on, an undeclared name is ignored unless
+    it is a close misspelling of a declared input that wasn't set.
+    A value of the wrong type is an error. An integer is accepted for a
+    number input, because whole-number literals in Quorum are integers.
+    A required input that wasn't set is an error.
+*/
+class ShaderInputsValidator
+    ShaderValueType types
+    InputKind kinds
+    NameSuggester suggester
+    public constant integer MAXIMUM_LISTED_INPUTS = 12
+
+    /*
+    This action returns every problem with the inputs for the shader, or an
+    empty array if there are none.
+    */
+    action Validate(ShaderDefinition shader, ShaderInputs inputs) returns Array<text>
+        Array<text> problems = CheckSetInputs(shader, inputs)
+        Array<InputDeclaration> declarations = shader:GetInputs()
+        integer i = 0
+        repeat while i < declarations:GetSize()
+            InputDeclaration declaration = declarations:Get(i)
+            if declaration:IsRequired() and not inputs:Has(declaration:GetName())
+                problems:Add("The shader " + Quote(shader:GetName()) + " needs a value for " + Quote(declaration:GetName()) + " (" + types:GetName(declaration:GetValueType()) + "), but none was set.")
+            end
+            i = i + 1
+        end
+        return problems
+    end
+
+    /*
+    This action checks one value by name, returning a sentence describing the
+    problem, or "" if there is none.
+    */
+    /*
+    This action checks each value and texture the inputs set against the
+    shader's declarations, but not whether required inputs are missing.
+    Attribute: Returns The problems, or an empty array.
+    */
+    action CheckSetInputs(ShaderDefinition shader, ShaderInputs inputs) returns Array<text>
+        Array<text> problems
+        Array<text> names = inputs:GetNames()
+        integer i = 0
+        repeat while i < names:GetSize()
+            text name = names:Get(i)
+            text problem = ""
+            ShaderValue value = inputs:Get(name)
+            if value not= undefined
+                problem = CheckOne(shader, inputs, name, value)
+            else
+                problem = CheckTextureName(shader, inputs, name)
+            end
+            if problem not= ""
+                problems:Add(problem)
+            end
+            i = i + 1
+        end
+        return problems
+    end
+
+    /*
+    This action checks one value against the shader's declaration of it.
+    Attribute: Parameter shader The shader.
+    Attribute: Parameter inputs The inputs the value belongs to.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    Attribute: Returns The problem, or "" if there is none.
+    */
+    action CheckOne(ShaderDefinition shader, ShaderInputs inputs, text name, ShaderValue value) returns text
+        InputDeclaration declaration = shader:GetInput(name)
+        if declaration = undefined
+            return CheckUndeclared(shader, inputs, name)
+        end
+        if declaration:GetKind() not= kinds:VALUE
+            return "The input " + Quote(name) + " of the shader " + Quote(shader:GetName()) + " is a " + kinds:GetName(declaration:GetKind()) + ", not a value. Use SetTexture for textures."
+        end
+        integer expected = declaration:GetValueType()
+        integer given = value:GetType()
+        if expected = given
+            return ""
+        end
+        if expected = types:NUMBER and given = types:INTEGER
+            return ""
+        end
+        return "The shader " + Quote(shader:GetName()) + " expects " + Quote(name) + " to be " + Article(types:GetName(expected)) + ", but it was given " + Article(types:GetName(given)) + "."
+    end
+
+    /*
+    This action checks a texture's name, returning a sentence describing the
+    problem, or "" if there is none.
+    */
+    action CheckTextureName(ShaderDefinition shader, ShaderInputs inputs, text name) returns text
+        InputDeclaration declaration = shader:GetInput(name)
+        if declaration = undefined
+            return CheckUndeclared(shader, inputs, name)
+        end
+        if declaration:GetKind() not= kinds:TEXTURE
+            return "The input " + Quote(name) + " of the shader " + Quote(shader:GetName()) + " is " + Article(types:GetName(declaration:GetValueType())) + ", not a texture."
+        end
+        return ""
+    end
+
+    /*
+    This action decides what to say about a name the shader doesn't declare.
+    */
+    private action CheckUndeclared(ShaderDefinition shader, ShaderInputs inputs, text name) returns text
+        Array<text> declared = shader:GetInputNames()
+        if inputs:IsAllowingExtraInputs()
+            // Extra names are allowed, but a near miss of an input that was
+            // never set is still reported: it is almost always a typo.
+            Array<text> unset
+            integer i = 0
+            repeat while i < declared:GetSize()
+                text candidate = declared:Get(i)
+                if not inputs:Has(candidate) and suggester:IsClose(name, candidate)
+                    unset:Add(candidate)
+                end
+                i = i + 1
+            end
+            if unset:GetSize() = 0
+                return ""
+            end
+            Array<text> suggestions = suggester:Suggest(name, unset)
+            return "I couldn't use the input " + Quote(name) + " for the shader " + Quote(shader:GetName()) + ". Extra inputs are allowed, but this looks like a misspelling. " + DescribeSuggestions(name, suggestions) + " " + ListInputs(shader)
+        end
+        Array<text> suggestions = suggester:Suggest(name, declared)
+        text message = "I couldn't use the input " + Quote(name) + " for the shader " + Quote(shader:GetName()) + "."
+        if suggestions:GetSize() > 0
+            message = message + " " + DescribeSuggestions(name, suggestions)
+        else
+            message = message + " It has no input with a similar name."
+        end
+        return message + " " + ListInputs(shader)
+    end
+
+    /*
+    This action writes the "did you mean" part of a message.
+    */
+    private action DescribeSuggestions(text name, Array<text> suggestions) returns text
+        if suggestions:GetSize() = 0
+            return ""
+        end
+        text first = suggestions:Get(0)
+        text start = "Did you mean "
+        if suggester:Normalize(first) = suggester:Normalize(name)
+            start = "Names are case-sensitive. Did you mean "
+        end
+        if suggestions:GetSize() = 1
+            return start + Quote(first) + "?"
+        end
+        text result = start + Quote(first)
+        integer i = 1
+        repeat while i < suggestions:GetSize()
+            if i = suggestions:GetSize() - 1
+                result = result + " or " + Quote(suggestions:Get(i))
+            else
+                result = result + ", " + Quote(suggestions:Get(i))
+            end
+            i = i + 1
+        end
+        return result + "?"
+    end
+
+    /*
+    This action lists the shader's inputs with their types, or says how many
+    there are when there are more than twelve.
+    */
+    private action ListInputs(ShaderDefinition shader) returns text
+        Array<InputDeclaration> declarations = shader:GetInputs()
+        if declarations:GetSize() = 0
+            return "This shader has no inputs."
+        end
+        if declarations:GetSize() > MAXIMUM_LISTED_INPUTS
+            return "This shader has " + declarations:GetSize() + " inputs."
+        end
+        text result = "This shader's inputs are: "
+        integer i = 0
+        repeat while i < declarations:GetSize()
+            InputDeclaration declaration = declarations:Get(i)
+            if i > 0
+                result = result + ", "
+            end
+            text typeName = types:GetName(declaration:GetValueType())
+            if declaration:GetKind() not= kinds:VALUE
+                typeName = kinds:GetName(declaration:GetKind())
+            end
+            result = result + declaration:GetName() + " (" + typeName + ")"
+            i = i + 1
+        end
+        return result + "."
+    end
+
+    private action Quote(text value) returns text
+        text quote = ""
+        quote = quote:GetDoubleQuote()
+        return quote + value + quote
+    end
+
+    private action Article(text typeName) returns text
+        text first = typeName:GetSubtext(0, 1)
+        first = first:ToLowerCase()
+        if first = "a" or first = "e" or first = "i" or first = "o" or first = "u"
+            return "an " + typeName
+        end
+        return "a " + typeName
+    end
+end
