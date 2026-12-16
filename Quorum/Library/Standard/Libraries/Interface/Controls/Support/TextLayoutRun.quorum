@@ -1,0 +1,305 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Data.Documents.DocumentNode
+use Libraries.Data.Documents.RunStyle
+
+/*
+    TextLayoutRun is a piece of a block's text in one font and look. Start
+    is the index of its first character in the whole text the layout
+    shows. A run may instead hold a picture, which takes the width and
+    height given and stands for one character.
+*/
+class TextLayoutRun
+    text value = ""
+    TextLayoutFont font
+    integer start = 0
+    text color = ""
+    text backgroundColor = ""
+    boolean underline = false
+    boolean strikeThrough = false
+    text linkAddress = ""
+    number baselineShift = 0
+    DocumentNode picture = undefined
+    number pictureWidth = 0
+    number pictureHeight = 0
+    /*
+        The document style the run came from, so screen readers can be told
+        what the text is (bold, a link, code and so on) rather than only how
+        it looks. Undefined for text the layout adds itself, such as a
+        table caption.
+    */
+    RunStyle style = undefined
+
+    /*
+        True for a footnote reference's number, which is drawn raised.
+    */
+    boolean footnoteMark = false
+
+    /*
+        Returns the run's text.
+
+        Attribute: Returns The text.
+    */
+    action GetText returns text
+        return value
+    end
+
+    /*
+        Sets the run's text.
+
+        Attribute: Parameter newValue The text.
+    */
+    action SetText(text newValue)
+        value = newValue
+    end
+
+    /*
+        Returns the run's font.
+
+        Attribute: Returns The font.
+    */
+    action GetFont returns TextLayoutFont
+        return font
+    end
+
+    /*
+        Sets the run's font.
+
+        Attribute: Parameter newFont The font.
+    */
+    action SetFont(TextLayoutFont newFont)
+        font = newFont
+    end
+
+    /*
+        Returns the index of the run's first character in the whole text.
+
+        Attribute: Returns The index.
+    */
+    action GetStart returns integer
+        return start
+    end
+
+    /*
+        Sets the index of the run's first character in the whole text.
+
+        Attribute: Parameter newValue The index.
+    */
+    action SetStart(integer newValue)
+        start = newValue
+    end
+
+    /*
+        Returns the index just after the run's last character. A picture run
+        counts as one character.
+
+        Attribute: Returns The index.
+    */
+    action GetFinish returns integer
+        if picture not= undefined
+            return start + 1
+        end
+        return start + value:GetSize()
+    end
+
+    /*
+        Returns the color of the run's text as #RRGGBB, or an empty text for
+        the default.
+
+        Attribute: Returns The color.
+    */
+    action GetColor returns text
+        return color
+    end
+
+    /*
+        Sets the color of the run's text as #RRGGBB; an empty text means the
+        default.
+
+        Attribute: Parameter newValue The color.
+    */
+    action SetColor(text newValue)
+        color = newValue
+    end
+
+    /*
+        Returns the color behind the run as #RRGGBB, or an empty text for none.
+
+        Attribute: Returns The color.
+    */
+    action GetBackgroundColor returns text
+        return backgroundColor
+    end
+
+    /*
+        Sets the color behind the run as #RRGGBB; an empty text means none.
+
+        Attribute: Parameter newValue The color.
+    */
+    action SetBackgroundColor(text newValue)
+        backgroundColor = newValue
+    end
+
+    /*
+        Returns whether the run is underlined.
+
+        Attribute: Returns True if the run is underlined.
+    */
+    action IsUnderline returns boolean
+        return underline
+    end
+
+    /*
+        Sets whether the run is underlined.
+
+        Attribute: Parameter newValue True to underline.
+    */
+    action SetUnderline(boolean newValue)
+        underline = newValue
+    end
+
+    /*
+        Returns whether the run has a line through it.
+
+        Attribute: Returns True if the run is struck through.
+    */
+    action IsStrikeThrough returns boolean
+        return strikeThrough
+    end
+
+    /*
+        Sets whether the run has a line through it.
+
+        Attribute: Parameter newValue True to strike through.
+    */
+    action SetStrikeThrough(boolean newValue)
+        strikeThrough = newValue
+    end
+
+    /*
+        Returns the address the run links to, or an empty text if it is not a
+        link.
+
+        Attribute: Returns The address.
+    */
+    action GetLinkAddress returns text
+        return linkAddress
+    end
+
+    /*
+        Sets the address the run links to; an empty text means it is not a
+        link.
+
+        Attribute: Parameter newValue The address.
+    */
+    action SetLinkAddress(text newValue)
+        linkAddress = newValue
+    end
+
+    /*
+        Returns how far the run sits above the baseline; negative is below.
+
+        Attribute: Returns The distance.
+    */
+    action GetBaselineShift returns number
+        return baselineShift
+    end
+
+    /*
+        Sets how far the run sits above the baseline; negative is below.
+
+        Attribute: Parameter newValue The distance.
+    */
+    action SetBaselineShift(number newValue)
+        baselineShift = newValue
+    end
+
+    /*
+        Returns the picture node the run holds, or undefined if it holds text.
+
+        Attribute: Returns The picture node.
+    */
+    action GetPicture returns DocumentNode
+        return picture
+    end
+
+    /*
+        Makes the run hold a picture of the given size, which stands for one
+        character.
+
+        Attribute: Parameter node The picture node.
+        Attribute: Parameter width The width to draw the picture.
+        Attribute: Parameter height The height to draw the picture.
+    */
+    action SetPicture(DocumentNode node, number width, number height)
+        picture = node
+        pictureWidth = width
+        pictureHeight = height
+    end
+
+    /*
+        Returns whether the run holds a picture.
+
+        Attribute: Returns True if the run holds a picture.
+    */
+    action IsPicture returns boolean
+        return picture not= undefined
+    end
+
+    /*
+        Returns the width to draw the run's picture.
+
+        Attribute: Returns The width.
+    */
+    action GetPictureWidth returns number
+        return pictureWidth
+    end
+
+    /*
+        Returns the height to draw the run's picture.
+
+        Attribute: Returns The height.
+    */
+    action GetPictureHeight returns number
+        return pictureHeight
+    end
+
+    /*
+        Returns the document style the run came from, such as strong text or
+        a link.
+
+        Attribute: Returns The style, or undefined for text the layout added
+        itself.
+    */
+    action GetStyle returns RunStyle
+        return style
+    end
+
+    /*
+        Sets the document style the run came from.
+
+        Attribute: Parameter newValue The style.
+    */
+    action SetStyle(RunStyle newValue)
+        style = newValue
+    end
+
+    /*
+        Returns whether the run is a footnote reference's number, drawn
+        raised like superscript.
+
+        Attribute: Returns True for a footnote reference.
+    */
+    action IsFootnoteMark returns boolean
+        return footnoteMark
+    end
+
+    /*
+        Sets whether the run is a footnote reference's number.
+
+        Attribute: Parameter newValue True for a footnote reference.
+    */
+    action SetFootnoteMark(boolean newValue)
+        footnoteMark = newValue
+    end
+end

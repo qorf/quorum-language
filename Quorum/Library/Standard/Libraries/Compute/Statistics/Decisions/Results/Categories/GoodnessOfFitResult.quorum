@@ -1,0 +1,98 @@
+package Libraries.Compute.Statistics.Decisions.Results.Categories
+
+use Libraries.Compute.Math
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Analysis.EffectSizeInterval
+
+/*
+    The GoodnessOfFitResult class is the result of Pearson's chi-squared
+    goodness-of-fit test.
+
+    Pearson's chi-squared goodness-of-fit test: whether a categorical
+    output's groups are equally common. From CompareCounts.
+
+    The model's significance: chi-squared, with (categories - 1) degrees of
+    freedom, and its p-value.
+
+    A TestResultListener receives it in VisitGoodnessOfFit.
+
+    How a design leads here:
+        - the variables: one categorical output and no inputs, so Choose
+          picks a comparison of counts (COMPARE_COUNTS);
+        - the library: whether the output's groups are equally common (the
+          standard library's CompareCounts).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Categories.GoodnessOfFitResult
+
+    // an imaginary study's data: Passed is categorical (Yes or No)
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalOutput("Passed")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    GoodnessOfFitResult fit = cast(GoodnessOfFitResult, result)
+    output "chi-squared = " + fit:GetChiSquared() + ", p = " + fit:GetProbability()
+*/
+class GoodnessOfFitResult is CompareCategoriesResult
+    // the expected proportions in words, when PreparedTest's SetExpectedProportions or SetExpectedCounts set them
+    text expectedText = ""
+
+    /*
+        Sets the expected proportions in words, such as "Biology .40,
+        Business .30", when the test compared the categories with expected
+        proportions or counts rather than equal ones. TestRunner calls this.
+    */
+    action SetExpectedText(text value)
+        expectedText = value
+    end
+
+    /* Returns the goodness-of-fit test in APA style: chi-squared with its degrees of freedom and N, p, and Cohen's w with its 95% confidence interval (the noncentral chi-squared). */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        EffectSizeInterval interval
+        Math math
+        if not HasModelSignificance()
+            return ""
+        end
+        text expected = "equally common"
+        if expectedText not= ""
+            expected = "the expected proportions (" + expectedText + ")"
+        end
+        text verdict = "The categories of " + GetOutcome() + " were not significantly different from " + expected
+        if apa:IsSignificant(GetModelSignificance())
+            verdict = "The categories of " + GetOutcome() + " were significantly different from " + expected
+        end
+        text result = verdict + ", χ²(" + apa:Whole(GetDegreesOfFreedom())
+        integer n = GetSampleSize()
+        if n > 0
+            result = result + ", N = " + n
+        end
+        result = result + ") = " + apa:Fixed(GetChiSquared(), 2) + ", " + apa:Probability(GetModelSignificance())
+        if n > 0
+            Array<number> lambda = interval:ChiSquaredNoncentrality(GetChiSquared(), GetDegreesOfFreedom(), 0.95)
+            Array<number> bounds
+            bounds:Add(math:SquareRoot(lambda:Get(0) / n))
+            bounds:Add(math:SquareRoot(lambda:Get(1) / n))
+            result = result + ", w = " + apa:Fixed(math:SquareRoot(GetChiSquared() / n), 2) + apa:Interval(bounds, false)
+        end
+        return result + "."
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "chi-squared goodness-of-fit test"
+    end
+
+    /* Calls the listener's VisitGoodnessOfFit. */
+    action Visit(TestResultListener listener)
+        listener:VisitGoodnessOfFit(me)
+    end
+end

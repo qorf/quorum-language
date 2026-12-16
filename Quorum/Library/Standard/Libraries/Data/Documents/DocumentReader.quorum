@@ -1,0 +1,69 @@
+package Libraries.Data.Documents
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.System.File
+
+/*
+    DocumentReader is what every reader of a file format has in common:
+    it reads a file, or a file's bytes, into one Document tree. Programs
+    can then change the tree or write it to any format with a
+    DocumentWriter, without knowing which format it came from.
+
+    Formats don't all hold the same things, so some details are lost on
+    the way in, such as a Word file's page margins. A reader never stops
+    for these: it reads what it can and lists the rest as problems. If a
+    file can't be read at all, Read returns an empty document and
+    GetProblems holds a serious problem saying why.
+
+    The readers are MarkdownReader, WordDocumentReader, PagesDocumentReader
+    and PortableDocumentDocumentReader.
+
+    Any reader and any writer can be paired, as the example does.
+
+    Attribute: Example
+    use Libraries.Data.Documents.Document
+    use Libraries.Data.Documents.DocumentReader
+    use Libraries.Data.Documents.DocumentWriter
+    use Libraries.Data.Formats.Markdown.MarkdownReader
+    use Libraries.Data.Formats.WordDocument.WordDocumentWriter
+    use Libraries.System.File
+
+    MarkdownReader markdown
+    DocumentReader reader = markdown
+    WordDocumentWriter word
+    DocumentWriter writer = word
+
+    File source
+    source:SetPath("notes.md")
+    File target
+    target:SetPath("notes.docx")
+    Document document = reader:Read(source)
+    writer:Write(document, target)
+*/
+class DocumentReader
+    /*
+        Reads a file into a document.
+
+        Attribute: Parameter file The file to read.
+        Attribute: Returns The document. If the file can't be read, it is empty and GetProblems says why.
+    */
+    blueprint action Read(File file) returns Document
+
+    /*
+        Reads a file's bytes into a document, for files that don't come
+        from a folder, such as an upload to a web page.
+
+        Attribute: Parameter bytes The file's bytes.
+        Attribute: Returns The document. If the bytes can't be read, it is empty and GetProblems says why.
+    */
+    blueprint action Read(ByteArray bytes) returns Document
+
+    /*
+        Returns what the last Read could not handle fully, such as parts of
+        the file it left out, in the order found.
+
+        Attribute: Returns The problems.
+    */
+    blueprint action GetProblems returns Array<DocumentProblem>
+end

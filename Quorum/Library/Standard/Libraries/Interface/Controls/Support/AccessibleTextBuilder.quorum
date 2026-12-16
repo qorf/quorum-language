@@ -1,0 +1,513 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Containers.Array
+use Libraries.Data.Documents.all
+use Libraries.Interface.Controls.TextRange
+use Libraries.Interface.Controls.TextStructure
+use Libraries.Interface.Controls.Support.TextLayoutBlock
+use Libraries.Interface.Controls.Support.TextLayoutRun
+
+/*
+    AccessibleTextBuilder describes a laid out document's structure and
+    styles for screen readers, as the ranges of a TextStructure: headings
+    and their levels, paragraphs, quotes, code blocks, lists and their
+    items, table rows and cells, links, strong and emphasized text, code,
+    pictures and their descriptions, and the language. RichTextBox gives the
+    result to the accessibility system through GetAccessibleStructure.
+
+    It reads the blocks DocumentLayoutBuilder made, so the ranges index the
+    same plain text the box shows. Blocks give the block ranges; the
+    document nodes above each block give the ranges that hold several blocks
+    (a list, a list item, a quote, a table and its rows); and each run's
+    document style gives the ranges inside a block (bold, links and so on).
+
+    Ranges come out by where they start, each before the ranges inside it.
+    A picture is one character of the plain text (the object replacement
+    character), and its range carries the picture's description, which
+    screen readers read in its place.
+
+    Attribute: Example
+    use Libraries.Data.Documents.Document
+    use Libraries.Interface.Controls.Support.DocumentLayoutBuilder
+    use Libraries.Interface.Controls.Support.AccessibleTextBuilder
+    use Libraries.Interface.Controls.TextStructure
+
+    Document document
+    document:Title("Notes")
+    DocumentLayoutBuilder layout
+    layout:Build(document, 400)
+    AccessibleTextBuilder builder
+    TextStructure structure = builder:Build(layout, document)
+    output structure:Get(0):ToText()
+*/
+class AccessibleTextBuilder
+    RichTextConstants constants
+
+    /*
+        The ranges that hold the block being read, from the outermost in,
+        with the document nodes they stand for: lists, list items, quotes,
+        tables and table rows.
+    */
+    Array<DocumentNode> openNodes
+    Array<TextRange> openRanges
+
+    /*
+        Builds the structure of a laid out document.
+
+        Attribute: Parameter layout The builder that laid out the document,
+        after its Build.
+        Attribute: Parameter document The document, for its language.
+        Attribute: Returns The ranges, by where they start.
+    */
+    action Build(DocumentLayoutBuilder layout, Document document) returns TextStructure
+        TextStructure structure
+        openNodes:Empty()
+        openRanges:Empty()
+        text plain = layout:GetText()
+        if document not= undefined and not document:GetLanguage():IsEmpty()
+            TextRange kinds
+            TextRange whole = NewRange(kinds:LANGUAGE, 0, plain:GetSize())
+            whole:SetLanguage(document:GetLanguage())
+            structure:Add(whole)
+        end
+        Array<TextLayoutBlock> blocks = layout:GetBlocks()
+        integer i = 0
+        repeat while i < blocks:GetSize()
+            AddBlock(structure, blocks:Get(i))
+            i = i + 1
+        end
+        return structure
+    end
+
+    /*
+        Adds the ranges of one block: the ranges of the nodes that hold it
+        and start here, the block's own range, and the ranges of the styles
+        inside it.
+
+        Attribute: Parameter structure The structure being built.
+        Attribute: Parameter block The block.
+    */
+    private action AddBlock(TextStructure structure, TextLayoutBlock block)
+        integer start = block:GetTextStart()
+        integer finish = BlockEnd(block)
+        DocumentNode node = block:GetNode()
+        Array<DocumentNode> holders = Holders(node)
+
+        integer kept = 0
+        repeat while kept < openNodes:GetSize() and kept < holders:GetSize() and openNodes:Get(kept) = holders:Get(kept)
+            kept = kept + 1
+        end
+        repeat while openNodes:GetSize() > kept
+            openNodes:RemoveAt(openNodes:GetSize() - 1)
+            openRanges:RemoveAt(openRanges:GetSize() - 1)
+        end
+        integer h = kept
+        repeat while h < holders:GetSize()
+            TextRange holder = HolderRange(holders:Get(h), start)
+            structure:Add(holder)
+            openNodes:Add(holders:Get(h))
+            openRanges:Add(holder)
+            h = h + 1
+        end
+        integer r = 0
+        repeat while r < openRanges:GetSize()
+            if openRanges:Get(r):GetEnd() < finish
+                openRanges:Get(r):SetEnd(finish)
+            end
+            r = r + 1
+        end
+
+        TextRange own = BlockRange(block, start, finish)
+        if own not= undefined
+            structure:Add(own)
+        end
+        Array<TextRange> styles = StyleRanges(block)
+        integer s = 0
+        repeat while s < styles:GetSize()
+            structure:Add(styles:Get(s))
+            s = s + 1
+        end
+    end
+
+    /*
+        Returns the index just after a block's last character: its runs
+        follow each other in the plain text from the block's start.
+
+        Attribute: Parameter block The block.
+        Attribute: Returns The end index, the start for a block with no text.
+    */
+    private action BlockEnd(TextLayoutBlock block) returns integer
+        Array<TextLayoutRun> runs = block:GetRuns()
+        if runs:IsEmpty()
+            return block:GetTextStart()
+        end
+        TextLayoutRun last = runs:Get(runs:GetSize() - 1)
+        return last:GetStart() + last:GetText():GetSize()
+    end
+
+    /*
+        Returns the nodes that make ranges holding several blocks, the node
+        itself included, from the outermost in: lists, list items, block
+        quotes, tables and table rows.
+
+        Attribute: Parameter node The block's document node.
+        Attribute: Returns The nodes, outermost first.
+    */
+    private action Holders(DocumentNode node) returns Array<DocumentNode>
+        Array<DocumentNode> result
+        DocumentNode current = node
+        repeat while current not= undefined
+            if current is ItemList or current is ListItem or current is BlockQuote or current is Table or current is TableRow
+                result:Add(0, current)
+            end
+            current = current:GetParentNode()
+        end
+        return result
+    end
+
+    /*
+        Makes the range for a node that holds blocks. Its end grows as the
+        blocks inside it are read.
+
+        Attribute: Parameter node A list, list item, block quote, table or
+        table row.
+        Attribute: Parameter start Where its first block starts.
+        Attribute: Returns The range.
+    */
+    private action HolderRange(DocumentNode node, integer start) returns TextRange
+        TextRange range = NewRange(0, start, start)
+        if node is ItemList
+            ItemList list = cast(ItemList, node)
+            range:SetKind(range:LIST)
+            range:SetLevel(ListLevel(node))
+            range:SetOrdered(list:IsNumbered())
+        elseif node is ListItem
+            range:SetKind(range:LIST_ITEM)
+            DocumentNode owner = node:GetParentNode()
+            range:SetLevel(ListLevel(owner))
+            if owner is ItemList
+                ItemList ownerList = cast(ItemList, owner)
+                range:SetOrdered(ownerList:IsNumbered())
+            end
+        elseif node is BlockQuote
+            range:SetKind(range:QUOTE)
+        elseif node is Table
+            range:SetKind(range:TABLE)
+        else
+            range:SetKind(range:ROW)
+            range:SetRow(ChildPlace(node))
+        end
+        return range
+    end
+
+    /*
+        Returns how deeply a list is nested: 1 for a list in no other list.
+
+        Attribute: Parameter node The list.
+        Attribute: Returns The level, 0 if the node isn't a list.
+    */
+    private action ListLevel(DocumentNode node) returns integer
+        integer level = 0
+        DocumentNode current = node
+        repeat while current not= undefined
+            if current is ItemList
+                level = level + 1
+            end
+            current = current:GetParentNode()
+        end
+        return level
+    end
+
+    /*
+        Returns a node's place among its parent's children, from 0.
+
+        Attribute: Parameter node The node.
+        Attribute: Returns The place, or -1 for a node with no parent.
+    */
+    private action ChildPlace(DocumentNode node) returns integer
+        DocumentNode owner = node:GetParentNode()
+        if owner = undefined
+            return -1
+        end
+        integer i = 0
+        repeat while i < owner:GetChildCount()
+            if owner:GetChild(i) = node
+                return i
+            end
+            i = i + 1
+        end
+        return -1
+    end
+
+    /*
+        Makes a block's own range from its role: a heading, a paragraph, a
+        code block or a table cell. A list item's paragraph and a divider
+        have none, since the item's range already covers the one and the
+        other has no text.
+
+        Attribute: Parameter block The block.
+        Attribute: Parameter start The block's start.
+        Attribute: Parameter finish The block's end.
+        Attribute: Returns The range, or undefined.
+    */
+    private action BlockRange(TextLayoutBlock block, integer start, integer finish) returns TextRange
+        text role = block:GetRole()
+        DocumentNode node = block:GetNode()
+        TextRange range = NewRange(0, start, finish)
+        if node is Heading
+            Heading heading = cast(Heading, node)
+            range:SetKind(range:HEADING)
+            range:SetLevel(heading:GetLevel())
+        elseif role = constants:ROLE_PARAGRAPH or role = constants:ROLE_QUOTE or role = constants:ROLE_NOTE or role = constants:ROLE_CAPTION
+            range:SetKind(range:PARAGRAPH)
+        elseif role = constants:ROLE_CODE
+            range:SetKind(range:CODE_BLOCK)
+        elseif role = constants:ROLE_TABLE_DATA or role = constants:ROLE_TABLE_HEADER
+            range:SetKind(range:CELL)
+            if role = constants:ROLE_TABLE_HEADER
+                range:SetKind(range:HEADER_CELL)
+            end
+            range:SetRow(block:GetRow())
+            range:SetColumn(CellColumn(node))
+        else
+            return undefined
+        end
+        return range
+    end
+
+    /*
+        Returns a cell's column: the columns the cells before it in its row
+        take up, counting their spans.
+
+        Attribute: Parameter node The cell.
+        Attribute: Returns The column, from 0.
+    */
+    private action CellColumn(DocumentNode node) returns integer
+        DocumentNode row = node:GetParentNode()
+        if row = undefined
+            return 0
+        end
+        integer column = 0
+        integer i = 0
+        repeat while i < row:GetChildCount()
+            DocumentNode child = row:GetChild(i)
+            if child = node
+                return column
+            end
+            if child is TableCell
+                TableCell cell = cast(TableCell, child)
+                column = column + cell:GetColumnSpan()
+            end
+            i = i + 1
+        end
+        return column
+    end
+
+    /*
+        Makes the ranges of the styles inside a block: one range for each
+        stretch of runs that share a style, such as bold text over two runs,
+        and one for each picture. They come out by where they start, a
+        longer range before a shorter one that starts at the same place.
+
+        Attribute: Parameter block The block.
+        Attribute: Returns The ranges.
+    */
+    private action StyleRanges(TextLayoutBlock block) returns Array<TextRange>
+        Array<TextRange> result
+        TextRange kinds
+        AddStretches(result, block, kinds:LINK)
+        AddStretches(result, block, kinds:STRONG)
+        AddStretches(result, block, kinds:EMPHASIS)
+        AddStretches(result, block, kinds:UNDERLINE)
+        AddStretches(result, block, kinds:STRIKE_THROUGH)
+        AddStretches(result, block, kinds:CODE)
+        AddStretches(result, block, kinds:SUPERSCRIPT)
+        AddStretches(result, block, kinds:SUBSCRIPT)
+        AddStretches(result, block, kinds:LANGUAGE)
+        AddPictures(result, block)
+        SortByStart(result)
+        return result
+    end
+
+    /*
+        Adds a range for each stretch of a block's runs that have one style:
+        runs next to each other with the style join into one range, unless
+        a link's address or a language changes. A footnote reference's
+        number counts as superscript, since it is drawn raised.
+
+        Attribute: Parameter result The ranges being made.
+        Attribute: Parameter block The block.
+        Attribute: Parameter kind The style's kind, such as STRONG.
+    */
+    private action AddStretches(Array<TextRange> result, TextLayoutBlock block, integer kind)
+        TextRange kinds
+        Array<TextLayoutRun> runs = block:GetRuns()
+        TextRange open = undefined
+        integer i = 0
+        repeat while i < runs:GetSize()
+            TextLayoutRun run = runs:Get(i)
+            RunStyle runStyle = run:GetStyle()
+            integer start = run:GetStart()
+            integer finish = start + run:GetText():GetSize()
+            if runStyle not= undefined and (HasKind(runStyle, kind) or (kind = kinds:SUPERSCRIPT and run:IsFootnoteMark())) and finish > start
+                text detail = Detail(runStyle, kind)
+                if open not= undefined and open:GetEnd() = start and OpenDetail(open) = detail
+                    open:SetEnd(finish)
+                else
+                    open = NewRange(kind, start, finish)
+                    if kind = open:LINK
+                        open:SetAddress(detail)
+                    elseif kind = open:LANGUAGE
+                        open:SetLanguage(detail)
+                    end
+                    result:Add(open)
+                end
+            else
+                open = undefined
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns whether a run's style has a kind of style.
+
+        Attribute: Parameter runStyle The run's style.
+        Attribute: Parameter kind The kind, such as STRONG or LINK.
+        Attribute: Returns True if the style has it.
+    */
+    private action HasKind(RunStyle runStyle, integer kind) returns boolean
+        TextRange kinds
+        if kind = kinds:LINK
+            return runStyle:IsLink()
+        elseif kind = kinds:STRONG
+            return runStyle:IsStrong()
+        elseif kind = kinds:EMPHASIS
+            return runStyle:IsEmphasis()
+        elseif kind = kinds:UNDERLINE
+            return runStyle:IsUnderline()
+        elseif kind = kinds:STRIKE_THROUGH
+            return runStyle:IsStrikeThrough()
+        elseif kind = kinds:CODE
+            return runStyle:IsCode()
+        elseif kind = kinds:SUPERSCRIPT
+            return runStyle:IsSuperscript()
+        elseif kind = kinds:SUBSCRIPT
+            return runStyle:IsSubscript()
+        elseif kind = kinds:LANGUAGE
+            return not runStyle:GetLanguage():IsEmpty()
+        end
+        return false
+    end
+
+    /*
+        Returns what must match for two runs to share one range: a link's
+        address or the language. Other kinds have none.
+
+        Attribute: Parameter runStyle The run's style.
+        Attribute: Parameter kind The kind.
+        Attribute: Returns The address, the language, or an empty text.
+    */
+    private action Detail(RunStyle runStyle, integer kind) returns text
+        TextRange kinds
+        if kind = kinds:LINK
+            return runStyle:GetLinkAddress()
+        elseif kind = kinds:LANGUAGE
+            return runStyle:GetLanguage()
+        end
+        return ""
+    end
+
+    /*
+        Returns what an open range was made with: its address or language.
+
+        Attribute: Parameter range The range.
+        Attribute: Returns The address, the language, or an empty text.
+    */
+    private action OpenDetail(TextRange range) returns text
+        if range:GetKind() = range:LINK
+            return range:GetAddress()
+        elseif range:GetKind() = range:LANGUAGE
+            return range:GetLanguage()
+        end
+        return ""
+    end
+
+    /*
+        Adds a range for each picture in a block, one character long, with
+        the picture's description.
+
+        Attribute: Parameter result The ranges being made.
+        Attribute: Parameter block The block.
+    */
+    private action AddPictures(Array<TextRange> result, TextLayoutBlock block)
+        Array<TextLayoutRun> runs = block:GetRuns()
+        integer i = 0
+        repeat while i < runs:GetSize()
+            TextLayoutRun run = runs:Get(i)
+            if run:IsPicture()
+                TextRange picture = NewRange(0, run:GetStart(), run:GetStart() + run:GetText():GetSize())
+                picture:SetKind(picture:PICTURE)
+                DocumentNode node = run:GetPicture()
+                if node is Image
+                    Image image = cast(Image, node)
+                    picture:SetDescription(image:GetDescription())
+                end
+                result:Add(picture)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Puts ranges in order by where they start, a longer range before a
+        shorter one that starts at the same place, keeping the order of
+        ranges that match in both.
+
+        Attribute: Parameter ranges The ranges, sorted in place.
+    */
+    private action SortByStart(Array<TextRange> ranges)
+        integer i = 1
+        repeat while i < ranges:GetSize()
+            TextRange moving = ranges:Get(i)
+            integer j = i - 1
+            repeat while j >= 0 and Comes(moving, ranges:Get(j))
+                ranges:Set(j + 1, ranges:Get(j))
+                j = j - 1
+            end
+            ranges:Set(j + 1, moving)
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns whether one range comes before another: it starts earlier,
+        or at the same place and ends later.
+
+        Attribute: Parameter first A range.
+        Attribute: Parameter second Another range.
+        Attribute: Returns True if the first comes before the second.
+    */
+    private action Comes(TextRange first, TextRange second) returns boolean
+        if first:GetStart() not= second:GetStart()
+            return first:GetStart() < second:GetStart()
+        end
+        return first:GetEnd() > second:GetEnd()
+    end
+
+    /*
+        Makes a range of a kind over some characters.
+
+        Attribute: Parameter kind The kind.
+        Attribute: Parameter start The first character.
+        Attribute: Parameter finish The index just after the last character.
+        Attribute: Returns The range.
+    */
+    private action NewRange(integer kind, integer start, integer finish) returns TextRange
+        TextRange range
+        range:SetKind(kind)
+        range:SetStart(start)
+        range:SetEnd(finish)
+        return range
+    end
+end

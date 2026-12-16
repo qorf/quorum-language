@@ -1,0 +1,233 @@
+package Libraries.Data.Formats.Vector
+
+use Libraries.Containers.Array
+
+/*
+    VectorPath is an outline made of straight lines and cubic curves, filled,
+    stroked or both, in the drawing's coordinates: x to the right and y
+    down from the top left corner. Each segment is a command and its points:
+    MOVE and LINE take one point, CURVE takes two control points and an end
+    point, and CLOSE takes none.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Vector.VectorPath
+
+    VectorPath square
+    square:MoveTo(0, 0)
+    square:LineTo(10, 0)
+    square:LineTo(10, 10)
+    square:LineTo(0, 10)
+    square:Close()
+    square:SetFill(0, 0, 1)
+*/
+class VectorPath is VectorItem
+    Array<integer> commands
+    Array<number> points
+    number strokeRed = 0
+    number strokeGreen = 0
+    number strokeBlue = 0
+    number strokeWidth = 1
+    boolean stroked = false
+    Array<number> dashes
+
+    public constant integer MOVE = 0
+    public constant integer LINE = 1
+    public constant integer CURVE = 2
+    public constant integer CLOSE = 3
+
+    /*
+        Tells a painter about this path by calling its PaintPath action.
+
+        Attribute: Parameter painter The painter.
+    */
+    action Paint(VectorPainter painter)
+        painter:PaintPath(me)
+    end
+
+    /*
+        Starts a new piece of the outline.
+
+        Attribute: Parameter x The X.
+        Attribute: Parameter y The Y, down from the top.
+    */
+    action MoveTo(number x, number y)
+        commands:Add(MOVE)
+        points:Add(x)
+        points:Add(y)
+    end
+
+    /*
+        Adds a straight line.
+
+        Attribute: Parameter x The end's X.
+        Attribute: Parameter y The end's Y.
+    */
+    action LineTo(number x, number y)
+        commands:Add(LINE)
+        points:Add(x)
+        points:Add(y)
+    end
+
+    /*
+        Adds a cubic curve.
+
+        Attribute: Parameter x1 The first control point's X.
+        Attribute: Parameter y1 The first control point's Y.
+        Attribute: Parameter x2 The second control point's X.
+        Attribute: Parameter y2 The second control point's Y.
+        Attribute: Parameter x The end's X.
+        Attribute: Parameter y The end's Y.
+    */
+    action CurveTo(number x1, number y1, number x2, number y2, number x, number y)
+        commands:Add(CURVE)
+        points:Add(x1)
+        points:Add(y1)
+        points:Add(x2)
+        points:Add(y2)
+        points:Add(x)
+        points:Add(y)
+    end
+
+    /*
+        Closes the current piece with a line back to its start.
+    */
+    action Close
+        commands:Add(CLOSE)
+    end
+
+    /*
+        Returns the commands, in order.
+
+        Attribute: Returns MOVE, LINE, CURVE or CLOSE for each segment.
+    */
+    action GetCommands returns Array<integer>
+        return commands
+    end
+
+    /*
+        Returns every segment's points, in order: two numbers for each
+        point.
+
+        Attribute: Returns The numbers.
+    */
+    action GetPoints returns Array<number>
+        return points
+    end
+
+    /*
+        Returns true if the path has nothing to draw.
+
+        Attribute: Returns Whether it is empty.
+    */
+    action IsEmpty returns boolean
+        return commands:IsEmpty()
+    end
+
+    /*
+        Sets the outline's color and width.
+
+        Attribute: Parameter red The red part, from 0 to 1.
+        Attribute: Parameter green The green part, from 0 to 1.
+        Attribute: Parameter blue The blue part, from 0 to 1.
+        Attribute: Parameter width The line width.
+    */
+    action SetStroke(number red, number green, number blue, number width)
+        strokeRed = red
+        strokeGreen = green
+        strokeBlue = blue
+        strokeWidth = width
+        stroked = true
+    end
+
+    /*
+        Removes the outline.
+    */
+    action RemoveStroke
+        stroked = false
+    end
+
+    /*
+        Returns true if the outline is drawn.
+
+        Attribute: Returns Whether it is stroked.
+    */
+    action IsStroked returns boolean
+        return stroked
+    end
+
+    /*
+        Returns the red part of the outline's color.
+
+        Attribute: Returns The red part, from 0 to 1.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorPath
+
+        VectorPath line
+        line:MoveTo(0, 0)
+        line:LineTo(10, 0)
+        line:SetStroke(1, 0, 0, 2)
+        output line:GetStrokeRed()
+    */
+    action GetStrokeRed returns number
+        return strokeRed
+    end
+
+    /*
+        Returns the green part of the outline's color.
+
+        Attribute: Returns The green part, from 0 to 1.
+    */
+    action GetStrokeGreen returns number
+        return strokeGreen
+    end
+
+    /*
+        Returns the blue part of the outline's color.
+
+        Attribute: Returns The blue part, from 0 to 1.
+    */
+    action GetStrokeBlue returns number
+        return strokeBlue
+    end
+
+    /*
+        Returns the outline's line width. It is 1 until SetStroke changes it.
+
+        Attribute: Returns The line width.
+    */
+    action GetStrokeWidth returns number
+        return strokeWidth
+    end
+
+    /*
+        Sets the dash pattern: the lengths of dashes and gaps, in turn. An
+        empty pattern draws a solid line.
+
+        Attribute: Parameter pattern The lengths.
+    */
+    action SetDashes(Array<number> pattern)
+        dashes = pattern
+    end
+
+    /*
+        Returns the dash pattern: the lengths of dashes and gaps, in turn. An
+        empty pattern means a solid line.
+
+        Attribute: Returns The lengths.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorPath
+        use Libraries.Containers.Array
+
+        VectorPath line
+        Array<number> pattern
+        pattern:Add(4)
+        pattern:Add(2)
+        line:SetDashes(pattern)
+        output line:GetDashes():GetSize()
+    */
+    action GetDashes returns Array<number>
+        return dashes
+    end
+end

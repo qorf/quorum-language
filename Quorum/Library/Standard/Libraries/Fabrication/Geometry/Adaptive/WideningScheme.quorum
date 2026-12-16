@@ -1,0 +1,178 @@
+package Libraries.Fabrication.Geometry.Adaptive
+
+use Libraries.Containers.Array
+use Libraries.Fabrication.Geometry.Adaptive.BeadingScheme
+use Libraries.Fabrication.Geometry.Adaptive.Bead
+use Libraries.Data.Containers.NumberBuffer
+
+/*
+The WideningScheme class changes another beading scheme's beads for thin
+features: a feature narrower than minFeatureSize gets no bead, one up to a
+preferred width gets a single bead, and a single bead narrower than
+minBeadWidth is widened to it, so thin features neither vanish nor print
+too thin to stick. Wider features get the base scheme's beads.
+
+Attribute: Example
+
+    use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+    use Libraries.Fabrication.Geometry.Adaptive.WideningScheme
+
+    class Main
+        action Main
+            InwardDistributed plain
+            plain:SetWidth(0.4)
+            WideningScheme widen
+            widen:SetWidth(0.4)
+            widen:SetBase(plain)
+            widen:minFeatureSize = 0.1
+            widen:minBeadWidth = 0.3
+            output widen:QuantizeCount(0.2)     // 1: a thin feature keeps one bead
+        end
+    end
+*/
+class WideningScheme is BeadingScheme
+    BeadingScheme base
+    public number minFeatureSize = 0.1  // 0.25 * line width (set from adaptive path)
+    public number minBeadWidth = 0.3    // 0.75 * line width (set from adaptive path)
+
+    /*
+    Sets the scheme whose beads this one widens.
+
+    Attribute: Parameter scheme The base scheme, such as a ShellScheme.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.ShellScheme
+        use Libraries.Fabrication.Geometry.Adaptive.WideningScheme
+
+        ShellScheme shell
+        WideningScheme widen
+        widen:SetBase(shell)
+    */
+    action SetBase(BeadingScheme scheme)
+        base = scheme
+    end
+
+    /*
+    The number of beads for a feature of this width: 0 below minFeatureSize,
+    1 below the preferred width, and the base scheme's count from there on.
+
+    Attribute: Parameter diameter The feature's width (mm).
+
+    Attribute: Returns The number of beads.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+        use Libraries.Fabrication.Geometry.Adaptive.WideningScheme
+
+        InwardDistributed plain
+        WideningScheme widen
+        widen:SetBase(plain)
+        integer count = widen:QuantizeCount(0.25)
+    */
+    action QuantizeCount(number diameter) returns integer
+        number w = parent:BeadingScheme:preferredWidth
+
+        // feature too thin, no bead
+        if diameter < minFeatureSize
+            return 0
+        end
+
+        // if within [minFeatureSize, nozzle width] range, print a single bead
+        if diameter < w
+            return 1
+        end
+
+        // use the base scheme's count if atleast a width of a nozzle
+        return base:QuantizeCount(diameter)
+    end
+
+    /*
+    The base scheme's beads, except that a single bead across a feature
+    narrower than the preferred width is made at least minBeadWidth wide.
+
+    Attribute: Parameter n The number of beads.
+
+    Attribute: Parameter r The feature's radius (mm).
+
+    Attribute: Returns The beads, from the outline inward.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Adaptive.Bead
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+        use Libraries.Fabrication.Geometry.Adaptive.WideningScheme
+
+        InwardDistributed plain
+        WideningScheme widen
+        widen:SetBase(plain)
+        Array<Bead> beads = widen:Beads(1, 0.1)     // one bead, widened to minBeadWidth
+    */
+    action Beads(integer n, number r) returns Array<Bead>
+        // strat with base scheme's beads
+        number w = parent:BeadingScheme:preferredWidth
+        Array<Bead> beads = base:Beads(n, r)
+
+        // if feature is thinner than nozzle, only one bead
+        // if narrower than minBeadWidth, widen
+        if n >= 1 and 2.0 * r < w and beads:GetSize() > 0
+            Bead first = beads:Get(0)
+            if first:width < minBeadWidth
+                first:width = minBeadWidth
+            end
+        end
+        return beads
+    end
+
+    /*
+    The width at which the count goes from n to n + 1 beads: minFeatureSize
+    for the first bead, and the base scheme's for the rest.
+
+    Attribute: Parameter n The bead count below the transition.
+
+    Attribute: Returns The width (mm) where the count becomes n + 1.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+        use Libraries.Fabrication.Geometry.Adaptive.WideningScheme
+
+        InwardDistributed plain
+        WideningScheme widen
+        widen:SetBase(plain)
+        output widen:TransitionDiameter(0)      // minFeatureSize
+    */
+    action TransitionDiameter(integer n) returns number
+        if n = 0 and minFeatureSize > 0.0
+            return minFeatureSize
+        end
+        return base:TransitionDiameter(n)
+    end
+
+    /*
+    The base scheme's widths where the beads change non-linearly, plus
+    minFeatureSize.
+
+    Attribute: Returns The widths (mm).
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+        use Libraries.Fabrication.Geometry.Adaptive.WideningScheme
+
+        InwardDistributed plain
+        WideningScheme widen
+        widen:SetBase(plain)
+        NumberBuffer widths = widen:NonlinearDiameters()
+    */
+    action NonlinearDiameters returns NumberBuffer
+        NumberBuffer diameters = base:NonlinearDiameters()
+        if minFeatureSize > 0.0
+            diameters:Add(minFeatureSize)
+        end
+        return diameters
+    end
+end

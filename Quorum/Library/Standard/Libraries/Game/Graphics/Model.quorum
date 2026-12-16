@@ -22,6 +22,9 @@ use Libraries.Game.Graphics.Models.Vulkan.ModelResourcesVulkan
 use Libraries.Game.Graphics.Models.Vulkan.ModelBlueprintVulkan
 use Libraries.Game.Graphics.Models.Vulkan.ModelManagerVulkan
 use Libraries.Game.Graphics.Vulkan.VulkanGraphics
+use Libraries.Containers.Number32BitArray
+use Libraries.Game.Graphics.Models.Vulkan.MaterialVulkan
+use Libraries.Compute.Math
 use Libraries.Compute.Vector4
 use Libraries.Game.Graphics.Models.Data.Animation
 use Libraries.Game.Graphics.Models.OpenGL.ModelResourcesOpenGL
@@ -31,6 +34,13 @@ use Libraries.Game.Graphics.Models.Data.AnimationFrame
 use Libraries.Interface.Accessibility
 use Libraries.Interface.Events.FocusEvent
 use Libraries.Interface.AccessibilityManager
+use Libraries.Game.Layer3D
+use Libraries.Game.Graphics.Models.Data.ModelLightData
+use Libraries.Game.Graphics.Models.Data.ModelData
+use Libraries.Game.Graphics.Models.Data.MeshData
+use Libraries.Containers.Integer32BitArray
+use Libraries.Fabrication.SliceJob
+use Libraries.Fabrication.Profiles.Profile
 
 /*
 The Model class represents a 3D model to be drawn on the screen by the Game
@@ -71,6 +81,11 @@ class Model is Item3D
     ModelBlueprint modelBlueprint = undefined
 	ModelResources resources = undefined
 
+    // The box around this model's meshes, and the blueprint it was
+    // measured from, so it is measured again only when that changes.
+    BoundingBox meshBounds
+    ModelBlueprint meshBoundsBlueprint = undefined
+
     integer modelType = 0
 
     // The color of this Model. Used only if a primitive shape has been loaded.
@@ -104,6 +119,32 @@ class Model is Item3D
     boolean transparencyAutoSet = true
     
     boolean castsShadows = true
+
+    // Lights read from a model file: whether Load adds
+    // them, and the lights added. Point and spot lights are children of the
+    // model; directional lights go on the model's layer.
+    boolean loadLights = true
+    Array<Light> fileLights = undefined
+    // Whether the lights Load adds cast shadows.
+    boolean fileLightsCastShadows = true
+    // Each file light's culling range in the model's own units, before the
+    // model is scaled, by the light's place in fileLights; 0 for lights
+    // that have none. SetScale sizes them to the model.
+    Number32BitArray fileLightCullingRanges = undefined
+    // Each file light's place and range in the model's own units, as the
+    // file gives them, FILE_LIGHT_VALUES words a light (x, y, z, range), by
+    // the light's place in fileLights. Point and spot lights are placed at
+    // them times the model's scale, so a scaled lamp keeps its bulb in its
+    // shade.
+    Number32BitArray fileLightPlaces = undefined
+    constant integer FILE_LIGHT_VALUES = 4
+    /*
+    How many times the model's largest side a point light from its file
+    draws objects into its shadows, when the file gives the light no range.
+Without one, a bright light's shadows would take in
+    objects hundreds of units away; a lamp's bulb only needs its room.
+    */
+    constant number FILE_LIGHT_CULLING_SIZES = 3
     
     on create
         SceneProperties properties
@@ -178,6 +219,34 @@ return modelBlueprint:GetAnimationsSize()
     */
     action GetModelBlueprint returns ModelBlueprint
         return modelBlueprint
+    end
+
+    /*
+    This action fills in the box around the model's meshes, in its own
+    coordinates, measured once for each blueprint (ModelBlueprintVulkan
+    walks every vertex). It returns false if the blueprint can't give it:
+    no blueprint, an OpenGL one, or one whose mesh data was freed.
+    */
+    private action GetMeshBounds(BoundingBox local) returns boolean
+        if not (modelBlueprint is ModelBlueprintVulkan)
+            return false
+        end
+        if meshBoundsBlueprint not= modelBlueprint
+            ModelBlueprintVulkan vulkanBlueprint = cast(ModelBlueprintVulkan, modelBlueprint)
+            if vulkanBlueprint:IsReleased() or vulkanBlueprint:GetData() = undefined
+                return false
+            end
+            meshBounds:Invalidate()
+            vulkanBlueprint:ExtendBoundingBox(meshBounds)
+            meshBoundsBlueprint = modelBlueprint
+        end
+        Vector3 minimum = meshBounds:GetMinimum()
+        Vector3 maximum = meshBounds:GetMaximum()
+        if minimum:GetX() <= maximum:GetX() and minimum:GetY() <= maximum:GetY() and minimum:GetZ() <= maximum:GetZ()
+            local:Set(minimum, maximum)
+            return true
+        end
+        return false
     end
 
     /*
@@ -302,9 +371,15 @@ based on its index.*/
         SceneProperties properties
         modelType = properties:CUSTOM
         ModelBlueprint schematic = GetCachedBlueprint(file)
+        // A file that couldn't be read leaves the model empty; the reason
+        // is logged where the file was read.
+        if schematic = undefined
+            return now
+        end
         Load(schematic)
 
         assetFile = file
+        AddFileLights(schematic)
     end
 
     /*
@@ -340,6 +415,378 @@ based on its index.*/
         Load(file)
     end
     
+    /*
+    This action sets whether loading a model file also adds the lights the
+    file holds, such as a lamp's bulb in a glTF file. It
+    is true by default. Set it before calling Load. Each point or spot light
+    becomes a PointLight or SpotLight child of the model, named as in the
+    file; each directional light becomes a DirectionalLight on the model's
+    layer while the model is on one. Area lights become point lights.
+
+    Attribute: Parameter load True to add the file's lights, false to leave them out.
+
+    Attribute: Example
+
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Model
+
+    class Main is Game
+        Model lamp
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            lamp:SetLoadLights(false)
+            lamp:Load("Models/Lamp.gltf")
+            Add(lamp)
+        end
+    end
+    */
+    action SetLoadLights(boolean load)
+        loadLights = load
+    end
+
+    /*
+    This action returns whether loading a model file also adds the lights
+    the file holds. It is true by default.
+
+    Attribute: Returns True if the file's lights are added.
+    */
+    action GetLoadLights returns boolean
+        return loadLights
+    end
+
+    /*
+    This action sets whether the lights loading a model file adds cast
+    shadows. It is true by default. Set it before Load, or
+    change each light afterward with GetFileLights and SetCastsShadows.
+    Lights without shadows are cheaper: they have no shadow maps and draw
+    nothing into them.
+
+    Attribute: Parameter casts True for the file's lights to cast shadows.
+
+    Attribute: Example
+
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Model
+
+    class Main is Game
+        Model lamp
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            lamp:SetFileLightsCastShadows(false)
+            lamp:Load("Models/Lamp.gltf")
+            Add(lamp)
+        end
+    end
+    */
+    action SetFileLightsCastShadows(boolean casts)
+        fileLightsCastShadows = casts
+    end
+
+    /*
+    This action returns whether the lights loading a model file adds cast
+    shadows. See SetFileLightsCastShadows.
+
+    Attribute: Returns True if the file's lights cast shadows.
+    */
+    action GetFileLightsCastShadows returns boolean
+        return fileLightsCastShadows
+    end
+
+    /*
+    This action returns the lights added from the model file when it was
+    loaded: PointLight, SpotLight and DirectionalLight
+    objects. It is empty if the file had none, or SetLoadLights(false) was
+    used. Changing a light here, such as its intensity, changes it in the
+    scene.
+
+    Attribute: Returns The lights added from the model file.
+    */
+    action GetFileLights returns Array<Light>
+        if fileLights = undefined
+            Array<Light> lights
+            fileLights = lights
+        end
+        return fileLights
+    end
+
+    /*
+    This action adds the lights the model file holds, as read into the
+    blueprint. Point and spot lights are positioned in
+    the model's space as children; directional lights shine as in the file.
+    */
+    private action AddFileLights(ModelBlueprint schematic)
+        if loadLights = false or schematic = undefined
+            return now
+        end
+        if not (schematic is ModelBlueprintVulkan)
+            return now
+        end
+        ModelBlueprintVulkan vulkanBlueprint = cast(ModelBlueprintVulkan, schematic)
+        Array<ModelLightData> lightData = vulkanBlueprint:GetLights()
+        if lightData = undefined or lightData:IsEmpty()
+            return now
+        end
+
+        Array<Light> lights = GetFileLights()
+        if fileLightCullingRanges = undefined
+            Number32BitArray ranges
+            fileLightCullingRanges = ranges
+        end
+        fileLightCullingRanges:SetSize(lights:GetSize() + lightData:GetSize())
+        if fileLightPlaces = undefined
+            Number32BitArray places
+            fileLightPlaces = places
+        end
+        fileLightPlaces:SetSize((lights:GetSize() + lightData:GetSize()) * FILE_LIGHT_VALUES)
+
+        // How far a point light without a range of its own draws objects
+        // into its shadows, in the model's own units.
+        number largestSide = GetWidth()
+        if GetHeight() > largestSide
+            largestSide = GetHeight()
+        end
+        if GetDepth() > largestSide
+            largestSide = GetDepth()
+        end
+        number modelCullingRange = largestSide * FILE_LIGHT_CULLING_SIZES
+
+        integer i = 0
+        repeat while i < lightData:GetSize()
+            ModelLightData fileLight = lightData:Get(i)
+            fileLightCullingRanges:Set(lights:GetSize(), 0)
+            Color lightColor = fileLight:GetColor()
+            Vector3 position = fileLight:GetPosition()
+            Vector3 direction = fileLight:GetDirection()
+            number strength = fileLight:GetQuorumIntensity()
+            integer place = lights:GetSize() * FILE_LIGHT_VALUES
+            fileLightPlaces:Set(place, position:GetX())
+            fileLightPlaces:Set(place + 1, position:GetY())
+            fileLightPlaces:Set(place + 2, position:GetZ())
+            fileLightPlaces:Set(place + 3, fileLight:GetRange())
+
+            if fileLight:IsDirectionalLight()
+                DirectionalLight sun
+                sun:SetColor(lightColor:GetRed(), lightColor:GetGreen(), lightColor:GetBlue(), 1)
+                sun:SetDirection(direction:GetX(), direction:GetY(), direction:GetZ())
+                sun:SetIntensity(strength)
+                sun:SetCastsShadows(fileLightsCastShadows)
+                lights:Add(sun)
+                Layer3D currentLayer = GetLayer()
+                if currentLayer not= undefined
+                    currentLayer:Add(sun)
+                end
+            elseif fileLight:IsSpotLight()
+                SpotLight spot
+                spot:SetName(fileLight:GetName())
+                spot:SetColor(lightColor:GetRed(), lightColor:GetGreen(), lightColor:GetBlue(), 1)
+                spot:SetIntensity(strength)
+                spot:SetCastsShadows(fileLightsCastShadows)
+                spot:SetRange(fileLight:GetRange() * GetLargestScale())
+                spot:SetConeAngles(fileLight:GetInnerAngle(), fileLight:GetOuterAngle())
+                spot:SetDirection(direction:GetX(), direction:GetY(), direction:GetZ())
+                spot:SetPosition(position:GetX() * GetScaleX(), position:GetY() * GetScaleY(), position:GetZ() * GetScaleZ())
+                lights:Add(spot)
+                Add(spot)
+            else
+                PointLight bulb
+                bulb:SetName(fileLight:GetName())
+                bulb:SetColor(lightColor:GetRed(), lightColor:GetGreen(), lightColor:GetBlue(), 1)
+                bulb:SetIntensity(strength)
+                bulb:SetCastsShadows(fileLightsCastShadows)
+                // A point light has no range of its own; the file's range
+                // limits its shadows instead, or, without one, a few times
+                // the model's size. SetScale keeps it sized to the model.
+                number cullingRange = modelCullingRange
+                if fileLight:GetRange() > 0
+                    cullingRange = fileLight:GetRange()
+                end
+                fileLightCullingRanges:Set(lights:GetSize(), cullingRange)
+                bulb:SetCullingRange(cullingRange * GetLargestScale())
+                bulb:SetPosition(position:GetX() * GetScaleX(), position:GetY() * GetScaleY(), position:GetZ() * GetScaleZ())
+                lights:Add(bulb)
+                Add(bulb)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+    This action sets the model's scale, as Item3D's SetScale does, and keeps
+    the point and spot lights from its file sized to match: each is placed
+    at its place in the file times the scale, so a lamp made larger keeps
+    its bulb in its shade, and their ranges grow with it,
+    so it draws objects into its bulb's shadows from as far, for its size,
+    as before. The file's lights follow the model whether or not
+    scaleChildren is true, as its meshes do.
+
+    Attribute: Parameter scaleX The scale along the x axis.
+    Attribute: Parameter scaleY The scale along the y axis.
+    Attribute: Parameter scaleZ The scale along the z axis.
+    Attribute: Parameter scaleChildren Whether the model's children are
+    scaled too.
+    */
+    action SetScale(number scaleX, number scaleY, number scaleZ, boolean scaleChildren)
+        parent:Item3D:SetScale(scaleX, scaleY, scaleZ, scaleChildren)
+        UpdateFileLights(false)
+    end
+
+    /*
+    This action scales the model by the given amounts, as Item3D's Scale
+    does, and keeps the point and spot lights from its file placed and
+    sized to match, as SetScale does.
+
+    Attribute: Parameter vector How much to scale along each axis.
+    Attribute: Parameter scaleChildren Whether the model's children are
+    scaled too.
+    */
+    action Scale(Vector3 vector, boolean scaleChildren)
+        parent:Item3D:Scale(vector, scaleChildren)
+        UpdateFileLights(true)
+    end
+
+    // The largest of the model's scales, ignoring sign.
+    private action GetLargestScale returns number
+        number largest = GetScaleX()
+        if largest < 0
+            largest = -largest
+        end
+        number y = GetScaleY()
+        if y < 0
+            y = -y
+        end
+        if y > largest
+            largest = y
+        end
+        number z = GetScaleZ()
+        if z < 0
+            z = -z
+        end
+        if z > largest
+            largest = z
+        end
+        return largest
+    end
+
+    /*
+    Keeps the point and spot lights from the model's file sized to the
+    model's scale: each is placed at its place in the file times the scale,
+a spot light's range and a point light's culling
+    range grow with the largest scale. Item3D's SetScale doesn't move
+    children, and a child's offset is set again to its parent's place
+    whenever the parent moves, so the scale is kept in the light's own
+    position. Item3D's Scale also moves children by their offsets, so after
+    it (resetOffsets true) each light's offset is put back to the model's
+    place, or the light would be moved twice.
+    */
+    private action UpdateFileLights(boolean resetOffsets)
+        if fileLights = undefined
+            return now
+        end
+        number largest = GetLargestScale()
+        number sizeX = GetScaleX()
+        number sizeY = GetScaleY()
+        number sizeZ = GetScaleZ()
+        number modelX = GetGlobalX()
+        number modelY = GetGlobalY()
+        number modelZ = GetGlobalZ()
+        integer i = 0
+        repeat while i < fileLights:GetSize()
+            Light light = fileLights:Get(i)
+            integer place = i * FILE_LIGHT_VALUES
+            boolean hasPlace = fileLightPlaces not= undefined and (i + 1) * FILE_LIGHT_VALUES <= fileLightPlaces:GetSize()
+            if light is PointLight
+                PointLight bulb = cast(PointLight, light)
+                if fileLightCullingRanges not= undefined and i < fileLightCullingRanges:GetSize()
+                    number range = fileLightCullingRanges:Get(i)
+                    if range > 0
+                        bulb:SetCullingRange(range * largest)
+                    end
+                end
+                if hasPlace
+                    if resetOffsets
+                        bulb:SetOffset(modelX, modelY, modelZ)
+                    end
+                    bulb:SetPosition(fileLightPlaces:Get(place) * sizeX, fileLightPlaces:Get(place + 1) * sizeY, fileLightPlaces:Get(place + 2) * sizeZ)
+                end
+            elseif light is SpotLight and hasPlace
+                SpotLight spot = cast(SpotLight, light)
+                if resetOffsets
+                    spot:SetOffset(modelX, modelY, modelZ)
+                end
+                spot:SetPosition(fileLightPlaces:Get(place) * sizeX, fileLightPlaces:Get(place + 1) * sizeY, fileLightPlaces:Get(place + 2) * sizeZ)
+                spot:SetRange(fileLightPlaces:Get(place + 3) * largest)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+    This action takes away the lights added from a model file, so loading
+    again doesn't add them twice.
+    */
+    private action RemoveFileLights
+        if fileLights = undefined or fileLights:IsEmpty()
+            return now
+        end
+        Layer3D currentLayer = GetLayer()
+        integer i = 0
+        repeat while i < fileLights:GetSize()
+            Light light = fileLights:Get(i)
+            if light is DirectionalLight
+                if currentLayer not= undefined
+                    currentLayer:Remove(cast(DirectionalLight, light))
+                end
+            elseif light is SpotLight
+                SpotLight spot = cast(SpotLight, light)
+                Remove(spot)
+            elseif light is PointLight
+                PointLight bulb = cast(PointLight, light)
+                Remove(bulb)
+            end
+            i = i + 1
+        end
+        fileLights:Empty()
+    end
+
+    /*
+    This action is called by the layer when the model is added to it or
+    taken off it. Besides what every Item3D does, it moves the directional
+    lights from the model file to the new layer, since they are not
+    children of the model. Most users will never need to
+    use this action directly.
+
+    Attribute: Parameter parentLayer The layer the model is now on, or undefined.
+    */
+    action SetLayer(Layer3D parentLayer)
+        Layer3D previous = GetLayer()
+        parent:Item3D:SetLayer(parentLayer)
+        if fileLights = undefined or previous = parentLayer
+            return now
+        end
+        integer i = 0
+        repeat while i < fileLights:GetSize()
+            Light light = fileLights:Get(i)
+            if light is DirectionalLight
+                DirectionalLight sun = cast(DirectionalLight, light)
+                if previous not= undefined
+                    previous:Remove(sun)
+                end
+                if parentLayer not= undefined
+                    parentLayer:Add(sun)
+                end
+            end
+            i = i + 1
+        end
+    end
+
     private action GetCachedBlueprint(File file) returns ModelBlueprint
         if UsingOpenGL()
             return GetCachedBlueprintOpenGL(file)
@@ -1081,7 +1528,100 @@ based on its index.*/
 
     */
     action LoadPlane(number width, number depth, Texture texture, Vector4 textureCoordinates, boolean doubleSided)
-        ModelBlueprint schematic = GetCachedPlane(width, depth, texture, textureCoordinates, doubleSided)
+        LoadPlane(width, depth, texture, textureCoordinates, doubleSided, false, false)
+    end
+
+    /*
+    This action loads the Model as a plane showing part of a texture, as
+    the action above does, and can make it unlit: lights and shadows don't
+    change it, so it shows the texture's colors (times the Model's color)
+    as they are. Unlit suits text and signs in a scene. Under OpenGL the
+    plane is lit either way.
+
+    Attribute: Parameter width How long the plane should be along the x-axis.
+    Attribute: Parameter depth How long the plane should be along the z-axis.
+    Attribute: Parameter texture A texture to be used on the surface of the plane.
+    Attribute: Parameter textureCoordinates Coordinates to sample on the texture, with the format X1, Y1, X2, Y2.
+    Attribute: Parameter doubleSided True to make the plane double-sided, false otherwise.
+    Attribute: Parameter unlit True to make the plane unlit.
+
+    Attribute: Example
+
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Model
+    use Libraries.Game.Graphics.Texture
+    use Libraries.Compute.Vector4
+
+    class Main is Game
+        Model sign
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            Texture texture
+            texture:LoadFilledCircle(150)
+            Vector4 textureCoordinates
+            textureCoordinates:Set(0, 0, 1, 1)
+            sign:LoadPlane(2, 2, texture, textureCoordinates, true, true)
+            Add(sign)
+        end
+    end
+    */
+    action LoadPlane(number width, number depth, Texture texture, Vector4 textureCoordinates, boolean doubleSided, boolean unlit)
+        LoadPlane(width, depth, texture, textureCoordinates, doubleSided, unlit, false)
+    end
+
+    /*
+    This action loads the Model as a plane showing part of a texture, as
+    the actions above do, and can make it unlit and blended. A blended
+    plane is drawn in the see-through pass: the texture's alpha is blended
+    with what is behind (smooth edges, such as a letter's), and solid
+    models in front still hide it. Without blending, pixels with alpha
+    below a half are cut out and the rest are solid. Under OpenGL the
+    plane is lit and not blended either way.
+
+    Attribute: Parameter width How long the plane should be along the x-axis.
+    Attribute: Parameter depth How long the plane should be along the z-axis.
+    Attribute: Parameter texture A texture to be used on the surface of the plane.
+    Attribute: Parameter textureCoordinates Coordinates to sample on the texture, with the format X1, Y1, X2, Y2.
+    Attribute: Parameter doubleSided True to make the plane double-sided, false otherwise.
+    Attribute: Parameter unlit True to make the plane unlit.
+    Attribute: Parameter blended True to blend the texture's alpha.
+
+    Attribute: Example
+
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Model
+    use Libraries.Game.Graphics.Texture
+    use Libraries.Compute.Vector4
+
+    class Main is Game
+        Model sign
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            Texture texture
+            texture:LoadFilledCircle(150)
+            Vector4 textureCoordinates
+            textureCoordinates:Set(0, 0, 1, 1)
+            sign:LoadPlane(2, 2, texture, textureCoordinates, true, true, true)
+            Add(sign)
+        end
+    end
+    */
+    action LoadPlane(number width, number depth, Texture texture, Vector4 textureCoordinates, boolean doubleSided, boolean unlit, boolean blended)
+        ModelBlueprint schematic = undefined
+        if UsingOpenGL()
+            schematic = GetCachedPlaneOpenGL(width, depth, texture, doubleSided)
+        else
+            ModelManagerVulkan modelManager = GetModelManager()
+            schematic = modelManager:GetPlaneBlueprint(width, depth, textureCoordinates, doubleSided, unlit, blended)
+        end
         Load(schematic)
         SetTexture(texture)
         Box box
@@ -2160,6 +2700,8 @@ end
 
     */
     action Load(ModelBlueprint loader, Matrix4 matrix)
+        // Lights from an earlier model file go.
+        RemoveFileLights()
         ModelBlueprint previous = modelBlueprint
         SetModelBlueprint(loader)
         if matrix not= undefined
@@ -2169,7 +2711,7 @@ end
         resources:SetFromBlueprint(loader)
 
         // Under Vulkan, blueprints count the models using them, so one no
-        // model uses can be freed (Item 33).
+        // model uses can be freed.
         if previous not= loader
             if loader is ModelBlueprintVulkan
                 ModelManagerVulkan modelManager = GetModelManager()
@@ -2184,6 +2726,17 @@ end
         end
 
         SetDimensions(GetCachedDimensions(loader))
+
+        // The collision box goes over the model's mesh, not around its
+        // origin, which many model files put at the model's base.
+        BoundingBox bounds
+        bounds:Invalidate()
+        loader:ExtendBoundingBox(bounds)
+        if bounds:IsValid()
+            SetShapeOffset(bounds:GetCenterX(), bounds:GetCenterY(), bounds:GetCenterZ())
+        else
+            SetShapeOffset(0, 0, 0)
+        end
     end
 
     /*
@@ -2389,6 +2942,18 @@ end
 
     */
     action ExtendBoundingBox(BoundingBox box) returns BoundingBox
+        // Hidden parts are left out (SetPartShown).
+        if HasHiddenParts() and modelBlueprint is ModelBlueprintVulkan
+            ModelBlueprintVulkan vulkanBlueprint = cast(ModelBlueprintVulkan, modelBlueprint)
+            integer part = 0
+            repeat while part < GetPartCount()
+                if IsPartShown(part)
+                    vulkanBlueprint:ExtendBoundingBox(box, part)
+                end
+                part = part + 1
+            end
+            return box
+        end
         return modelBlueprint:ExtendBoundingBox(box)
     end
 
@@ -2403,6 +2968,212 @@ end
     */
     action GetAssetFile returns File
         return assetFile
+    end
+
+    /*
+    This action makes a 3D printer file (G-code) of the model, for a
+    generic printer: a 220 by 220 millimeter bed, a 0.4 millimeter nozzle,
+    and PLA plastic. The model is printed at its size in the scene, with
+    one unit as one millimeter. To print for a particular printer, pass a
+    Profile too.
+
+    Attribute: Parameter file Where to write the G-code.
+
+    Attribute: Example
+
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Model
+    use Libraries.Game.Graphics.Color
+    use Libraries.System.File
+
+    class Main is Game
+        Model box
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            Color color
+            box:LoadBox(20, 20, 20, color:Orange())
+            Add(box)
+            File file
+            file:SetPath("Prints/box.gcode")
+            box:Print(file)
+        end
+    end
+    */
+    action Print(File file)
+        Profile generic
+        generic:SetName("generic")
+        generic:Set("startGcodeFile", "")
+        generic:Set("endGcodeFile", "")
+        Print(file, generic)
+    end
+
+    /*
+    This action makes a 3D printer file (G-code) of the model, for a
+    generic printer, at a path relative to the folder the program runs in.
+    See Print(File) for the printer it uses.
+
+    Attribute: Parameter path Where to write the G-code.
+
+    Attribute: Example
+
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Model
+    use Libraries.Game.Graphics.Color
+
+    class Main is Game
+        Model box
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            Color color
+            box:LoadBox(20, 20, 20, color:Orange())
+            Add(box)
+            box:Print("Prints/box.gcode")
+        end
+    end
+    */
+    action Print(text path)
+        File file
+        file:SetPath(path)
+        Print(file)
+    end
+
+    /*
+    This action makes a 3D printer file (G-code) of the model, with the
+    printer, filament and settings in the profile. Load profiles with a
+    ProfileManager. The model is printed at its size in the scene, with one
+    unit as one millimeter, unless the profile's unitScale says otherwise.
+    If the profile packages for Bambu printers (write3mf), a .gcode.3mf file
+    is also written beside the G-code, with the same name.
+
+    Attribute: Parameter file Where to write the G-code.
+    Attribute: Parameter profile The printer settings to slice with.
+
+    Attribute: Example
+
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Model
+    use Libraries.System.File
+    use Libraries.Fabrication.Profiles.ProfileManager
+
+    class Main is Game
+        Model cup
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            cup:Load("Models/cup.obj")
+            Add(cup)
+            ProfileManager profiles
+            profiles:Load("Profiles/profiles.json")
+            File file
+            file:SetPath("Prints/cup.gcode")
+            cup:Print(file, profiles:Require("ender3-v2"))
+        end
+    end
+    */
+    action Print(File file, Profile profile)
+        if file = undefined
+            alert("Model:Print was given no file (undefined).")
+        end
+        if profile = undefined
+            alert("Model:Print was given no profile (undefined). To print for a generic printer, leave the profile out.")
+        end
+        ModelData data = GetPrintData()
+        SliceJob job
+        job:SetQuiet(true)
+        job:Run(data, profile, file)
+    end
+
+    /*
+    This action makes a 3D printer file (G-code) of the model, with the
+    settings in the profile, at a path relative to the folder the program
+    runs in. See Print(File, Profile).
+
+    Attribute: Parameter path Where to write the G-code.
+    Attribute: Parameter profile The printer settings to slice with.
+
+    Attribute: Example
+
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Model
+    use Libraries.Fabrication.Profiles.ProfileManager
+
+    class Main is Game
+        Model cup
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            cup:Load("Models/cup.obj")
+            Add(cup)
+            ProfileManager profiles
+            profiles:Load("Profiles/profiles.json")
+            cup:Print("Prints/cup.gcode", profiles:Require("ender3-v2"))
+        end
+    end
+    */
+    action Print(text path, Profile profile)
+        File file
+        file:SetPath(path)
+        Print(file, profile)
+    end
+
+    /*
+    This action returns a copy of the model's meshes for printing, with the
+    model's scale applied. The blueprint's own data is shared by every model
+    loaded from the same file, so it isn't changed.
+    */
+    private action GetPrintData returns ModelData
+        if not (modelBlueprint is ModelBlueprintVulkan)
+            alert("This model has nothing to print. Load it from a file, or with LoadBox, LoadSphere and the like, first. Printing needs the Vulkan renderer.")
+        end
+        ModelBlueprintVulkan vulkanBlueprint = cast(ModelBlueprintVulkan, modelBlueprint)
+        ModelData source = vulkanBlueprint:GetData()
+        if vulkanBlueprint:IsReleased() or source = undefined
+            alert("This model's mesh data has been released, so it can't be printed.")
+        end
+
+        number scaleX = GetScaleX()
+        number scaleY = GetScaleY()
+        number scaleZ = GetScaleZ()
+        Array<MeshData> sourceMeshes = source:GetMeshes()
+        Array<MeshData> meshes
+        integer i = 0
+        repeat while i < sourceMeshes:GetSize()
+            MeshData mesh = sourceMeshes:Get(i)
+            Number32BitArray vertices = mesh:GetVertices()
+            MeshData copy
+            if vertices not= undefined
+                Number32BitArray scaled
+                scaled:SetSize(vertices:GetSize())
+                integer j = 0
+                repeat while j + 2 < vertices:GetSize()
+                    scaled:Set(j, vertices:Get(j) * scaleX)
+                    scaled:Set(j + 1, vertices:Get(j + 1) * scaleY)
+                    scaled:Set(j + 2, vertices:Get(j + 2) * scaleZ)
+                    j = j + 3
+                end
+                copy:SetVertices(scaled)
+            end
+            copy:SetIndices(mesh:GetIndices())
+            meshes:Add(copy)
+            i = i + 1
+        end
+        ModelData result
+        result:SetMeshes(meshes)
+        return result
     end
 
     action GetShaderProgram returns ShaderProgram
@@ -2450,6 +3221,104 @@ end
     
     action GetMeshCount returns integer
         return modelBlueprint:GetMeshCount()
+    end
+
+    /*
+    This action returns how many parts the model has: the meshes in its
+    file, such as a car's body, glass and wheels. Each can be shown or
+    hidden (SetPartShown).
+
+    Attribute: Returns The count, or 0 if no model is loaded.
+    */
+    action GetPartCount returns integer
+        if modelBlueprint = undefined
+            return 0
+        end
+        return modelBlueprint:GetMeshCount()
+    end
+
+    /*
+    This action returns the name a part has in the model's file, such as
+    "Fabric", or "" if it has none.
+
+    Attribute: Parameter part The part, from 0.
+    Attribute: Returns The name.
+    */
+    action GetPartName(integer part) returns text
+        if modelBlueprint is ModelBlueprintVulkan
+            ModelBlueprintVulkan vulkanBlueprint = cast(ModelBlueprintVulkan, modelBlueprint)
+            return vulkanBlueprint:GetPartName(part)
+        end
+        return ""
+    end
+
+    /*
+    This action returns true if a part of the model is drawn.
+
+    Attribute: Parameter part The part, from 0.
+    Attribute: Returns True if it is shown.
+    */
+    action IsPartShown(integer part) returns boolean
+        if resources is ModelResourcesVulkan
+            ModelResourcesVulkan vulkanResources = cast(ModelResourcesVulkan, resources)
+            return vulkanResources:IsPartShown(part)
+        end
+        return true
+    end
+
+    /*
+    This action shows or hides a part of the model, such as a stand or a
+    blanket that came with it. A hidden part isn't drawn, casts no shadow,
+    and is left out of the model's bounds. The model's file isn't changed.
+    Parts are hidden with Vulkan only.
+
+    Attribute: Parameter part The part, from 0.
+    Attribute: Parameter shown True to draw it.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Model
+    Model car
+    car:Load("Car/ToyCar.gltf")
+    car:SetPartShown("Fabric", false)
+    */
+    action SetPartShown(integer part, boolean shown)
+        if part < 0 or part >= GetPartCount()
+            return now
+        end
+        if resources is ModelResourcesVulkan
+            ModelResourcesVulkan vulkanResources = cast(ModelResourcesVulkan, resources)
+            vulkanResources:SetPartShown(part, shown)
+        end
+    end
+
+    /*
+    This action shows or hides every part with a name, as the model's file
+    names it, such as "Fabric".
+
+    Attribute: Parameter name The parts' name.
+    Attribute: Parameter shown True to draw them.
+    */
+    action SetPartShown(text name, boolean shown)
+        integer part = 0
+        repeat while part < GetPartCount()
+            if GetPartName(part) = name
+                SetPartShown(part, shown)
+            end
+            part = part + 1
+        end
+    end
+
+    /*
+    This action returns true if any part of the model is hidden.
+
+    Attribute: Returns True if a part is hidden.
+    */
+    action HasHiddenParts returns boolean
+        if resources is ModelResourcesVulkan
+            ModelResourcesVulkan vulkanResources = cast(ModelResourcesVulkan, resources)
+            return vulkanResources:HasHiddenParts()
+        end
+        return false
     end
     
     action HasTransparency returns boolean
@@ -2636,6 +3505,355 @@ end
 
     action CastsShadows returns boolean
         return castsShadows
+    end
+
+    // Copies: more places to draw the model, each a
+    // transform of 16 numbers relative to the model, and a shade for each.
+    // The model's box for culling covers them all.
+    Number32BitArray copyTransforms = undefined
+    Number32BitArray copyShades = undefined
+    integer copyCount = 0
+    number copyLowestX = 0
+    number copyLowestY = 0
+    number copyLowestZ = 0
+    number copyHighestX = 0
+    number copyHighestY = 0
+    number copyHighestZ = 0
+    number copyLargestScale = 1
+
+    // Each copy's color, three numbers (red, green, blue) per copy, or
+    // undefined to use the shades; a number that
+    // changes whenever the copies do, so the renderer knows to pack them
+    // again; and what the renderer keeps for drawing them, which the model only holds.
+    Number32BitArray copyColors = undefined
+    integer copyVersion = 0
+    Object copyDrawingCache = undefined
+
+    // True if the model draws only its shadow, not itself, such as a simpler stand-in that throws
+    // a detailed model's shadow.
+    boolean shadowOnly = false
+
+    /*
+    This action gives the model copies: it is drawn once at each copy's
+    transform, times the model's own, instead of once.
+    All copies are drawn together, so many copies cost far less than as
+    many models. They share the model's colors, textures and shadow setting.
+    The model keeps the arrays it is given; after changing them, call
+    SetCopies again. Animated models draw no copies. Only the Vulkan
+    renderer draws copies.
+
+    Attribute: Parameter transforms 16 numbers per copy: its transform, column by column (as a Matrix4 is written to the GPU: row 0 to 3 of column 0, then column 1, and so on).
+    Attribute: Parameter shades One number per copy, or undefined for none. A shade below 1 replaces the model's color with that gray, which its textures are multiplied by; 1 leaves it.
+
+    Attribute: Example
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Model
+    use Libraries.Game.Graphics.Color
+    use Libraries.Containers.Number32BitArray
+
+    class Main is Game
+        Model boxes
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            Color green
+            green:SetColor(0, 0.6, 0, 1)
+            boxes:LoadBox(1, 1, 1, green)
+            Number32BitArray transforms
+            transforms:SetSize(16 * 3)
+            integer copy = 0
+            repeat while copy < 3
+                integer base = copy * 16
+                transforms:Set(base, 1)
+                transforms:Set(base + 5, 1)
+                transforms:Set(base + 10, 1)
+                transforms:Set(base + 15, 1)
+                transforms:Set(base + 12, copy * 2)
+                copy = copy + 1
+            end
+            boxes:SetCopies(transforms, undefined)
+            Add(boxes)
+        end
+    end
+    */
+    action SetCopies(Number32BitArray transforms, Number32BitArray shades)
+        if transforms = undefined
+            ClearCopies()
+            return now
+        end
+        integer count = transforms:GetSize() / 16
+        if count * 16 not= transforms:GetSize()
+            alert("A model's copies need 16 numbers each, but were given " + transforms:GetSize() + " numbers.")
+        end
+        if shades not= undefined and shades:GetSize() < count
+            alert("A model's copies need one shade each, but " + count + " copies were given " + shades:GetSize() + " shades.")
+        end
+        copyTransforms = transforms
+        copyShades = shades
+        copyCount = count
+        copyColors = undefined
+        copyVersion = copyVersion + 1
+
+        Math copyMath
+        copyLargestScale = 0
+        integer copy = 0
+        repeat while copy < count
+            integer base = copy * 16
+            number copyX = transforms:Get(base + 12)
+            number copyY = transforms:Get(base + 13)
+            number copyZ = transforms:Get(base + 14)
+            if copy = 0 or copyX < copyLowestX
+                copyLowestX = copyX
+            end
+            if copy = 0 or copyY < copyLowestY
+                copyLowestY = copyY
+            end
+            if copy = 0 or copyZ < copyLowestZ
+                copyLowestZ = copyZ
+            end
+            if copy = 0 or copyX > copyHighestX
+                copyHighestX = copyX
+            end
+            if copy = 0 or copyY > copyHighestY
+                copyHighestY = copyY
+            end
+            if copy = 0 or copyZ > copyHighestZ
+                copyHighestZ = copyZ
+            end
+            // The longest of its three axes is how much it is scaled.
+            integer column = 0
+            repeat while column < 3
+                number a = transforms:Get(base + column * 4)
+                number b = transforms:Get(base + column * 4 + 1)
+                number c = transforms:Get(base + column * 4 + 2)
+                number length = copyMath:SquareRoot(a * a + b * b + c * c)
+                if length > copyLargestScale
+                    copyLargestScale = length
+                end
+                column = column + 1
+            end
+            copy = copy + 1
+        end
+        NotifyCopiesChanged()
+    end
+
+    /*
+    This action takes away the model's copies, so it is
+    drawn once again, at its own place.
+    */
+    action ClearCopies
+        copyTransforms = undefined
+        copyShades = undefined
+        copyColors = undefined
+        copyCount = 0
+        copyVersion = copyVersion + 1
+        NotifyCopiesChanged()
+    end
+
+    /*
+    This action gives each copy its own color, in
+    place of its shade: three numbers per copy, red, green and blue, from 0
+    to 1. The color replaces the model's color, which its textures are
+    multiplied by. Call it after SetCopies, which clears the colors.
+
+    Attribute: Parameter colors Three numbers per copy, or undefined to use the shades.
+    */
+    action SetCopyColors(Number32BitArray colors)
+        if colors not= undefined and colors:GetSize() < copyCount * 3
+            alert("A model's copies need three color numbers each, but " + copyCount + " copies were given " + colors:GetSize() + " numbers.")
+        end
+        copyColors = colors
+        copyVersion = copyVersion + 1
+    end
+
+    /*
+    This action returns the copies' colors, three
+    numbers per copy.
+
+    Attribute: Returns The colors, or undefined if the copies use their shades.
+    */
+    action GetCopyColors returns Number32BitArray
+        return copyColors
+    end
+
+    /*
+    This action returns a number that changes whenever the copies, their
+    shades or their colors change, so the renderer
+    can tell when to pack them again.
+
+    Attribute: Returns The version.
+    */
+    action GetCopyVersion returns integer
+        return copyVersion
+    end
+
+    /*
+    This action returns what the renderer keeps for drawing the copies.
+Only the renderer uses it.
+
+    Attribute: Returns The renderer's data, or undefined.
+    */
+    action GetCopyDrawingCache returns Object
+        return copyDrawingCache
+    end
+
+    /*
+    This action sets what the renderer keeps for drawing the copies. Only the renderer uses it.
+
+    Attribute: Parameter cache The renderer's data, or undefined.
+    */
+    action SetCopyDrawingCache(Object cache)
+        copyDrawingCache = cache
+    end
+
+    /*
+    This action sets whether the model draws only its shadow: it is not seen, but casts shadows like the model would. A
+    foliage asset uses it to throw a detailed level's shadow from a simpler
+    level. It needs CastsShadows to be true to have any effect. Only the
+    Vulkan renderer draws shadows only, and not for animated models.
+
+    Attribute: Parameter value True to draw only the shadow.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Model
+
+    Model stand
+    stand:Load("Models/TreeSimple.glb")
+    stand:SetCastsShadows(true)
+    stand:SetShadowOnly(true)
+    */
+    action SetShadowOnly(boolean value)
+        shadowOnly = value
+    end
+
+    /*
+    This action returns whether the model draws only its shadow.
+
+    Attribute: Returns True if only the shadow is drawn.
+    */
+    action IsShadowOnly returns boolean
+        return shadowOnly
+    end
+
+    /*
+    This action returns how many copies the model has.
+
+    Attribute: Returns The count, 0 when the model is drawn once.
+    */
+    action GetCopyCount returns integer
+        return copyCount
+    end
+
+    /*
+    This action returns the copies' transforms, 16
+    numbers each, column by column.
+
+    Attribute: Returns The transforms, or undefined for none.
+    */
+    action GetCopyTransforms returns Number32BitArray
+        return copyTransforms
+    end
+
+    /*
+    This action returns the copies' shades, one each.
+
+    Attribute: Returns The shades, or undefined for none.
+    */
+    action GetCopyShades returns Number32BitArray
+        return copyShades
+    end
+
+    /*
+    This action tells the layer's render tree the model's box changed, if
+    it is in one.
+    */
+    private action NotifyCopiesChanged
+        Libraries.Game.Layer3D layer = GetLayer()
+        if layer = undefined
+            return now
+        end
+        Libraries.Game.Graphics.Trees.RenderTree3D tree = layer:GetRenderTree()
+        BoundingBox local
+        if tree not= undefined and tree:Has(me) and GetRenderBounds(local)
+            tree:SetLocalBounds(me, local)
+        end
+    end
+
+    /*
+    This action fills in the box around the model, in its own coordinates,
+    for a layer that culls what it draws, and for screen readers
+    (Item3D:GetScreenBounds). A model with copies gives a
+    box around every copy: their places, widened by the model's size times
+    the largest copy's scale, whichever way it is turned. Otherwise it is
+    the box around the model's meshes, when the blueprint can give it: a
+    mesh often doesn't sit centered on its model (a wall piece's base is
+    usually at the model's position). Failing that, it is the box of the
+    model's width, height and depth, centered on it.
+
+    Attribute: Parameter local The box to fill in.
+    Attribute: Returns True if the box was filled in, false if there is none.
+    */
+    action GetRenderBounds(BoundingBox local) returns boolean
+        if copyCount <= 0
+            if GetMeshBounds(local)
+                return true
+            end
+            return parent:Item3D:GetRenderBounds(local)
+        end
+        Math boundsMath
+        number modelWidth = GetWidth()
+        number modelHeight = GetHeight()
+        number modelDepth = GetDepth()
+        number reach = boundsMath:SquareRoot(modelWidth * modelWidth + modelHeight * modelHeight + modelDepth * modelDepth) / 2 * copyLargestScale
+        Vector3 minimum
+        minimum:Set(copyLowestX - reach, copyLowestY - reach, copyLowestZ - reach)
+        Vector3 maximum
+        maximum:Set(copyHighestX + reach, copyHighestY + reach, copyHighestZ + reach)
+        local:Set(minimum, maximum)
+        return true
+    end
+
+    /*
+    This action makes the model sway in the wind: the
+    renderer moves each point sideways by the strength times its height
+    above the model's origin, back and forth over time. It changes the
+    materials of the model's blueprint, so every model loaded from the
+    same file or shape sways the same. Only the Vulkan renderer sways, in
+    its 3D and shadow vertex shaders.
+
+    Attribute: Parameter strength How far a point moves sideways per unit of height above the model's origin, such as 0.05; 0 for none.
+    Attribute: Parameter directionDegrees The wind's direction about the up axis, in degrees from +x toward +z.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Model
+
+    Model tree
+    tree:Load("Models/Tree.glb")
+    tree:SetSway(0.04, 30)
+    */
+    action SetSway(number strength, number directionDegrees)
+        if modelBlueprint = undefined or UsingOpenGL()
+            return now
+        end
+        if not (modelBlueprint is ModelBlueprintVulkan)
+            return now
+        end
+        ModelBlueprintVulkan vulkanBlueprint = cast(ModelBlueprintVulkan, modelBlueprint)
+        Array<MaterialVulkan> materials = vulkanBlueprint:GetMaterials()
+        if materials = undefined
+            return now
+        end
+        integer i = 0
+        repeat while i < materials:GetSize()
+            MaterialVulkan material = materials:Get(i)
+            if material not= undefined
+                material:SetSway(strength, directionDegrees)
+            end
+            i = i + 1
+        end
     end
 
 end

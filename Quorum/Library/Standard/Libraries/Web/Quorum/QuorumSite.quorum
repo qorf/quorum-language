@@ -459,7 +459,7 @@ class QuorumSite is WebSite
         page:PlaceAtEnd(chooser)
     end
 
-    // Home › Course › Lesson, for one course, in one row (design B).
+    // Home › Course › Lesson, for one course, in one row.
     /*
         Records that a series is one part of a larger course, such as a unit
         of a track, so the breadcrumbs read Home › the course › the series ›
@@ -555,7 +555,7 @@ class QuorumSite is WebSite
     end
 
     /*
-        The end of a lesson, for one course (design F): an "Up next" box
+        The end of a lesson, for one course: an "Up next" box
         with the next lesson's name and summary, then one line with a link
         back (the previous lesson, or the course's overview for its first
         lesson) and the other courses the lesson is in. On a course's last
@@ -665,37 +665,56 @@ class QuorumSite is WebSite
         Adds one BreadcrumbList to a page's structured data for each course
         it is in: Home, the course, the page. Search engines accept several
         trails for one page.
+
+        Each step needs an address no other step has. A course or entry
+        without a page of its own (the breadcrumbs name it, without a link)
+        is left out, as is one whose page is already a step.
     */
     private action AddBreadcrumbData(WebPage page, Array<PageSeries> courses)
         integer i = 0
         repeat while i < courses:GetSize()
             PageSeries course = courses:Get(i)
-            JavaScriptObjectNotation trail
-            trail:SetObject()
-            trail:Add("@context", SCHEMA_CONTEXT)
-            trail:Add("@type", "BreadcrumbList")
             JavaScriptObjectNotation items
             items:SetArray()
             items:Add(GetTrailItem(1, HOME_NAME, GetPublicAddress("")))
-            integer position = 2
+
+            // The steps between Home and the page, by address.
+            text pageAddress = GetPublicAddress(page:GetLocation())
+            HashTable<text, boolean> used
+            used:Add(GetPublicAddress(""), true)
+            used:Set(pageAddress, true)
             if partOfNames:HasKey(course:GetKey())
-                items:Add(GetTrailItem(position, partOfNames:GetValue(course:GetKey()), GetPublicAddress(partOfLocations:GetValue(course:GetKey()))))
-                position = position + 1
+                AddTrailStep(items, used, partOfNames:GetValue(course:GetKey()), partOfLocations:GetValue(course:GetKey()))
             end
-            items:Add(GetTrailItem(position, course:GetName(), GetPublicAddress(course:GetOverviewLocation())))
+            AddTrailStep(items, used, course:GetName(), course:GetOverviewLocation())
             if course:IsPart(page:GetLocation())
                 // The entry the page is part of, as the breadcrumbs show it.
                 PageSeriesEntry entry = course:GetEntry(course:GetPosition(page:GetLocation()))
                 if entry:GetTitle() not= page:GetTitleText()
-                    position = position + 1
-                    items:Add(GetTrailItem(position, entry:GetTitle(), GetPublicAddress(entry:GetLocation())))
+                    AddTrailStep(items, used, entry:GetTitle(), entry:GetLocation())
                 end
             end
-            items:Add(GetTrailItem(position + 1, page:GetTitleText(), GetPublicAddress(page:GetLocation())))
+            items:Add(GetTrailItem(items:GetSize() + 1, page:GetTitleText(), pageAddress))
+
+            JavaScriptObjectNotation trail
+            trail:SetObject()
+            trail:Add("@context", SCHEMA_CONTEXT)
+            trail:Add("@type", "BreadcrumbList")
             trail:Add("itemListElement", items)
             AddStructuredDataScript(page, trail)
             i = i + 1
         end
+    end
+
+    // Adds a step to a trail, unless its address is already used. A step
+    // with no location has the site's own address, which Home uses.
+    private action AddTrailStep(JavaScriptObjectNotation items, HashTable<text, boolean> used, text name, text location)
+        text stepAddress = GetPublicAddress(location)
+        if used:HasKey(stepAddress)
+            return now
+        end
+        used:Add(stepAddress, true)
+        items:Add(GetTrailItem(items:GetSize() + 1, name, stepAddress))
     end
 
     private action GetTrailItem(integer position, text name, text address) returns JavaScriptObjectNotation

@@ -1,17 +1,160 @@
-package Libraries.Interface.Controls.Charts
+package Libraries.Interface.Controls.Charts.Graphics
 
 use Libraries.Game.Graphics.Drawable
 use Libraries.Interface.Controls.Icon
 use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.BezierCurve
 use Libraries.Interface.Controls.Charts.Graphics.ChartDrawable
 
 class LineSegment is ChartDrawable
     ChartPoint point1
     ChartPoint point2
 
+    /*
+    The segment is drawn by this curve, a straight Bezier curve that the
+    shader smooths at its edges. A rotated rectangle looks jagged in OpenGL
+    and Vulkan. The segment keeps no texture of its own, but it still holds
+    the line's color, which the SVG writer reads.
+    */
+    BezierCurve curve
+
+    /*
+    The ends and thickness last given to SetEnds, in the coordinates of the
+    segment's parent. The SVG writer draws the segment from them, since on a
+    clamped axis the ends are cut at the edge instead of at the points.
+    */
+    boolean endsSet = false
+    number firstX = 0
+    number firstY = 0
+    number secondX = 0
+    number secondY = 0
+    number lineThickness = 1
+
     on create
         SetFocusable(true)
         SetAccessibilityCode(parent:Item:CHART_ITEM)
+        curve:SetDrawPoints(false)
+        Add(curve)
+    end
+
+    /*
+    This action places the segment between two points, given in the
+    coordinates of the segment's parent, and sets how thick it is drawn.
+
+    Attribute: Parameter x1 The x coordinate of the first end.
+    Attribute: Parameter y1 The y coordinate of the first end.
+    Attribute: Parameter x2 The x coordinate of the second end.
+    Attribute: Parameter y2 The y coordinate of the second end.
+    Attribute: Parameter thickness The width of the line, in pixels.
+    Attribute: Parameter lineColor The color to draw the segment in.
+    */
+    action SetEnds(number x1, number y1, number x2, number y2, number thickness, Color lineColor)
+        endsSet = true
+        firstX = x1
+        firstY = y1
+        secondX = x2
+        secondY = y2
+        lineThickness = thickness
+        number padding = thickness
+        number left = x1
+        number right = x2
+        if x2 < x1
+            left = x2
+            right = x1
+        end
+        number bottom = y1
+        number top = y2
+        if y2 < y1
+            bottom = y2
+            top = y1
+        end
+
+        number boxWidth = right - left + 2 * padding
+        number boxHeight = top - bottom + 2 * padding
+        SetRotation(0)
+        SetPosition(left - padding, bottom - padding)
+        SetSize(boxWidth, boxHeight)
+
+        number startX = x1 - left + padding
+        number startY = y1 - bottom + padding
+        number endX = x2 - left + padding
+        number endY = y2 - bottom + padding
+        number stepX = (endX - startX) / 3.0
+        number stepY = (endY - startY) / 3.0
+
+        curve:SetPosition(0, 0)
+        curve:SetSize(boxWidth, boxHeight)
+        curve:SetLineThickness(thickness)
+        parent:Drawable:SetColor(lineColor)
+        curve:SetBackgroundColor(lineColor)
+        curve:Set(startX, startY, startX + stepX, startY + stepY, startX + 2 * stepX, startY + 2 * stepY, endX, endY)
+    end
+
+    /*
+    This action returns the curve that draws the segment.
+
+    Attribute: Returns The BezierCurve drawn for this segment.
+    */
+    action GetCurve returns BezierCurve
+        return curve
+    end
+
+    /*
+    This action returns true once SetEnds has placed the segment.
+
+    Attribute: Returns True if SetEnds has been called.
+    */
+    action HasEnds returns boolean
+        return endsSet
+    end
+
+    /*
+    This action returns the x coordinate of the first end, in the coordinates
+    of the segment's parent.
+
+    Attribute: Returns The x coordinate of the first end.
+    */
+    action GetFirstEndX returns number
+        return firstX
+    end
+
+    /*
+    This action returns the y coordinate of the first end, in the coordinates
+    of the segment's parent.
+
+    Attribute: Returns The y coordinate of the first end.
+    */
+    action GetFirstEndY returns number
+        return firstY
+    end
+
+    /*
+    This action returns the x coordinate of the second end, in the coordinates
+    of the segment's parent.
+
+    Attribute: Returns The x coordinate of the second end.
+    */
+    action GetSecondEndX returns number
+        return secondX
+    end
+
+    /*
+    This action returns the y coordinate of the second end, in the coordinates
+    of the segment's parent.
+
+    Attribute: Returns The y coordinate of the second end.
+    */
+    action GetSecondEndY returns number
+        return secondY
+    end
+
+    /*
+    This action returns how thick the segment is drawn, in pixels.
+
+    Attribute: Returns The width of the line.
+    */
+    action GetLineThickness returns number
+        return lineThickness
     end
 
     action GetPoint1 returns ChartPoint
@@ -37,5 +180,6 @@ class LineSegment is ChartDrawable
         point1:SetColor(lineColor)
         point2:SetColor(lineColor)
         parent:Drawable:SetColor(lineColor)
+        curve:SetBackgroundColor(lineColor)
     end
 end

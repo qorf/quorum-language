@@ -1,0 +1,200 @@
+package Libraries.Data.Documents
+
+/*
+    RichTextConstants holds the named numbers the rich text classes share:
+    the kind of each node a Document can hold, table alignments, task
+    states for list items and the limits of the model. The GetKind action
+    of each node returns one of the kinds, so code can tell nodes apart:
+
+    RichTextConstants constants
+    if node:GetKind() = constants:HEADING
+
+    The class is shared, so every RichTextConstants variable is the same
+    object. Code that walks a whole document should use a DocumentListener
+    rather than comparing kinds.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    Document document
+    document:Section("Facts")
+    RichTextConstants constants
+    DocumentNode first = document:GetChild(0)
+    output first:GetKind() = constants:HEADING
+*/
+shared class RichTextConstants
+    /*
+        The kind of a node that is none of the kinds below.
+    */
+    public constant integer UNKNOWN_KIND = 0
+
+    public constant integer DOCUMENT = 1
+    public constant integer HEADING = 2
+    public constant integer PARAGRAPH = 3
+    public constant integer BULLET_LIST = 4
+    public constant integer NUMBERED_LIST = 5
+    public constant integer LIST_ITEM = 6
+    public constant integer BLOCK_QUOTE = 7
+    public constant integer CODE_BLOCK = 8
+    public constant integer TABLE = 9
+    public constant integer TABLE_ROW = 10
+    public constant integer TABLE_CELL = 11
+    public constant integer DIVIDER = 12
+    public constant integer PAGE_BREAK = 13
+    public constant integer FOOTNOTE_DEFINITION = 14
+    public constant integer RAW_MARKUP_BLOCK = 15
+
+    public constant integer PLAIN_TEXT = 20
+    public constant integer STRONG_TEXT = 21
+    public constant integer EMPHASIZED_TEXT = 22
+    public constant integer UNDERLINE_TEXT = 23
+    public constant integer STRIKE_THROUGH = 24
+    public constant integer CODE = 25
+    public constant integer SUPERSCRIPT_TEXT = 26
+    public constant integer SUBSCRIPT_TEXT = 27
+    public constant integer HIGHLIGHT = 28
+    public constant integer LINK = 29
+    public constant integer LINE_BREAK = 30
+    public constant integer IMAGE = 31
+    public constant integer FOOTNOTE_REFERENCE = 32
+    public constant integer STYLED_SPAN = 33
+    public constant integer RAW_MARKUP = 34
+
+    /*
+        Alignments for table columns and paragraphs (justify is for paragraphs only).
+    */
+    public constant integer ALIGN_NONE = 0
+    public constant integer ALIGN_LEFT = 1
+    public constant integer ALIGN_CENTER = 2
+    public constant integer ALIGN_RIGHT = 3
+    public constant integer ALIGN_JUSTIFY = 4
+
+    /*
+        Task states for list items (ListItem:GetTaskState).
+    */
+    public constant integer TASK_NONE = 0
+    public constant integer TASK_NOT_DONE = 1
+    public constant integer TASK_DONE = 2
+
+    /*
+        Heading levels run from 1, the title, to 6, the deepest level that
+        Markdown, web pages and Word all have.
+    */
+    public constant integer MINIMUM_HEADING_LEVEL = 1
+    public constant integer MAXIMUM_HEADING_LEVEL = 6
+
+    /*
+        Unicode code points of the characters readers and writers look for,
+        as returned by text:GetUnicodeInteger. Character tests are in
+        Libraries.Data.Formats.CharacterTests.
+    */
+    public constant integer CODE_TAB = 9
+    public constant integer CODE_LINE_FEED = 10
+    public constant integer CODE_FORM_FEED = 12
+    public constant integer CODE_CARRIAGE_RETURN = 13
+    public constant integer CODE_SPACE = 32
+    public constant integer CODE_EXCLAMATION = 33
+    public constant integer CODE_QUOTE = 34
+    public constant integer CODE_HASH = 35
+    public constant integer CODE_AMPERSAND = 38
+    public constant integer CODE_APOSTROPHE = 39
+    public constant integer CODE_OPEN_PAREN = 40
+    public constant integer CODE_CLOSE_PAREN = 41
+    public constant integer CODE_STAR = 42
+    public constant integer CODE_PLUS = 43
+    public constant integer CODE_COMMA = 44
+    public constant integer CODE_MINUS = 45
+    public constant integer CODE_DOT = 46
+    public constant integer CODE_SLASH = 47
+    public constant integer CODE_ZERO = 48
+    public constant integer CODE_NINE = 57
+    public constant integer CODE_COLON = 58
+    public constant integer CODE_SEMICOLON = 59
+    public constant integer CODE_LESS = 60
+    public constant integer CODE_EQUALS = 61
+    public constant integer CODE_GREATER = 62
+    public constant integer CODE_QUESTION = 63
+    public constant integer CODE_AT = 64
+    public constant integer CODE_UPPER_A = 65
+    public constant integer CODE_UPPER_F = 70
+    public constant integer CODE_UPPER_X = 88
+    public constant integer CODE_UPPER_Z = 90
+    public constant integer CODE_OPEN_BRACKET = 91
+    public constant integer CODE_BACKSLASH = 92
+    public constant integer CODE_CLOSE_BRACKET = 93
+    public constant integer CODE_CARET = 94
+    public constant integer CODE_UNDERSCORE = 95
+    public constant integer CODE_BACKTICK = 96
+    public constant integer CODE_LOWER_A = 97
+    public constant integer CODE_LOWER_F = 102
+    public constant integer CODE_LOWER_H = 104
+    public constant integer CODE_LOWER_W = 119
+    public constant integer CODE_LOWER_X = 120
+    public constant integer CODE_LOWER_Z = 122
+    public constant integer CODE_OPEN_BRACE = 123
+    public constant integer CODE_PIPE = 124
+    public constant integer CODE_TILDE = 126
+    public constant integer CODE_DELETE = 127
+    public constant integer CODE_NO_BREAK_SPACE = 160
+    public constant integer CODE_SHARP_S = 223
+    public constant integer CODE_REPLACEMENT_CHARACTER = 65533
+
+    /*
+        More character codes, for reading PDF files.
+    */
+    public constant integer CODE_NUL = 0
+    public constant integer CODE_BACKSPACE = 8
+    public constant integer CODE_DOLLAR = 36
+    public constant integer CODE_PERCENT = 37
+    public constant integer CODE_SEVEN = 55
+    public constant integer CODE_UPPER_E = 69
+    public constant integer CODE_UPPER_I = 73
+    public constant integer CODE_UPPER_R = 82
+    public constant integer CODE_LOWER_B = 98
+    public constant integer CODE_LOWER_N = 110
+    public constant integer CODE_LOWER_R = 114
+    public constant integer CODE_LOWER_T = 116
+    public constant integer CODE_CLOSE_BRACE = 125
+
+    /*
+        Characters the text layout puts in its plain text: a line break
+        inside a block, a picture, and a bullet for list markers.
+    */
+    public constant integer CODE_LINE_SEPARATOR = 8232
+    public constant integer CODE_OBJECT_REPLACEMENT = 65532
+    public constant integer CODE_BULLET = 8226
+
+    /*
+        The formats of the sources blocks keep (Document:SetSourceFormat).
+    */
+    public constant text SOURCE_MARKDOWN = "Markdown"
+    public constant text SOURCE_WORD = "Word"
+
+    /*
+        The roles of laid-out blocks (TextLayoutBlock:GetRole). All but
+        Divider are standard structure types of tagged PDF (ISO 32000-1,
+        section 14.8.4), so the PDF writer can tag each block with its role,
+        and vector drawings use them for their structure. A heading's role
+        is ROLE_HEADING followed by its level, such as H2. The PDF-only
+        structure types, such as L, Lbl, Div and Sect, are in
+        PortableDocumentConstants.
+    */
+    public constant text ROLE_PARAGRAPH = "P"
+    public constant text ROLE_HEADING = "H"
+    public constant text ROLE_LIST_ITEM = "LI"
+    public constant text ROLE_QUOTE = "Quote"
+    public constant text ROLE_CODE = "Code"
+    public constant text ROLE_DIVIDER = "Divider"
+    public constant text ROLE_CAPTION = "Caption"
+    public constant text ROLE_TABLE_HEADER = "TH"
+    public constant text ROLE_TABLE_DATA = "TD"
+    public constant text ROLE_NOTE = "Note"
+
+    /*
+        Word has no task lists, so a task is written as a list item that
+        starts with one of these ballot boxes, and read back the same way.
+    */
+    public constant integer CODE_BALLOT_BOX = 9744
+    public constant integer CODE_BALLOT_BOX_WITH_CHECK = 9745
+    public constant integer CODE_BALLOT_BOX_WITH_X = 9746
+end

@@ -1,0 +1,61 @@
+package Libraries.Compute.Statistics.Decisions.Results.Means
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareMixedMeansResult class is the result of the mixed-design
+    analysis of variance (mixed ANOVA, split-plot ANOVA).
+
+    The mixed-design analysis of variance: between-subjects and within-
+    subjects factors (Type II). From
+    CompareMeans:CompareSeveralRelatedMeans; between-subjects effects are
+    tested against the subjects' residual and within-subjects effects
+    against their own strata.
+
+    The model's significance: none: it has no single overall test, so
+    HasModelSignificance is false (each effect has its own error stratum).
+
+    A TestResultListener receives it in VisitCompareMixedMeans.
+
+    How a design leads here:
+        - the variables: categorical or repeated inputs and one numerical
+          output, so Choose picks a comparison of means (TestChoice
+          COMPARE_MEANS);
+        - the design: a categorical input (between subjects) and a
+          repeated input (within subjects, with SetSubjectIdentifier): the
+          mixed-design ANOVA.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Means.CompareMixedMeansResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+
+    // an imaginary study's data: each Person in one Group, measured in every Session; Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddCategoricalInput("Group")
+    design:AddRepeatedInput("Session")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareMixedMeansResult anova = cast(CompareMixedMeansResult, result)
+    EffectTest row = anova:GetRow("Group:Session")
+    output "F = " + row:GetF() + ", p = " + row:GetProbability()
+*/
+class CompareMixedMeansResult is CompareMeansTableResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "mixed-design analysis of variance (ANOVA)"
+    end
+
+    /* Calls the listener's VisitCompareMixedMeans. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareMixedMeans(me)
+    end
+end

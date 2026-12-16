@@ -1,0 +1,123 @@
+package Libraries.Compute.Statistics.Decisions.Results.Multivariate
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateEffectTest
+use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateStatistic
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareMultivariateMeansResult class is what the multivariate
+    analyses of variance and covariance (MANOVA, repeated measures MANOVA
+    and MANCOVA) share: a MultivariateEffectTest for each effect, with
+    Pillai's trace, Wilks' lambda, the Hotelling-Lawley trace and (from the
+    Models package's models) Roy's greatest root, each with its F
+    approximation; the residual degrees of freedom; how many rows were used;
+    and how many outputs. Its subclasses are the MANOVAs, the multivariate
+    repeated measures analyses, the MANCOVA and its check of equal slopes.
+*/
+class CompareMultivariateMeansResult is TestResult
+    Array<MultivariateEffectTest> rows
+    integer residualDegreesOfFreedom = 0
+    integer observations = 0
+    integer outputCount = 0
+
+    /* Adds an effect's row. */
+    action AddRow(MultivariateEffectTest row)
+        rows:Add(row)
+    end
+
+    /* Returns the effects' rows. */
+    action GetRows returns Array<MultivariateEffectTest>
+        return rows
+    end
+
+    /* Returns an effect's row by name, or undefined. */
+    action GetRow(text name) returns MultivariateEffectTest
+        integer i = 0
+        repeat while i < rows:GetSize()
+            if rows:Get(i):GetName() = name
+                return rows:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /* The same as AddRow. */
+    action AddTest(MultivariateEffectTest row)
+        AddRow(row)
+    end
+
+    /* The same as GetRows. */
+    action GetTests returns Array<MultivariateEffectTest>
+        return rows
+    end
+
+    /* The same as GetRow. */
+    action GetTest(text name) returns MultivariateEffectTest
+        return GetRow(name)
+    end
+
+    /* Sets the residual degrees of freedom, how many rows were used and how many outputs there are. */
+    action SetResiduals(integer df, integer count, integer outputs)
+        residualDegreesOfFreedom = df
+        observations = count
+        outputCount = outputs
+    end
+
+    /* Returns the residual degrees of freedom. */
+    action GetResidualDegreesOfFreedom returns integer
+        return residualDegreesOfFreedom
+    end
+
+    /* Returns how many rows were used. */
+    action GetObservations returns integer
+        return observations
+    end
+
+    /* Returns how many outputs the test has. */
+    action GetOutputCount returns integer
+        return outputCount
+    end
+    /* Returns each effect's multivariate test in APA style: Pillai's trace (V), its F approximation, degrees of freedom and p. */
+    action ReportTest returns text
+        text result = ""
+        integer i = 0
+        repeat while i < rows:GetSize()
+            result = result + ReportRow(rows:Get(i))
+            i = i + 1
+        end
+        return result:Trim()
+    end
+
+    /*
+        Returns one effect's multivariate test in APA style, as a sentence
+        followed by a space: Pillai's trace (V), its F approximation,
+        degrees of freedom and p; "" when the row has no Pillai's trace.
+
+        Attribute: Parameter row The effect's row.
+
+        Attribute: Returns The sentence.
+    */
+    action ReportRow(MultivariateEffectTest row) returns text
+        PsychologyFormatting apa
+        MultivariateStatistic names
+        MultivariateStatistic pillai = row:GetStatistic(names:PILLAI)
+        if pillai = undefined
+            return ""
+        end
+        text verdict = " was not significant"
+        if apa:IsSignificant(pillai:GetProbability())
+            verdict = " was significant"
+        end
+        text subject = "The effect of " + row:GetName() + " on the outputs together"
+        if row:GetName():Contains(":")
+            subject = "The " + apa:Interaction(row:GetName()) + " interaction on the outputs together"
+        end
+        return subject + verdict + " by Pillai's trace, V = " + apa:Fixed(pillai:GetValue(), 2) + ", F(" +
+            apa:Whole(pillai:GetNumeratorDegreesOfFreedom()) + ", " + apa:Whole(pillai:GetDenominatorDegreesOfFreedom()) + ") = " +
+            apa:Fixed(pillai:GetF(), 2) + ", " + apa:Probability(pillai:GetProbability()) + ". "
+    end
+
+end

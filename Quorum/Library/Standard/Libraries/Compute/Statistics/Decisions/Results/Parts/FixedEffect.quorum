@@ -1,0 +1,86 @@
+package Libraries.Compute.Statistics.Decisions.Results.Parts
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+
+/*
+    The FixedEffect class is one coefficient of a mixed model's fixed part:
+    its name (in the style of R, such as Intercept, time or
+    treatmentBtheB), estimate, standard error, z value (the estimate over
+    its standard error) and two-sided p-value from the normal distribution.
+    The normal p-value treats the standard error as known, as the HSAUR3
+    analysis of BtheB does; it is a little smaller than a p-value with
+    estimated degrees of freedom (Satterthwaite or Kenward-Roger, as in
+    lmerTest), most of all in small samples.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.FixedEffect
+
+    FixedEffect effect
+    effect:Set("time", -0.70476, 0.14639, -4.814, 0.0000015)
+    output effect:ToText()
+*/
+class FixedEffect
+    text name = ""
+    number estimate = 0
+    number standardError = 0
+    number zValue = 0
+    number probability = 0
+
+    /*
+        This action sets the coefficient. MixedModel calls this.
+
+        Attribute: Parameter effectName The coefficient's name.
+
+        Attribute: Parameter value The estimate.
+
+        Attribute: Parameter se Its standard error.
+
+        Attribute: Parameter z The estimate over its standard error.
+
+        Attribute: Parameter p The two-sided p-value.
+    */
+    action Set(text effectName, number value, number se, number z, number p)
+        name = effectName
+        estimate = value
+        standardError = se
+        zValue = z
+        probability = p
+    end
+
+    /* This action returns the coefficient's name. */
+    action GetName returns text
+        return name
+    end
+
+    /* This action returns the estimate. */
+    action GetEstimate returns number
+        return estimate
+    end
+
+    /* This action returns the estimate's standard error. */
+    action GetStandardError returns number
+        return standardError
+    end
+
+    /* This action returns the z value: the estimate over its standard error. */
+    action GetZ returns number
+        return zValue
+    end
+
+    /* This action returns the two-sided p-value. */
+    action GetProbability returns number
+        return probability
+    end
+
+    /*
+        This action returns the coefficient in words, such as
+        "time: -0.705 (standard error 0.146), z = -4.81, p < 0.001".
+
+        Attribute: Returns The coefficient in words.
+    */
+    action ToText returns text
+        PsychologyFormatting apa
+        return name + ": " + apa:Fixed(estimate, 3) + " (standard error " + apa:Fixed(standardError, 3) + "), z = " +
+            apa:Fixed(zValue, 2) + ", " + apa:Probability(probability)
+    end
+end

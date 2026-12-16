@@ -45,4 +45,87 @@ Attribute: Returns the amount of text in the buffer.*/
 
 Attribute: Returns the text*/
     system action ToText returns text
+
+    /*
+        Returns a text repeated a number of times, such as "###" for "#"
+        three times. The buffer is not changed.
+
+        Attribute: Parameter value The text to repeat.
+        Attribute: Parameter count How many times, 0 or more.
+        Attribute: Returns The repeated text, or an empty text for 0.
+
+        Attribute: Example
+        use Libraries.Language.Support.TextBuilder
+
+        TextBuilder builder
+        output builder:Repeat("#", 3)
+    */
+    action Repeat(text value, integer count) returns text
+        TextBuilder repeated
+        integer i = 0
+        repeat while i < count
+            repeated:Append(value)
+            i = i + 1
+        end
+        return repeated:ToText()
+    end
+
+    /*
+        Returns an integer written with zeros in front, so it has at least a
+        number of digits, as dates (2026-03-07) and PDF cross-reference
+        tables (0000001234) write numbers. A number with more digits is
+        written in full. The buffer is not changed.
+
+        Attribute: Parameter value The integer, 0 or more.
+        Attribute: Parameter width The fewest digits to write.
+        Attribute: Returns The digits.
+
+        Attribute: Example
+        use Libraries.Language.Support.TextBuilder
+
+        TextBuilder builder
+        output builder:PadWithZeros(7, 2)
+    */
+    action PadWithZeros(integer value, integer width) returns text
+        text digits = "" + value
+        if digits:GetSize() >= width
+            return digits
+        end
+        return Repeat("0", width - digits:GetSize()) + digits
+    end
+
+    /*
+        Returns the length of the longest run of one character in a text,
+        such as 3 for the backticks in a``b```c. Markdown writers use it to
+        choose a code fence longer than any run inside the code. The buffer
+        is not changed.
+
+        Attribute: Parameter value The text to search.
+        Attribute: Parameter character The character to count.
+        Attribute: Returns The length of the longest run, or 0 if the
+        character isn't in the text.
+
+        Attribute: Example
+        use Libraries.Language.Support.TextBuilder
+
+        TextBuilder builder
+        output builder:GetLongestRun("a``b```c", "`")
+    */
+    action GetLongestRun(text value, text character) returns integer
+        integer longest = 0
+        integer run = 0
+        integer i = 0
+        repeat while i < value:GetSize()
+            if value:GetCharacter(i) = character
+                run = run + 1
+                if run > longest
+                    longest = run
+                end
+            else
+                run = 0
+            end
+            i = i + 1
+        end
+        return longest
+    end
 end

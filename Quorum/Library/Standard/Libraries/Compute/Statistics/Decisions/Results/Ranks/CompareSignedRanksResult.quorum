@@ -1,0 +1,220 @@
+package Libraries.Compute.Statistics.Decisions.Results.Ranks
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Results.Parts.Descriptives
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareSignedRanksResult class is what the Wilcoxon signed-rank tests share:
+    z (the model's statistic, with the continuity correction and the tie
+    correction to its variance, as the standard library computes it) and
+    its two-sided p-value (the model's significance), the proposed median,
+    the groups' medians and sizes, and Rosenthal's r. Its subclasses are
+    CompareToRankedMeanResult and CompareTwoRelatedRankedMeansResult.
+*/
+class CompareSignedRanksResult is TestResult
+    Array<Descriptives> groups
+    number proposedMedian = 0
+    number rosenthalR = 0
+    number usedCount = 0
+    number leftOutCount = 0
+    number positiveRankSum = 0
+    number negativeRankSum = 0
+    text firstGroup = ""
+    number tieCorrectionSum = 0
+    number continuityCorrection = 0.5
+
+    on create
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        proposedMedian = notANumber
+        rosenthalR = notANumber
+        usedCount = notANumber
+        leftOutCount = notANumber
+        positiveRankSum = notANumber
+        negativeRankSum = notANumber
+    end
+
+    /*
+        Sets the sum of t cubed minus t over the groups of tied ranks, and
+        the size of the continuity correction (0.5, or 0), as the standard
+        library computed them. A one-sided test needs them: the variance of
+        the positive rank sum is n(n + 1)(2n + 1) / 24 minus the sum / 48.
+    */
+    action SetTieCorrection(number sum, number correction)
+        tieCorrectionSum = sum
+        continuityCorrection = correction
+    end
+
+    /* Returns the sum of t cubed minus t over the groups of tied ranks. */
+    action GetTieCorrectionSum returns number
+        return tieCorrectionSum
+    end
+
+    /* Returns the size of the continuity correction: 0.5, or 0. */
+    action GetContinuityCorrection returns number
+        return continuityCorrection
+    end
+
+    /* Sets how many values (or a paired test's differences) the test used: those equal to the proposed median are left out. */
+    action SetUsedCount(number value)
+        usedCount = value
+    end
+
+    /* Returns how many values or differences the test used, or NaN. */
+    action GetUsedCount returns number
+        return usedCount
+    end
+
+    /* Sets how many values equal to the proposed median were left out. */
+    action SetLeftOutCount(number value)
+        leftOutCount = value
+    end
+
+    /* Returns how many values equal to the proposed median were left out, or NaN. */
+    action GetLeftOutCount returns number
+        return leftOutCount
+    end
+
+    /* Sets the sums of the ranks of the positive and the negative differences from the proposed median. */
+    action SetRankSums(number positive, number negative)
+        positiveRankSum = positive
+        negativeRankSum = negative
+    end
+
+    /* Returns the sum of the ranks of the positive differences, or NaN. */
+    action GetPositiveRankSum returns number
+        return positiveRankSum
+    end
+
+    /* Returns the sum of the ranks of the negative differences, or NaN. */
+    action GetNegativeRankSum returns number
+        return negativeRankSum
+    end
+
+    /* Sets the first of a paired test's two measurements: the differences are the first minus the second. */
+    action SetFirstGroup(text value)
+        firstGroup = value
+    end
+
+    /* Returns the first of a paired test's two measurements, or an empty text. */
+    action GetFirstGroup returns text
+        return firstGroup
+    end
+
+    /* Returns z. */
+    action GetZ returns number
+        return GetStatistic()
+    end
+
+    /* Returns z's p-value. */
+    action GetProbability returns number
+        return GetModelSignificance()
+    end
+
+    action AddGroup(Descriptives group)
+        groups:Add(group)
+    end
+
+    /* Returns the groups (the sample, or a paired test's two measurements and their differences), with their medians and sizes. */
+    action GetGroups returns Array<Descriptives>
+        return groups
+    end
+
+    action SetProposedMedian(number value)
+        proposedMedian = value
+    end
+
+    /* Returns the median the test compares to (0 for a paired test's differences). */
+    action GetProposedMedian returns number
+        return proposedMedian
+    end
+
+    action SetRosenthalR(number value)
+        rosenthalR = value
+    end
+
+    /* Returns Rosenthal's r, |z| / sqrt(n), or NaN. */
+    action GetRosenthalR returns number
+        return rosenthalR
+    end
+    /*
+        Returns the signed-rank test in APA style: the direction, z, p and r
+        (no standard interval). The direction comes from the rank sums: the
+        larger sum is the side the values (or a paired test's differences,
+        the first measurement minus the second) tend to fall on. A paired
+        test names the measurement that tended to be higher first, as the
+        Mann-Whitney sentence does; a one-sample test says which side of
+        the value the values tended to fall on, and how many equal to it
+        were left out.
+    */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if not HasModelSignificance()
+            return ""
+        end
+        boolean significant = apa:IsSignificant(GetModelSignificance())
+        // 1 when the positive ranks outweigh the negative, -1 when the negative do, 0 when unknown or equal
+        integer side = 0
+        if positiveRankSum = positiveRankSum and negativeRankSum = negativeRankSum
+            if positiveRankSum > negativeRankSum
+                side = 1
+            elseif negativeRankSum > positiveRankSum
+                side = -1
+            end
+        end
+        text sentence = ""
+        if groups:GetSize() >= 2
+            Descriptives first = groups:Get(0)
+            Descriptives second = groups:Get(1)
+            if second:GetName() = firstGroup
+                first = groups:Get(1)
+                second = groups:Get(0)
+            end
+            text firstText = first:GetName() + " (Mdn = " + apa:Fixed(first:GetMedian(), 2) + ")"
+            text secondText = second:GetName() + " (Mdn = " + apa:Fixed(second:GetMedian(), 2) + ")"
+            if significant and firstGroup not= "" and side = 1
+                sentence = GetOutcome() + " was significantly higher for " + firstText + " than for " + secondText
+            elseif significant and firstGroup not= "" and side = -1
+                sentence = GetOutcome() + " was significantly higher for " + secondText + " than for " + firstText
+            elseif significant
+                sentence = GetOutcome() + " differed significantly between " + firstText + " and " + secondText
+            else
+                sentence = GetOutcome() + " did not differ significantly between " + firstText + " and " + secondText
+            end
+        else
+            text valueText = apa:Fixed(proposedMedian, 2)
+            if significant and side = 1
+                sentence = "Values of " + GetOutcome() + " tended to fall significantly above " + valueText
+            elseif significant and side = -1
+                sentence = "Values of " + GetOutcome() + " tended to fall significantly below " + valueText
+            elseif significant
+                sentence = "Values of " + GetOutcome() + " tended to fall significantly away from " + valueText
+            else
+                sentence = "Values of " + GetOutcome() + " did not tend to fall significantly above or below " + valueText
+            end
+        end
+        number z = GetStatistic()
+        if z < 0
+            z = -z
+        end
+        sentence = sentence + ", z = " + apa:Fixed(z, 2) + ", " + apa:Probability(GetModelSignificance())
+        number r = rosenthalR
+        if r = r
+            if r < 0
+                r = -r
+            end
+            sentence = sentence + ", r = " + apa:Proportion(r)
+        end
+        if groups:GetSize() < 2 and leftOutCount = leftOutCount and leftOutCount > 0 and usedCount = usedCount
+            if leftOutCount = 1
+                sentence = sentence + "; the 1 value equal to " + apa:Fixed(proposedMedian, 2) + " was left out, leaving n = " + apa:Whole(usedCount)
+            else
+                sentence = sentence + "; the " + apa:Whole(leftOutCount) + " values equal to " + apa:Fixed(proposedMedian, 2) + " were left out, leaving n = " + apa:Whole(usedCount)
+            end
+        end
+        return apa:Capitalized(sentence) + "."
+    end
+
+end

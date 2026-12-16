@@ -1,0 +1,53 @@
+package Libraries.Compute.Statistics.Decisions.Results.Correlation
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CorrelateResult class is the result of Pearson's product-moment
+    correlation (Pearson's r).
+
+    Pearson's correlation: how closely numerical variables rise and fall
+    together, for each pair. From the standard library's CorrelateGroups.
+
+    The model's significance: with one pair, r's t test (n - 2 degrees of
+    freedom); with several, none: it has no single overall test, so
+    HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCorrelate.
+
+    How a design leads here:
+        - the variables: one numerical input and one numerical output (or
+          two or more numerical outputs and no inputs), so Choose picks a
+          correlation (CORRELATE); GetCorrelation asks for one directly;
+        - the options: Nonparametric not set (with it, Spearman's).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Correlation.CorrelateResult
+
+    // an imaginary study's data: Hours and Score are numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddNumericalInput("Hours")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CorrelateResult correlation = cast(CorrelateResult, result)
+    output "r = " + correlation:GetCoefficient() + ", p = " + correlation:GetModelSignificance()
+*/
+class CorrelateResult is CorrelationResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Pearson correlation"
+    end
+
+    /* Calls the listener's VisitCorrelate. */
+    action Visit(TestResultListener listener)
+        listener:VisitCorrelate(me)
+    end
+end

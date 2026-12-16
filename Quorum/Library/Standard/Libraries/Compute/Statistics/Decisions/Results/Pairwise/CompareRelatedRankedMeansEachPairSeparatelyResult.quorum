@@ -1,0 +1,75 @@
+package Libraries.Compute.Statistics.Decisions.Results.Pairwise
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareRelatedRankedMeansEachPairSeparatelyResult class is the result
+    of pairwise Wilcoxon signed-rank tests with Bonferroni's correction.
+
+    The paired Wilcoxon signed-rank test for each pair of measurements
+    (TestEachPairSeparately, ranked, repeated measures), with Bonferroni's
+    correction. From CompareMeansPairwise with
+    Ranked.
+
+    The model's significance: none: pairwise comparisons are many tests with
+    no overall one, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareRelatedRankedMeansEachPairSeparately.
+
+    How a design leads here:
+        - the design: a ranked output (or a numerical output with
+          Nonparametric), and a repeated input (with SetSubjectIdentifier)
+          with three or more levels;
+        - the kind: GetPairwiseTest (PreparedTest's COMPARE_PAIRWISE),
+          or the comparison's own sequence, where the pairwise comparisons
+          run after it (its GetAfter) unless IncludePairwise(false);
+        - the options: TestEachPairSeparately(true): the paired
+          Wilcoxon signed-rank test for each pair of levels, with
+          Bonferroni's correction.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.PreparedTest
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedRankedMeansEachPairSeparatelyResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+
+    // an imaginary study's data: each Person rated in three Sessions; Rating is ranked
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddRankedOutput("Rating")
+    PreparedTest test = design:GetPairwiseTest(frame)
+    test:TestEachPairSeparately(true)
+    TestResult result = test:Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareRelatedRankedMeansEachPairSeparatelyResult pairs = cast(CompareRelatedRankedMeansEachPairSeparatelyResult, result)
+    PairwiseComparison pair = pairs:GetPairs():Get(0)
+    output pair:GetFirst() + " and " + pair:GetSecond() + ": " + pair:GetStatistic()
+*/
+class CompareRelatedRankedMeansEachPairSeparatelyResult is ComparePairwiseResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Wilcoxon signed-rank tests"
+    end
+
+    /* Returns the symbol of each pair's statistic, z (continuity and tie corrected). */
+    action GetStatisticSymbol returns text
+        return "z"
+    end
+
+    /* Returns the symbol of each pair's effect size, Rosenthal's r. */
+    action GetEffectSizeSymbol returns text
+        return "r"
+    end
+
+    /* Calls the listener's VisitCompareRelatedRankedMeansEachPairSeparately. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareRelatedRankedMeansEachPairSeparately(me)
+    end
+end

@@ -1,0 +1,205 @@
+package Libraries.Interface.Controls
+
+use Libraries.Containers.Array
+use Libraries.Interface.Controls.TextRange
+
+/*
+    TextStructure describes the structure and styles of a text box's text
+    for screen readers: an ordered list of TextRange values, such as a
+    heading, the list items of a list, and a link inside one of them. A
+    text box that shows more than plain text, such as RichTextBox, returns
+    one from GetAccessibleStructure, and each platform's accessibility
+    layer reads it.
+
+    Ranges are kept in the order they were added. Add them by where they
+    start, with a range before the ranges inside it, so a list comes before
+    its items and an item before the link inside it.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.TextStructure
+    use Libraries.Interface.Controls.TextRange
+
+    TextStructure structure
+    TextRange heading
+    heading:SetKind(heading:HEADING)
+    heading:SetStart(0)
+    heading:SetEnd(5)
+    heading:SetLevel(1)
+    structure:Add(heading)
+    output structure:GetRangesAt(2):GetSize()
+    output structure:GetBoundaryAfter(0)
+*/
+class TextStructure
+    Array<TextRange> ranges
+
+    /*
+        Adds a range at the end of the list. Add ranges by where they start,
+        each range before the ranges inside it.
+
+        Attribute: Parameter range The range.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextStructure
+        use Libraries.Interface.Controls.TextRange
+
+        TextStructure structure
+        TextRange paragraph
+        paragraph:SetEnd(10)
+        structure:Add(paragraph)
+    */
+    action Add(TextRange range)
+        ranges:Add(range)
+    end
+
+    /*
+        Returns how many ranges there are.
+
+        Attribute: Returns The number of ranges.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextStructure
+
+        TextStructure structure
+        output structure:GetSize()
+    */
+    action GetSize returns integer
+        return ranges:GetSize()
+    end
+
+    /*
+        Returns one range, by its place in the list.
+
+        Attribute: Parameter index The range's place, from 0.
+        Attribute: Returns The range.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextStructure
+        use Libraries.Interface.Controls.TextRange
+
+        TextStructure structure
+        TextRange paragraph
+        structure:Add(paragraph)
+        output structure:Get(0):GetKindName()
+    */
+    action Get(integer index) returns TextRange
+        return ranges:Get(index)
+    end
+
+    /*
+        Removes every range.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextStructure
+
+        TextStructure structure
+        structure:Empty()
+    */
+    action Empty
+        ranges:Empty()
+    end
+
+    /*
+        Returns the ranges that hold a character, outermost first: for a
+        character in a link inside a list item, the list, the item, then the
+        link.
+
+        Attribute: Parameter index The character's index in the text.
+        Attribute: Returns The ranges whose start is at or before the index
+        and whose end is after it.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextStructure
+        use Libraries.Interface.Controls.TextRange
+
+        TextStructure structure
+        TextRange paragraph
+        paragraph:SetEnd(10)
+        structure:Add(paragraph)
+        output structure:GetRangesAt(3):GetSize()
+    */
+    action GetRangesAt(integer index) returns Array<TextRange>
+        Array<TextRange> result
+        integer i = 0
+        repeat while i < ranges:GetSize()
+            TextRange range = ranges:Get(i)
+            if range:GetStart() <= index and index < range:GetEnd()
+                result:Add(range)
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns the next place after an index where any range starts or
+        ends: where the structure or style of the text next changes. Windows
+        moves by these places for its Format unit.
+
+        Attribute: Parameter index A character index.
+        Attribute: Returns The smallest start or end after the index, or -1
+        if there is none.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextStructure
+        use Libraries.Interface.Controls.TextRange
+
+        TextStructure structure
+        TextRange strong
+        strong:SetKind(strong:STRONG)
+        strong:SetStart(4)
+        strong:SetEnd(8)
+        structure:Add(strong)
+        output structure:GetBoundaryAfter(0)
+    */
+    action GetBoundaryAfter(integer index) returns integer
+        integer best = -1
+        integer i = 0
+        repeat while i < ranges:GetSize()
+            TextRange range = ranges:Get(i)
+            if range:GetStart() > index and (best = -1 or range:GetStart() < best)
+                best = range:GetStart()
+            end
+            if range:GetEnd() > index and (best = -1 or range:GetEnd() < best)
+                best = range:GetEnd()
+            end
+            i = i + 1
+        end
+        return best
+    end
+
+    /*
+        Returns the last place before an index where any range starts or
+        ends: where the structure or style of the text last changed.
+
+        Attribute: Parameter index A character index.
+        Attribute: Returns The largest start or end before the index, or -1
+        if there is none.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextStructure
+        use Libraries.Interface.Controls.TextRange
+
+        TextStructure structure
+        TextRange strong
+        strong:SetKind(strong:STRONG)
+        strong:SetStart(4)
+        strong:SetEnd(8)
+        structure:Add(strong)
+        output structure:GetBoundaryBefore(10)
+    */
+    action GetBoundaryBefore(integer index) returns integer
+        integer best = -1
+        integer i = 0
+        repeat while i < ranges:GetSize()
+            TextRange range = ranges:Get(i)
+            if range:GetStart() < index and range:GetStart() > best
+                best = range:GetStart()
+            end
+            if range:GetEnd() < index and range:GetEnd() > best
+                best = range:GetEnd()
+            end
+            i = i + 1
+        end
+        return best
+    end
+end

@@ -27,6 +27,11 @@ use Libraries.Game.Graphics.Models.OpenGL.ModelResourcesOpenGL
 */
 class ModelPreview is ItemPreview3D
 
+    on create
+        // What screen readers call it while it is placed, as for the item itself.
+        SetAccessibilityRoleDescription("model")
+    end
+
     File modelFile = undefined
 
     /*
@@ -56,6 +61,11 @@ class ModelPreview is ItemPreview3D
             modelFile = schematic:GetModelFile()
 
             Load(modelFile)
+            // A file that couldn't be read leaves the preview empty, and
+            // the scene editor says so (CreateItemPreview).
+            if GetModelBlueprint() = undefined
+                return now
+            end
             SetColor(color)
 
             GameStateManager manager
@@ -96,20 +106,29 @@ class ModelPreview is ItemPreview3D
         EditorModel model
         model:SetName(GetName())
         
-        Color color = schematic:GetColor():Copy()
-        color:SetAlpha(1.0)
+        // The item's own color: a shape's from its blueprint, a model file's
+        // its own. With "Override color" on, the color chosen in the
+        // Properties panel goes over it, kept so it can be put back. The
+        // preview is drawn see-through (Load), so the placed item's color is
+        // fully opaque.
+        Color own = schematic:GetColor():Copy()
+        own:SetAlpha(1.0)
         integer modelType = schematic:GetModelType()
         SceneProperties properties
 
         if modelType = properties:BOX
-            model:LoadBox(schematic:GetWidth(), schematic:GetHeight(), schematic:GetDepth(), color)
+            model:LoadBox(schematic:GetWidth(), schematic:GetHeight(), schematic:GetDepth(), own)
         elseif modelType = properties:SPHERE
-            model:LoadSphere(schematic:GetWidth(), schematic:GetHeight(), schematic:GetDepth(), color)
+            model:LoadSphere(schematic:GetWidth(), schematic:GetHeight(), schematic:GetDepth(), own)
         elseif modelType = properties:CYLINDER
-            model:LoadCylinder(schematic:GetWidth(), schematic:GetHeight(), schematic:GetDepth(), color)
+            model:LoadCylinder(schematic:GetWidth(), schematic:GetHeight(), schematic:GetDepth(), own)
         elseif modelType = properties:CUSTOM
             model:Load(modelFile)
-            SetColor(color)
+        end
+        if IsColorOverridden() and GetColor() not= undefined
+            Color chosen = GetColor():Copy()
+            chosen:SetAlpha(1.0)
+            model:OverrideColor(chosen)
         end
 
         //add a property with its color for now

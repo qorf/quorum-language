@@ -1,0 +1,366 @@
+package Libraries.Interface.Controls.Charts.Scales
+
+use Libraries.Containers.Array
+use Libraries.Data.Formats.NumberFormatter
+
+/*
+    AxisLabelFormat writes the numbers on an axis's labels. Every label on
+    an axis uses the same format, decimals and unit:
+
+    - AUTOMATIC (the default): PLAIN when the largest tick has 4 digits or
+      fewer (so years such as 2024 stay plain), GROUPED from 10,000 up;
+    - PLAIN: the number with the decimals the step needs (0.05, 500);
+    - GROUPED: a comma between each group of three digits (12,000);
+    - SHORT: thousands, millions, billions or trillions (1.2k, 3.5M, 2B),
+      with one unit for the whole axis, chosen from its largest tick (0 is
+      written 0);
+    - PERCENT: a percent of the value set by SetPercentOf, 1 by default, so
+      0.15 is written 15%. With SetPercentOf(100), 15 is written 15%.
+
+    SetDecimals fixes the number of decimals for any format.
+
+    Options that work with any format:
+
+    - SetSignShown(true) writes + before positive values (+5); 0 has no sign;
+    - SetNegativeInParentheses(true) writes negative values in parentheses,
+      as accounts do: (25) rather than -25;
+    - SetTrimZeros(true) drops the zeros a label doesn't need: 0.5, 1, 1.5
+      rather than 0.5, 1.0, 1.5;
+    - SetDecimalMark and SetGroupSeparator change the characters between
+      the whole number and its decimals ("." by default) and between groups
+      of three digits ("," by default), so 1,500.5 can be written 1.500,5.
+
+    What a screen reader says doesn't use the format.
+
+    For a format of your own, make a class that inherits from
+    AxisLabelFormat and give it to a chart with SetXAxisLabelFormat or
+    SetYAxisLabelFormat. An axis calls Prepare with its ticks, then Format
+    for each label; labels drawn on the chart, such as the label on a
+    selected bar, call FormatSelection.
+
+    Attribute: Example
+
+    use Libraries.Interface.Controls.Charts.Scales.AxisLabelFormat
+    use Libraries.Containers.Array
+
+    AxisLabelFormat format
+    format:SetFormat(format:PERCENT)
+    Array<number> ticks
+    ticks:Add(0)
+    ticks:Add(0.25)
+    ticks:Add(0.5)
+    format:Prepare(ticks, false)
+    output format:Format(0.25)     // 25%
+*/
+class AxisLabelFormat
+    public constant integer PLAIN = 0
+    public constant integer GROUPED = 1
+    public constant integer SHORT = 2
+    public constant integer PERCENT = 3
+    public constant integer AUTOMATIC = 4
+
+    private integer labelFormat = 4
+    private boolean grouping = false
+    private integer setDecimals = -1
+    private integer minimumDecimals = 0
+    private integer maximumDecimals = -1
+    private number percentOf = 1
+    private number unit = 1
+    private text suffix = ""
+    private integer axisDecimals = 0
+    private boolean perTick = false
+    private NumberFormatter formatter
+    private AxisTicks decimalRule
+    private boolean signShown = false
+    private boolean negativeInParentheses = false
+    private boolean trimZeros = false
+    private text decimalMark = "."
+    private text groupSeparator = ","
+
+    /* AUTOMATIC, PLAIN, GROUPED, SHORT or PERCENT. */
+    action SetFormat(integer value)
+        if value >= PLAIN and value <= AUTOMATIC
+            labelFormat = value
+        end
+    end
+
+    action GetFormat returns integer
+        return labelFormat
+    end
+
+    /* A fixed number of decimals for every label, or -1 to work them out from the ticks. */
+    action SetDecimals(integer places)
+        setDecimals = places
+    end
+
+    action GetDecimals returns integer
+        return setDecimals
+    end
+
+    /* The fewest decimals a label gets when they're worked out. */
+    action SetMinimumDecimals(integer places)
+        minimumDecimals = places
+    end
+
+    /* The most decimals a label gets when they're worked out, or -1 for no limit. */
+    action SetMaximumDecimals(integer places)
+        maximumDecimals = places
+    end
+
+    /*
+        What 100% is: 1 when the values are fractions (0.15 is 15%), 100 when
+        they're already percents (15 is 15%).
+    */
+    action SetPercentOf(number value)
+        if value not= 0
+            percentOf = value
+        end
+    end
+
+    action GetPercentOf returns number
+        return percentOf
+    end
+
+    /* True writes + before positive values (+5). 0 has no sign. False by default. */
+    action SetSignShown(boolean value)
+        signShown = value
+    end
+
+    action IsSignShown returns boolean
+        return signShown
+    end
+
+    /* True writes negative values in parentheses: (25) rather than -25. False by default. */
+    action SetNegativeInParentheses(boolean value)
+        negativeInParentheses = value
+    end
+
+    action IsNegativeInParentheses returns boolean
+        return negativeInParentheses
+    end
+
+    /*
+        True drops the zeros a label doesn't need after its decimal mark, and
+        the mark itself when nothing is left after it: 1.50 is written 1.5,
+        and 2.0 is written 2. False by default, so every label on an axis
+        has the same decimals.
+    */
+    action SetTrimZeros(boolean value)
+        trimZeros = value
+    end
+
+    action IsTrimmingZeros returns boolean
+        return trimZeros
+    end
+
+    /* The text between a number's whole part and its decimals, "." by default. */
+    action SetDecimalMark(text value)
+        if value not= undefined
+            decimalMark = value
+        end
+    end
+
+    action GetDecimalMark returns text
+        return decimalMark
+    end
+
+    /*
+        The text between groups of three digits when a label has them, ","
+        by default. A space or "." are common in other languages.
+    */
+    action SetGroupSeparator(text value)
+        if value not= undefined
+            groupSeparator = value
+        end
+    end
+
+    action GetGroupSeparator returns text
+        return groupSeparator
+    end
+
+    /*
+        Works out the unit and decimals the axis's labels share. With
+        decimalsPerTick, as on a log scale, each label gets the decimals its
+        own value needs.
+    */
+    action Prepare(Array<number> ticks, boolean decimalsPerTick)
+        perTick = decimalsPerTick
+        unit = 1
+        suffix = ""
+        number largest = 0
+        integer i = 0
+        repeat while i < ticks:GetSize()
+            number size = ticks:Get(i)
+            if size < 0
+                size = -size
+            end
+            if size > largest
+                largest = size
+            end
+            i = i + 1
+        end
+        grouping = (labelFormat = GROUPED) or (labelFormat = AUTOMATIC and largest >= 10000)
+        if labelFormat = SHORT
+            unit = formatter:GetAbbreviationSize(largest)
+            suffix = formatter:GetAbbreviationSuffix(unit)
+        end
+
+        axisDecimals = 0
+        integer j = 0
+        repeat while j < ticks:GetSize()
+            integer places = decimalRule:DecimalsFor(Scaled(ticks:Get(j)))
+            if places > axisDecimals
+                axisDecimals = places
+            end
+            j = j + 1
+        end
+    end
+
+    /* The value as the label writes it, before the unit or percent sign. */
+    private action Scaled(number value) returns number
+        if labelFormat = PERCENT
+            return value * 100.0 / percentOf
+        end
+        return value / unit
+    end
+
+    /*
+        Whether labels are written plainly with the decimals worked out from
+        the ticks: PLAIN, or AUTOMATIC on an axis without commas, with no
+        decimals set.
+    */
+    action IsPlain returns boolean
+        if setDecimals >= 0 or signShown or negativeInParentheses or trimZeros or decimalMark not= "." or groupSeparator not= ","
+            return false
+        end
+        return labelFormat = PLAIN or (labelFormat = AUTOMATIC and not grouping)
+    end
+
+    /*
+        A single value written in the axis's format, for annotations and
+        selection labels: the axis's unit for SHORT if Prepare has run (or the
+        value's own otherwise), commas for AUTOMATIC when the axis's labels
+        have them, and up to 2 decimals unless SetDecimals was used.
+    */
+    action FormatValue(number value) returns text
+        number size = unit
+        text letter = suffix
+        if labelFormat = SHORT and size = 1
+            size = formatter:GetAbbreviationSize(value)
+            letter = formatter:GetAbbreviationSuffix(size)
+        end
+        number scaled = value
+        if labelFormat = PERCENT
+            scaled = value * 100.0 / percentOf
+        elseif labelFormat = SHORT
+            scaled = value / size
+        end
+        integer places = setDecimals
+        if places < 0
+            places = decimalRule:DecimalsFor(scaled)
+            if places > 2
+                places = 2
+            end
+        end
+        if labelFormat = GROUPED or (labelFormat = AUTOMATIC and grouping)
+            return Finish(formatter:Grouped(scaled, places), "")
+        elseif labelFormat = SHORT
+            return Finish(formatter:Fixed(scaled, places), letter)
+        elseif labelFormat = PERCENT
+            return Finish(formatter:Fixed(scaled, places), "%")
+        end
+        return Finish(formatter:Fixed(scaled, places), "")
+    end
+
+    /*
+        A value written for a label drawn on the chart, such as the label on
+        a selected bar or point: plainText, the value as the chart wrote it
+        before, when the axis's labels are plain, or FormatValue otherwise.
+    */
+    action FormatSelection(number value, text plainText) returns text
+        if IsPlain()
+            return plainText
+        end
+        return FormatValue(value)
+    end
+
+    /* The label for a value. */
+    action Format(number value) returns text
+        number scaled = Scaled(value)
+        integer places = setDecimals
+        if places < 0
+            places = axisDecimals
+            if perTick
+                places = decimalRule:DecimalsFor(scaled)
+            end
+            if places < minimumDecimals
+                places = minimumDecimals
+            end
+            if maximumDecimals >= 0 and places > maximumDecimals
+                places = maximumDecimals
+            end
+        end
+
+        if labelFormat = GROUPED or (labelFormat = AUTOMATIC and grouping)
+            return Finish(formatter:Grouped(scaled, places), "")
+        elseif labelFormat = SHORT
+            if value = 0
+                return "0"
+            end
+            return Finish(formatter:Fixed(scaled, places), suffix)
+        elseif labelFormat = PERCENT
+            return Finish(formatter:Fixed(scaled, places), "%")
+        end
+        return Finish(formatter:Fixed(scaled, places), "")
+    end
+
+    /*
+        Applies the options to a number written with "." and "," (such as
+        -1,500.50) and adds its unit (such as "%" or "M"): trims zeros,
+        changes the marks, and writes the sign.
+    */
+    private action Finish(text written, text unitText) returns text
+        text digits = written
+        boolean negative = digits:StartsWith("-")
+        if negative
+            digits = digits:GetSubtext(1)
+        end
+        if trimZeros and digits:IndexOf(".") >= 0
+            repeat while digits:EndsWith("0")
+                digits = digits:GetSubtext(0, digits:GetSize() - 1)
+            end
+            if digits:EndsWith(".")
+                digits = digits:GetSubtext(0, digits:GetSize() - 1)
+            end
+        end
+
+        boolean zero = true
+        text result = ""
+        integer i = 0
+        repeat while i < digits:GetSize()
+            text character = digits:GetCharacter(i)
+            if character = "."
+                result = result + decimalMark
+            elseif character = ","
+                result = result + groupSeparator
+            else
+                if character not= "0"
+                    zero = false
+                end
+                result = result + character
+            end
+            i = i + 1
+        end
+        result = result + unitText
+
+        if negative and not zero
+            if negativeInParentheses
+                return "(" + result + ")"
+            end
+            return "-" + result
+        elseif signShown and not zero
+            return "+" + result
+        end
+        return result
+    end
+end

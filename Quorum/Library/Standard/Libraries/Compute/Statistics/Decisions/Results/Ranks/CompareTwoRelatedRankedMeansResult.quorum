@@ -1,0 +1,56 @@
+package Libraries.Compute.Statistics.Decisions.Results.Ranks
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareTwoRelatedRankedMeansResult class is the result of the paired
+    Wilcoxon signed-rank test.
+
+    The paired Wilcoxon signed-rank test: whether the differences between
+    two measurements of the same subjects tend to be positive or negative.
+    From CompareMeans:CompareTwoRelatedRankedMeans.
+
+    The model's significance: z (normal approximation, continuity and tie
+    corrected) and its two-sided p-value.
+
+    A TestResultListener receives it in VisitCompareTwoRelatedRankedMeans.
+
+    How a design leads here:
+        - the variables: a ranked output (or a numerical output with the
+          test's Nonparametric), so Choose picks a comparison of ranks
+          (COMPARE_RANKED_MEANS);
+        - the design: a repeated input (with SetSubjectIdentifier);
+        - the data: the repeated input has two levels: the paired Wilcoxon
+          signed-rank test.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareTwoRelatedRankedMeansResult
+
+    // an imaginary study's data: each Person rated in two Sessions; Rating is ranked
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddRankedOutput("Rating")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareTwoRelatedRankedMeansResult wilcoxon = cast(CompareTwoRelatedRankedMeansResult, result)
+    output "z = " + wilcoxon:GetZ() + ", p = " + wilcoxon:GetProbability()
+*/
+class CompareTwoRelatedRankedMeansResult is CompareSignedRanksResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Wilcoxon signed-rank test"
+    end
+
+    /* Calls the listener's VisitCompareTwoRelatedRankedMeans. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareTwoRelatedRankedMeans(me)
+    end
+end

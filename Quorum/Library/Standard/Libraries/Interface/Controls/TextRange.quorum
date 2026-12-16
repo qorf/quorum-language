@@ -1,0 +1,560 @@
+package Libraries.Interface.Controls
+
+/*
+    TextRange marks a stretch of a text box's text as having a structure or
+    a style that a screen reader can report: a heading and its level, a
+    list item, a link and its address, bold text, a picture and its
+    description, a table cell and where it is, and so on. The range covers
+    the characters from its start up to, but not including, its end.
+
+    Ranges nest: a link inside a list item inside a list gives three ranges,
+    the list's covering the item's, and the item's covering the link's. A
+    TextStructure holds the ranges of one text box, and the platform
+    accessibility layers read them to tell screen readers what each part of
+    the text is.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.TextRange
+
+    TextRange heading
+    heading:SetKind(heading:HEADING)
+    heading:SetStart(0)
+    heading:SetEnd(12)
+    heading:SetLevel(2)
+    output heading:ToText()
+*/
+class TextRange
+
+    /*
+        A heading; its level is 1 to 6.
+    */
+    public constant integer HEADING = 0
+
+    /*
+        A paragraph of text.
+    */
+    public constant integer PARAGRAPH = 1
+
+    /*
+        A block quote.
+    */
+    public constant integer QUOTE = 2
+
+    /*
+        A block of computer code.
+    */
+    public constant integer CODE_BLOCK = 3
+
+    /*
+        A bulleted or numbered list; IsOrdered tells which, and its level is how deeply it is nested, 1 for the outermost.
+    */
+    public constant integer LIST = 4
+
+    /*
+        One item of a list, with the same level and ordering as its list.
+    */
+    public constant integer LIST_ITEM = 5
+
+    /*
+        A link; GetAddress gives where it goes.
+    */
+    public constant integer LINK = 6
+
+    /*
+        Strong (usually bold) text.
+    */
+    public constant integer STRONG = 7
+
+    /*
+        Emphasized (usually italic) text.
+    */
+    public constant integer EMPHASIS = 8
+
+    /*
+        Underlined text.
+    */
+    public constant integer UNDERLINE = 9
+
+    /*
+        Text with a line through it.
+    */
+    public constant integer STRIKE_THROUGH = 10
+
+    /*
+        Computer code inside a line of text.
+    */
+    public constant integer CODE = 11
+
+    /*
+        Text raised above the line.
+    */
+    public constant integer SUPERSCRIPT = 12
+
+    /*
+        Text lowered below the line.
+    */
+    public constant integer SUBSCRIPT = 13
+
+    /*
+        A picture; its text is its description, which GetDescription also gives.
+    */
+    public constant integer PICTURE = 14
+
+    /*
+        Text in a language; GetLanguage gives its code, such as en or fr-CA.
+    */
+    public constant integer LANGUAGE = 15
+
+    /*
+        A table.
+    */
+    public constant integer TABLE = 16
+
+    /*
+        One row of a table; GetRow gives its number.
+    */
+    public constant integer ROW = 17
+
+    /*
+        One cell of a table; GetRow and GetColumn give where it is.
+    */
+    public constant integer CELL = 18
+
+    /*
+        A cell that heads a row or column of a table.
+    */
+    public constant integer HEADER_CELL = 19
+
+    integer start = 0
+    integer finish = 0
+    integer kind = PARAGRAPH
+    integer level = 0
+    boolean ordered = false
+    text address = ""
+    text language = ""
+    text description = ""
+    integer row = -1
+    integer column = -1
+
+    /*
+        Returns the index of the range's first character.
+
+        Attribute: Returns The start index.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetStart(4)
+        output range:GetStart()
+    */
+    action GetStart returns integer
+        return start
+    end
+
+    /*
+        Sets the index of the range's first character.
+
+        Attribute: Parameter value The start index, 0 or more.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetStart(4)
+    */
+    action SetStart(integer value)
+        start = value
+    end
+
+    /*
+        Returns the index just after the range's last character: the range
+        covers the characters from its start up to, but not including, its
+        end.
+
+        Attribute: Returns The end index.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetEnd(9)
+        output range:GetEnd()
+    */
+    action GetEnd returns integer
+        return finish
+    end
+
+    /*
+        Sets the index just after the range's last character.
+
+        Attribute: Parameter value The end index, at least the start.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetEnd(9)
+    */
+    action SetEnd(integer value)
+        finish = value
+    end
+
+    /*
+        Returns what the range is, one of the kind constants, such as
+        HEADING or LINK.
+
+        Attribute: Returns The kind.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetKind(range:LINK)
+        output range:GetKind() = range:LINK
+    */
+    action GetKind returns integer
+        return kind
+    end
+
+    /*
+        Sets what the range is, one of the kind constants, such as HEADING
+        or LINK.
+
+        Attribute: Parameter value The kind.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetKind(range:LINK)
+    */
+    action SetKind(integer value)
+        kind = value
+    end
+
+    /*
+        Returns the range's level: a heading's level, 1 to 6, or how deeply
+        a list or list item is nested, 1 for the outermost list. Other kinds
+        have level 0.
+
+        Attribute: Returns The level.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetLevel(2)
+        output range:GetLevel()
+    */
+    action GetLevel returns integer
+        return level
+    end
+
+    /*
+        Sets the range's level: a heading's level, 1 to 6, or how deeply a
+        list or list item is nested, 1 for the outermost list.
+
+        Attribute: Parameter value The level.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetLevel(2)
+    */
+    action SetLevel(integer value)
+        level = value
+    end
+
+    /*
+        Returns true for a numbered list or one of its items, and false for
+        a bulleted one or any other kind.
+
+        Attribute: Returns Whether the list is numbered.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetOrdered(true)
+        output range:IsOrdered()
+    */
+    action IsOrdered returns boolean
+        return ordered
+    end
+
+    /*
+        Sets whether a list or list item is numbered.
+
+        Attribute: Parameter value True for a numbered list.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetOrdered(true)
+    */
+    action SetOrdered(boolean value)
+        ordered = value
+    end
+
+    /*
+        Returns where a link goes, such as a web address. Other kinds give
+        an empty text.
+
+        Attribute: Returns The address.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetAddress("https://quorumlanguage.com")
+        output range:GetAddress()
+    */
+    action GetAddress returns text
+        return address
+    end
+
+    /*
+        Sets where a link goes.
+
+        Attribute: Parameter value The address.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetAddress("https://quorumlanguage.com")
+    */
+    action SetAddress(text value)
+        address = value
+    end
+
+    /*
+        Returns the language of a LANGUAGE range, as a code such as en or
+        fr-CA. Other kinds give an empty text.
+
+        Attribute: Returns The language code.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetLanguage("fr")
+        output range:GetLanguage()
+    */
+    action GetLanguage returns text
+        return language
+    end
+
+    /*
+        Sets the language of a LANGUAGE range, as a code such as en or
+        fr-CA.
+
+        Attribute: Parameter value The language code.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetLanguage("fr")
+    */
+    action SetLanguage(text value)
+        language = value
+    end
+
+    /*
+        Returns a picture's description. Other kinds give an empty text.
+
+        Attribute: Returns The description.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetDescription("A chart of sales by month")
+        output range:GetDescription()
+    */
+    action GetDescription returns text
+        return description
+    end
+
+    /*
+        Sets a picture's description.
+
+        Attribute: Parameter value The description.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetDescription("A chart of sales by month")
+    */
+    action SetDescription(text value)
+        description = value
+    end
+
+    /*
+        Returns the row of a table row or cell, counting from 0. Other kinds
+        give -1.
+
+        Attribute: Returns The row.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetRow(1)
+        output range:GetRow()
+    */
+    action GetRow returns integer
+        return row
+    end
+
+    /*
+        Sets the row of a table row or cell, counting from 0.
+
+        Attribute: Parameter value The row.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetRow(1)
+    */
+    action SetRow(integer value)
+        row = value
+    end
+
+    /*
+        Returns the column of a table cell, counting from 0. Other kinds
+        give -1.
+
+        Attribute: Returns The column.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetColumn(2)
+        output range:GetColumn()
+    */
+    action GetColumn returns integer
+        return column
+    end
+
+    /*
+        Sets the column of a table cell, counting from 0.
+
+        Attribute: Parameter value The column.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetColumn(2)
+    */
+    action SetColumn(integer value)
+        column = value
+    end
+
+    /*
+        Returns the name of the range's kind in words, such as heading or
+        list item, for checking and debugging.
+
+        Attribute: Returns The kind's name, or unknown.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetKind(range:LIST_ITEM)
+        output range:GetKindName()
+    */
+    action GetKindName returns text
+        if kind = HEADING
+            return "heading"
+        elseif kind = PARAGRAPH
+            return "paragraph"
+        elseif kind = QUOTE
+            return "quote"
+        elseif kind = CODE_BLOCK
+            return "code block"
+        elseif kind = LIST
+            return "list"
+        elseif kind = LIST_ITEM
+            return "list item"
+        elseif kind = LINK
+            return "link"
+        elseif kind = STRONG
+            return "strong"
+        elseif kind = EMPHASIS
+            return "emphasis"
+        elseif kind = UNDERLINE
+            return "underline"
+        elseif kind = STRIKE_THROUGH
+            return "strike through"
+        elseif kind = CODE
+            return "code"
+        elseif kind = SUPERSCRIPT
+            return "superscript"
+        elseif kind = SUBSCRIPT
+            return "subscript"
+        elseif kind = PICTURE
+            return "picture"
+        elseif kind = LANGUAGE
+            return "language"
+        elseif kind = TABLE
+            return "table"
+        elseif kind = ROW
+            return "row"
+        elseif kind = CELL
+            return "cell"
+        elseif kind = HEADER_CELL
+            return "header cell"
+        end
+        return "unknown"
+    end
+
+    /*
+        Returns the range on one line: its kind, start and end, then the
+        fields that are set, such as level 2 or address and the address.
+
+        Attribute: Returns The description of the range.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextRange
+
+        TextRange range
+        range:SetKind(range:HEADING)
+        range:SetEnd(5)
+        range:SetLevel(1)
+        output range:ToText()
+    */
+    action ToText returns text
+        text result = GetKindName() + " " + start + " " + finish
+        if level > 0
+            result = result + " level " + level
+        end
+        if ordered
+            result = result + " ordered"
+        end
+        if not address:IsEmpty()
+            result = result + " address " + address
+        end
+        if not language:IsEmpty()
+            result = result + " language " + language
+        end
+        if not description:IsEmpty()
+            result = result + " description " + description
+        end
+        if row >= 0
+            result = result + " row " + row
+        end
+        if column >= 0
+            result = result + " column " + column
+        end
+        return result
+    end
+end

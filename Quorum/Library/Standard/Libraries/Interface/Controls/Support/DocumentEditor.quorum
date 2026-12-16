@@ -1,0 +1,1301 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Containers.Array
+use Libraries.Data.Documents.all
+use Libraries.Data.Formats.TextEncoding
+
+/*
+    DocumentEditor changes a Document through the plain text a
+    DocumentLayoutBuilder makes from it, so a text box that shows the plain
+    text can edit the document underneath. Positions are indexes into the
+    plain text: one line per block, a line separator (U+2028) for a line
+    break and the object replacement character (U+FFFC) for a picture.
+
+    Typing goes into the run at the caret and takes its style. A line feed
+    splits a block: a paragraph into two paragraphs, a list item into two
+    items, a heading into a heading and a paragraph when the caret is at
+    its end. Deleting across blocks joins them. Formatting commands make
+    the selected text strong, emphasized, underlined or struck through,
+    make blocks headings or paragraphs, and put paragraphs into lists or
+    take them out.
+
+    After every change the builder is built again, so its blocks and text
+    always match the document.
+
+    Attribute: Example
+    use Libraries.Data.Documents.Document
+    use Libraries.Interface.Controls.Support.DocumentLayoutBuilder
+    use Libraries.Interface.Controls.Support.DocumentEditor
+
+    Document document
+    document:Paragraph("Hello")
+    DocumentLayoutBuilder builder
+    DocumentEditor editor
+    editor:SetDocument(document, builder, 600)
+    integer caret = editor:InsertText(5, " world")
+    editor:ToggleStyle(0, 5, editor:STRONG)
+*/
+class DocumentEditor
+    /*
+        The width to lay out in until SetDocument or SetWidth gives one.
+    */
+    public constant integer STRONG = 1
+    public constant integer EMPHASIS = 2
+    public constant integer UNDERLINE = 3
+    public constant integer STRIKE_THROUGH = 4
+
+    /*
+        What a block holds, for editing.
+    */
+    constant integer FIXED_BLOCK = 0
+    constant integer INLINE_BLOCK = 1
+    constant integer CODE_BLOCK = 2
+    constant integer CELL_BLOCK = 3
+    constant integer EMPTY_ITEM_BLOCK = 4
+
+    Document document = undefined
+    DocumentLayoutBuilder builder = undefined
+    number width = 0
+    TextEncoding encoding
+    InlineFlattener flattener
+    RunStyle typingStyle = undefined
+    integer typingIndex = -1
+    text lineFeed = ""
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+        DocumentLayoutBuilder defaults
+        width = defaults:DEFAULT_WIDTH
+    end
+
+    /*
+        Sets the document to edit and the builder that lays it out.
+
+        Attribute: Parameter newDocument The document.
+        Attribute: Parameter newBuilder The builder; it is built now and after every change.
+        Attribute: Parameter newWidth The width the builder lays tables out in.
+    */
+    action SetDocument(Document newDocument, DocumentLayoutBuilder newBuilder, number newWidth)
+        document = newDocument
+        builder = newBuilder
+        width = newWidth
+        typingStyle = undefined
+        typingIndex = -1
+        Rebuild()
+    end
+
+    /*
+        Sets the width the builder lays tables out in. The document is not
+        built again until the next change.
+
+        Attribute: Parameter newWidth The width.
+    */
+    action SetWidth(number newWidth)
+        width = newWidth
+    end
+
+    /*
+        Returns the document being edited.
+
+        Attribute: Returns The document.
+    */
+    action GetDocument returns Document
+        return document
+    end
+
+    /*
+        Returns the plain text, as the builder makes it.
+
+        Attribute: Returns The plain text.
+    */
+    action GetText returns text
+        return builder:GetText()
+    end
+
+    /*
+        Builds the layout blocks and plain text again from the document, so
+        they match it after a change.
+    */
+    private action Rebuild
+        builder:Build(document, width)
+    end
+
+    /* ----- Finding blocks ----- */
+
+    /*
+        Returns the builder's layout blocks, one per line of the plain text.
+
+        Attribute: Returns The blocks.
+    */
+
+    private action Blocks returns Array<TextLayoutBlock>
+        return builder:GetBlocks()
+    end
+
+    /*
+        Finds the block whose line holds an index: the last block starting at
+        or before it.
+
+        Attribute: Parameter index An index in the plain text.
+        Attribute: Returns The block's index.
+    */
+    private action BlockAt(integer index) returns integer
+        Array<TextLayoutBlock> blocks = Blocks()
+        integer low = 0
+        integer high = blocks:GetSize() - 1
+        integer found = 0
+        repeat while low <= high
+            integer middle = (low + high) / 2
+            if blocks:Get(middle):GetTextStart() <= index
+                found = middle
+                low = middle + 1
+            else
+                high = middle - 1
+            end
+        end
+        return found
+    end
+
+    /*
+        Returns where a block's line starts in the plain text.
+
+        Attribute: Parameter block The block's index.
+        Attribute: Returns The index of the block's first character.
+    */
+    private action BlockStart(integer block) returns integer
+        return Blocks():Get(block):GetTextStart()
+    end
+
+    /*
+        Returns how long a block's line is, not counting the line feed after
+        it.
+
+        Attribute: Parameter block The block's index.
+        Attribute: Returns The length.
+    */
+    private action BlockLength(integer block) returns integer
+        Array<TextLayoutBlock> blocks = Blocks()
+        if block + 1 < blocks:GetSize()
+            return blocks:Get(block + 1):GetTextStart() - 1 - blocks:Get(block):GetTextStart()
+        end
+        return builder:GetText():GetSize() - blocks:Get(block):GetTextStart()
+    end
+
+    /*
+        Returns the document node a block shows.
+
+        Attribute: Parameter block The block's index.
+        Attribute: Returns The node, or undefined if the block has none.
+    */
+    private action NodeOf(integer block) returns DocumentNode
+        return Blocks():Get(block):GetNode()
+    end
+
+    /*
+        Returns how a block's text can be edited: INLINE_BLOCK for paragraphs
+        and headings, CODE_BLOCK for code, CELL_BLOCK for a table cell that is
+        empty or holds one paragraph, EMPTY_ITEM_BLOCK for a list item with
+        nothing in it, and FIXED_BLOCK for anything else, such as a divider.
+
+        Attribute: Parameter block The block's index.
+        Attribute: Returns One of the block kind constants.
+    */
+    private action EditKind(integer block) returns integer
+        TextLayoutBlock layoutBlock = Blocks():Get(block)
+        DocumentNode node = layoutBlock:GetNode()
+        if node = undefined or layoutBlock:IsDivider()
+            return FIXED_BLOCK
+        end
+        if node is Paragraph or node is Heading
+            return INLINE_BLOCK
+        elseif node is CodeBlock
+            return CODE_BLOCK
+        elseif node is TableCell
+            TableCell cell = cast(TableCell, node)
+            if cell:GetChildCount() = 0 or cell:HoldsOneParagraph()
+                return CELL_BLOCK
+            end
+        elseif node is ListItem and node:GetChildCount() = 0
+            return EMPTY_ITEM_BLOCK
+        end
+        return FIXED_BLOCK
+    end
+
+    /*
+        Returns the node holding a text block's inline content. An empty cell
+        or empty list item gets a new paragraph to hold it.
+
+        Attribute: Parameter block The block's index.
+        Attribute: Returns The node, or undefined if the block's text can't be
+        edited inline.
+    */
+    private action InlineContainer(integer block) returns DocumentNode
+        DocumentNode node = NodeOf(block)
+        integer editKind = EditKind(block)
+        if editKind = INLINE_BLOCK
+            return node
+        elseif editKind = CELL_BLOCK or editKind = EMPTY_ITEM_BLOCK
+            if node:GetChildCount() = 0
+                Paragraph paragraph
+                node:Add(paragraph)
+                return paragraph
+            end
+            return node:GetChild(0)
+        end
+        return undefined
+    end
+
+    /*
+        Returns whether a kind of block holds inline text runs that can be
+        edited.
+
+        Attribute: Parameter editKind One of the block kind constants.
+        Attribute: Returns True for INLINE_BLOCK, CELL_BLOCK and
+        EMPTY_ITEM_BLOCK.
+    */
+    private action IsTextKind(integer editKind) returns boolean
+        return editKind = INLINE_BLOCK or editKind = CELL_BLOCK or editKind = EMPTY_ITEM_BLOCK
+    end
+
+    /* ----- Runs ----- */
+
+    /*
+        Returns the length each run takes in the plain text: its text, 1 for a
+        line break or picture, and for a footnote reference the length of the
+        number the builder made for it, read from the matching layout run.
+
+        Attribute: Parameter block The block's index.
+        Attribute: Parameter runs The block's runs.
+        Attribute: Returns One length per run.
+    */
+    private action Lengths(integer block, Array<TextRun> runs) returns Array<integer>
+        Array<integer> lengths
+        Array<TextLayoutRun> layoutRuns = Blocks():Get(block):GetRuns()
+        integer k = 0
+        integer i = 0
+        repeat while i < runs:GetSize()
+            TextRun run = runs:Get(i)
+            if run:IsText()
+                lengths:Add(run:GetValue():GetSize())
+                k = k + 1
+            elseif run:IsLineBreak() or run:GetPicture() not= undefined
+                lengths:Add(1)
+                k = k + 1
+            elseif run:GetFootnoteReference() not= undefined
+                if k < layoutRuns:GetSize()
+                    lengths:Add(layoutRuns:Get(k):GetText():GetSize())
+                else
+                    lengths:Add(0)
+                end
+                k = k + 1
+            else
+                lengths:Add(0)
+            end
+            i = i + 1
+        end
+        return lengths
+    end
+
+    /*
+        Splits a text run so that a run starts at an offset, keeping the
+        lengths list in step. A footnote number can't be split, so an offset
+        inside one is moved to just after it.
+
+        Attribute: Parameter runs The runs, which may gain a run.
+        Attribute: Parameter lengths The runs' lengths, kept in step.
+        Attribute: Parameter offset The offset in the block's text.
+        Attribute: Returns The index of the run that starts there, or the run
+        count if the offset is at the end.
+    */
+    private action SplitAtOffset(Array<TextRun> runs, Array<integer> lengths, integer offset) returns integer
+        integer position = 0
+        integer i = 0
+        repeat while i < runs:GetSize()
+            integer length = lengths:Get(i)
+            if offset = position
+                return i
+            end
+            if offset < position + length
+                TextRun run = runs:Get(i)
+                if run:IsText()
+                    integer cut = offset - position
+                    TextRun after
+                    after:SetValue(run:GetValue():GetSubtext(cut))
+                    after:SetStyle(run:GetStyle():Copy())
+                    run:SetValue(run:GetValue():GetSubtext(0, cut))
+                    runs:Add(i + 1, after)
+                    lengths:Set(i, cut)
+                    lengths:Add(i + 1, length - cut)
+                    return i + 1
+                end
+                /*
+                    A footnote number can't be split; the cut goes after it.
+                */
+                return i + 1
+            end
+            position = position + length
+            i = i + 1
+        end
+        return runs:GetSize()
+    end
+
+    /*
+        Replaces a node's inline content with runs. Empty text runs are
+        dropped.
+
+        Attribute: Parameter container The node holding the inline content.
+        Attribute: Parameter runs The new runs.
+    */
+    private action SetRuns(DocumentNode container, Array<TextRun> runs)
+        Array<TextRun> kept
+        integer i = 0
+        repeat while i < runs:GetSize()
+            TextRun run = runs:Get(i)
+            if not run:IsText() or not run:GetValue():IsEmpty()
+                kept:Add(run)
+            end
+            i = i + 1
+        end
+        container:Empty()
+        InlineBuilder inlineBuilder
+        inlineBuilder:Build(kept, container)
+    end
+
+    /*
+        Returns the style that text typed at an offset takes. Inside a text
+        run, it is that run's style. Between runs, it is the run before,
+        unless that run is not text; then the run after. Typing at the end of a
+        link, or next to one from outside, doesn't extend the link.
+
+        Attribute: Parameter runs The block's runs.
+        Attribute: Parameter lengths The runs' lengths.
+        Attribute: Parameter offset The offset in the block's text.
+        Attribute: Returns A copy of the style.
+    */
+    private action StyleAt(Array<TextRun> runs, Array<integer> lengths, integer offset) returns RunStyle
+        integer position = 0
+        TextRun before = undefined
+        TextRun after = undefined
+        integer i = 0
+        repeat while i < runs:GetSize()
+            integer length = lengths:Get(i)
+            if position < offset and offset < position + length and runs:Get(i):IsText()
+                /*
+                    Inside a run: the text takes its style, link and all.
+                */
+                return runs:Get(i):GetStyle():Copy()
+            elseif position < offset
+                before = runs:Get(i)
+            elseif after = undefined
+                after = runs:Get(i)
+            end
+            position = position + length
+            i = i + 1
+        end
+        RunStyle style = undefined
+        if before not= undefined and before:IsText()
+            style = before:GetStyle():Copy()
+            /*
+                Typing at the end of a link doesn't extend it.
+            */
+            if style:IsLink() and after not= undefined and (not after:IsText() or not after:GetStyle():IsLink())
+                style:SetLinkAddress("")
+                style:SetLinkTitle("")
+            elseif style:IsLink() and after = undefined
+                style:SetLinkAddress("")
+                style:SetLinkTitle("")
+            end
+        elseif after not= undefined and after:IsText()
+            style = after:GetStyle():Copy()
+            style:SetLinkAddress("")
+            style:SetLinkTitle("")
+        elseif before not= undefined
+            style = before:GetStyle():Copy()
+            style:SetLinkAddress("")
+            style:SetLinkTitle("")
+        else
+            RunStyle plain
+            style = plain
+        end
+        return style
+    end
+
+    /* ----- Typing ----- */
+
+    /*
+        Inserts text at an index. Line feeds in it split blocks, as the
+        Enter key does.
+
+        Attribute: Parameter index Where to insert.
+        Attribute: Parameter value The text.
+        Attribute: Returns The index just after the inserted text, for the caret.
+    */
+    action InsertText(integer index, text value) returns integer
+        integer caret = index
+        integer start = 0
+        integer i = 0
+        repeat while i <= value:GetSize()
+            if i = value:GetSize() or value:GetCharacter(i) = lineFeed
+                if i > start
+                    caret = InsertLine(caret, value:GetSubtext(start, i))
+                end
+                if i < value:GetSize()
+                    caret = SplitAt(caret)
+                end
+                start = i + 1
+            end
+            i = i + 1
+        end
+        return caret
+    end
+
+    /*
+        Inserts text with no line feeds at an index. In a code block it goes
+        into the code; in a text block it becomes a new run, styled as
+        StyleAt says or with the style chosen for typing there. Other blocks
+        take no text.
+
+        Attribute: Parameter index Where to insert.
+        Attribute: Parameter value The text.
+        Attribute: Returns The index just after the inserted text, or index if
+        nothing was inserted.
+    */
+    private action InsertLine(integer index, text value) returns integer
+        integer block = BlockAt(index)
+        integer offset = index - BlockStart(block)
+        integer editKind = EditKind(block)
+        if editKind = CODE_BLOCK
+            CodeBlock code = cast(CodeBlock, NodeOf(block))
+            text codeText = code:GetValue()
+            code:SetValue(codeText:GetSubtext(0, offset) + value + codeText:GetSubtext(offset))
+            Rebuild()
+            return index + value:GetSize()
+        elseif not IsTextKind(editKind)
+            return index
+        end
+        DocumentNode container = InlineContainer(block)
+        Array<TextRun> runs = flattener:GetRuns(container)
+        Array<integer> lengths = Lengths(block, runs)
+        RunStyle style = undefined
+        if typingStyle not= undefined and typingIndex = index
+            style = typingStyle
+        else
+            style = StyleAt(runs, lengths, offset)
+        end
+        integer at = SplitAtOffset(runs, lengths, offset)
+        TextRun inserted
+        inserted:SetValue(value)
+        inserted:SetStyle(style:Copy())
+        runs:Add(at, inserted)
+        SetRuns(container, runs)
+        Rebuild()
+        if typingStyle not= undefined and typingIndex = index
+            typingIndex = index + value:GetSize()
+        end
+        return index + value:GetSize()
+    end
+
+    /*
+        Splits the block at an index, as the Enter key does.
+
+        Attribute: Parameter index Where to split.
+        Attribute: Returns The index of the start of the new block, for the caret.
+    */
+    action SplitAt(integer index) returns integer
+        typingStyle = undefined
+        integer block = BlockAt(index)
+        integer offset = index - BlockStart(block)
+        integer editKind = EditKind(block)
+        DocumentNode node = NodeOf(block)
+        if editKind = CODE_BLOCK
+            CodeBlock code = cast(CodeBlock, node)
+            text codeText = code:GetValue()
+            code:SetValue(codeText:GetSubtext(0, offset) + lineFeed + codeText:GetSubtext(offset))
+            Rebuild()
+            return index + 1
+        elseif editKind = CELL_BLOCK
+            /*
+                A cell keeps one line of text; Enter adds a line break.
+            */
+            DocumentNode cellContainer = InlineContainer(block)
+            Array<TextRun> cellRuns = flattener:GetRuns(cellContainer)
+            Array<integer> cellLengths = Lengths(block, cellRuns)
+            integer at = SplitAtOffset(cellRuns, cellLengths, offset)
+            TextRun breakRun
+            LineBreak lineBreak
+            breakRun:SetNode(lineBreak)
+            breakRun:SetStyle(StyleAt(cellRuns, cellLengths, offset))
+            cellRuns:Add(at, breakRun)
+            SetRuns(cellContainer, cellRuns)
+            Rebuild()
+            return index + 1
+        elseif editKind = EMPTY_ITEM_BLOCK
+            /*
+                Enter in an empty item ends the list.
+            */
+            return LeaveList(node, block)
+        elseif editKind not= INLINE_BLOCK
+            return index
+        end
+
+        Array<TextRun> runs = flattener:GetRuns(node)
+        Array<integer> lengths = Lengths(block, runs)
+        integer at = SplitAtOffset(runs, lengths, offset)
+        Array<TextRun> after
+        repeat while runs:GetSize() > at
+            after:Add(runs:RemoveAt(at))
+        end
+        DocumentNode owner = node:GetParentNode()
+
+        if owner not= undefined and owner is ListItem and runs:IsEmpty() and after:IsEmpty()
+            return LeaveList(owner, block)
+        end
+
+        DocumentNode newBlock = undefined
+        if node is Heading and not after:IsEmpty()
+            Heading heading = cast(Heading, node)
+            Heading second
+            second:SetLevel(heading:GetLevel())
+            newBlock = second
+        else
+            Paragraph paragraph
+            newBlock = paragraph
+        end
+        SetRuns(node, runs)
+        SetRuns(newBlock, after)
+
+        if owner not= undefined and owner is ListItem and owner:GetChildIndex(node) = 0
+            /*
+                A new item after this one; nested lists move with the text
+                after the caret.
+            */
+            ListItem item
+            item:Add(newBlock)
+            repeat while owner:GetChildCount() > 1
+                item:Add(owner:RemoveAt(1))
+            end
+            DocumentNode list = owner:GetParentNode()
+            list:Add(list:GetChildIndex(owner) + 1, item)
+        elseif owner not= undefined
+            owner:Add(owner:GetChildIndex(node) + 1, newBlock)
+        end
+        Rebuild()
+        return index + 1
+    end
+
+    /*
+        Moves an empty list item out of its list. A nested item moves up a
+        level, taking the items after it as a nested list. A top level item
+        becomes a paragraph after the list, and the items after it go into a
+        new list of the same kind after that.
+
+        Attribute: Parameter item The empty list item.
+        Attribute: Parameter block The index of the item's block.
+        Attribute: Returns The index of the block's start, for the caret.
+    */
+    private action LeaveList(DocumentNode item, integer block) returns integer
+        integer start = BlockStart(block)
+        DocumentNode list = item:GetParentNode()
+        if list = undefined
+            return start
+        end
+        DocumentNode outer = list:GetParentNode()
+        integer position = list:GetChildIndex(item)
+        Paragraph paragraph
+        if outer = undefined
+            return start
+        end
+        if outer is ListItem
+            /*
+                A nested item moves up a level instead.
+            */
+            DocumentNode outerList = outer:GetParentNode()
+            ListItem moved
+            repeat while item:GetChildCount() > 0
+                moved:Add(item:RemoveAt(0))
+            end
+            if moved:GetChildCount() = 0
+                moved:Add(paragraph)
+            end
+            list:RemoveAt(position)
+            MoveFollowing(list, position, moved)
+            outerList:Add(outerList:GetChildIndex(outer) + 1, moved)
+            Cleanup(list)
+        else
+            list:RemoveAt(position)
+            DocumentNode rest = undefined
+            if position < list:GetChildCount()
+                rest = NewListLike(list)
+                repeat while list:GetChildCount() > position
+                    rest:Add(list:RemoveAt(position))
+                end
+            end
+            integer listIndex = outer:GetChildIndex(list)
+            outer:Add(listIndex + 1, paragraph)
+            if rest not= undefined
+                outer:Add(listIndex + 2, rest)
+            end
+            Cleanup(list)
+        end
+        Rebuild()
+        return start
+    end
+
+    /*
+        Moves the items after a position in a list into a new nested list of
+        the same kind inside another item. Nothing moves if there are no items
+        after the position.
+
+        Attribute: Parameter list The list.
+        Attribute: Parameter position The index of the first item to move.
+        Attribute: Parameter item The item that gets the nested list.
+    */
+    private action MoveFollowing(DocumentNode list, integer position, DocumentNode item)
+        if position >= list:GetChildCount()
+            return now
+        end
+        DocumentNode rest = NewListLike(list)
+        repeat while list:GetChildCount() > position
+            rest:Add(list:RemoveAt(position))
+        end
+        item:Add(rest)
+    end
+
+    /*
+        Returns whether a node is a list item.
+
+        Attribute: Parameter node The node.
+        Attribute: Returns True for a list item.
+    */
+    private action IsListItem(DocumentNode node) returns boolean
+        return node is ListItem
+    end
+
+    /*
+        Returns whether a node is a table cell.
+
+        Attribute: Parameter node The node.
+        Attribute: Returns True for a table cell.
+    */
+    private action IsTableCell(DocumentNode node) returns boolean
+        return node is TableCell
+    end
+
+    /*
+        Returns whether a node is a list of a kind.
+
+        Attribute: Parameter node The node.
+        Attribute: Parameter ordered True to ask about a numbered list, false
+        for a bullet list.
+        Attribute: Returns True if the node is that kind of list.
+    */
+    private action IsListOfKind(DocumentNode node, boolean ordered) returns boolean
+        if ordered
+            return node is NumberedList
+        end
+        return node is BulletList
+    end
+
+    /*
+        Makes a new, empty, tight list of the same kind as another.
+
+        Attribute: Parameter list The list to match.
+        Attribute: Returns A numbered list for a numbered list, or a bullet
+        list otherwise.
+    */
+    private action NewListLike(DocumentNode list) returns DocumentNode
+        if list is NumberedList
+            NumberedList numbered
+            numbered:SetTight(true)
+            return numbered
+        end
+        BulletList bullets
+        bullets:SetTight(true)
+        return bullets
+    end
+
+    /*
+        Removes containers left empty, such as a list item with no paragraphs
+        or a list with no items, working outward while each owner is empty in
+        turn.
+
+        Attribute: Parameter container The node to start from.
+    */
+    private action Cleanup(DocumentNode container)
+        DocumentNode current = container
+        repeat while current not= undefined and current:GetChildCount() = 0
+            if current:IsRemovedWhenEmpty()
+                DocumentNode owner = current:GetParentNode()
+                if owner = undefined
+                    return now
+                end
+                boolean removed = owner:Remove(current)
+                current = owner
+            else
+                return now
+            end
+        end
+    end
+
+    /* ----- Deleting ----- */
+
+    /*
+        Deletes the character before an index, as the Backspace key does.
+        At the start of a block it joins the block to the one before.
+
+        Attribute: Parameter index The caret's index.
+        Attribute: Returns The caret's new index.
+    */
+    action DeleteBackward(integer index) returns integer
+        if index <= 0
+            return 0
+        end
+        integer start = index - 1
+        text plain = builder:GetText()
+        if start > 0 and encoding:IsLowSurrogate(plain:GetUnicodeInteger(start))
+            start = start - 1
+        end
+        return DeleteRange(start, index)
+    end
+
+    /*
+        Deletes the character after an index, as the Delete key does.
+
+        Attribute: Parameter index The caret's index.
+        Attribute: Returns The caret's new index.
+    */
+    action DeleteForward(integer index) returns integer
+        text plain = builder:GetText()
+        if index >= plain:GetSize()
+            return index
+        end
+        integer finish = index + 1
+        if finish < plain:GetSize() and encoding:IsLowSurrogate(plain:GetUnicodeInteger(finish))
+            finish = finish + 1
+        end
+        return DeleteRange(index, finish)
+    end
+
+    /*
+        Deletes part of one block's text. Blocks that aren't code or inline
+        text are left as they are. The builder isn't built again.
+
+        Attribute: Parameter block The block's index.
+        Attribute: Parameter from The first offset deleted, in the block's text.
+        Attribute: Parameter to The offset after the last one deleted.
+    */
+    private action DeleteInBlock(integer block, integer from, integer to)
+        if to <= from
+            return now
+        end
+        integer editKind = EditKind(block)
+        if editKind = CODE_BLOCK
+            CodeBlock code = cast(CodeBlock, NodeOf(block))
+            text codeText = code:GetValue()
+            integer finish = to
+            if finish > codeText:GetSize()
+                finish = codeText:GetSize()
+            end
+            code:SetValue(codeText:GetSubtext(0, from) + codeText:GetSubtext(finish))
+            return now
+        elseif not IsTextKind(editKind)
+            return now
+        end
+        DocumentNode container = InlineContainer(block)
+        Array<TextRun> runs = flattener:GetRuns(container)
+        Array<integer> lengths = Lengths(block, runs)
+        integer first = SplitAtOffset(runs, lengths, from)
+        integer last = SplitAtOffset(runs, lengths, to)
+        repeat while last > first
+            runs:RemoveAt(first)
+            last = last - 1
+        end
+        SetRuns(container, runs)
+    end
+
+    /*
+        Deletes the text between two indexes. Blocks wholly inside are
+        removed, and the blocks at the two ends are joined. Table cells
+        aren't removed or joined; only their text is deleted.
+
+        Attribute: Parameter start The first index deleted.
+        Attribute: Parameter finish The index after the last one deleted.
+        Attribute: Returns The caret's new index, which is start.
+    */
+    action DeleteRange(integer start, integer finish) returns integer
+        typingStyle = undefined
+        if finish <= start
+            return start
+        end
+        integer first = BlockAt(start)
+        integer last = BlockAt(finish)
+        integer firstStart = BlockStart(first)
+        integer lastStart = BlockStart(last)
+        if first = last
+            DeleteInBlock(first, start - firstStart, finish - firstStart)
+            Rebuild()
+            return start
+        end
+
+        Array<TextLayoutBlock> blocks = Blocks()
+        boolean touchesTable = false
+        integer b = first
+        repeat while b <= last
+            if blocks:Get(b):GetRow() >= 0
+                touchesTable = true
+            end
+            b = b + 1
+        end
+
+        /*
+            The two ends' text, while the layout still matches.
+        */
+        DeleteInBlock(last, 0, finish - lastStart)
+        DeleteInBlock(first, start - firstStart, BlockLength(first))
+        if touchesTable
+            Rebuild()
+            return start
+        end
+
+        Array<DocumentNode> middle
+        b = first + 1
+        repeat while b < last
+            DocumentNode node = NodeOf(b)
+            if node not= undefined and not middle:Has(node)
+                middle:Add(node)
+            end
+            b = b + 1
+        end
+        integer m = 0
+        repeat while m < middle:GetSize()
+            RemoveNode(middle:Get(m))
+            m = m + 1
+        end
+        Join(first, last)
+        Rebuild()
+        return start
+    end
+
+    /*
+        Removes a node from its owner, then removes any containers left empty.
+
+        Attribute: Parameter node The node.
+    */
+    private action RemoveNode(DocumentNode node)
+        DocumentNode owner = node:GetParentNode()
+        if owner = undefined
+            return now
+        end
+        boolean removed = owner:Remove(node)
+        Cleanup(owner)
+    end
+
+    /*
+        Joins the last block of a deletion to the first. Two text blocks
+        become one, with the last block's runs after the first's, and nested
+        lists under a joined list item move to the first block's owner. Two
+        code blocks join their code. A divider or page break at either end is
+        removed.
+
+        Attribute: Parameter first The index of the first block.
+        Attribute: Parameter last The index of the last block.
+    */
+    private action Join(integer first, integer last)
+        integer firstKind = EditKind(first)
+        integer lastKind = EditKind(last)
+        DocumentNode firstNode = NodeOf(first)
+        DocumentNode lastNode = NodeOf(last)
+        if firstKind = FIXED_BLOCK
+            /*
+                A divider or page break before the caret goes away.
+            */
+            if firstNode not= undefined and (firstNode is Divider or firstNode is PageBreak)
+                RemoveNode(firstNode)
+            end
+            return now
+        end
+        if firstKind = CODE_BLOCK and lastKind = CODE_BLOCK
+            CodeBlock firstCode = cast(CodeBlock, firstNode)
+            CodeBlock lastCode = cast(CodeBlock, lastNode)
+            firstCode:SetValue(firstCode:GetValue() + lastCode:GetValue())
+            RemoveNode(lastNode)
+            return now
+        end
+        if not IsTextKind(firstKind) or not IsTextKind(lastKind)
+            if lastKind = FIXED_BLOCK and lastNode not= undefined and (lastNode is Divider or lastNode is PageBreak)
+                RemoveNode(lastNode)
+            end
+            return now
+        end
+        DocumentNode firstContainer = InlineContainer(first)
+        DocumentNode lastContainer = InlineContainer(last)
+        Array<TextRun> runs = flattener:GetRuns(firstContainer)
+        Array<TextRun> more = flattener:GetRuns(lastContainer)
+        integer i = 0
+        repeat while i < more:GetSize()
+            runs:Add(more:Get(i))
+            i = i + 1
+        end
+        SetRuns(firstContainer, runs)
+
+        DocumentNode lastOwner = lastContainer:GetParentNode()
+        DocumentNode firstOwner = firstContainer:GetParentNode()
+        boolean removed = lastOwner:Remove(lastContainer)
+        /*
+            Nested lists under the joined item move to the item joined into.
+        */
+        if lastOwner is ListItem and lastOwner:GetChildCount() > 0
+            DocumentNode target = firstOwner
+            if target = undefined or not IsListItem(target)
+                target = firstOwner
+            end
+            if target not= undefined and target not= lastOwner
+                repeat while lastOwner:GetChildCount() > 0
+                    target:Add(lastOwner:RemoveAt(0))
+                end
+            end
+        end
+        Cleanup(lastOwner)
+    end
+
+    /* ----- Formatting ----- */
+
+    /*
+        Returns whether a style has one of the toggled styles.
+
+        Attribute: Parameter style The style.
+        Attribute: Parameter which STRONG, EMPHASIS, UNDERLINE or STRIKE_THROUGH.
+        Attribute: Returns True if the style has it.
+    */
+
+    private action HasStyle(RunStyle style, integer which) returns boolean
+        if which = STRONG
+            return style:IsStrong()
+        elseif which = EMPHASIS
+            return style:IsEmphasis()
+        elseif which = UNDERLINE
+            return style:IsUnderline()
+        elseif which = STRIKE_THROUGH
+            return style:IsStrikeThrough()
+        end
+        return false
+    end
+
+    /*
+        Turns one of the toggled styles on or off.
+
+        Attribute: Parameter style The style to change.
+        Attribute: Parameter which STRONG, EMPHASIS, UNDERLINE or STRIKE_THROUGH.
+        Attribute: Parameter value True to turn it on.
+    */
+    private action SetStyle(RunStyle style, integer which, boolean value)
+        if which = STRONG
+            style:SetStrong(value)
+        elseif which = EMPHASIS
+            style:SetEmphasis(value)
+        elseif which = UNDERLINE
+            style:SetUnderline(value)
+        elseif which = STRIKE_THROUGH
+            style:SetStrikeThrough(value)
+        end
+    end
+
+    /*
+        Makes the text between two indexes strong, emphasized, underlined
+        or struck through, or takes the style away if all of it has it
+        already. With no text selected, the style is used for the next text
+        typed at that index.
+
+        Attribute: Parameter start The first index.
+        Attribute: Parameter finish The index after the last one.
+        Attribute: Parameter which STRONG, EMPHASIS, UNDERLINE or STRIKE_THROUGH.
+        Attribute: Returns True if the style is now on.
+    */
+    action ToggleStyle(integer start, integer finish, integer which) returns boolean
+        if finish <= start
+            integer block = BlockAt(start)
+            RunStyle current = undefined
+            if typingStyle not= undefined and typingIndex = start
+                current = typingStyle
+            elseif IsTextKind(EditKind(block))
+                DocumentNode container = InlineContainer(block)
+                Array<TextRun> runs = flattener:GetRuns(container)
+                current = StyleAt(runs, Lengths(block, runs), start - BlockStart(block))
+            else
+                RunStyle plain
+                current = plain
+            end
+            boolean turnOn = not HasStyle(current, which)
+            SetStyle(current, which, turnOn)
+            typingStyle = current
+            typingIndex = start
+            return turnOn
+        end
+
+        /*
+            First pass: does all the text have the style already?
+        */
+        boolean all = true
+        boolean any = false
+        integer first = BlockAt(start)
+        integer last = BlockAt(finish)
+        integer b = first
+        repeat while b <= last
+            if IsTextKind(EditKind(b))
+                Array<TextRun> runs = flattener:GetRuns(InlineContainer(b))
+                Array<integer> lengths = Lengths(b, runs)
+                integer from = start - BlockStart(b)
+                integer to = finish - BlockStart(b)
+                integer position = 0
+                integer i = 0
+                repeat while i < runs:GetSize()
+                    integer length = lengths:Get(i)
+                    if position + length > from and position < to and runs:Get(i):IsText()
+                        any = true
+                        if not HasStyle(runs:Get(i):GetStyle(), which)
+                            all = false
+                        end
+                    end
+                    position = position + length
+                    i = i + 1
+                end
+            end
+            b = b + 1
+        end
+        if not any
+            return false
+        end
+        boolean turnOn = not all
+
+        b = first
+        repeat while b <= last
+            if IsTextKind(EditKind(b))
+                DocumentNode container = InlineContainer(b)
+                Array<TextRun> runs = flattener:GetRuns(container)
+                Array<integer> lengths = Lengths(b, runs)
+                integer from = start - BlockStart(b)
+                if from < 0
+                    from = 0
+                end
+                integer to = finish - BlockStart(b)
+                if to > BlockLength(b)
+                    to = BlockLength(b)
+                end
+                integer firstRun = SplitAtOffset(runs, lengths, from)
+                integer lastRun = SplitAtOffset(runs, lengths, to)
+                integer i = firstRun
+                repeat while i < lastRun
+                    if runs:Get(i):IsText()
+                        SetStyle(runs:Get(i):GetStyle(), which, turnOn)
+                    end
+                    i = i + 1
+                end
+                SetRuns(container, runs)
+            end
+            b = b + 1
+        end
+        Rebuild()
+        return turnOn
+    end
+
+    /*
+        Returns the distinct block nodes between two indexes that a command
+        acts on, in order.
+
+        Attribute: Parameter start The first index.
+        Attribute: Parameter finish The last index.
+        Attribute: Returns The nodes.
+    */
+    private action NodesBetween(integer start, integer finish) returns Array<DocumentNode>
+        Array<DocumentNode> nodes
+        integer first = BlockAt(start)
+        integer last = BlockAt(finish)
+        integer b = first
+        repeat while b <= last
+            DocumentNode node = NodeOf(b)
+            if node not= undefined and not nodes:Has(node)
+                nodes:Add(node)
+            end
+            b = b + 1
+        end
+        return nodes
+    end
+
+    /*
+        Puts one node in another's place, moving the old node's children into
+        the new one.
+
+        Attribute: Parameter node The node to replace.
+        Attribute: Parameter replacement The node to put in its place.
+    */
+    private action Replace(DocumentNode node, DocumentNode replacement)
+        DocumentNode owner = node:GetParentNode()
+        integer position = owner:GetChildIndex(node)
+        repeat while node:GetChildCount() > 0
+            replacement:Add(node:RemoveAt(0))
+        end
+        owner:RemoveAt(position)
+        owner:Add(position, replacement)
+    end
+
+    /*
+        Makes the blocks between two indexes headings of a level, or
+        paragraphs when the level is 0. Paragraphs in lists and table cells
+        are left as they are.
+
+        Attribute: Parameter start The first index.
+        Attribute: Parameter finish The last index.
+        Attribute: Parameter level 1 to 6 for a heading, or 0 for a paragraph.
+    */
+    action SetHeadingLevel(integer start, integer finish, integer level)
+        typingStyle = undefined
+        Array<DocumentNode> nodes = NodesBetween(start, finish)
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            DocumentNode node = nodes:Get(i)
+            DocumentNode owner = node:GetParentNode()
+            boolean free = owner not= undefined and not IsListItem(owner) and not IsTableCell(owner)
+            if free and node is Paragraph and level > 0
+                Heading heading
+                heading:SetLevel(level)
+                Replace(node, heading)
+            elseif free and node is Heading
+                if level > 0
+                    Heading heading = cast(Heading, node)
+                    heading:SetLevel(level)
+                else
+                    Paragraph paragraph
+                    Replace(node, paragraph)
+                end
+            end
+            i = i + 1
+        end
+        Rebuild()
+    end
+
+    /*
+        Puts the paragraphs and headings between two indexes into a
+        bulleted or numbered list. If they are all in lists of that kind
+        already, the lists become paragraphs again; if they are in lists of
+        the other kind, those lists change kind.
+
+        Attribute: Parameter start The first index.
+        Attribute: Parameter finish The last index.
+        Attribute: Parameter ordered True for a numbered list, false for bullets.
+    */
+    action ToggleList(integer start, integer finish, boolean ordered)
+        typingStyle = undefined
+        Array<DocumentNode> nodes = NodesBetween(start, finish)
+        Array<DocumentNode> lists
+        Array<DocumentNode> loose
+        boolean allWanted = true
+        integer i = 0
+        repeat while i < nodes:GetSize()
+            DocumentNode node = nodes:Get(i)
+            if node is Paragraph or node is Heading or node is ListItem
+                DocumentNode item = node
+                if not IsListItem(node)
+                    item = node:GetParentNode()
+                end
+                if item not= undefined and item is ListItem
+                    DocumentNode list = item:GetParentNode()
+                    if not lists:Has(list)
+                        lists:Add(list)
+                    end
+                    if not IsListOfKind(list, ordered)
+                        allWanted = false
+                    end
+                elseif node:GetParentNode() not= undefined and not IsTableCell(node:GetParentNode())
+                    loose:Add(node)
+                    allWanted = false
+                end
+            end
+            i = i + 1
+        end
+
+        if loose:IsEmpty() and allWanted and not lists:IsEmpty()
+            /*
+                Take the lists apart.
+            */
+            i = 0
+            repeat while i < lists:GetSize()
+                DocumentNode list = lists:Get(i)
+                DocumentNode owner = list:GetParentNode()
+                integer position = owner:GetChildIndex(list)
+                owner:RemoveAt(position)
+                repeat while list:GetChildCount() > 0
+                    DocumentNode item = list:RemoveAt(0)
+                    repeat while item:GetChildCount() > 0
+                        owner:Add(position, item:RemoveAt(0))
+                        position = position + 1
+                    end
+                end
+                i = i + 1
+            end
+            Rebuild()
+            return now
+        end
+
+        /*
+            Lists of the other kind change kind.
+        */
+        i = 0
+        repeat while i < lists:GetSize()
+            DocumentNode list = lists:Get(i)
+            if not IsListOfKind(list, ordered)
+                DocumentNode changed = undefined
+                if ordered
+                    NumberedList numbered
+                    numbered:SetTight(true)
+                    changed = numbered
+                else
+                    BulletList bullets
+                    bullets:SetTight(true)
+                    changed = bullets
+                end
+                Replace(list, changed)
+            end
+            i = i + 1
+        end
+
+        /*
+            Loose paragraphs next to each other share one new list.
+        */
+        DocumentNode current = undefined
+        DocumentNode previous = undefined
+        i = 0
+        repeat while i < loose:GetSize()
+            DocumentNode node = loose:Get(i)
+            DocumentNode owner = node:GetParentNode()
+            integer position = owner:GetChildIndex(node)
+            boolean continues = current not= undefined and current:GetParentNode() = owner and position = owner:GetChildIndex(current) + 1
+            if not continues
+                if ordered
+                    NumberedList numbered
+                    numbered:SetTight(true)
+                    current = numbered
+                else
+                    BulletList bullets
+                    bullets:SetTight(true)
+                    current = bullets
+                end
+                owner:Add(position, current)
+                position = position + 1
+            end
+            owner:RemoveAt(position)
+            DocumentNode paragraph = node
+            if node is Heading
+                Paragraph plain
+                repeat while node:GetChildCount() > 0
+                    plain:Add(node:RemoveAt(0))
+                end
+                paragraph = plain
+            end
+            ListItem item
+            item:Add(paragraph)
+            current:Add(item)
+            i = i + 1
+        end
+        Rebuild()
+    end
+end

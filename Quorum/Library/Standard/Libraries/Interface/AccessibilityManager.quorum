@@ -31,12 +31,18 @@ use Libraries.Interface.Controls.MenuItem
 use Libraries.Interface.Controls.TreeItem
 use Libraries.Interface.Controls.TextBox
 use Libraries.Interface.Controls.TextField
-use Libraries.Interface.Controls.Cell
+use Libraries.Interface.Controls.Spreadsheet
 use Libraries.Interface.Controls.ListItem
 use Libraries.Interface.Controls.TreeTableCell
 use Libraries.Interface.Controls.ProgressBar
 use Libraries.Interface.Controls.RadioButton
 use Libraries.Interface.Events.ProgressBarValueChangedEvent
+use Libraries.Interface.Controls.Slider
+use Libraries.Interface.Events.SliderChangedEvent
+use Libraries.Interface.Controls.Tooltip
+use Libraries.Interface.Controls.ComboBox
+use Libraries.Interface.Controls.ColorWell
+use Libraries.Interface.Controls.Calendar
 use Libraries.Game.GameStateManager
 use Libraries.Interface.Accessibility
 
@@ -92,6 +98,22 @@ class AccessibilityManager is Accessibility
 
     private system action ProgressBarValueChanged(ProgressBar progress)
 
+    private system action SliderChanged(Slider slider)
+
+    private system action TooltipOpened(Tooltip tooltip)
+
+    private system action TooltipClosed(Tooltip tooltip)
+
+    private system action ComboBoxExpandChanged(ComboBox box, boolean open)
+
+    private system action ColorWellValueChanged(ColorWell well)
+
+    private system action CalendarUpdated(Calendar calendar)
+
+    private system action SpreadsheetUpdated(Spreadsheet sheet)
+
+    private system action SetActivePart(Item focus, Item active)
+
     // =====
 
     private system action NativeMenuChanged(MenuChangeEvent event) returns boolean
@@ -130,11 +152,122 @@ class AccessibilityManager is Accessibility
             
             lastFocused = focus
         end
+        UpdateActiveDescendant()
+    end
+
+    /*
+        This action indicates that the active part of the focused item changed,
+        such as the row a combo box highlights as the arrow keys move. UI
+        Automation's focus moves to the part, as a browser does for ARIA's
+        active descendant, so Narrator and NVDA read it, while the keyboard
+        focus stays on the item. When the active part is undefined, UI
+        Automation's focus goes back to the item itself.
+
+        Attribute: Parameter focus The focused item.
+        Attribute: Parameter active The item's new active part, or undefined.
+
+        Attribute: Example
+        use Libraries.Interface.AccessibilityManager
+        use Libraries.Interface.Controls.ComboBox
+
+        AccessibilityManager accessibility
+        ComboBox sizes
+        sizes:Add("Small")
+        sizes:Open()
+        sizes:MoveHighlight(1)
+        accessibility:ActiveDescendantChanged(sizes, sizes:GetActiveDescendant())
+    */
+    action ActiveDescendantChanged(Item focus, Item active)
+        if focus not= undefined
+            SetActivePart(focus, active)
+        end
     end
 
     action ProgressBarValueChanged(ProgressBarValueChangedEvent progress)
         ProgressBar bar = progress:GetProgressBar()
         ProgressBarValueChanged(bar)
+    end
+
+    /*
+        A slider's value changed: UI Automation is told its new number and
+        text, so Narrator and NVDA say it.
+    */
+    action SliderValueChanged(SliderChangedEvent event)
+        if event:GetSlider() not= undefined
+            SliderChanged(event:GetSlider())
+        end
+    end
+
+    /*
+        A tooltip opened: UI Automation's tooltip opened event is raised on
+        it, so Narrator reads it, as for a native Windows tooltip. Its control's
+        help text is already the tooltip's words.
+    */
+    action TooltipShown(Tooltip tooltip)
+        if tooltip not= undefined
+            TooltipOpened(tooltip)
+        end
+    end
+
+    /*
+        A tooltip is closing: UI Automation's tooltip closed event is raised
+        on it before it leaves the accessibility tree.
+    */
+    action TooltipHidden(Tooltip tooltip)
+        if tooltip not= undefined
+            TooltipClosed(tooltip)
+        end
+    end
+
+    /*
+        A combo box's list opened: UI Automation is told the combo box is
+        expanded, as for a native combo box.
+    */
+    action ComboBoxOpened(ComboBox box)
+        if box not= undefined
+            ComboBoxExpandChanged(box, true)
+        end
+    end
+
+    /*
+        A combo box's list closed: UI Automation is told the combo box is
+        collapsed.
+    */
+    action ComboBoxClosed(ComboBox box)
+        if box not= undefined
+            ComboBoxExpandChanged(box, false)
+        end
+    end
+
+    /*
+        A color well's color changed: UI Automation is told its new value,
+        the color in words.
+    */
+    action ColorWellChanged(ColorWell well)
+        if well not= undefined
+            ColorWellValueChanged(well)
+        end
+    end
+
+    /*
+        A calendar changed: UI Automation is told to read its days again, and
+        the focus follows the current day while the calendar has it.
+    */
+    action CalendarChanged(Calendar calendar)
+        if calendar not= undefined
+            CalendarUpdated(calendar)
+        end
+    end
+
+    /*
+        A spreadsheet changed: its values, its size, what is on screen or the
+        selection. UI Automation reads its cells again, and the focus follows
+        the current cell while the spreadsheet has it.
+    */
+    action SpreadsheetChanged(Spreadsheet sheet)
+        if sheet not= undefined
+            SpreadsheetUpdated(sheet)
+        end
     end
 
     action SelectionChanged(SelectionEvent event)
@@ -185,11 +318,12 @@ class AccessibilityManager is Accessibility
             end
 
         elseif selection is SpreadsheetSelection
+            // A spreadsheet's cells aren't items: its platform kit or
+            // provider reads them, and is told the selection moved.
             SpreadsheetSelection tableSelection = cast(SpreadsheetSelection, selection)
-            if not tableSelection:IsEmpty()
-                Cell cell = tableSelection:Get()
-
-                Select(cell)
+            Spreadsheet sheet = tableSelection:GetSpreadsheet()
+            if sheet not= undefined
+                SpreadsheetChanged(sheet)
             end
         elseif selection is ListSelection
             ListSelection listSelection = cast(ListSelection, selection)
@@ -362,4 +496,21 @@ class AccessibilityManager is Accessibility
     system action Shutdown
 
     system action IsScreenReaderListening returns boolean
+
+    /*
+        This action indicates that the structure or styles of part of a text
+        box's text changed (see TextBox:GetAccessibleStructure), and passes
+        the change to the native accessibility layer.
+
+        Attribute: Parameter box The text box.
+        Attribute: Parameter startIndex The index of the first character whose
+        structure may have changed.
+        Attribute: Parameter endIndex The index just after the last such
+        character.
+    */
+    action StructureChanged(TextBox box, integer startIndex, integer endIndex)
+        NativeStructureChanged(box, startIndex, endIndex)
+    end
+
+    private system action NativeStructureChanged(TextBox box, integer startIndex, integer endIndex)
 end

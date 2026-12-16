@@ -1,0 +1,258 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Language.Support.TextBuilder
+use Libraries.Containers.Array
+
+/*
+    PortableDocumentStructureNode is one node of a tagged PDF file's
+    structure tree, as PortableDocumentStructureReader reads it: the tree
+    itself, a structure element (such as H1, P or Figure), a piece of marked
+    content on a page, or a reference to an object such as a link
+    annotation. Each kind of node is a subclass, and walking a node with
+    Walk tells a PortableDocumentStructureListener about it and everything
+    inside it, in reading order.
+
+    The node kinds follow Apache PDFBox's
+    org.apache.pdfbox.pdmodel.documentinterchange.logicalstructure classes
+    (PDStructureNode, PDStructureTreeRoot, PDStructureElement,
+    PDMarkedContentReference and PDObjectReference) and the PDF
+    specification (ISO 32000-1, 14.7). Changed: translated to Quorum, with a
+    listener walk in place of PDFBox's getKids lists. The ported parts are
+    licensed under the Apache License, Version 2.0; see
+    ThirdParty/PDFBox/LICENSE.txt and NOTICE.txt.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureReader
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureTree
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureDump
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentReader reader
+    if reader:Read(file)
+        PortableDocumentStructureReader structure
+        PortableDocumentStructureTree tree = structure:Read(reader)
+        if tree not= undefined
+            PortableDocumentStructureDump dump
+            tree:Walk(dump)
+            output dump:GetText()
+        end
+    end
+*/
+class PortableDocumentStructureNode
+    Array<PortableDocumentStructureNode> children
+    PortableDocumentStructureNode parentNode = undefined
+    integer pageNumber = 0
+
+    /*
+        Tells a listener about this node and everything inside it, in
+        reading order. Each kind of node calls the listener's Enter and Exit
+        actions for its own kind. A plain node only walks its children.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(PortableDocumentStructureListener listener)
+        WalkChildren(listener)
+    end
+
+    /*
+        Walks each child in order.
+
+        Attribute: Parameter listener The listener.
+    */
+    action WalkChildren(PortableDocumentStructureListener listener)
+        integer i = 0
+        repeat while i < children:GetSize()
+            children:Get(i):Walk(listener)
+            i = i + 1
+        end
+    end
+
+    /*
+        Adds a child at the end.
+
+        Attribute: Parameter node The child.
+    */
+    action Add(PortableDocumentStructureNode node)
+        children:Add(node)
+        node:SetParentNode(me)
+    end
+
+    /*
+        Returns one of the children.
+
+        Attribute: Parameter index The child's place, from 0.
+        Attribute: Returns The child.
+    */
+    action GetChild(integer index) returns PortableDocumentStructureNode
+        return children:Get(index)
+    end
+
+    /*
+        Returns how many children the node has.
+
+        Attribute: Returns The count.
+    */
+    action GetChildCount returns integer
+        return children:GetSize()
+    end
+
+    /*
+        Returns the node this one is inside, or undefined for the tree.
+
+        Attribute: Returns The parent.
+    */
+    action GetParentNode returns PortableDocumentStructureNode
+        return parentNode
+    end
+
+    /*
+        Sets the node this one is inside. Add calls this.
+
+        Attribute: Parameter node The parent.
+    */
+    action SetParentNode(PortableDocumentStructureNode node)
+        parentNode = node
+    end
+
+    /*
+        Returns the page the node is on, counting from 1, or 0 if the file
+        does not say.
+
+        Attribute: Returns The page number.
+    */
+    action GetPageNumber returns integer
+        return pageNumber
+    end
+
+    /*
+        Sets the page the node is on.
+
+        Attribute: Parameter value The page number, from 1, or 0.
+    */
+    action SetPageNumber(integer value)
+        pageNumber = value
+    end
+
+    /*
+        Returns the text of the page content inside this node, in reading
+        order, with a space between pieces that don't already have one.
+        PortableDocumentStructureReader reads the text only if asked to
+        read content.
+
+        Attribute: Returns The text.
+    */
+    action GetText returns text
+        TextBuilder builder
+        AppendText(builder)
+        return builder:ToText():Trim()
+    end
+
+    /*
+        Adds the text of the page content inside this node to a builder.
+
+        Attribute: Parameter builder The builder.
+    */
+    action AppendText(TextBuilder builder)
+        integer i = 0
+        repeat while i < children:GetSize()
+            children:Get(i):AppendText(builder)
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns the images drawn by the page content inside this node, in
+        reading order. PortableDocumentStructureReader finds them only if
+        asked to read content.
+
+        Attribute: Returns The images.
+    */
+    action GetImages returns Array<PortableDocumentPlacedImage>
+        Array<PortableDocumentPlacedImage> found
+        AppendImages(found)
+        return found
+    end
+
+    /*
+        Adds the images drawn by the page content inside this node to a
+        list.
+
+        Attribute: Parameter found The list.
+    */
+    action AppendImages(Array<PortableDocumentPlacedImage> found)
+        integer i = 0
+        repeat while i < children:GetSize()
+            children:Get(i):AppendImages(found)
+            i = i + 1
+        end
+    end
+
+    /*
+        Adds a piece of text to a builder, after a space unless the builder
+        is empty, already ends with a space, or the piece begins with a
+        space or with punctuation that follows a word, such as a comma.
+        Pieces of page content don't record the spaces between them.
+
+        Attribute: Parameter builder The builder.
+        Attribute: Parameter piece The text to add.
+    */
+    action AppendPiece(TextBuilder builder, text piece)
+        if piece:IsEmpty()
+            return now
+        end
+        if NeedsSpace(builder:ToText(), piece)
+            builder:Append(" ")
+        end
+        builder:Append(piece)
+    end
+
+    /*
+        Returns true if a space should go between text and a piece that
+        follows it, as AppendPiece says.
+
+        Attribute: Parameter before The text so far.
+        Attribute: Parameter piece The text to add.
+        Attribute: Returns Whether a space goes between them.
+    */
+    action NeedsSpace(text before, text piece) returns boolean
+        if before:IsEmpty() or piece:IsEmpty() or before:EndsWith(" ")
+            return false
+        end
+        text closing = " ,.;:!?)]}%"
+        return not closing:Contains(piece:GetCharacter(0))
+    end
+
+    /*
+        Returns true if the node is content that runs inside a line of
+        text: marked content, or an inline element such as Span or Link. A
+        plain node is not.
+
+        Attribute: Returns Whether it is inline.
+    */
+    action IsInline returns boolean
+        return false
+    end
+
+    /*
+        Returns true if the node is a piece of marked content: page content
+        itself, rather than an element or an object reference.
+
+        Attribute: Returns Whether it is marked content.
+    */
+    action IsMarkedContent returns boolean
+        return false
+    end
+
+    /*
+        Returns a short description of this kind of node, such as "Figure",
+        for dumps and messages.
+
+        Attribute: Returns The description.
+    */
+    action GetKindName returns text
+        return "Node"
+    end
+end

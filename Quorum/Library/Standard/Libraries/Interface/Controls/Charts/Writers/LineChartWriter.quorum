@@ -1,17 +1,18 @@
-package Libraries.Interface.Controls.Charts
+package Libraries.Interface.Controls.Charts.Writers
 
 use Libraries.System.File
 use Libraries.Interface.Controls.Charts.LineChart
 use Libraries.Data.Formats.ScalableVectorGraphics.ScalableVectorGraphics
 use Libraries.Data.Formats.ScalableVectorGraphics.Line
 use Libraries.Containers.Array
+use Libraries.Containers.HashTable
 use Libraries.Data.Formats.ScalableVectorGraphics.Rectangle
 use Libraries.Data.Formats.ScalableVectorGraphics.Label
 use Libraries.Data.Formats.ScalableVectorGraphics.Circle
 use Libraries.System.FileWriter
 use Libraries.Compute.Math
 use Libraries.Interface.Controls.Charts.Chart
-use Libraries.Interface.Controls.Charts.ChartPoint
+use Libraries.Interface.Controls.Charts.Graphics.ChartPoint
 use Libraries.Game.Graphics.Color
 use Libraries.Interface.Controls.Icon
 use Libraries.Web.Page.ListItem
@@ -23,6 +24,12 @@ use Libraries.Web.Page.Division
 use Libraries.Web.Page.Script
 use Libraries.Interface.Controls.Charts.Graphics.RegressionLine
 use Libraries.Data.Formats.ScalableVectorGraphics.Polygon
+use Libraries.Interface.Controls.Charts.Comparisons.ChartPointComparison
+use Libraries.Interface.Controls.Charts.Graphics.ChartLine
+use Libraries.Interface.Controls.Charts.Graphics.LineSegment
+use Libraries.Interface.Controls.Charts.ChartAreaPanel
+use Libraries.Interface.Controls.Charts.ChartLabel
+use Libraries.Interface.Controls.Charts.Series
 
 /*
     The LineChartWriter class is part of the set of writers that allow for Charts
@@ -35,7 +42,7 @@ use Libraries.Data.Formats.ScalableVectorGraphics.Polygon
 
     use Libraries.Compute.Statistics.DataFrame
     use Libraries.Interface.Controls.Charts.LineChart
-    use Libraries.Interface.Controls.Charts.LineChartWriter
+    use Libraries.Interface.Controls.Charts.Writers.LineChartWriter
     
     DataFrame frame
     frame:Load("Data.csv")
@@ -151,18 +158,54 @@ class LineChartWriter is ChartWriter
             AddRegressionLines(canvas, chart)
         end
 
-        if not chart:IsSeparated()
+        // Separated by panel: each panel is a group holding its lines, which 
+        // hold their points, so the page's keyboard script can move from a 
+        // panel into its lines and from a line into its points. Lines in 
+        // different panels can share a series, so they are named by line.
+        boolean byPanel = chart:IsSeparatedByPanel()
+        HashTable<text, Group> panelContents
+        if byPanel
+            i = 0
+            repeat while i < chart:GetSubChartAreas():GetSize() and i < GetSubChartAreas():GetSize()
+                ChartAreaPanel panelArea = chart:GetSubChartAreas():Get(i)
+                Group panelContent
+                panelContent:SetSize(GetSubChartAreas():Get(i):GetWidth(), GetSubChartAreas():Get(i):GetHeight())
+                panelContent:SetPosition(GetSubChartAreas():Get(i):GetPositionX(), GetSubChartAreas():Get(i):GetPositionY())
+                AddSubChartTitle(canvas, panelArea)
+                if HasAccessibility()
+                    panelContent:SetID(canvas:GetID() + "_" + panelArea:GetHashCode())
+                    panelContent:SetStyleClass("quorum-chart-category-list " + GetSelectionBoxStyle())
+                    panelContent:SetTabIndex(-1)
+                    panelContent:SetAriaLabel(panelArea:GetName() + panelArea:GetDescription())
+                    panelContent:SetRole("graphics-object")
+                    panelContent:SetAriaHidden("false")
+                end
+                chartContent:Add(panelContent)
+                panelContents:Add(panelArea:GetName(), panelContent)
+                i = i + 1
+            end
+        end
+
+        if not chart:IsSeparated() or byPanel
             i = 0
             repeat while i < chart:GetAllLines():GetSize()
                 ChartLine currentLine = chart:GetAllLines():Get(i)
                 Series currentSeries = currentLine:GetSeries()
+                text lineKey = "" + currentSeries:GetHashCode()
+                Group lineParent = chartContent
+                if byPanel
+                    lineKey = "" + currentLine:GetHashCode()
+                    if panelContents:HasKey(currentLine:GetPanel())
+                        lineParent = panelContents:GetValue(currentLine:GetPanel())
+                    end
+                end
 
                 if currentLine:GetPoints():GetSize() > 0
                     Group seriesSVG
                     seriesSVG:SetFill(cast(Color, chart:GetSelectionColor()))
                     seriesSVG:SetFillOpacity(cast(Color, chart:GetSelectionColor()))
                     if HasAccessibility()
-                        seriesSVG:SetID(canvas:GetID() + "_" + currentSeries:GetHashCode())
+                        seriesSVG:SetID(canvas:GetID() + "_" + lineKey)
                         seriesSVG:SetStyleClass("quorum-chart-series-list " + GetDotSeriesStyle())
                         seriesSVG:SetTabIndex(-1)
                         seriesSVG:SetRole("graphics-object")  
@@ -170,14 +213,14 @@ class LineChartWriter is ChartWriter
                         seriesSVG:SetAriaHidden("false")
                     end
                     if chart:GetSeriesList():GetSize() > 0
-                        chartContent:Add(seriesSVG)
+                        lineParent:Add(seriesSVG)
                     end
                     text seriesFocus = ""
                     text seriesBlur = ""
 
                     if HasAccessibility()
                         RegressionLine line = currentLine:GetSeries():GetRegressionLine()
-                        if line not= undefined
+                        if line not= undefined and line:IsShowing()
                             seriesFocus = seriesFocus + "gainFocus('" + canvas:GetID() + "_" + currentSeries:GetHashCode() + "_regression" + "'); "
                             seriesBlur = seriesBlur + "loseFocus('" + canvas:GetID() + "_" + currentSeries:GetHashCode() + "_regression" + "'); "
                         end
@@ -196,7 +239,9 @@ class LineChartWriter is ChartWriter
                         number radius = currentPoint:GetHeight()/2
 
                         // Add line segment
-                        if j < currentLine:GetLines():GetSize() 
+                        // A hidden segment (a gap on a log axis, or one entirely past a clamped
+                        // axis's end) is left out.
+                        if j < currentLine:GetLines():GetSize() and currentLine:GetLines():Get(j):IsShowing()
                             LineSegment currentSegment = currentLine:GetLines():Get(j)
                             ChartPoint firstPoint = currentSegment:GetPoint1()
                             ChartPoint secondPoint = currentSegment:GetPoint2()
@@ -205,11 +250,20 @@ class LineChartWriter is ChartWriter
                             Line segment
                             segment:SetFirstPoint(firstPoint:GetGlobalX() + radius, TranslatePositionY(firstPoint) - radius)
                             segment:SetSecondPoint(secondPoint:GetGlobalX() + radius, TranslatePositionY(secondPoint) - radius)
+                            number segmentThickness = currentSegment:GetHeight()
+                            // The segment's own ends, which a clamped axis cuts at its edge.
+                            if currentSegment:HasEnds()
+                                number offsetX = currentSegment:GetGlobalX() - currentSegment:GetX()
+                                number offsetY = TranslatePositionY(currentSegment) + currentSegment:GetY()
+                                segment:SetFirstPoint(offsetX + currentSegment:GetFirstEndX(), offsetY - currentSegment:GetFirstEndY())
+                                segment:SetSecondPoint(offsetX + currentSegment:GetSecondEndX(), offsetY - currentSegment:GetSecondEndY())
+                                segmentThickness = currentSegment:GetLineThickness()
+                            end
                             segment:SetFill(currentSegment:GetColor())
                             segment:SetFillOpacity(currentSegment:GetColor())
                             segment:SetStroke(currentSegment:GetColor())
                             segment:SetStrokeOpacity(currentSegment:GetColor())
-                            segment:SetStrokeWidth(currentSegment:GetHeight())
+                            segment:SetStrokeWidth(segmentThickness)
                             segment:SetTitle(currentSeries:GetName())
                             if HasAccessibility()
                                 segment:SetID(seriesSVG:GetID() + "_segment"+j)
@@ -229,7 +283,7 @@ class LineChartWriter is ChartWriter
                         pointSVG:SetFill(currentPoint:GetColor())
                         pointSVG:SetFillOpacity(currentPoint:GetColor())
                         if HasAccessibility()
-                            pointSVG:SetID(canvas:GetID() + "_" + currentSeries:GetHashCode() + "_" + currentPoint:GetHashCode())
+                            pointSVG:SetID(canvas:GetID() + "_" + lineKey + "_" + currentPoint:GetHashCode())
                             pointSVG:SetStyleClass("quorum-chart-point-list " + GetSelectionBoxStyle())
                             pointSVG:SetTabIndex(-1)
                             pointSVG:SetRole("graphics-symbol")  
@@ -241,7 +295,7 @@ class LineChartWriter is ChartWriter
                         if chart:GetSeriesList():GetSize() > 0
                             seriesSVG:Add(pointSVG)
                         else
-                            chartContent:Add(pointSVG)
+                            lineParent:Add(pointSVG)
                         end
 
                       if currentLine:GetPointsFlag()
@@ -253,6 +307,11 @@ class LineChartWriter is ChartWriter
                             point:SetStroke(cast(Color, currentPoint:GetBorderColor()))
                             point:SetStrokeOpacity(cast(Color, currentPoint:GetBorderColor()))
                             point:SetStrokeWidth(currentPoint:GetBorderThickness())
+                            // A value left out of the drawing (past a clamped axis's end, or one the
+                            // scale has no place for) stays in the file for its description, unseen.
+                            if not currentPoint:IsShowing()
+                                point:SetStyle("visibility:hidden")
+                            end
                             point:SetTitle(currentSeries:GetName() + ": " + currentPoint:GetName())
                             if HasAccessibility()
                                 point:SetID(pointSVG:GetID() + "_point")
@@ -371,7 +430,7 @@ class LineChartWriter is ChartWriter
 
                 if HasAccessibility()
                     RegressionLine line = chart:GetSubChartAreas():Get(i):GetSeries():GetRegressionLine()
-                    if line not= undefined
+                    if line not= undefined and line:IsShowing()
                         seriesFocus = seriesFocus + "gainFocus('" + canvas:GetID() + "_" + chart:GetSubChartAreas():Get(i):GetSeries():GetHashCode() + "_regression" + "'); "
                         seriesBlur = seriesBlur + "loseFocus('" + canvas:GetID() + "_" + chart:GetSubChartAreas():Get(i):GetSeries():GetHashCode() + "_regression" + "'); "
                     end
@@ -384,7 +443,7 @@ class LineChartWriter is ChartWriter
                         if currentLine:GetPoints():GetSize() > 0
                             if HasAccessibility()
                                 RegressionLine line = currentLine:GetSeries():GetRegressionLine()
-                                if line not= undefined
+                                if line not= undefined and line:IsShowing()
                                     seriesFocus = seriesFocus + "gainFocus('" + canvas:GetID() + "_" + currentLine:GetSeries():GetHashCode() + "_regression" + "'); "
                                     seriesBlur = seriesBlur + "loseFocus('" + canvas:GetID() + "_" + currentLine:GetSeries():GetHashCode() + "_regression" + "'); "
                                 end
@@ -430,6 +489,11 @@ class LineChartWriter is ChartWriter
                                         point:SetStroke(cast(Color, currentPoint:GetBorderColor()))
                                         point:SetStrokeOpacity(cast(Color, currentPoint:GetBorderColor()))
                                         point:SetStrokeWidth(currentPoint:GetBorderThickness())
+                                        // A value left out of the drawing (past a clamped axis's end, or one the
+                                        // scale has no place for) stays in the file for its description, unseen.
+                                        if not currentPoint:IsShowing()
+                                            point:SetStyle("visibility:hidden")
+                                        end
                                         point:SetTitle(currentLine:GetSeries():GetName() + ": " + currentPoint:GetName())
                                         if HasAccessibility()
                                             point:SetID(pointSVG:GetID() + "_point")
@@ -447,7 +511,9 @@ class LineChartWriter is ChartWriter
                                     end
 
                                     // Add line segment
-                                    if j < currentLine:GetLines():GetSize() 
+                                    // A hidden segment (a gap on a log axis, or one entirely past a clamped
+                                    // axis's end) is left out.
+                                    if j < currentLine:GetLines():GetSize() and currentLine:GetLines():Get(j):IsShowing()
                                         LineSegment currentSegment = currentLine:GetLines():Get(j)
                                         ChartPoint firstPoint = currentSegment:GetPoint1()
                                         ChartPoint secondPoint = currentSegment:GetPoint2()
@@ -456,11 +522,20 @@ class LineChartWriter is ChartWriter
                                         Line segment
                                         segment:SetFirstPoint(firstPoint:GetGlobalX() + radius, TranslatePositionY(firstPoint) - radius)
                                         segment:SetSecondPoint(secondPoint:GetGlobalX() + radius, TranslatePositionY(secondPoint) - radius)
+                                        number segmentThickness = currentSegment:GetHeight()
+                                        // The segment's own ends, which a clamped axis cuts at its edge.
+                                        if currentSegment:HasEnds()
+                                            number offsetX = currentSegment:GetGlobalX() - currentSegment:GetX()
+                                            number offsetY = TranslatePositionY(currentSegment) + currentSegment:GetY()
+                                            segment:SetFirstPoint(offsetX + currentSegment:GetFirstEndX(), offsetY - currentSegment:GetFirstEndY())
+                                            segment:SetSecondPoint(offsetX + currentSegment:GetSecondEndX(), offsetY - currentSegment:GetSecondEndY())
+                                            segmentThickness = currentSegment:GetLineThickness()
+                                        end
                                         segment:SetFill(currentSegment:GetColor())
                                         segment:SetFillOpacity(currentSegment:GetColor())
                                         segment:SetStroke(currentSegment:GetColor())
                                         segment:SetStrokeOpacity(currentSegment:GetColor())
-                                        segment:SetStrokeWidth(currentSegment:GetHeight())
+                                        segment:SetStrokeWidth(segmentThickness)
                                         segment:SetTitle(currentLine:GetSeries():GetName())
                                         if HasAccessibility()
                                             segment:SetID(subChartContent:GetID() + "_segment"+j)
@@ -547,7 +622,7 @@ class LineChartWriter is ChartWriter
         //Ordered list for X values
         scriptText = scriptText + "quorum_chart_value_order." + canvas:GetID() + "_x" + " = {" + newLine
 
-        if chart:IsSeparated()
+        if chart:IsSeparated() and not chart:IsSeparatedByPanel()
             Array<ChartAreaPanel> subChartAreas = lineChart:GetSubChartAreas()
             ChartPointComparison comparison
             comparison:SetAscending(true)
@@ -608,39 +683,47 @@ class LineChartWriter is ChartWriter
                 i = 0
                 repeat while i < seriesList:GetSize() - 1
                     Series currentSeries = seriesList:Get(i):GetSeries()
+                    text lineKey = "" + currentSeries:GetHashCode()
+                    if lineChart:IsSeparatedByPanel()
+                        lineKey = "" + seriesList:Get(i):GetHashCode()
+                    end
                     Array<ChartPoint> points = seriesList:Get(i):GetPoints():CopyToArray()
                     if points:GetSize() > 0
                         points:Sort(comparison)
-                        scriptText = scriptText + tab + canvas:GetID() + "_" + currentSeries:GetHashCode() + ": {" + newLine
+                        scriptText = scriptText + tab + canvas:GetID() + "_" + lineKey + ": {" + newLine
                         j = 0
                         repeat while j < points:GetSize() - 1
                             ChartPoint currentPoint = points:Get(j)
-                            scriptText = scriptText + tab + canvas:GetID() + "_" + currentSeries:GetHashCode() + "_" + currentPoint:GetHashCode() + ": " + currentPoint:GetValueX() + "," + newLine
+                            scriptText = scriptText + tab + canvas:GetID() + "_" + lineKey + "_" + currentPoint:GetHashCode() + ": " + currentPoint:GetValueX() + "," + newLine
                             j = j + 1
                         end
 
                         ChartPoint lastPoint = points:Get(j)
-                        scriptText = scriptText + tab + canvas:GetID() + "_" + currentSeries:GetHashCode() + "_" + lastPoint:GetHashCode() + ": " + lastPoint:GetValueX() + newLine
+                        scriptText = scriptText + tab + canvas:GetID() + "_" + lineKey + "_" + lastPoint:GetHashCode() + ": " + lastPoint:GetValueX() + newLine
                         scriptText = scriptText + tab + "}," + newLine
                     end
                     i = i + 1
                 end
     
                 Series currentSeries = seriesList:Get(i):GetSeries()
+                text lineKey = "" + currentSeries:GetHashCode()
+                if lineChart:IsSeparatedByPanel()
+                    lineKey = "" + seriesList:Get(i):GetHashCode()
+                end
                 Array<ChartPoint> points = seriesList:Get(i):GetPoints():CopyToArray()
                 points:Sort(comparison)
                 if seriesList:GetSize() > 0
-                    scriptText = scriptText + tab + canvas:GetID() + "_" + currentSeries:GetHashCode() + ": {" + newLine
+                    scriptText = scriptText + tab + canvas:GetID() + "_" + lineKey + ": {" + newLine
                 end
                 j = 0
                 repeat while j < points:GetSize() - 1
                     ChartPoint currentPoint = points:Get(j)
-                    scriptText = scriptText + tab + canvas:GetID() + "_" + currentSeries:GetHashCode() + "_" + currentPoint:GetHashCode() + ": " + currentPoint:GetValueX() + "," + newLine
+                    scriptText = scriptText + tab + canvas:GetID() + "_" + lineKey + "_" + currentPoint:GetHashCode() + ": " + currentPoint:GetValueX() + "," + newLine
                     j = j + 1
                 end
 
                 ChartPoint lastPoint = points:Get(j)
-                scriptText = scriptText + tab + canvas:GetID() + "_" + currentSeries:GetHashCode() + "_" + lastPoint:GetHashCode() + ": " + lastPoint:GetValueX() + newLine
+                scriptText = scriptText + tab + canvas:GetID() + "_" + lineKey + "_" + lastPoint:GetHashCode() + ": " + lastPoint:GetValueX() + newLine
                 
                 if seriesList:GetSize() > 0
                     scriptText = scriptText + tab + "}" + newLine
@@ -652,7 +735,7 @@ class LineChartWriter is ChartWriter
         //Ordered list for Y values
         scriptText = scriptText + "quorum_chart_value_order." + canvas:GetID() + "_y" + " = {" + newLine
 
-        if chart:IsSeparated()
+        if chart:IsSeparated() and not chart:IsSeparatedByPanel()
             Array<ChartAreaPanel> subChartAreas = lineChart:GetSubChartAreas()
             ChartPointComparison comparison
             comparison:SetAscending(true)
@@ -713,38 +796,46 @@ class LineChartWriter is ChartWriter
                 i = 0
                 repeat while i < seriesList:GetSize() - 1
                     Series currentSeries = seriesList:Get(i):GetSeries()
+                    text lineKey = "" + currentSeries:GetHashCode()
+                    if lineChart:IsSeparatedByPanel()
+                        lineKey = "" + seriesList:Get(i):GetHashCode()
+                    end
                     Array<ChartPoint> points = seriesList:Get(i):GetPoints():CopyToArray()
                     if points:GetSize() > 0
                         points:Sort(comparison)
-                        scriptText = scriptText + tab + canvas:GetID() + "_" + currentSeries:GetHashCode() + ": {" + newLine
+                        scriptText = scriptText + tab + canvas:GetID() + "_" + lineKey + ": {" + newLine
                         j = 0
                         repeat while j < points:GetSize() - 1
                             ChartPoint currentPoint = points:Get(j)
-                            scriptText = scriptText + tab + canvas:GetID() + "_" + currentSeries:GetHashCode() + "_" + currentPoint:GetHashCode() + ": " + currentPoint:GetValueY() + "," + newLine
+                            scriptText = scriptText + tab + canvas:GetID() + "_" + lineKey + "_" + currentPoint:GetHashCode() + ": " + currentPoint:GetValueY() + "," + newLine
                             j = j + 1
                         end
                         
                         ChartPoint lastPoint = points:Get(j)
-                        scriptText = scriptText + tab + canvas:GetID() + "_" + currentSeries:GetHashCode() + "_" + lastPoint:GetHashCode() + ": " + lastPoint:GetValueY() + newLine
+                        scriptText = scriptText + tab + canvas:GetID() + "_" + lineKey + "_" + lastPoint:GetHashCode() + ": " + lastPoint:GetValueY() + newLine
                         scriptText = scriptText + tab + "}," + newLine
                     end
                     i = i + 1
                 end
     
                 Series currentSeries = seriesList:Get(i):GetSeries()
+                text lineKey = "" + currentSeries:GetHashCode()
+                if lineChart:IsSeparatedByPanel()
+                    lineKey = "" + seriesList:Get(i):GetHashCode()
+                end
                 Array<ChartPoint> points = seriesList:Get(i):GetPoints():CopyToArray()
                 points:Sort(comparison)
                 if seriesList:GetSize() > 0
-                    scriptText = scriptText + tab + canvas:GetID() + "_" + currentSeries:GetHashCode() + ": {" + newLine
+                    scriptText = scriptText + tab + canvas:GetID() + "_" + lineKey + ": {" + newLine
                 end
                 j = 0
                 repeat while j < points:GetSize() - 1
                     ChartPoint currentPoint = points:Get(j)
-                    scriptText = scriptText + tab + canvas:GetID() + "_" + currentSeries:GetHashCode() + "_" + currentPoint:GetHashCode() + ": " + currentPoint:GetValueY() + "," + newLine
+                    scriptText = scriptText + tab + canvas:GetID() + "_" + lineKey + "_" + currentPoint:GetHashCode() + ": " + currentPoint:GetValueY() + "," + newLine
                     j = j + 1
                 end
                 ChartPoint lastPoint = points:Get(j)
-                scriptText = scriptText + tab + canvas:GetID() + "_" + currentSeries:GetHashCode() + "_" + lastPoint:GetHashCode() + ": " + lastPoint:GetValueY() + newLine
+                scriptText = scriptText + tab + canvas:GetID() + "_" + lineKey + "_" + lastPoint:GetHashCode() + ": " + lastPoint:GetValueY() + newLine
                 if seriesList:GetSize() > 0
                     scriptText = scriptText + tab + "}" + newLine
                 end

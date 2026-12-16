@@ -1,0 +1,57 @@
+package Libraries.Compute.Statistics.Decisions.Results.Correlation
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CorrelateRankedResult class is the result of Spearman's rank
+    correlation (Spearman's rho).
+
+    Spearman's rank correlation: whether variables' orders rise and fall
+    together, for each pair. From CorrelateGroups with ranks.
+
+    The model's significance: with one pair, rho's t test (n - 2 degrees of
+    freedom, the approximation R uses with ties); with several, none: it has
+    no single overall test, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCorrelateRanked.
+
+    How a design leads here:
+        - the variables: a ranked variable with a numerical or ranked one
+          (or numerical ones with the test's Nonparametric), so Choose
+          picks a ranked correlation (CORRELATE_RANKED).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Correlation.CorrelateRankedResult
+
+    // an imaginary study's data: Hours is numerical; Rating is ranked
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddNumericalInput("Hours")
+    design:AddRankedOutput("Rating")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CorrelateRankedResult correlation = cast(CorrelateRankedResult, result)
+    output "rho = " + correlation:GetCoefficient()
+*/
+class CorrelateRankedResult is CorrelationResult
+
+    /* Returns true: Spearman's correlation is of ranks. */
+    action IsRanked returns boolean
+        return true
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Spearman rank correlation"
+    end
+
+    /* Calls the listener's VisitCorrelateRanked. */
+    action Visit(TestResultListener listener)
+        listener:VisitCorrelateRanked(me)
+    end
+end

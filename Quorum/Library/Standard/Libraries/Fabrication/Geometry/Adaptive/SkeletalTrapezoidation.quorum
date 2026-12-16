@@ -1,0 +1,1002 @@
+package Libraries.Fabrication.Geometry.Adaptive
+
+use Libraries.Data.Containers.IntegerBuffer
+use Libraries.Compute.Math
+use Libraries.Fabrication.Geometry.GeometryUtilities
+use Libraries.Fabrication.Geometry.PointIndex
+use Libraries.Fabrication.Geometry.Contour
+use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+use Libraries.Data.Containers.NumberBuffer
+
+/*
+The SkeletalTrapezoidation class builds the skeleton the adaptive walls are
+placed on, from a layer's Voronoi diagram: the lines through the middle of
+every part of the outline, with each node's distance to the outline (its
+radius). It follows section 3 of Kuipers et al., "A Framework for Adaptive
+Width Control of Dense Contour-Parallel Toolpaths in Fused Deposition
+Modeling" (Computer-Aided Design, 2020).
+
+Nodes are in xs, ys and rad (-1 when unknown, 0 on the outline). Edges are
+directed and come in twin pairs: cleanStart and cleanEnd are their nodes,
+cleanOpposite the twin, cleanCell0 / cleanCell1 and their categories the
+outline segments on each side, and cleanLinear is 1 for a straight edge.
+Edges beside a reflex corner are curved, and are split into straight
+pieces no longer than splitLength. The ribs (ribNode, ribFoot, ribCell,
+ribCategory) join nodes to their nearest points on the outline.
+
+Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Fabrication.Geometry.Contour
+    use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+    use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+    use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+
+    class Main
+        action Main
+            Array<Contour> outline      // a layer's closed outline loops
+            OutlineEdges edges
+            edges:BuildEdges(outline)
+            VoronoiDiagram voronoi
+            voronoi:Generate(edges)
+            SkeletalTrapezoidation skeleton
+            skeleton:Build(edges, voronoi)
+            output skeleton:xs:GetSize() + " nodes, " + skeleton:cleanStart:GetSize() + " directed edges"
+        end
+    end
+*/
+class SkeletalTrapezoidation
+    Math math
+    GeometryUtilities util
+
+    // nodes
+    public NumberBuffer xs
+    public NumberBuffer ys
+    public NumberBuffer rad                // is distance to the outline (-1 by default, 0 if on the outline)
+    PointIndex pointKeys                    // node positions, rounded to the micrometre grid (see PointKeyX)
+    IntegerBuffer keyNode                   // the node of each pointKeys id
+
+    // edges (directed)
+    public IntegerBuffer cleanStart        // end nodes
+    public IntegerBuffer cleanEnd
+    public IntegerBuffer cleanOpposite     // twin
+    public IntegerBuffer cleanCell0
+    public IntegerBuffer cleanCell1
+    public IntegerBuffer cleanCategory0
+    public IntegerBuffer cleanCategory1
+    public IntegerBuffer cleanLinear       // if curved, is 0; if straight, is 1
+
+    // node supports (ribs)
+    public IntegerBuffer ribNode
+    public IntegerBuffer ribFoot           // nearest point of a cell beside it
+    public IntegerBuffer ribCell
+    public IntegerBuffer ribCategory
+
+    // the (segment, side) pairs each node has had a rib made for, so each rib is made once (CreateSupports);
+    // node v's pairs are chained from ribbedHead[v] - 1 (0 for none) through ribbedNext
+    IntegerBuffer ribbedHead
+    IntegerBuffer ribbedNode
+    IntegerBuffer ribbedNext
+    IntegerBuffer ribbedSegment
+    IntegerBuffer ribbedSide
+    OutlineEdges supportEdges               // ribs point at this outline
+    boolean hasSupports = false
+
+    public number scale = 1000000.0
+    public number splitLength = 0.2         // the longest a piece of a split curve can be
+    public number MaxDeviation = 0.01       // furthest piece can be from parabola
+    public number min_PLDist = 0.000001
+
+    // frame for bisector (point-to-point edge)
+    number originX_line = 0.0
+    number originY_line = 0.0
+    number axisX_line = 0.0
+    number axisY_line = 0.0
+    number dist_line = 0.0
+
+    // frame for parabola (point-to-segment edge)
+    number dist_par = 0.0
+    number axisX_par = 0.0
+    number axisY_par = 0.0
+    number originX_par = 0.0
+    number originY_par = 0.0
+    number offset_par = 0.0
+    number normalX_par = 0.0
+    number normalY_par = 0.0
+
+    /*
+    Builds the skeleton from the outline's segments and their Voronoi diagram,
+    replacing any earlier one. The diagram holds only the edges inside the
+    outline, so no inside test is needed. Edges with a reflex corner on one
+    side follow a curve and are split into straight pieces. A node's radius is
+    the mean of its distances to the outline on the two sides of its longest
+    edge, which cancels most of the error from sampling the outline.
+
+    Attribute: Parameter edges The outline's segments.
+
+    Attribute: Parameter voronoi The Voronoi diagram of those segments.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+        use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+
+        Array<Contour> outline      // a layer's closed outline loops
+        OutlineEdges edges
+        edges:BuildEdges(outline)
+        VoronoiDiagram voronoi
+        voronoi:Generate(edges)
+        SkeletalTrapezoidation skeleton
+        skeleton:Build(edges, voronoi)
+    */
+    action Build(OutlineEdges edges, VoronoiDiagram voronoi)
+        // reset
+        rad:Empty()
+        cleanStart:Empty()
+        cleanEnd:Empty()
+        cleanOpposite:Empty()
+        cleanCell0:Empty()
+        cleanCell1:Empty()
+        cleanCategory0:Empty()
+        cleanCategory1:Empty()
+        cleanLinear:Empty()
+        ribNode:Empty()
+        ribFoot:Empty()
+        ribCell:Empty()
+        ribCategory:Empty()
+
+        pointKeys:Empty()
+        keyNode:Empty()
+        ribbedHead:Empty()
+        ribbedNode:Empty()
+        ribbedNext:Empty()
+        ribbedSegment:Empty()
+        ribbedSide:Empty()
+        supportEdges = edges
+        hasSupports = true
+
+        // get nodes (the diagram's vertices), track if unique using hash table
+        // (fresh buffers, as copies, so a caller holding the previous ones keeps them unchanged)
+        NumberBuffer nodeX
+        NumberBuffer nodeY
+        nodeX:Reserve(voronoi:vertX:GetSize())
+        nodeY:Reserve(voronoi:vertY:GetSize())
+        integer q = 0
+        repeat while q < voronoi:vertX:GetSize()
+            nodeX:Add(voronoi:vertX:Get(q))
+            q = q + 1
+        end
+        q = 0
+        repeat while q < voronoi:vertY:GetSize()
+            nodeY:Add(voronoi:vertY:Get(q))
+            q = q + 1
+        end
+        xs = nodeX
+        ys = nodeY
+        integer p = 0
+        repeat while p < xs:GetSize()
+            rad:Add(-1.0)
+            integer id = pointKeys:IdOf(PointKeyX(xs:Get(p)), PointKeyX(ys:Get(p)))
+            if id = keyNode:GetSize()
+                keyNode:Add(p)
+            end
+            p = p + 1
+        end
+
+        // go through the voronoi edges (all inside the outline)
+        integer i = 0
+        repeat while i < voronoi:vertex0:GetSize()
+            integer startP = voronoi:vertex0:Get(i)
+            integer endP = voronoi:vertex1:Get(i)
+            if startP >= 0 and endP >= 0
+
+                boolean split = false
+
+                integer ce0 = voronoi:cell0:Get(i)
+                integer ce1 = voronoi:cell1:Get(i)
+                integer ca0 = voronoi:category0:Get(i)
+                integer ca1 = voronoi:category1:Get(i)
+
+                // segment endpoints indicated by 1 or 2 for boost
+                // segments indicated by 8 or 9 for boost
+                boolean point0 = (ca0 = 1) or (ca0 = 2)
+                boolean point1 = (ca1 = 1) or (ca1 = 2)
+                boolean seg0 = (ca0 = 8) or (ca0 = 9)
+                boolean seg1 = (ca1 = 8) or (ca1 = 9)
+
+                // is a point-to-segment (parabola or curved edge); make the frame
+                if (point0 and seg1) or (point1 and seg0)
+                    integer pointCell = ce0
+                    integer pointCat = ca0
+                    integer segCell = ce1
+
+                    // switch point and segment
+                    if ca0 >= 8
+                        pointCell = ce1
+                        pointCat = ca1
+                        segCell = ce0
+                    end
+
+                    // point coordinates
+                    number px = edges:ScaleDown(edges:x0:Get(pointCell))
+                    number py = edges:ScaleDown(edges:y0:Get(pointCell))
+                    if pointCat = 2
+                        px = edges:ScaleDown(edges:x1:Get(pointCell))
+                        py = edges:ScaleDown(edges:y1:Get(pointCell))
+                    end
+
+                    // segment end point coordinates
+                    number sx0 = edges:ScaleDown(edges:x0:Get(segCell))
+                    number sy0 = edges:ScaleDown(edges:y0:Get(segCell))
+                    number sx1 = edges:ScaleDown(edges:x1:Get(segCell))
+                    number sy1 = edges:ScaleDown(edges:y1:Get(segCell))
+
+                    // save to frame
+                    originX_par = sx0
+                    originY_par = sy0
+                    dist_par = 0.0
+
+                    number segLength = math:SquareRoot((sx1 - sx0) * (sx1 - sx0) + (sy1 - sy0) * (sy1 - sy0))
+                    if segLength > 0.0
+                        axisX_par = (sx1 - sx0) / segLength
+                        axisY_par = (sy1 - sy0) / segLength
+
+                        // projecting point's foot onto the segment's line
+                        offset_par = (px - sx0) * axisX_par + (py - sy0) * axisY_par
+                        number fx = sx0 + axisX_par * offset_par
+                        number fy = sy0 + axisY_par * offset_par
+
+                        // calculating how far above segment is the point
+                        dist_par = math:SquareRoot((px - fx) * (px - fx) + (py - fy) * (py - fy))
+                        if dist_par > 0.0
+                            normalX_par = (px - fx) / dist_par
+                            normalY_par = (py - fy) / dist_par
+                        end
+                    end
+
+                    // point is NOT on the segment line (is a curve)
+                    if dist_par > min_PLDist
+                        SplitEdge(edges, startP, endP, true, ce0, ca0, ce1, ca1)
+                        split = true
+                    end
+
+                // is a point-to-point (straight bisector); split to give its nodes ribs
+                elseif point0 and point1
+                    // first point is segment start point
+                    number qx0 = edges:ScaleDown(edges:x0:Get(ce0))
+                    number qy0 = edges:ScaleDown(edges:y0:Get(ce0))
+                    // is segment end point
+                    if ca0 = 2
+                        qx0 = edges:ScaleDown(edges:x1:Get(ce0))
+                        qy0 = edges:ScaleDown(edges:y1:Get(ce0))
+                    end
+
+                    // get second point
+                    number qx1 = edges:ScaleDown(edges:x0:Get(ce1))
+                    number qy1 = edges:ScaleDown(edges:y0:Get(ce1))
+                    if ca1 = 2
+                        qx1 = edges:ScaleDown(edges:x1:Get(ce1))
+                        qy1 = edges:ScaleDown(edges:y1:Get(ce1))
+                    end
+
+                    // find vector between points (its length is their distance)
+                    number qdx = qx1 - qx0
+                    number qdy = qy1 - qy0
+                    number spacing = math:SquareRoot(qdx * qdx + qdy * qdy)
+
+                    // spacing = 0 -> same point, no bisector
+                    // has bisector: setup bisector frame
+                    if spacing > min_PLDist
+                        // get midpoint (equal distance from both points so is on bisector)
+                        originX_line = (qx0 + qx1) / 2.0
+                        originY_line = (qy0 + qy1) / 2.0
+
+                        // rotating vector between points by 90 deg to get line perpendicular to line between them
+                        // i.e. getting the bisector direction
+                        axisX_line = (0.0 - qdy) / spacing
+                        axisY_line = qdx / spacing
+
+                        dist_line = spacing / 2.0
+
+                        SplitEdge(edges, startP, endP, false, ce0, ca0, ce1, ca1)
+                        split = true
+                    end
+                end
+
+                // is segment-to-segment
+                // store as single straight edge, add ribs to both ends
+                if not split
+                    AddEdge(startP, endP, -1, ce0, ca0, ce1, ca1, 1)
+                    CreateSupports(edges, startP, ce0, ca0)
+                    CreateSupports(edges, startP, ce1, ca1)
+                    CreateSupports(edges, endP, ce0, ca0)
+                    CreateSupports(edges, endP, ce1, ca1)
+                end
+            end
+            i = i + 1
+        end
+
+        // calculate each node's radius
+        // radius is distance to nearest point of the outline (i.e. distance to its cells), from the node's longest edge
+        // (outline feet keep the radius 0 CreateSupports gave them)
+        NumberBuffer longest
+        integer ln = 0
+        repeat while ln < xs:GetSize()
+            longest:Add(-1.0)
+            ln = ln + 1
+        end
+        integer e = 0
+        repeat while e < cleanStart:GetSize()
+            integer a = cleanStart:Get(e)
+            integer b = cleanEnd:Get(e)
+            number dxe = xs:Get(b) - xs:Get(a)
+            number dye = ys:Get(b) - ys:Get(a)
+            number len = math:SquareRoot(dxe * dxe + dye * dye)
+            SetRadius(edges, a, e, len, longest)
+            SetRadius(edges, b, e, len, longest)
+            e = e + 1
+        end
+
+        // pair up same edges (they only differ in direction)
+        RepairTwins()
+    end
+
+    // gives node v its radius from edge e (of length len) if it has none yet, or if e is the longest edge seen
+    // at v so far
+    private action SetRadius(OutlineEdges edges, integer v, integer e, number len, NumberBuffer longest)
+        if rad:Get(v) < 0.0
+            rad:Set(v, NodeRadius(edges, v, e))
+            longest:Set(v, len)
+        elseif longest:Get(v) >= 0.0 and len > longest:Get(v)
+            rad:Set(v, NodeRadius(edges, v, e))
+            longest:Set(v, len)
+        end
+    end
+
+    // radius of node v, from edge e's sides: the mean distance to the two sides, since the node is equally far
+    // from two outline samples, not from the two segments; on a strip the mean is exact, where either side alone
+    // is off by about spacing^2 / (8 * radius). Build uses the node's longest edge.
+    private action NodeRadius(OutlineEdges edges, integer v, integer e) returns number
+        number d0 = PointToOutline(edges, xs:Get(v), ys:Get(v), cleanCell0:Get(e), cleanCategory0:Get(e))
+        number d1 = PointToOutline(edges, xs:Get(v), ys:Get(v), cleanCell1:Get(e), cleanCategory1:Get(e))
+        return (d0 + d1) / 2.0
+    end
+
+    // a coordinate as a lookup key: rounded to the nearest 1 / scale (a micrometre), so points that close are one
+    // node. The rounded whole number is divided by 1024, which is exact, so PointIndex hashes it quickly.
+    private action PointKeyX(number v) returns number
+        return cast(number, util:FloorToInt(v * scale + 0.5)) / 1024.0
+    end
+
+    // check if there is (x,y) point, return it if exists, make it if otherwise
+    private action FindPoint(number x, number y) returns integer
+        integer id = pointKeys:IdOf(PointKeyX(x), PointKeyX(y))
+        if id < keyNode:GetSize()
+            return keyNode:Get(id)
+        end
+
+        xs:Add(x)
+        ys:Add(y)
+        rad:Add(-1.0)
+        integer index = xs:GetSize() - 1
+        keyNode:Add(index)
+        return index
+    end
+
+    /*
+    Whether two directed edges are the two directions of the same edge: the
+    same nodes the other way round, with the cells on each side swapped.
+
+    Attribute: Parameter i One edge.
+
+    Attribute: Parameter j The other edge.
+
+    Attribute: Returns True if they are twins.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+        use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+
+        Array<Contour> outline      // a layer's closed outline loops
+        OutlineEdges edges
+        edges:BuildEdges(outline)
+        VoronoiDiagram voronoi
+        voronoi:Generate(edges)
+        SkeletalTrapezoidation skeleton
+        skeleton:Build(edges, voronoi)
+        output skeleton:AreTwins(0, skeleton:cleanOpposite:Get(0))     // true
+    */
+    public action AreTwins(integer i, integer j) returns boolean
+        if cleanCell0:Get(i) not= cleanCell1:Get(j) or cleanCell1:Get(i) not= cleanCell0:Get(j)
+            return false
+        end
+        if cleanCategory0:Get(i) not= cleanCategory1:Get(j) or cleanCategory1:Get(i) not= cleanCategory0:Get(j)
+            return false
+        end
+        return cleanStart:Get(i) = cleanEnd:Get(j) and cleanEnd:Get(i) = cleanStart:Get(j)
+    end
+
+    /*
+    The distance from a point to one cell of the outline: a segment's start
+    point (category 1), its end point (category 2) or the segment itself (any
+    other category). A node on a skeleton edge is this far from the cells on
+    both sides, so this gives its radius.
+
+    Attribute: Parameter edges The outline's segments.
+
+    Attribute: Parameter x The point's x (mm).
+
+    Attribute: Parameter y The point's y (mm).
+
+    Attribute: Parameter segment The segment's index in edges.
+
+    Attribute: Parameter category Which part of the segment: 1 its start, 2 its end, otherwise the segment.
+
+    Attribute: Returns The distance (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+        use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+
+        Array<Contour> outline      // a layer's closed outline loops
+        OutlineEdges edges
+        edges:BuildEdges(outline)
+        VoronoiDiagram voronoi
+        voronoi:Generate(edges)
+        SkeletalTrapezoidation skeleton
+        skeleton:Build(edges, voronoi)
+        number distance = skeleton:PointToOutline(edges, 0.5, 0.5, 0, 8)
+    */
+    public action PointToOutline(OutlineEdges edges, number x, number y, integer segment, integer category) returns number
+        number x0 = edges:ScaleDown(edges:x0:Get(segment))
+        number y0 = edges:ScaleDown(edges:y0:Get(segment))
+        number x1 = edges:ScaleDown(edges:x1:Get(segment))
+        number y1 = edges:ScaleDown(edges:y1:Get(segment))
+
+        number d2 = 0.0
+        // is segment's starting end point
+        if category = 1
+            d2 = util:SegmentDistance2(x, y, x0, y0, x0, y0)
+
+        // is segment's ending end point
+        elseif category = 2
+            d2 = util:SegmentDistance2(x, y, x1, y1, x1, y1)
+
+        // is the segment itself
+        else
+            d2 = util:SegmentDistance2(x, y, x0, y0, x1, y1)
+        end
+        return math:SquareRoot(d2)
+    end
+
+    // add edge to skeleton
+    private action AddEdge(integer startP, integer endP, integer twin, integer cell0, integer cat0,
+                           integer cell1, integer cat1, integer linear)
+        cleanStart:Add(startP)
+        cleanEnd:Add(endP)
+        cleanOpposite:Add(twin)
+        cleanCell0:Add(cell0)
+        cleanCategory0:Add(cat0)
+        cleanCell1:Add(cell1)
+        cleanCategory1:Add(cat1)
+        cleanLinear:Add(linear)
+    end
+
+    // descretizes a curve or bisector into small pieces
+    // new nodes get ribs
+    private action SplitEdge(OutlineEdges edges, integer startP, integer endP, boolean isParabola,
+                             integer cell0, integer cat0, integer cell1, integer cat1)
+        // find both end node's x-position within the frame (projecting)
+        number param = dist_line
+        number xa = 0.0
+        number xb = 0.0
+        if isParabola
+            param = dist_par
+            xa = (xs:Get(startP) - originX_par) * axisX_par + (ys:Get(startP) - originY_par) * axisY_par - offset_par
+            xb = (xs:Get(endP) - originX_par) * axisX_par + (ys:Get(endP) - originY_par) * axisY_par - offset_par
+        else
+            xa = (xs:Get(startP) - originX_line) * axisX_line + (ys:Get(startP) - originY_line) * axisY_line
+            xb = (xs:Get(endP) - originX_line) * axisX_line + (ys:Get(endP) - originY_line) * axisY_line
+        end
+
+        // order ends
+        boolean isForward = xa <= xb
+
+        number lo = xa              // x vals
+        number hi = xb
+        integer lowNode = startP    // nodes for the x vals
+        integer highNode = endP
+
+        if not isForward
+            lo = xb
+            hi = xa
+            lowNode = endP
+            highNode = startP
+        end
+
+        // add nodes/cuts/breaks on the curve radius changes enough for edge to be significant
+        // radius change is significant at x = +/- d(sqrt(2)-1) (appendix A)
+        // is least significant at x= 0 (parabola's apex) because radius is smallest
+        number cut = param * (math:SquareRoot(2.0) - 1.0)
+        NumberBuffer breaks
+
+        // add edge's start
+        breaks:Add(lo)
+
+        // breaks are between ends (neg to add in increasing order)
+        if -cut > lo and -cut < hi
+            breaks:Add(-cut)
+        end
+
+        // the apex of a parabola, x = 0
+        if isParabola and 0.0 > lo and 0.0 < hi
+            breaks:Add(0.0)
+        end
+
+        // mirrors the case before it
+        // is on the other side of the apex, so uses +cut
+        if cut > lo and cut < hi
+            breaks:Add(cut)
+        end
+
+        // add edge's end
+        breaks:Add(hi)
+
+        // continue breaking until each piece is short and close to curve
+        NumberBuffer frameX
+        frameX:Add(breaks:Get(0))
+        integer last = breaks:GetSize() - 1
+
+        // go through gap between breakpoints
+        // adds gap's ends (breakpoints) to frame
+        integer s = 0
+        repeat while s < last
+            // add x vals needed for inside the gap (in order)
+            Subdivide(isParabola, breaks:Get(s), breaks:Get(s + 1), frameX)
+            frameX:Add(breaks:Get(s + 1))
+            s = s + 1
+        end
+
+        // add nodes for each s, ribs for each s too
+        // i.e. turn each x val in frameX into a node and collect nodes using a chain
+        IntegerBuffer chain
+        integer nodeCount = frameX:GetSize()
+
+        integer k = 0                   // start at lowest node on an edge (an end)
+        repeat while k < nodeCount
+            integer node = lowNode
+            if k = nodeCount - 1        // highest node on edge (other end)
+                node = highNode
+
+            // create new points along curve
+            // do this by turning x vals into point coords
+            elseif k > 0
+
+                // for bisector, the frame's x-axis is the curve
+                number x = frameX:Get(k)
+                number px = originX_line + axisX_line * x
+                number py = originY_line + axisY_line * x
+
+                // for parabola, (px, py) is at the height
+                if isParabola
+                    // a voronoi edge (is equally far from point and segment)
+                    number h = (x * x + dist_par * dist_par) / (2.0 * dist_par)
+
+                    // start at origin (segment start end), go along the foot, go up from line by h to get coords
+                    px = originX_par + axisX_par * (offset_par + x) + normalX_par * h
+                    py = originY_par + axisY_par * (offset_par + x) + normalY_par * h
+                end
+
+                // returns coords as new node if doesn't already exist
+                node = FindPoint(px, py)
+            end
+
+            // add supports/ribs for new nodes
+            chain:Add(node)
+            CreateSupports(edges, node, cell0, cat0)
+            CreateSupports(edges, node, cell1, cat1)
+            k = k + 1
+        end
+
+        // turn every pair of neighboring nodes from the chain into a straight edge
+        integer linear = 0  // parabola
+        if not isParabola   // bisector
+            linear = 1
+        end
+
+        integer pc = 0
+        repeat while pc < chain:GetSize() - 1
+            integer pieceFrom = chain:Get(pc)
+            integer pieceTo = chain:Get(pc + 1)
+
+            if not isForward
+                pieceFrom = chain:Get(pc + 1)
+                pieceTo = chain:Get(pc)
+            end
+
+            // add edge if two positions don't round to same node
+            if pieceFrom not= pieceTo
+                AddEdge(pieceFrom, pieceTo, -1, cell0, cat0, cell1, cat1, linear)
+            end
+            pc = pc + 1
+        end
+    end
+
+    // recursively decides where to put extra nodes between two breakpoints on a curve
+    // needs straight pieces replacing the curve to be short enough to be close to the curve
+    // for long or too curved pieces, cuts in half until each work
+    private action Subdivide(boolean isParabola, number x1, number x2, NumberBuffer frameX)
+        // make sure is enough to split
+        number dx = x2 - x1
+        if dx < 0.000001
+            return now
+        end
+
+        number param = dist_line    // bisector d
+        if isParabola
+            param = dist_par        // parabola d
+        end
+
+        // finding straight line from curve at point x1 to curve at point x2 (i.e. a chord)
+        number y1 = 0.0
+        number y2 = 0.0
+        if isParabola
+            y1 = (x1 * x1 + param * param) / (2.0 * param)
+            y2 = (x2 * x2 + param * param) / (2.0 * param)
+        end
+        number dy = y2 - y1
+        number chord = math:SquareRoot(dx * dx + dy * dy)
+
+        // split the parabola at its point that it furthest from the chord
+        // when point is close enough, it all is
+        number xm = (x1 + x2) / 2.0
+        number xStar = (dy / dx) * param
+        if isParabola and xStar > x1 and xStar < x2
+            xm = xStar
+        end
+
+        // calculate distance between the curve and the chord
+        number error = 0.0  // perpendicular
+        if isParabola
+            number ym = (xm * xm + param * param) / (2.0 * param)
+            error = util:AbsNum((xm - x1) * dy - (ym - y1) * dx) / chord
+        end
+
+        // stop if pieces are at most 0.2mm and close enough to curve
+        if chord <= splitLength and error <= MaxDeviation
+            return now
+        end
+
+        // recurse by spliting at xm (add xm too)
+        Subdivide(isParabola, x1, xm, frameX)
+        frameX:Add(xm)
+        Subdivide(isParabola, xm, x2, frameX)
+    end
+
+    // adds ribs/supports for nodes
+    // ribs are lines from a node to its nearest point (foot) of a cell; can be end point of point cell or nearest point of a segment for segment cell
+    // none needed when node is on outline
+    // rib length = node's radius (dist to outline)
+    private action CreateSupports(OutlineEdges edges, integer node, integer segment, integer category)
+        // key + hash to make each rib only once
+        integer sideKey = category
+        if category = 9
+            sideKey = 8
+        end
+        if Ribbed(node, segment, sideKey)
+            return now
+        end
+
+        // (vx,vy) is the node's coords
+        number vx = xs:Get(node)
+        number vy = ys:Get(node)
+
+        // [(x0,y0), (x1,y1)] is the outline edge
+        number x0 = edges:ScaleDown(edges:x0:Get(segment))
+        number y0 = edges:ScaleDown(edges:y0:Get(segment))
+        number x1 = edges:ScaleDown(edges:x1:Get(segment))
+        number y1 = edges:ScaleDown(edges:y1:Get(segment))
+
+        // finding nearest point of a cell (foot)
+        number fx = x0          // foot is segment's start point (by default)
+        number fy = y0
+        if category = 2         // foot is segment's end point
+            fx = x1
+            fy = y1
+        elseif category >= 8    // foot is on segment, have to find nearest point on segment
+            number t = util:SegmentFraction(vx, vy, x0, y0, x1, y1)
+            fx = x0 + (x1 - x0) * t
+            fy = y0 + (y1 - y0) * t
+        end
+
+        // check if point is on the outline (don't add ribs, just return)
+        number gx = fx - vx
+        number gy = fy - vy
+        if gx * gx + gy * gy < 0.000000000001
+            return now
+        end
+
+        // store supports/ribs
+        integer foot = FindPoint(fx, fy)    // turn foot into skeleton node
+        rad:Set(foot, 0.0)                  // indicate foot is on outline
+
+        ribNode:Add(node)
+        ribFoot:Add(foot)
+        ribCell:Add(segment)
+        ribCategory:Add(category)
+    end
+
+    /*
+    Splits an edge and its twin in two at a fraction of the way along it,
+    adding a node there (or using a node already at that spot). The new node's
+    radius is interpolated from the edge's ends, and it gets the edge's ribs
+    (Kuipers et al. 2020, section 3.4).
+
+    Attribute: Parameter e The edge to split.
+
+    Attribute: Parameter t How far along the edge, from 0 (its start) to 1 (its end).
+
+    Attribute: Returns The node at the split.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+        use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+
+        Array<Contour> outline      // a layer's closed outline loops
+        OutlineEdges edges
+        edges:BuildEdges(outline)
+        VoronoiDiagram voronoi
+        voronoi:Generate(edges)
+        SkeletalTrapezoidation skeleton
+        skeleton:Build(edges, voronoi)
+        integer middle = skeleton:SplitAt(0, 0.5)
+    */
+    public action SplitAt(integer e, number t) returns integer
+        // since every edge exists twice, to split an edge, must find the edges twin and split it too
+        integer twin = cleanOpposite:Get(e)
+        integer a = cleanStart:Get(e)
+        integer b = cleanEnd:Get(e)
+
+        // calculate coordinates of new node using fraction t
+        // fraction t is fraction from a to b (i.e. 0.5 is halfway)
+        number px = xs:Get(a) + (xs:Get(b) - xs:Get(a)) * t
+        number py = ys:Get(a) + (ys:Get(b) - ys:Get(a)) * t
+
+        // turn coords into new node (or reuse prev one)
+        integer mid = FindPoint(px, py)
+
+        // setting new node's radius (interpolated same way was prev calc)
+        rad:Set(mid, rad:Get(a) + (rad:Get(b) - rad:Get(a)) * t)
+
+        // store current edge
+        integer c0 = cleanCell0:Get(e)
+        integer k0 = cleanCategory0:Get(e)
+        integer c1 = cleanCell1:Get(e)
+        integer k1 = cleanCategory1:Get(e)
+        integer linear = cleanLinear:Get(e)
+        integer firstNew = cleanStart:GetSize() // index of new edge
+
+        // edge WAS: [a, b]
+        // edge NOW: [a, mid]
+        // edge twin WAS: [b, a]
+        // edge twin NOW: [b, mid]
+        cleanEnd:Set(e, mid)
+        cleanEnd:Set(twin, mid)
+        cleanOpposite:Set(e, firstNew + 1)
+        cleanOpposite:Set(twin, firstNew)
+
+        // making the new twins for edge and edge twin
+        // [mid, b] for twin
+        // [mid, a] for edge
+        AddEdge(mid, b, twin, c0, k0, c1, k1, linear)
+        AddEdge(mid, a, e, c1, k1, c0, k0, linear)
+
+        if hasSupports
+            CreateSupports(supportEdges, mid, c0, k0)
+            CreateSupports(supportEdges, mid, c1, k1)
+        end
+
+        // return new node
+        return mid
+    end
+
+    // true if node already has a rib for (segment, side); otherwise records it and returns false
+    private action Ribbed(integer node, integer segment, integer side) returns boolean
+        if node < 0
+            // not a node (never happens for edges of the diagram): look through every pair recorded
+            integer j = 0
+            repeat while j < ribbedSegment:GetSize()
+                if ribbedNode:Get(j) = node and ribbedSegment:Get(j) = segment and ribbedSide:Get(j) = side
+                    return true
+                end
+                j = j + 1
+            end
+            ribbedNode:Add(node)
+            ribbedSegment:Add(segment)
+            ribbedSide:Add(side)
+            ribbedNext:Add(0)
+            return false
+        end
+        if node >= ribbedHead:GetSize()
+            ribbedHead:SetSize(node + 1)
+        end
+        integer i = ribbedHead:Get(node) - 1
+        repeat while i >= 0
+            if ribbedSegment:Get(i) = segment and ribbedSide:Get(i) = side
+                return true
+            end
+            i = ribbedNext:Get(i) - 1
+        end
+        ribbedNode:Add(node)
+        ribbedSegment:Add(segment)
+        ribbedSide:Add(side)
+        ribbedNext:Add(ribbedHead:Get(node))
+        ribbedHead:Set(node, ribbedSegment:GetSize())
+        return false
+    end
+
+    /*
+    Finds each edge's twin again and stores it in cleanOpposite (-1 for an
+    edge without one). Edges are matched by their ends and the cells on their
+    two sides, since two different edges can join the same two nodes.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+        use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+
+        Array<Contour> outline      // a layer's closed outline loops
+        OutlineEdges edges
+        edges:BuildEdges(outline)
+        VoronoiDiagram voronoi
+        voronoi:Generate(edges)
+        SkeletalTrapezoidation skeleton
+        skeleton:Build(edges, voronoi)
+        skeleton:RepairTwins()
+    */
+    public action RepairTwins()
+        // the edges starting at each node, in ascending order: node v's are startEdges[startFirst[v]] up to
+        // startEdges[startFirst[v + 1]]
+        integer nodes = xs:GetSize()
+        integer edges = cleanStart:GetSize()
+        IntegerBuffer startFirst
+        IntegerBuffer startEdges
+        IntegerBuffer startFill
+        startFirst:SetSize(nodes + 1)
+        startFirst:Fill(0)
+        integer j = 0
+        repeat while j < edges
+            integer a = cleanStart:Get(j)
+            if a >= 0 and a < nodes
+                startFirst:Set(a + 1, startFirst:Get(a + 1) + 1)
+            end
+            j = j + 1
+        end
+        integer v = 1
+        repeat while v <= nodes
+            startFirst:Set(v, startFirst:Get(v) + startFirst:Get(v - 1))
+            v = v + 1
+        end
+        startEdges:SetSize(startFirst:Get(nodes))
+        startFill:SetSize(nodes)
+        v = 0
+        repeat while v < nodes
+            startFill:Set(v, startFirst:Get(v))
+            v = v + 1
+        end
+        j = 0
+        repeat while j < edges
+            integer from = cleanStart:Get(j)
+            if from >= 0 and from < nodes
+                startEdges:Set(startFill:Get(from), j)
+                startFill:Set(from, startFill:Get(from) + 1)
+            end
+            j = j + 1
+        end
+
+        // each edge's twin runs the other way between the same nodes with its sides swapped; where several
+        // edges match, the last one is taken (as the text-keyed table this replaces kept the last one added)
+        j = 0
+        repeat while j < edges
+            cleanOpposite:Set(j, -1)
+            integer k = ReverseEdge(j, startFirst, startEdges)
+            if k >= 0
+                if AreTwins(j, k)
+                    cleanOpposite:Set(j, k)
+                end
+            end
+            j = j + 1
+        end
+    end
+
+    // the last edge that runs from j's end to j's start with j's sides swapped, -1 if none
+    private action ReverseEdge(integer j, IntegerBuffer startFirst, IntegerBuffer startEdges) returns integer
+        integer from = cleanEnd:Get(j)
+        integer found = -1
+        if from >= 0 and from < xs:GetSize()
+            integer i = startFirst:Get(from)
+            integer last = startFirst:Get(from + 1)
+            repeat while i < last
+                integer k = startEdges:Get(i)
+                if Reverses(j, k)
+                    found = k
+                end
+                i = i + 1
+            end
+        else
+            // not a node: look through every edge
+            integer k2 = 0
+            repeat while k2 < cleanStart:GetSize()
+                if cleanStart:Get(k2) = from and Reverses(j, k2)
+                    found = k2
+                end
+                k2 = k2 + 1
+            end
+        end
+        return found
+    end
+
+    // true if edge k runs from j's end to j's start with j's two sides swapped
+    private action Reverses(integer j, integer k) returns boolean
+        if cleanStart:Get(k) not= cleanEnd:Get(j) or cleanEnd:Get(k) not= cleanStart:Get(j)
+            return false
+        end
+        if cleanCell0:Get(k) not= cleanCell1:Get(j) or cleanCategory0:Get(k) not= cleanCategory1:Get(j)
+            return false
+        end
+        return cleanCell1:Get(k) = cleanCell0:Get(j) and cleanCategory1:Get(k) = cleanCategory0:Get(j)
+    end
+
+    /*
+    The node at a position, to the micrometre.
+
+    Attribute: Parameter x The x (mm).
+
+    Attribute: Parameter y The y (mm).
+
+    Attribute: Returns The node, or -1 if there is none there.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+        use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+
+        Array<Contour> outline      // a layer's closed outline loops
+        OutlineEdges edges
+        edges:BuildEdges(outline)
+        VoronoiDiagram voronoi
+        voronoi:Generate(edges)
+        SkeletalTrapezoidation skeleton
+        skeleton:Build(edges, voronoi)
+        integer node = skeleton:NodeIndexAt(0.5, 0.5)
+    */
+    public action NodeIndexAt(number x, number y) returns integer
+        integer id = pointKeys:Find(PointKeyX(x), PointKeyX(y))
+        if id < 0 or id >= keyNode:GetSize()
+            return -1
+        end
+        return keyNode:Get(id)
+    end
+end

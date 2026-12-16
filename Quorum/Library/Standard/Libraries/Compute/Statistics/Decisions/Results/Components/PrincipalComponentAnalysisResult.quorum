@@ -1,0 +1,151 @@
+package Libraries.Compute.Statistics.Decisions.Results.Components
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.DataFrame
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The PrincipalComponentAnalysisResult class is the result of principal
+    component analysis (PCA).
+
+    Principal component analysis of the correlation matrix: each
+    component's eigenvalue and proportion of the variance, the loadings and
+    the communalities, and the standard library's fit test. From the
+    standard library's PrincipalComponentAnalysis, keeping every component.
+
+    Its sequence: Bartlett's test of sphericity and the Kaiser-Meyer-Olkin
+    measure before it, and the rotation of the loadings after it.
+
+    The model's significance: Bartlett's test of sphericity, from the
+    sequence's first step (CheckReducibilityResult): whether the
+    correlations are strong enough for components to summarize them, the
+    overall test usually reported with a principal component analysis. The
+    extraction itself has no overall test; its fit test (GetFitStatistic)
+    has negative degrees of freedom and no p-value when every component is
+    kept, as in R's psych. When the reducibility checks are turned off,
+    there is none.
+
+    A TestResultListener receives it in VisitPrincipalComponentAnalysis.
+
+    How a design leads here:
+        - the variables: two or more numerical inputs and no output, so
+          Choose picks a principal component analysis
+          (PRINCIPAL_COMPONENTS);
+        - the sequence: Bartlett's test and the Kaiser-Meyer-Olkin measure
+          run before it (IncludeAssumptionChecks), the varimax rotation
+          after it (IncludeRotation).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Components.PrincipalComponentAnalysisResult
+
+    // an imaginary study's data: Reading, Writing, Math and Science are numerical scores
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddNumericalInput("Reading")
+    design:AddNumericalInput("Writing")
+    design:AddNumericalInput("Math")
+    design:AddNumericalInput("Science")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    PrincipalComponentAnalysisResult components = cast(PrincipalComponentAnalysisResult, result)
+    output "first eigenvalue " + components:GetEigenvalues():Get(0)
+*/
+class PrincipalComponentAnalysisResult is TestResult
+    Array<number> eigenvalues
+    Array<number> proportions
+    Array<number> communalities
+    DataFrame loadings = undefined
+    number fitStatistic = 0
+    number fitDegreesOfFreedom = 0
+    number fitProbability = 0
+
+    action AddComponent(number eigenvalue, number proportion)
+        eigenvalues:Add(eigenvalue)
+        proportions:Add(proportion)
+    end
+
+    /* Returns each component's eigenvalue, largest first. */
+    action GetEigenvalues returns Array<number>
+        return eigenvalues
+    end
+
+    /* Returns each component's proportion of the variance (its eigenvalue over the number of variables). */
+    action GetProportions returns Array<number>
+        return proportions
+    end
+
+    action AddCommunality(number value)
+        communalities:Add(value)
+    end
+
+    /* Returns each variable's communality, in the order of the variables. */
+    action GetCommunalities returns Array<number>
+        return communalities
+    end
+
+    action SetLoadings(DataFrame value)
+        loadings = value
+    end
+
+    /* Returns the unrotated loadings, a row for each variable and a column for each component, or undefined. */
+    action GetLoadings returns DataFrame
+        return loadings
+    end
+
+    action SetFitTest(number statistic, number df, number p)
+        fitStatistic = statistic
+        fitDegreesOfFreedom = df
+        fitProbability = p
+    end
+
+    /* Returns the fit test's chi-squared. */
+    action GetFitStatistic returns number
+        return fitStatistic
+    end
+
+    /* Returns the fit test's degrees of freedom (negative when every component is kept). */
+    action GetFitDegreesOfFreedom returns number
+        return fitDegreesOfFreedom
+    end
+
+    /* Returns the fit test's p-value, NaN without positive degrees of freedom. */
+    action GetFitProbability returns number
+        return fitProbability
+    end
+
+    /* Returns each component's eigenvalue and share of the variance in APA style; every component is kept. */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if eigenvalues:IsEmpty()
+            return ""
+        end
+        Array<text> parts
+        integer i = 0
+        repeat while i < eigenvalues:GetSize()
+            text part = "an eigenvalue of " + apa:Fixed(eigenvalues:Get(i), 2)
+            if i < proportions:GetSize()
+                part = part + " (" + apa:Fixed(proportions:Get(i) * 100, 1) + "% of the variance)"
+            end
+            parts:Add(part + " for component " + (i + 1))
+            i = i + 1
+        end
+        return "Every component was kept, with " + apa:JoinClauses(parts) + "."
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "principal component analysis (PCA)"
+    end
+
+    /* Calls the listener's VisitPrincipalComponentAnalysis. */
+    action Visit(TestResultListener listener)
+        listener:VisitPrincipalComponentAnalysis(me)
+    end
+end

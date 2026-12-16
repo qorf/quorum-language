@@ -1,0 +1,141 @@
+package Libraries.System
+
+use Libraries.Containers.ByteArray
+use Libraries.System.File
+
+/*
+    The BinaryFileWriter class writes bytes to a file, for binary formats
+    such as pictures, zip archives and documents. It is the partner of
+    BinaryFileReader. To write text, use FileWriter instead.
+
+    Bytes are written in order: open a file, write one or more ByteArrays,
+    then close it. Nothing is certain to be in the file until Close.
+
+    Where files can be written depends on the platform. On desktop
+    computers, a file can be written anywhere the program has permission.
+    On iPhones, iPads and Android, the program's own folder is read-only,
+    so call SetWorkingDirectoryToStorage on the File first. On the web,
+    closing the writer downloads the file, named after the File's name.
+
+    Attribute: Example
+    use Libraries.System.BinaryFileWriter
+    use Libraries.Containers.ByteArray
+    use Libraries.System.File
+
+    ByteArray bytes
+    bytes:SetSize(3)
+    bytes:Set(0, 81)
+    bytes:Set(1, 117)
+    bytes:Set(2, 111)
+
+    File file
+    file:SetWorkingDirectoryToStorage()
+    file:SetPath("letters.bin")
+
+    BinaryFileWriter writer
+    writer:OpenForWrite(file)
+    writer:WriteBytes(bytes)
+    writer:Close()
+*/
+class BinaryFileWriter
+
+    private system action OpenForWriteNative(text path)
+
+    private system action OpenForWriteAppendNative(text path)
+
+    /*
+        This action opens a file for writing bytes. If the file exists, its
+        contents are replaced. If it doesn't, it is created. An
+        InputOutputError is raised if the file can't be opened, for example
+        when its folder doesn't exist or can't be written to.
+
+        Attribute: Parameter file The file to write.
+
+        Attribute: Example
+        use Libraries.System.BinaryFileWriter
+        use Libraries.System.File
+
+        File file
+        file:SetWorkingDirectoryToStorage()
+        file:SetPath("picture.png")
+        BinaryFileWriter writer
+        writer:OpenForWrite(file)
+    */
+    action OpenForWrite(File file)
+        OpenForWriteNative(file:GetAbsolutePath())
+    end
+
+    /*
+        This action opens a file for writing bytes after its current
+        contents. If the file doesn't exist, it is created. On the web,
+        there is no file to add to, so this works as OpenForWrite does.
+
+        Attribute: Parameter file The file to add bytes to.
+
+        Attribute: Example
+        use Libraries.System.BinaryFileWriter
+        use Libraries.System.File
+
+        File file
+        file:SetWorkingDirectoryToStorage()
+        file:SetPath("readings.bin")
+        BinaryFileWriter writer
+        writer:OpenForWriteAppend(file)
+    */
+    action OpenForWriteAppend(File file)
+        OpenForWriteAppendNative(file:GetAbsolutePath())
+    end
+
+    /*
+        This action writes every byte in a ByteArray to the open file, after
+        any bytes already written. An InputOutputError is raised if no file
+        is open or the bytes can't be written.
+
+        Attribute: Parameter bytes The bytes to write.
+
+        Attribute: Example
+        use Libraries.System.BinaryFileWriter
+        use Libraries.System.BinaryFileReader
+        use Libraries.Containers.ByteArray
+        use Libraries.System.File
+
+        File source
+        source:SetPath("picture.png")
+        BinaryFileReader reader
+        reader:OpenForRead(source)
+        ByteArray bytes = reader:ReadBytes()
+
+        File copy
+        copy:SetWorkingDirectoryToStorage()
+        copy:SetPath("copy.png")
+        BinaryFileWriter writer
+        writer:OpenForWrite(copy)
+        writer:WriteBytes(bytes)
+        writer:Close()
+    */
+    system action WriteBytes(ByteArray bytes)
+
+    /*
+        This action finishes writing and closes the file, so other programs
+        can use it. Always call Close when done. On the web, Close is when
+        the file is downloaded. Closing a writer that isn't open does
+        nothing.
+
+        Attribute: Example
+        use Libraries.System.BinaryFileWriter
+        use Libraries.Containers.ByteArray
+        use Libraries.System.File
+
+        ByteArray bytes
+        bytes:SetSize(1)
+        bytes:Set(0, 7)
+        File file
+        file:SetWorkingDirectoryToStorage()
+        file:SetPath("one.bin")
+        BinaryFileWriter writer
+        writer:OpenForWrite(file)
+        writer:WriteBytes(bytes)
+        writer:Close()
+    */
+    system action Close
+end

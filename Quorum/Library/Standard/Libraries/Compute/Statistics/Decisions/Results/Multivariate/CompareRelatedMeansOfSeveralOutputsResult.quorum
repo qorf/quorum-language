@@ -1,0 +1,57 @@
+package Libraries.Compute.Statistics.Decisions.Results.Multivariate
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareRelatedMeansOfSeveralOutputsResult class is the result of the
+    one-way multivariate repeated measures analysis of variance (one-way
+    repeated measures MANOVA).
+
+    The one-way multivariate repeated measures analysis: several numerical
+    outputs measured at each level of one within-subjects factor. From
+    CompareMeans:CompareSeveralRelatedMeans.
+
+    The model's significance: Pillai's trace's F approximation for the
+    within-subjects factor.
+
+    A TestResultListener receives it in
+    VisitCompareRelatedMeansOfSeveralOutputs.
+
+    How a design leads here:
+        - the variables: a repeated input (with SetSubjectIdentifier) and
+          two or more numerical outputs, so Choose picks a comparison of
+          means of the outputs together (COMPARE_MEANS, multivariate);
+        - the design: one repeated input and no categorical input.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareRelatedMeansOfSeveralOutputsResult
+
+    // an imaginary study's data: each Person measured in every Session; Score and Hours are numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddNumericalOutput("Score")
+    design:AddNumericalOutput("Hours")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareRelatedMeansOfSeveralOutputsResult manova = cast(CompareRelatedMeansOfSeveralOutputsResult, result)
+    output "Pillai's trace F = " + manova:GetStatistic()
+*/
+class CompareRelatedMeansOfSeveralOutputsResult is CompareMultivariateMeansResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "one-way multivariate repeated measures analysis of variance"
+    end
+
+    /* Calls the listener's VisitCompareRelatedMeansOfSeveralOutputs. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareRelatedMeansOfSeveralOutputs(me)
+    end
+end

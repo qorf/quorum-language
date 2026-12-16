@@ -1,0 +1,190 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Containers.ByteArray
+
+/*
+    PortableDocumentOperationReader reads a PDF content stream, or a CMap,
+    one operation at a time: the operands, then the operator word that
+    follows them, such as 12 0 0 12 72 700 Tm or <0024> Tj. Both are written
+    in the same postfix way, so PortableDocumentContentReader and
+    PortableDocumentCharacterMap share it. Inline images (BI ... ID ... EI)
+    are skipped and read as the operator BI with no operands.
+
+    Ported from Apache PDFBox: org.apache.pdfbox.pdfparser.PDFStreamParser.
+    Changed: translated to Quorum, reusing PortableDocumentParser for the
+    operands, and with a simpler search for the end of an inline image. The
+    ported parts are licensed under the Apache License, Version 2.0; see
+    ThirdParty/PDFBox/LICENSE.txt and NOTICE.txt.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentOperationReader
+    use Libraries.Data.Formats.ByteArrayBuilder
+
+    ByteArrayBuilder content
+    content:AddByteText("BT /F1 12 Tf (Hello) Tj ET")
+    PortableDocumentOperationReader operations
+    operations:SetSource(content:ToByteArray())
+    repeat while operations:ReadOperation()
+        output operations:GetOperator() + " with " + operations:GetOperandCount() + " operands"
+    end
+*/
+class PortableDocumentOperationReader
+    RichTextConstants characterCodes
+    PortableDocumentConstants pdf
+    PortableDocumentParser parser
+    Array<PortableDocumentValue> operands
+    text operator = ""
+
+    /*
+        What the parser's Peek gives past the last byte.
+    */
+    constant integer END = -1
+
+    /*
+        Sets the bytes to read and starts at the beginning.
+
+        Attribute: Parameter bytes The content stream or CMap, decoded.
+    */
+    action SetSource(ByteArray bytes)
+        parser:SetSource(bytes)
+        operands:Empty()
+        operator = ""
+    end
+
+    /*
+        Reads the next operation.
+
+        Attribute: Returns True if an operation was read, or false at the end.
+    */
+    action ReadOperation returns boolean
+        operands:Empty()
+        operator = ""
+        repeat while true
+            parser:SkipSpaces()
+            integer code = parser:Peek()
+            if code = END
+                return false
+            end
+            integer start = parser:GetPosition()
+            if parser:IsValueStart(code)
+                PortableDocumentValue value = parser:ParseValue()
+                if value not= undefined
+                    operands:Add(value)
+                end
+                if parser:GetPosition() = start
+                    parser:SetPosition(start + 1)
+                end
+            else
+                text word = parser:ReadWord()
+                if word:IsEmpty()
+                    /*
+                        A stray delimiter, such as ) or }.
+                    */
+                    parser:SetPosition(start + 1)
+                elseif word = pdf:KEYWORD_TRUE or word = pdf:KEYWORD_FALSE
+                    PortableDocumentValue value
+                    value:SetBoolean(word = pdf:KEYWORD_TRUE)
+                    operands:Add(value)
+                elseif word = pdf:KEYWORD_NULL
+                    PortableDocumentValue value
+                    operands:Add(value)
+                else
+                    operator = word
+                    if word = pdf:OPERATOR_BEGIN_INLINE_IMAGE
+                        SkipInlineImage()
+                    end
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
+    /*
+        Returns the operator of the last operation read.
+
+        Attribute: Returns The operator, such as Tj.
+    */
+    action GetOperator returns text
+        return operator
+    end
+
+    /*
+        Returns how many operands the last operation had.
+
+        Attribute: Returns The count.
+    */
+    action GetOperandCount returns integer
+        return operands:GetSize()
+    end
+
+    /*
+        Returns one of the last operation's operands.
+
+        Attribute: Parameter index The operand's place, from 0.
+        Attribute: Returns The operand.
+    */
+    action GetOperand(integer index) returns PortableDocumentValue
+        return operands:Get(index)
+    end
+
+    /*
+        Returns the last operand, or undefined if there are none. Most
+        operators that take one value read it from here, so a damaged file
+        with extra operands still works.
+
+        Attribute: Returns The operand.
+    */
+    action GetLastOperand returns PortableDocumentValue
+        if operands:IsEmpty()
+            return undefined
+        end
+        return operands:Get(operands:GetSize() - 1)
+    end
+
+    /*
+        Skips the image's dictionary entries, ID, its data, and EI, which
+        must stand alone after a whitespace byte.
+    */
+    private action SkipInlineImage
+        repeat while true
+            parser:SkipSpaces()
+            integer start = parser:GetPosition()
+            if parser:Peek() = END
+                return now
+            end
+            text dataWord = pdf:OPERATOR_INLINE_IMAGE_DATA
+            if parser:IsAt(dataWord) and parser:IsEndOfWord(parser:ByteAt(start + dataWord:GetSize()))
+                /*
+                    One whitespace byte follows ID before the image data
+                    (ISO 32000-1, 8.9.7). The data ends at a whitespace byte
+                    followed by EI standing alone; i is the place of that
+                    whitespace byte, and the E and I follow it.
+                */
+                text endWord = pdf:OPERATOR_END_INLINE_IMAGE
+                integer i = start + dataWord:GetSize() + 1
+                integer afterEnd = 1 + endWord:GetSize()
+                integer size = parser:GetSize()
+                repeat while i + endWord:GetSize() < size
+                    if parser:IsWhitespace(parser:ByteAt(i)) and parser:ByteAt(i + 1) = characterCodes:CODE_UPPER_E and parser:ByteAt(i + 2) = characterCodes:CODE_UPPER_I and parser:IsEndOfWord(parser:ByteAt(i + afterEnd))
+                        parser:SetPosition(i + afterEnd)
+                        return now
+                    end
+                    i = i + 1
+                end
+                parser:SetPosition(size)
+                return now
+            end
+            if parser:IsValueStart(parser:Peek())
+                parser:ParseValue()
+            else
+                parser:ReadWord()
+            end
+            if parser:GetPosition() = start
+                parser:SetPosition(start + 1)
+            end
+        end
+    end
+end

@@ -1,6 +1,7 @@
 package Libraries.Compute.Statistics.Reporting
 
 use Libraries.Compute.Statistics.DataFrame
+use Libraries.Compute.Statistics.DataFrameColumn
 use Libraries.Compute.Matrix
 use Libraries.Containers.HashTable
 use Libraries.Containers.Array
@@ -43,6 +44,8 @@ class CompareCountsResult is StatisticalTestResult
 
     Array<text> factors     // List of factor headers from original frame
     Array<text> columns     // List of column headers from original frame
+    Array<text> measurements    // For related counts: the measurements, first to last
+    Array<text> categories      // For related counts: the categories, in the observed table's order
     Array<text> sources     // List of factors/effects from test
 
     boolean repeated = false
@@ -381,6 +384,93 @@ class CompareCountsResult is StatisticalTestResult
 
     action SetPairwiseResults(Array<CompareCountsResult> pairwise)
         me:pairwiseResults = pairwise
+    end
+
+    /*
+        Sets the measurements of a test of related counts (McNemar's,
+        McNemar-Bowker's or Cochran's Q), first to last, such as Before and
+        After. CompareCounts calls this.
+
+        Attribute: Parameter values The measurements.
+    */
+    action SetMeasurements(Array<text> values)
+        measurements = values
+    end
+
+    /*
+        Obtains the measurements of a test of related counts, first to last,
+        such as Before and After: the first is the rows of the observed table
+        (GetObserved) and the second its columns. It is empty for other
+        tests.
+
+        Attribute: Returns the measurements.
+    */
+    action GetMeasurements returns Array<text>
+        return measurements
+    end
+
+    /*
+        Sets the categories of a test of related counts, in the observed
+        table's order. CompareCounts calls this.
+
+        Attribute: Parameter values The categories.
+    */
+    action SetCategories(Array<text> values)
+        categories = values
+    end
+
+    /*
+        Obtains the categories of a test of related counts with two
+        measurements (McNemar's or McNemar-Bowker's), in the order of the
+        observed table's rows and columns. It is empty for other tests.
+
+        Attribute: Returns the categories.
+    */
+    action GetCategories returns Array<text>
+        return categories
+    end
+
+    /*
+        Obtains, for a test of related counts with two measurements, how many
+        subjects were in one category at the first measurement and another
+        at the second. For McNemar's test, the two changes, such as
+        GetChangeCount("Fail", "Pass") and GetChangeCount("Pass", "Fail"),
+        are its discordant counts. It stops with a message if either is not
+        one of the categories.
+
+        Attribute: Parameter first The category at the first measurement.
+        Attribute: Parameter second The category at the second measurement.
+        Attribute: Returns the number of subjects.
+    */
+    action GetChangeCount(text first, text second) returns integer
+        if observed = undefined
+            alert("This result has no table of observed counts.")
+        end
+        // the observed table: the first column holds the first measurement's categories (the rows),
+        // and each other column is headed by a category of the second measurement
+        DataFrameColumn rowLabels = observed:GetColumn(0)
+        integer row = -1
+        integer r = 0
+        repeat while r < rowLabels:GetSize()
+            if rowLabels:GetAsText(r) = first
+                row = r
+            end
+            r = r + 1
+        end
+        integer column = -1
+        integer c = 1
+        repeat while c < observed:GetSize()
+            if observed:GetColumn(c):GetHeader() = second
+                column = c
+            end
+            c = c + 1
+        end
+        if row < 0 or column < 0
+            alert("GetChangeCount needs two of the categories, but got " + first + " and " + second + ".")
+        end
+        number count = observed:GetColumn(column):GetAsNumber(row)
+        integer whole = cast(integer, count)
+        return whole
     end
 
     /*

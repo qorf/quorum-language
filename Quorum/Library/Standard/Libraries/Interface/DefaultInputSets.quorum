@@ -6,6 +6,7 @@ use Libraries.Interface.Events.KeyboardEvent
 use Libraries.Interface.Events.MouseEvent
 use Libraries.Game.GameStateManager
 use Libraries.Game.InputTable
+use Libraries.Containers.Array
 use Libraries.Interface.Controls.Scenes.SceneEditorInputTable
 use Libraries.Interface.Behaviors.Scenes.Selection.all
 use Libraries.Interface.Behaviors.Scenes.Selection.TerrainChooseToolBehavior
@@ -338,6 +339,18 @@ shared class DefaultInputSets
         escapeSet:SetKeyboardInput(keys:ESCAPE)
         menuRootTable:Add(escapeSet, menuCloseBehavior)
 
+        // Home and End go to the first and last item, as the APG menu pattern
+        // describes.
+        MenuRootHomeBehavior menuHomeBehavior
+        InputSet menuHomeSet
+        menuHomeSet:SetKeyboardInput(keys:HOME)
+        menuRootTable:Add(menuHomeSet, menuHomeBehavior)
+
+        MenuRootEndBehavior menuEndBehavior
+        InputSet menuEndSet
+        menuEndSet:SetKeyboardInput(keys:END)
+        menuRootTable:Add(menuEndSet, menuEndBehavior)
+
         gameInput:AddInputTable(menuRootTable)
 
         InputTable scrollableMenuTable
@@ -466,92 +479,14 @@ shared class DefaultInputSets
         gameInput:AddInputTable(treeTable)
     end
 
+    /*
+        Builds the "Spreadsheet" input table and the "SpreadsheetCellField"
+        table of the field cells are edited in (SpreadsheetInputSetup), with
+        Excel's keys.
+    */
     action SetupSpreadsheetInput(GameInput gameInput)
-        InputTable spreadsheetTable
-        spreadsheetTable:SetIdentifier("Spreadsheet")
-        SpreadsheetCopyBehavior spreadsheetCopyBehavior
-        SpreadsheetCutBehavior spreadsheetCutBehavior
-        SpreadsheetPasteBehavior spreadsheetPasteBehavior
-        SpreadsheetDownBehavior spreadsheetDownBehavior
-        SpreadsheetUpBehavior spreadsheetUpBehavior
-        SpreadsheetLeftBehavior spreadsheetLeftBehavior
-        SpreadsheetRightBehavior spreadsheetRightBehavior
-        SpreadsheetActivationBehavior spreadsheetActivate
-
-        spreadsheetTable:Add(GetDownArrowKey(), spreadsheetDownBehavior)
-        spreadsheetTable:Add(GetUpArrowKey(), spreadsheetUpBehavior)
-        spreadsheetTable:Add(GetLeftArrowKey(), spreadsheetLeftBehavior)
-        spreadsheetTable:Add(GetRightArrowKey(), spreadsheetRightBehavior)
-
-        spreadsheetTable:Add(GetEnterKey(), spreadsheetActivate)
-
-        //copy past for fields
-        if ShouldUseMacKeys()
-            //first do copy paste
-            InputSet metaC
-            metaC:SetKeyboardInput(keys:C)
-            metaC:AddModifier(metaC:META)
-            spreadsheetTable:Add(metaC, spreadsheetCopyBehavior)
-
-            InputSet metaX
-            metaX:SetKeyboardInput(keys:X)
-            metaX:AddModifier(metaX:META)
-            spreadsheetTable:Add(metaX, spreadsheetCutBehavior)
-
-            InputSet metaV
-            metaV:SetKeyboardInput(keys:V)
-            metaV:AddModifier(metaV:META)
-            spreadsheetTable:Add(metaV, spreadsheetPasteBehavior)
-        else
-            InputSet controlC
-            controlC:SetKeyboardInput(keys:C)
-            controlC:AddModifier(controlC:CONTROL)
-            spreadsheetTable:Add(controlC, spreadsheetCopyBehavior)
-
-            InputSet controlX
-            controlX:SetKeyboardInput(keys:X)
-            controlX:AddModifier(controlX:CONTROL)
-            spreadsheetTable:Add(controlX, spreadsheetCutBehavior)
-
-            InputSet controlV
-            controlV:SetKeyboardInput(keys:V)
-            controlV:AddModifier(controlV:CONTROL)
-            spreadsheetTable:Add(controlV, spreadsheetPasteBehavior)
-        end
-
-        gameInput:AddInputTable(spreadsheetTable)
-
-        InputTable spreadsheetCellTable
-        spreadsheetCellTable:SetIdentifier("SpreadsheetCell")
-
-        InputSet doubleClickSet
-        doubleClickSet:SetMouseInput(mouse:LEFT)
-        doubleClickSet:SetEventCount(2)
-
-        InputSet clickDown
-        clickDown:SetMouseInput(mouse:ANY)
-
-        InputSet clickUp
-        clickUp:SetMouseInput(mouse:ANY)
-        clickUp:SetInputTrigger(clickUp:FINISH)
-
-        InputSet touchDown
-        touchDown:SetInputType(touchDown:TOUCH_INPUT)
-
-        InputSet touchUp
-        touchUp:SetInputType(touchUp:TOUCH_INPUT)
-        touchUp:SetInputTrigger(touchUp:FINISH)
-
-        ClickDownBehavior downBehavior
-        ClickUpBehavior upBehavior
-
-        spreadsheetCellTable:Add(clickDown, downBehavior)
-        spreadsheetCellTable:Add(touchDown, downBehavior)
-        spreadsheetCellTable:Add(clickUp, upBehavior)
-        spreadsheetCellTable:Add(touchUp, upBehavior)
-        spreadsheetCellTable:Add(doubleClickSet, spreadsheetActivate)
-
-        gameInput:AddInputTable(spreadsheetCellTable)
+        SpreadsheetInputSetup setup
+        setup:Setup(gameInput)
     end
 
     action SetupTreeTableInput(GameInput gameInput)
@@ -1577,6 +1512,9 @@ InputSet shiftF10SetTextBox
         itemPreviewTable:SetIdentifier("NewItemPreview3D")
         InputTable itemPreviewTable2D
         itemPreviewTable2D:SetIdentifier("NewItemPreview2D")
+        // The view cues the focus goes to after a camera move (SceneViewCue).
+        InputTable viewCueTable
+        viewCueTable:SetIdentifier("SceneViewCue")
         InputTable propertiesDialogTable
         propertiesDialogTable:SetIdentifier("PropertiesDialog")
         InputTable findTable
@@ -1705,6 +1643,58 @@ InputSet shiftF10SetTextBox
         table:Add(reportLocation, reportLocationBehavior)
         table:Add(reportCameraDirection, reportCameraDirectionBehavior)
         table:Add(reportItemsInView, reportItemsInViewBehavior)
+        // Also while a selection, the camera item or a new item's placeholder
+        // has the focus in 3D, as the camera keys are (AddCameraKey).
+        selectionTable:Add(reportCameraDirection, reportCameraDirectionBehavior)
+        selectionTable:Add(reportItemsInView, reportItemsInViewBehavior)
+        cameraItemTable3D:Add(reportCameraDirection, reportCameraDirectionBehavior)
+        cameraItemTable3D:Add(reportItemsInView, reportItemsInViewBehavior)
+        itemPreviewTable:Add(reportCameraDirection, reportCameraDirectionBehavior)
+        itemPreviewTable:Add(reportItemsInView, reportItemsInViewBehavior)
+        // A view cue has the report keys too, and Escape gives the focus back
+        // to where it was before the camera moved.
+        viewCueTable:Add(reportCameraDirection, reportCameraDirectionBehavior)
+        viewCueTable:Add(reportItemsInView, reportItemsInViewBehavior)
+        LeaveViewCueBehavior leaveViewCueBehavior
+        viewCueTable:Add(sceneKeys:GetSelectionCancelKey(), leaveViewCueBehavior)
+        // Tab and Shift+Tab step through the items in view, left to right,
+        // and Enter selects the one the cue is on.
+        BrowseViewCueBehavior viewNextBehavior
+        viewNextBehavior:SetStep(1)
+        viewCueTable:Add(sceneKeys:GetViewNextItemKey(), viewNextBehavior)
+        BrowseViewCueBehavior viewPreviousBehavior
+        viewPreviousBehavior:SetStep(-1)
+        viewCueTable:Add(sceneKeys:GetViewPreviousItemKey(), viewPreviousBehavior)
+        SelectViewCueItemBehavior selectViewItemBehavior
+        viewCueTable:Add(sceneKeys:GetCursorSelectItemsKey(), selectViewItemBehavior)
+        // Any other key gives the focus back and runs there, so the arrows
+        // still move a terrain's cursor or a selection after a camera move.
+        // A press is matched with the modifiers held, so every combination
+        // of Shift, Control, Alt and Meta is added.
+        PassKeyFromViewCueBehavior passKeyFromViewCueBehavior
+        integer combination = 0
+        repeat while combination < 16
+            InputSet anyKey
+            anyKey:SetKeyboardInput(keys:ANY_KEY)
+            if combination mod 2 = 1
+                anyKey:AddModifier(anyKey:SHIFT)
+            end
+            if combination mod 4 >= 2
+                anyKey:AddModifier(anyKey:CONTROL)
+            end
+            if combination mod 8 >= 4
+                anyKey:AddModifier(anyKey:ALT)
+            end
+            if combination >= 8
+                anyKey:AddModifier(anyKey:META)
+            end
+            viewCueTable:Add(anyKey, passKeyFromViewCueBehavior)
+            // Releases too, so an arrow held on a cue stops when it's let go.
+            InputSet anyKeyUp = anyKey:Copy()
+            anyKeyUp:SetInputTrigger(anyKeyUp:FINISH)
+            viewCueTable:Add(anyKeyUp, passKeyFromViewCueBehavior)
+            combination = combination + 1
+        end
 
         InputSet selectionMoveLeft3DStart = sceneKeys:GetSelectionMoveLeft3DKey()
         InputSet selectionMoveLeft3DStop = sceneKeys:GetSelectionMoveLeft3DKey()
@@ -1826,12 +1816,46 @@ InputSet shiftF10SetTextBox
 
         table:Add(cursorSelectItemsInput, cursorSelectItemsBehavior)
 
+        // Shift+Enter adds the items at the cursor to the selection, and
+        // Escape on the scene editor clears a selection built that way. From
+        // qorf/quorum-language PR 138 (sudjae1, Clay-Ivie).
+        CursorSelectItemsBehavior cursorAddItemsBehavior
+        cursorAddItemsBehavior:SetAddToSelection(true)
+        table:Add(sceneKeys:GetCursorAddItemsKey(), cursorAddItemsBehavior)
+        SelectionCancelBehavior editorSelectionCancelBehavior
+        table:Add(sceneKeys:GetSelectionCancelKey(), editorSelectionCancelBehavior)
+
         table:Add(sceneKeys:GetCursorSizeUpKey(), cursorIncreaseSizeBehavior)
         table:Add(sceneKeys:GetCursorSizeDownKey(), cursorDecreaseSizeBehavior)
 
         InputSet focusCameraSet = sceneKeys:GetCameraFocusKey()
 
         table:Add(focusCameraSet, focusCameraBehavior)
+
+        // The 3D camera's keys: the same moves as the mouse, while held.
+        SceneConstants cameraConstants
+        // The camera keys also work while a selection, the camera item or a
+        // new item's placeholder has the focus: those sit in the 3D layer,
+        // not inside the scene editor, so its table never hears their keys.
+        Array<InputTable> cameraKeyTables
+        cameraKeyTables:Add(selectionTable)
+        cameraKeyTables:Add(cameraItemTable3D)
+        cameraKeyTables:Add(itemPreviewTable)
+        cameraKeyTables:Add(viewCueTable)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraLookLeftKey(), cameraConstants:CAMERA_LOOK, -1, 0)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraLookRightKey(), cameraConstants:CAMERA_LOOK, 1, 0)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraLookUpKey(), cameraConstants:CAMERA_LOOK, 0, 1)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraLookDownKey(), cameraConstants:CAMERA_LOOK, 0, -1)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraSlideLeftKey(), cameraConstants:CAMERA_SLIDE, -1, 0)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraSlideRightKey(), cameraConstants:CAMERA_SLIDE, 1, 0)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraSlideUpKey(), cameraConstants:CAMERA_SLIDE, 0, 1)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraSlideDownKey(), cameraConstants:CAMERA_SLIDE, 0, -1)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraOrbitLeftKey(), cameraConstants:CAMERA_ORBIT, -1, 0)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraOrbitRightKey(), cameraConstants:CAMERA_ORBIT, 1, 0)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraOrbitUpKey(), cameraConstants:CAMERA_ORBIT, 0, 1)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraOrbitDownKey(), cameraConstants:CAMERA_ORBIT, 0, -1)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraZoomInKey(), cameraConstants:CAMERA_ZOOM, 0, 1)
+        AddCameraKey(table, cameraKeyTables, sceneKeys:GetCameraZoomOutKey(), cameraConstants:CAMERA_ZOOM, 0, -1)
 
         // 2D camera set
         cameraItemTable2D:Add(reportLocation, reportLocationBehavior)
@@ -1851,6 +1875,10 @@ InputSet shiftF10SetTextBox
         cameraItemTable2D:Add(selectionScaleDownSet, selectionScaleDownBehavior)
 
         InputSet focusPropertiesSet = sceneKeys:GetFocusPropertiesKey()
+        // The scene view itself, with nothing selected, goes to the
+        // properties too: in a view where nothing can be selected, such as
+        // Quorum Studio's 3D print preview, the focus is always there.
+        table:Add(focusPropertiesSet, focusPropertiesBehavior)
 
         cameraItemTable2D:Add(focusPropertiesSet, focusPropertiesBehavior)
 
@@ -1964,6 +1992,9 @@ InputSet shiftF10SetTextBox
         selectionTable:Add(selectionDeleteSet, selectionDeleteBehavior)
         selectionTable:Add(selectionDeleteSet2, selectionDeleteBehavior)
         selectionTable:Add(selectionCancelSet, selectionCancelBehavior)
+        // Enter on a selected terrain finishes a river being drawn with the
+        // River tool; otherwise it does nothing there.
+        selectionTable:Add(cursorSelectItemsInput, cursorSelectItemsBehavior)
 
         selectionTable:Add(toggleGridInput, toggleGridBehavior)
         selectionTable:Add(increaseGridUnitInput, increaseGridUnitBehavior)
@@ -1977,20 +2008,35 @@ InputSet shiftF10SetTextBox
 
         selectionTable:Add(resetScaleSet, selectionResetScaleBehavior)
 
-        // A selected terrain's tools, Alt+1 to Alt+9 by default (step 7),
-        // then stamp, erode and auto paint, Shift+Alt+1 to Shift+Alt+3.
+        // A selected terrain's tools, Alt+1 to Alt+9 by default,
+        // then stamp, erode, auto paint, foliage, fill water, paint water and
+        // river, Shift+Alt+1 to Shift+Alt+7.
         integer toolNumber = 1
-        repeat while toolNumber <= 12
+        repeat while toolNumber <= 16
             AddTerrainToolKey(selectionTable, sceneKeys, toolNumber)
             toolNumber = toolNumber + 1
         end
 
-        // A selected terrain's brush (step 8): Space, held, makes a stroke,
+        // A selected terrain's brush: Space, held, makes a stroke,
         // and Alt+] and Alt+[ change its strength, by default.
         InputSet brushUseSet = sceneKeys:GetTerrainBrushUseKey()
         TerrainBrushUseBehavior terrainBrushUseBehavior
         terrainBrushUseBehavior:SetKey(brushUseSet:GetInputValue())
         selectionTable:Add(brushUseSet, terrainBrushUseBehavior)
+        // Ctrl, and Ctrl and Shift, held with the brush key start the same
+        // stroke, so the Foliage tool removes foliage: SceneEditor's
+        // BeginFoliageStroke reads Ctrl as the stroke starts. On a Mac the
+        // system usually takes Control+Space, so the Brush section's Foliage
+        // brush choice, or the next layer key, is the way there.
+        InputSet brushRemoveSet
+        brushRemoveSet:SetKeyboardInput(brushUseSet:GetInputValue())
+        brushRemoveSet:AddModifier(brushRemoveSet:CONTROL)
+        selectionTable:Add(brushRemoveSet, terrainBrushUseBehavior)
+        InputSet brushRemoveAllSet
+        brushRemoveAllSet:SetKeyboardInput(brushUseSet:GetInputValue())
+        brushRemoveAllSet:AddModifier(brushRemoveAllSet:CONTROL)
+        brushRemoveAllSet:AddModifier(brushRemoveAllSet:SHIFT)
+        selectionTable:Add(brushRemoveAllSet, terrainBrushUseBehavior)
 
         TerrainStrengthBehavior terrainStrengthUpBehavior
         terrainStrengthUpBehavior:SetStronger(true)
@@ -2000,19 +2046,19 @@ InputSet shiftF10SetTextBox
         terrainStrengthDownBehavior:SetStronger(false)
         selectionTable:Add(sceneKeys:GetTerrainStrengthDownKey(), terrainStrengthDownBehavior)
 
-        // The next paint layer, Alt+L by default (step 9).
+        // The next paint layer, Alt+L by default.
         TerrainNextLayerBehavior terrainNextLayerBehavior
         selectionTable:Add(sceneKeys:GetTerrainNextLayerKey(), terrainNextLayerBehavior)
 
         // The ramp's ends, start then end, Alt+G, and the flatten height from
-        // under the brush, Alt+M, by default (step 8).
+        // under the brush, Alt+M, by default.
         TerrainRampPointBehavior terrainRampPointBehavior
         selectionTable:Add(sceneKeys:GetTerrainRampPointKey(), terrainRampPointBehavior)
         TerrainTakeHeightBehavior terrainTakeHeightBehavior
         selectionTable:Add(sceneKeys:GetTerrainTakeHeightKey(), terrainTakeHeightBehavior)
 
         // Drops the focused item, or a new item's preview, onto the terrain
-        // under it once, Shift+Alt+B by default (Items on terrain, phase 1).
+        // under it once, Shift+Alt+B by default.
         ItemDropToGroundBehavior itemDropToGroundBehavior
         selectionTable:Add(sceneKeys:GetItemDropToGroundKey(), itemDropToGroundBehavior)
         itemPreviewTable:Add(sceneKeys:GetItemDropToGroundKey(), itemDropToGroundBehavior)
@@ -2087,6 +2133,10 @@ InputSet shiftF10SetTextBox
 
         //sceneItem3DTable:Add(GetLeftClick(), selectSceneItemBehavior)
 table:Add3D(GetLeftClick(), selectScene3DItemBehavior)
+        // Shift and click adds an item to the selection, or takes it out.
+        SelectScene3DItemBehavior addScene3DItemBehavior
+        addScene3DItemBehavior:SetAddToSelection(true)
+        table:Add3D(AddShiftModifier(GetLeftClick()), addScene3DItemBehavior)
         
         // drag and drop
         sceneItemTable:Add(selectionHighlightDragInput, selectionHighlightDragBehavior)
@@ -2186,8 +2236,10 @@ table:Add3D(GetLeftClick(), selectScene3DItemBehavior)
 
         itemPreviewTable2D:Add(selectionRotateForward2DStart, selectionStartRotatingRollLeftBehavior)
         itemPreviewTable2D:Add(selectionRotateForward2DStop, selectionStopRotatingRollBehavior)
-        itemPreviewTable2D:Add(selectionRotateForward2DStart, selectionStartRotatingRollRightBehavior)
-        itemPreviewTable2D:Add(selectionRotateForward2DStop, selectionStopRotatingRollBehavior)
+        // Backward, as the 2D selection has it; this was Forward twice, so
+        // Roll Right replaced Roll Left and backward was never bound.
+        itemPreviewTable2D:Add(selectionRotateBackward2DStart, selectionStartRotatingRollRightBehavior)
+        itemPreviewTable2D:Add(selectionRotateBackward2DStop, selectionStopRotatingRollBehavior)
 
         itemPreviewTable2D:Add(selectionScaleUpSet, selectionScaleUpBehavior)
         itemPreviewTable2D:Add(selectionScaleDownSet, selectionScaleDownBehavior)
@@ -2219,7 +2271,7 @@ table:Add3D(GetLeftClick(), selectScene3DItemBehavior)
         propertiesDialogTable:Add(unfocusPropertiesSet1, unfocusPropertiesBehavior)
         propertiesDialogTable:Add(unfocusPropertiesSet2, unfocusPropertiesBehavior)
 
-        // Closing and opening the section the focus is in (step 15).
+        // Closing and opening the section the focus is in.
         PropertiesSectionKeyBehavior closeSectionBehavior
         closeSectionBehavior:SetOpening(false)
         propertiesDialogTable:Add(sceneKeys:GetPropertiesSectionCloseKey(), closeSectionBehavior)
@@ -2269,6 +2321,7 @@ table:Add3D(GetLeftClick(), selectScene3DItemBehavior)
         gameInput:AddInputTable(sceneItem3DTable)
         gameInput:AddInputTable(itemPreviewTable)
         gameInput:AddInputTable(itemPreviewTable2D)
+        gameInput:AddInputTable(viewCueTable)
         gameInput:AddInputTable(propertiesDialogTable)
         gameInput:AddInputTable(findTable)
         gameInput:AddInputTable(paletteItemContentTable)
@@ -2913,6 +2966,186 @@ connectorTable:Add(startDrag, dragBehavior)
         gameInput:AddInputTable(trackTable)
     end
 
+    /*
+        Adds the keys and mouse input of sliders (the "Slider" input group):
+        Right and Up step up, Left and Down step down, Shift with an arrow
+        moves a tenth of a step, Page Up and Page Down move a page step, and
+        Home and End go to the ends. The mouse button going down grabs the
+        thumb or jumps it to the place on the track, dragging moves it, and
+        the button coming up finishes the change.
+    */
+    action SetupSliderInput(GameInput gameInput)
+        InputTable sliderTable
+        sliderTable:SetIdentifier("Slider")
+
+        SliderKeyBehavior temp
+        AddSliderKey(sliderTable, keys:RIGHT, false, temp:STEP_UP)
+        AddSliderKey(sliderTable, keys:UP, false, temp:STEP_UP)
+        AddSliderKey(sliderTable, keys:LEFT, false, temp:STEP_DOWN)
+        AddSliderKey(sliderTable, keys:DOWN, false, temp:STEP_DOWN)
+        AddSliderKey(sliderTable, keys:RIGHT, true, temp:FINE_STEP_UP)
+        AddSliderKey(sliderTable, keys:UP, true, temp:FINE_STEP_UP)
+        AddSliderKey(sliderTable, keys:LEFT, true, temp:FINE_STEP_DOWN)
+        AddSliderKey(sliderTable, keys:DOWN, true, temp:FINE_STEP_DOWN)
+        AddSliderKey(sliderTable, keys:PAGE_UP, false, temp:PAGE_UP)
+        AddSliderKey(sliderTable, keys:PAGE_DOWN, false, temp:PAGE_DOWN)
+        AddSliderKey(sliderTable, keys:HOME, false, temp:TO_MINIMUM)
+        AddSliderKey(sliderTable, keys:END, false, temp:TO_MAXIMUM)
+
+        SliderPointerBehavior pointerBehavior
+        InputSet pressSet
+        pressSet:SetMouseInput(mouse:LEFT)
+        sliderTable:Add(pressSet, pointerBehavior)
+        InputSet releaseSet
+        releaseSet:SetMouseInput(mouse:LEFT)
+        releaseSet:SetInputTrigger(releaseSet:FINISH)
+        sliderTable:Add(releaseSet, pointerBehavior)
+
+        InputSet dragStartSet
+        dragStartSet:SetDragItemInput()
+        dragStartSet:SetInputTrigger(dragStartSet:BEGIN)
+        sliderTable:Add(dragStartSet, pointerBehavior)
+        InputSet dragSet
+        dragSet:SetDragItemInput()
+        dragSet:SetInputTrigger(dragSet:CONTINUE)
+        sliderTable:Add(dragSet, pointerBehavior)
+        InputSet dropSet
+        dropSet:SetDragItemInput()
+        dropSet:SetInputTrigger(dropSet:FINISH)
+        sliderTable:Add(dropSet, pointerBehavior)
+
+        // A finger: down grabs or jumps, moving drags, and lifting it or
+        // moving off the slider finishes the change.
+        InputSet touchDown
+        touchDown:SetInputType(touchDown:TOUCH_INPUT)
+        sliderTable:Add(touchDown, pointerBehavior)
+        InputSet touchMove
+        touchMove:SetInputType(touchMove:TOUCH_MOVEMENT_INPUT)
+        touchMove:SetInputTrigger(touchMove:CONTINUE)
+        sliderTable:Add(touchMove, pointerBehavior)
+        InputSet touchUp
+        touchUp:SetInputType(touchUp:TOUCH_INPUT)
+        touchUp:SetInputTrigger(touchUp:FINISH)
+        sliderTable:Add(touchUp, pointerBehavior)
+        SliderPointerBehavior endBehavior
+        endBehavior:SetEnding(true)
+        InputSet touchLeave
+        touchLeave:SetInputType(touchLeave:TOUCH_MOVEMENT_INPUT)
+        touchLeave:SetInputTrigger(touchLeave:FINISH)
+        sliderTable:Add(touchLeave, endBehavior)
+
+        gameInput:AddInputTable(sliderTable)
+    end
+
+    /*
+        Adds one of a slider's keys, with or without Shift.
+    */
+    private action AddSliderKey(InputTable table, integer key, boolean shift, integer move)
+        InputSet set
+        set:SetKeyboardInput(key)
+        if shift
+            set:AddModifier(set:SHIFT)
+        end
+        SliderKeyBehavior behavior
+        behavior:Setup(move)
+        table:Add(set, behavior)
+    end
+
+    /*
+        Adds the keys of tooltips. In the default input table, which every
+        control falls back to, Shift+F1 shows or hides the focused control's
+        tooltip, Escape closes a tooltip, and a long press shows the tooltip
+        of the control under the finger. The "Tooltip" input group, used
+        by the tooltip and the buttons inside it, has those two keys too,
+        plus Tab and Shift+Tab to move among its buttons, and the mouse
+        moving on and off the tooltip, which keeps it open while the mouse
+        is on it.
+    */
+    action SetupTooltipInput(GameInput gameInput)
+        TooltipKeyBehavior temp
+        InputTable defaultTable = gameInput:GetDefaultInputTable()
+        AddTooltipKey(defaultTable, keys:F1, true, temp:SHOW_OR_HIDE)
+        AddTooltipKey(defaultTable, keys:ESCAPE, false, temp:CLOSE)
+
+        // A finger held on a control shows its tooltip; lifting it hides
+        // the tooltip a moment later.
+        GestureEvent tooltipGestures
+        InputSet longPressStart
+        longPressStart:SetGestureInput(tooltipGestures:LONG_PRESS)
+        longPressStart:SetInputTrigger(longPressStart:BEGIN)
+        TooltipLongPressBehavior longPressBehavior
+        defaultTable:Add(longPressStart, longPressBehavior)
+
+        InputSet longPressEnd
+        longPressEnd:SetGestureInput(tooltipGestures:LONG_PRESS)
+        longPressEnd:SetInputTrigger(longPressEnd:FINISH)
+        TooltipLongPressBehavior longPressEndBehavior
+        longPressEndBehavior:SetEnding(true)
+        defaultTable:Add(longPressEnd, longPressEndBehavior)
+
+        InputTable tooltipTable
+        tooltipTable:SetIdentifier("Tooltip")
+        AddTooltipKey(tooltipTable, keys:F1, true, temp:SHOW_OR_HIDE)
+        AddTooltipKey(tooltipTable, keys:ESCAPE, false, temp:CLOSE)
+        AddTooltipKey(tooltipTable, keys:TAB, false, temp:NEXT)
+        AddTooltipKey(tooltipTable, keys:TAB, true, temp:PREVIOUS)
+
+        InputSet mouseOn
+        mouseOn:SetInputType(mouseOn:MOUSE_MOVEMENT_INPUT)
+        mouseOn:SetInputTrigger(mouseOn:BEGIN)
+        MouseOnBehavior mouseOnBehavior
+        tooltipTable:Add(mouseOn, mouseOnBehavior)
+
+        InputSet mouseOff
+        mouseOff:SetInputType(mouseOff:MOUSE_MOVEMENT_INPUT)
+        mouseOff:SetInputTrigger(mouseOff:FINISH)
+        MouseOffBehavior mouseOffBehavior
+        tooltipTable:Add(mouseOff, mouseOffBehavior)
+
+        gameInput:AddInputTable(tooltipTable)
+    end
+
+    /*
+        Adds the keys and mouse input of combo boxes (the "ComboBox" input group),
+        built by ComboBoxInputSetup.
+    */
+    action SetupComboBoxInput(GameInput gameInput)
+        ComboBoxInputSetup setup
+        setup:Setup(gameInput)
+    end
+
+    /*
+        Adds the input of the color picker's hue ring and saturation and
+        brightness square, built by ColorPickerInputSetup.
+    */
+    action SetupColorPickerInput(GameInput gameInput)
+        ColorPickerInputSetup setup
+        setup:Setup(gameInput)
+    end
+
+    /*
+        Adds the keys and mouse input of calendars (the "Calendar" input group),
+        built by CalendarInputSetup.
+    */
+    action SetupCalendarInput(GameInput gameInput)
+        CalendarInputSetup setup
+        setup:Setup(gameInput)
+    end
+
+    /*
+        Adds one of the tooltip keys, with or without Shift.
+    */
+    private action AddTooltipKey(InputTable table, integer key, boolean shift, integer move)
+        InputSet set
+        set:SetKeyboardInput(key)
+        if shift
+            set:AddModifier(set:SHIFT)
+        end
+        TooltipKeyBehavior behavior
+        behavior:Setup(move)
+        table:Add(set, behavior)
+    end
+
     action SetupScrollPaneInput(GameInput gameInput)
         InputTable scrollPaneTable
         scrollPaneTable:SetIdentifier("ScrollPane")
@@ -2934,8 +3167,32 @@ connectorTable:Add(startDrag, dragBehavior)
     
     /*
         Binds the key for one of a selected terrain's tools to a behavior of
-        its own, which chooses that tool (step 7).
+        its own, which chooses that tool.
     */
+    /*
+        This action adds one of the 3D camera's keys: the move starts as the
+        key goes down and stops as it comes up.
+    */
+    private action AddCameraKey(SceneEditorInputTable table, Array<InputTable> others, InputSet key, integer move, integer x, integer y)
+        CameraKeyBehavior start
+        start:Setup(move, x, y, true)
+        start:SetKey(key:GetInputValue())
+        table:Add3D(key, start)
+        InputSet released = key:Copy()
+        released:SetInputTrigger(released:FINISH)
+        CameraKeyBehavior stop
+        stop:Setup(move, x, y, false)
+        table:Add3D(released, stop)
+        // The same keys where the focus can be in the 3D layer.
+        integer index = 0
+        repeat while index < others:GetSize()
+            InputTable other = others:Get(index)
+            other:Add(key, start)
+            other:Add(released, stop)
+            index = index + 1
+        end
+    end
+
     private action AddTerrainToolKey(InputTable table, SceneEditorKeys sceneKeys, integer tool)
         TerrainChooseToolBehavior chooseTool
         chooseTool:SetTool(tool)

@@ -1,0 +1,76 @@
+package Libraries.Data.Documents
+
+/*
+    BulletList is a list whose items are marked with bullets, for items in
+    no particular order. Its children are ListItem nodes. A tight list has
+    no blank lines between its items, which matters only when it is written
+    as Markdown.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    BulletList list
+    ListItem item
+    list:Add(item)
+*/
+class BulletList is ItemList
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterBulletList(me)
+            WalkChildren(listener)
+        end
+        listener:ExitBulletList(me)
+    end
+
+    /*
+        Returns BULLET_LIST from RichTextConstants, the kind of every BulletList.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:BULLET_LIST
+    end
+
+    /*
+        Returns "BulletList", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "BulletList"
+    end
+
+    /*
+        Returns BulletList, followed by tight=false if the list has space
+        between its items.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "BulletList"
+        if not IsTight()
+            result = result + " tight=false"
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this BulletList and everything inside it: a new BulletList
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        BulletList copy
+        copy:SetTight(IsTight())
+        CopyContentsInto(copy)
+        return copy
+    end
+end

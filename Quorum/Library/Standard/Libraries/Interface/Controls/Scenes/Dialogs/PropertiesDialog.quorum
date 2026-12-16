@@ -15,6 +15,7 @@ use Libraries.Interface.Controls.Scenes.Items.EditorItem
 use Libraries.Interface.Controls.Scenes.SceneEditor
 use Libraries.Interface.Controls.Scenes.PropertiesPanel
 use Libraries.Interface.Controls.Scenes.PropertiesSectionItem
+use Libraries.Interface.Controls.Scenes.PropertiesFoldItem
 use Libraries.Interface.Controls.Tree
 use Libraries.Interface.Controls.TreeItem
 use Libraries.Game.Graphics.Label
@@ -22,6 +23,9 @@ use Libraries.Interface.Item2D
 use Libraries.Game.GameStateManager
 use Libraries.Game.Graphics.ColorGroup
 use Libraries.Interface.Options.InterfaceOptions
+use Libraries.Interface.Controls.SliderField
+use Libraries.Interface.Controls.TextField
+use Libraries.Interface.Events.PropertiesSliderListener
 
 /*
     The PropertiesDialog class is a parent class for most dialogs in the Scene Editor library. 
@@ -38,15 +42,15 @@ class PropertiesDialog is Dialog, SelectionListener, TextChangeListener
     Control content = undefined
 
     // The panel the dialog is docked in, or undefined for a floating
-    // dialog (step 4).
+    // dialog.
     PropertiesPanel dock = undefined
 
     // The first and last fields in the dialog's Tab order, so a panel can
-    // link one section's fields to the next (step 5).
+    // link one section's fields to the next.
     Control firstFocus = undefined
     Control lastFocus = undefined
 
-    // The section's controls, under its header (step 15). Closing the
+    // The section's controls, under its header. Closing the
     // section takes the body out, leaving the header.
     Control body = undefined
     boolean bodyShown = true
@@ -117,7 +121,7 @@ class PropertiesDialog is Dialog, SelectionListener, TextChangeListener
             end
         end
 
-        // The dialog's controls go in a body under the header (step 15).
+        // The dialog's controls go in a body under the header.
         // Hidden controls in it take no room, such as the heading while the
         // header shows.
         Control sectionBody
@@ -140,9 +144,13 @@ class PropertiesDialog is Dialog, SelectionListener, TextChangeListener
             Add(panel)
         end
 
-        // Set up focus targets.
+        // Set up focus targets. A section with one control leads back to it.
         focusArray:Get(0):SetPreviousFocus(focusArray:Get(focusArray:GetSize() - 1))
-        focusArray:Get(0):SetNextFocus(focusArray:Get(1))
+        if focusArray:GetSize() > 1
+            focusArray:Get(0):SetNextFocus(focusArray:Get(1))
+        else
+            focusArray:Get(0):SetNextFocus(focusArray:Get(0))
+        end
 
         integer i = 1
         repeat while i < focusArray:GetSize()
@@ -185,6 +193,48 @@ class PropertiesDialog is Dialog, SelectionListener, TextChangeListener
         TreeItem treeItem = headerItem
         headerTree:Add(treeItem)
         headerRow:Add(headerTree)
+    end
+
+    /*
+        Makes a row for a part's header inside the section, such as the
+        Water section's Lakes: the header in a tree of its own, with the
+        tree's chevron, as the section's own header is. Opening or closing
+        it calls FoldChanged with the number given.
+
+        Attribute: Parameter item The part's header, named with its title
+        Attribute: Parameter partKey The number FoldChanged is called with
+        Attribute: Parameter indent How far in from the section's edge, in pixels
+        Attribute: Returns The row holding the header
+    */
+    action MakeFoldRow(PropertiesFoldItem item, integer partKey, number indent) returns Control
+        Control row
+        FlowLayout rowLayout
+        row:SetLayout(rowLayout)
+        row:SetPercentageWidth(1.0)
+        row:SetVerticalLayoutMode(row:FIT_CONTENTS)
+        row:SetLeftMargin(indent)
+        row:SetRightMargin(20)
+        row:SetTopMargin(2)
+        row:SetBottomMargin(2)
+        Tree tree
+        tree:SetName(item:GetName())
+        item:SetFold(me, partKey)
+        // Added as a TreeItem, so the tree's own Add for tree items is the
+        // one used, not Item2D's.
+        TreeItem treeItem = item
+        tree:Add(treeItem)
+        row:Add(tree)
+        return row
+    end
+
+    /*
+        This action is called when a part's header made with MakeFoldRow is
+        opened or closed. A section with parts shows or hides the part here.
+
+        Attribute: Parameter partKey The part's number
+        Attribute: Parameter open True if it was opened
+    */
+    action FoldChanged(integer partKey, boolean open)
     end
 
     /*
@@ -290,6 +340,73 @@ class PropertiesDialog is Dialog, SelectionListener, TextChangeListener
         line:SetTopMargin(4)
         line:SetBottomMargin(4)
         return line
+    end
+
+    /*
+        Makes a setting with a bounded range for a card: its
+        label, a slider and a number field, with a card line's margins, the
+        label in a column of the given width so it lines up with the card's
+        other labels. A narrow panel puts the slider under the label and
+        number.
+
+        The number field stands in for a plain field: put text in it and the
+        slider follows, and read it as before. Final changes from the slider
+        (the end of a drag, a key press, a screen reader) and numbers typed
+        in the field are sent to SliderTaken with the field, so a section
+        takes them as it takes its fields. A section whose field listens for
+        text changes hears the slider anyway, since moving it writes the
+        number in the field.
+
+        Attribute: Parameter label The label, such as "Sea level:".
+        Attribute: Parameter name The name both parts are known by.
+        Attribute: Parameter description What the setting does.
+        Attribute: Parameter minimum The least value.
+        Attribute: Parameter maximum The greatest value.
+        Attribute: Parameter step One key press's change.
+        Attribute: Parameter pageStep Page Up's and Page Down's change.
+        Attribute: Parameter labelWidth The label column's width, before the interface scale.
+        Attribute: Returns The slider field.
+    */
+    action MakeSliderField(text label, text name, text description, number minimum, number maximum, number step, number pageStep, number labelWidth) returns SliderField
+        SliderField sliderField
+        sliderField:Setup(name, description, minimum, maximum, step, pageStep)
+        sliderField:SetLabelText(label)
+        sliderField:SetLabelWidth(labelWidth)
+        sliderField:SetLeftMargin(12)
+        sliderField:SetRightMargin(12)
+        sliderField:SetTopMargin(4)
+        sliderField:SetBottomMargin(4)
+        PropertiesSliderListener listener
+        listener:Setup(me, sliderField:GetField())
+        sliderField:AddSliderListener(listener)
+        return sliderField
+    end
+
+    /*
+        This action is called with a slider field's number field when its
+        value was finally changed, by the slider or by typing (MakeSliderField).
+        It does nothing here; a section overrides it to take the field, as it
+        takes a field the focus left.
+
+        Attribute: Parameter field The slider field's number field.
+    */
+    action SliderTaken(TextField field)
+    end
+
+    /*
+        Adds a control to a Tab order being built. A slider field's number
+        field brings its slider before it, so both are stops; any other
+        control is added alone.
+
+        Attribute: Parameter chain The Tab order being built.
+        Attribute: Parameter control The control, such as a field.
+    */
+    action ChainControl(Array<Control> chain, Control control)
+        if control is TextField and control:GetParent() is SliderField
+            SliderField sliderField = cast(SliderField, control:GetParent())
+            chain:Add(sliderField:GetSlider())
+        end
+        chain:Add(control)
     end
 
     /*
@@ -615,7 +732,7 @@ class PropertiesDialog is Dialog, SelectionListener, TextChangeListener
 
     /*
         Sets the last field in the section's Tab order, for a section that
-        shows and hides its own controls (step 16), and has the panel link
+        shows and hides its own controls, and has the panel link
         it to the next section.
 
         Attribute: Parameter control The last field
@@ -647,7 +764,7 @@ class PropertiesDialog is Dialog, SelectionListener, TextChangeListener
 
     /*
         Returns the first field in the dialog's Tab order: its header, when
-        it has one (step 15).
+        it has one.
 
         Attribute: Returns The first field, or undefined before Initialize
     */
@@ -660,7 +777,7 @@ class PropertiesDialog is Dialog, SelectionListener, TextChangeListener
 
     /*
         Returns the last field in the dialog's Tab order: its header, when
-        it is closed (step 15).
+        it is closed.
 
         Attribute: Returns The last field, or undefined before Initialize
     */

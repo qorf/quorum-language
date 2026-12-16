@@ -1,0 +1,64 @@
+package Libraries.Compute.Statistics.Decisions.Results.Pairwise
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareCategoriesPairwiseResult class is the result of pairwise chi-
+    squared tests of independence with Bonferroni's correction.
+
+    Pearson's chi-squared test of independence for each pair of the input's
+    groups against every category of the output, each with its unadjusted
+    p-value and Bonferroni's correction (the p-value times the number of
+    pairs, at most 1). From the Models package's CountTable.
+
+    The model's significance: none: pairwise comparisons are many tests with
+    no overall one, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareCategoriesPairwise.
+
+    How a design leads here:
+        - the design: a categorical input with three or more groups and a
+          categorical output;
+        - the kind: GetPairwiseTest (PreparedTest's COMPARE_PAIRWISE),
+          or the comparison's own sequence, where the pairwise comparisons
+          run after it (its GetAfter) unless IncludePairwise(false);
+        - the models: each pair of the input's groups is crossed by the
+          Models package's CountTable, with Bonferroni's correction.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareCategoriesPairwiseResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+
+    // an imaginary study's data: Group has three groups; Passed is categorical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddCategoricalOutput("Passed")
+    TestResult result = design:GetPairwiseTest(frame):Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareCategoriesPairwiseResult pairs = cast(CompareCategoriesPairwiseResult, result)
+    PairwiseComparison pair = pairs:GetPairs():Get(0)
+    output pair:GetFirst() + " and " + pair:GetSecond() + ": " + pair:GetStatistic()
+*/
+class CompareCategoriesPairwiseResult is ComparePairwiseResult
+
+    /* Returns "χ²", the symbol of each pair's statistic. */
+    action GetStatisticSymbol returns text
+        return "χ²"
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "chi-squared tests of independence"
+    end
+
+    /* Calls the listener's VisitCompareCategoriesPairwise. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareCategoriesPairwise(me)
+    end
+end

@@ -12,18 +12,17 @@ use Libraries.Compute.MatrixTransform.Reshape
 use Libraries.Compute.MatrixTransform.Rotation
 use Libraries.Compute.MatrixTransform.SubtractScalar
 use Libraries.Compute.MatrixTransform.Transpose
-use Libraries.Containers.Table
 use Libraries.Containers.Array
+use Libraries.Containers.Number64BitArray
 use Libraries.Compute.Math
 use Libraries.Compute.MatrixTransform.Inverse
 use Libraries.Compute.MatrixTransform.EigenDecomposition
 use Libraries.Compute.Statistics.DataFrame
-use Libraries.Compute.Statistics.DataFrameColumn
 use Libraries.Compute.Statistics.Columns.NumberColumn
-use Libraries.Compute.Statistics.Columns.VectorColumn
 
 /*
-This class is a two dimensional matrix of number variables.
+This class is a two dimensional matrix of number variables. The numbers
+are kept in one array, column by column.
 
 Attribute: Example
 
@@ -38,7 +37,10 @@ class Main
 end
 */
 class Matrix
-    private DataFrame table
+    // the numbers, column by column: (row, column) is at column * numberOfRows + row
+    private Number64BitArray entries
+    private integer numberOfRows = 0
+    private integer numberOfColumns = 0
     Math math
 
     private action CheckSameDimensions(Matrix matrix)
@@ -71,8 +73,12 @@ class Matrix
     end
     */
     action Get(integer row, integer column) returns number
-        DataFrameColumn col = table:GetColumn(column)
-        return col:GetAsNumber(row)
+        // checked here: in one flat array, a row past the end would be the
+        // top of the next column
+        if row < 0 or row >= numberOfRows or column < 0 or column >= numberOfColumns
+            alert("Index (" + row + ", " + column + ") is out of range for a " + numberOfRows + " by " + numberOfColumns + " matrix.")
+        end
+        return entries:Get(column * numberOfRows + row)
     end
 
 
@@ -97,8 +103,10 @@ class Matrix
     end
     */
     action Set(integer row, integer column, number value)
-        DataFrameColumn col = table:GetColumn(column)
-        col:SetAsNumber(row, value)
+        if row < 0 or row >= numberOfRows or column < 0 or column >= numberOfColumns
+            alert("Index (" + row + ", " + column + ") is out of range for a " + numberOfRows + " by " + numberOfColumns + " matrix.")
+        end
+        entries:Set(column * numberOfRows + row, value)
     end
 
     /*
@@ -120,17 +128,12 @@ class Matrix
     end
     */
     action SetSize(integer rows, integer columns)
-        table:EmptySelectedColumns()
-        table:EmptySelectedFactors()
-        Array<DataFrameColumn> newColumns
-        i = 0
-        repeat while i < columns
-            DataFrameColumn column = GetDefaultColumn()
-            column:SetSize(rows)
-            newColumns:Add(column)
-            i = i + 1
-        end
-        table:SetColumns(newColumns)
+        // a new array starts at 0
+        Number64BitArray newValues
+        newValues:SetSize(rows * columns)
+        entries = newValues
+        numberOfRows = rows
+        numberOfColumns = columns
     end
 
     /*
@@ -193,7 +196,7 @@ class Matrix
     end
     */
     action GetColumns returns integer
-        return table:GetSize()
+        return numberOfColumns
     end
 
     /*
@@ -214,12 +217,11 @@ class Matrix
     end
     */
     action GetRows returns integer
-        if table:GetSize() = 0
+        // as the library: a matrix with no columns has no rows
+        if numberOfColumns = 0
             return 0
         end
-        //rows must be the same across all columns, so just getting the first one is sufficient.
-        DataFrameColumn column = table:GetColumn(0)
-        return column:GetSize()
+        return numberOfRows
     end
 
     /*
@@ -417,17 +419,13 @@ class Matrix
         if row < 0 or row > GetRows() - 1
             alert("Index value: " + row + " out of range")
         end
-
-        Array<number> values
+        Array<number> rowValues
         i = 0
-        repeat while i < table:GetSize()
-            DataFrameColumn col = table:GetColumn(i)
-            number value = col:GetAsNumber(row)
-            values:Add(value)
+        repeat while i < numberOfColumns
+            rowValues:Add(Get(row, i))
             i = i + 1
         end
-
-        return values
+        return rowValues
     end
 
     /*
@@ -1245,28 +1243,12 @@ class Matrix
     end
     */
     action Fill(integer rows, integer columns, number value)
-        table:EmptySelectedColumns()
-        table:EmptySelectedFactors()
-        Array<DataFrameColumn> newColumns
-        i = 0
-        repeat while i < columns
-            DataFrameColumn column = GetDefaultColumn()
-            column:SetSize(rows)
-            j = 0
-            repeat while j < rows
-                column:SetAsNumber(j, value)
-                j = j + 1
-            end
-
-            newColumns:Add(column)
+        SetSize(rows, columns)
+        integer i = 0
+        repeat while i < rows * columns
+            entries:Set(i, value)
             i = i + 1
         end
-        table:SetColumns(newColumns)
-    end
-
-    private action GetDefaultColumn returns DataFrameColumn
-        VectorColumn column
-        return column
     end
 
     /*
@@ -1293,25 +1275,18 @@ class Matrix
     end
     */
     action FillByRow(integer rows, Array<number> array)
-        integer columns = array:GetSize()
-        table:EmptySelectedColumns()
-        table:EmptySelectedFactors()
-        Array<DataFrameColumn> newColumns
-        i = 0
-        repeat while i < columns
-            DataFrameColumn column = GetDefaultColumn()
-            column:SetSize(rows)
+        // every row is the array
+        SetSize(rows, array:GetSize())
+        integer i = 0
+        repeat while i < numberOfColumns
             number value = array:Get(i)
-            j = 0
+            integer j = 0
             repeat while j < rows
-                column:SetAsNumber(j, value)
+                Set(j, i, value)
                 j = j + 1
             end
-
-            newColumns:Add(column)
             i = i + 1
         end
-        table:SetColumns(newColumns)
     end
 
     /*
@@ -1335,26 +1310,7 @@ class Matrix
     end
     */
     action FillByRow(integer rows, Matrix matrix)
-        Array<number> array = matrix:GetRowArray(0)
-        integer columns = array:GetSize()
-        table:EmptySelectedColumns()
-        table:EmptySelectedFactors()
-        Array<DataFrameColumn> newColumns
-        i = 0
-        repeat while i < columns
-            DataFrameColumn column = GetDefaultColumn()
-            column:SetSize(rows)
-            number value = array:Get(i)
-            j = 0
-            repeat while j < rows
-                column:SetAsNumber(j, value)
-                j = j + 1
-            end
-
-            newColumns:Add(column)
-            i = i + 1
-        end
-        table:SetColumns(newColumns)
+        FillByRow(rows, matrix:GetRowArray(0))
     end
 
     /*
@@ -1381,26 +1337,17 @@ class Matrix
     end
     */
     action FillByColumn(integer columns, Array<number> array)
-        integer rows = array:GetSize()
-        table:EmptySelectedColumns()
-        table:EmptySelectedFactors()
-        Array<DataFrameColumn> newColumns
-        i = 0
+        // every column is the array
+        SetSize(array:GetSize(), columns)
+        integer i = 0
         repeat while i < columns
-            DataFrameColumn column = GetDefaultColumn()
-            column:SetSize(rows)
-            
-            j = 0
-            repeat while j < rows
-                number value = array:Get(j)
-                column:SetAsNumber(j, value)
+            integer j = 0
+            repeat while j < numberOfRows
+                Set(j, i, array:Get(j))
                 j = j + 1
             end
-
-            newColumns:Add(column)
             i = i + 1
         end
-        table:SetColumns(newColumns)
     end
 
     /*
@@ -1424,26 +1371,17 @@ class Matrix
     end
     */
     action FillByColumn(integer columns, Matrix matrix)
-        integer rows = matrix:GetRows()
-        table:EmptySelectedColumns()
-        table:EmptySelectedFactors()
-        Array<DataFrameColumn> newColumns
-        i = 0
+        // every column is the matrix's first column
+        SetSize(matrix:GetRows(), columns)
+        integer i = 0
         repeat while i < columns
-            DataFrameColumn column = GetDefaultColumn()
-            column:SetSize(rows)
-            
-            j = 0
-            repeat while j < rows
-                number value = matrix:Get(j, 0)
-                column:SetAsNumber(j, value)
+            integer j = 0
+            repeat while j < numberOfRows
+                Set(j, i, matrix:Get(j, 0))
                 j = j + 1
             end
-
-            newColumns:Add(column)
             i = i + 1
         end
-        table:SetColumns(newColumns)
     end
 
     /*
@@ -1733,10 +1671,16 @@ class Matrix
         EigenDecomposition eig
         eig:Calculate(me)
         Vector evals = eig:GetEigenvalues()
+        Vector imaginary = eig:GetImaginaryEigenvalues()
+        // the product of the eigenvalues as complex numbers: a complex pair
+        // a + bi and a - bi contributes a^2 + b^2, not a^2
         number determinant = 1
+        number determinantImaginary = 0
         i = 0
         repeat while i < evals:GetSize()
-            determinant = determinant * evals:Get(i)
+            number real = determinant * evals:Get(i) - determinantImaginary * imaginary:Get(i)
+            determinantImaginary = determinant * imaginary:Get(i) + determinantImaginary * evals:Get(i)
+            determinant = real
             i = i + 1
         end
         return determinant

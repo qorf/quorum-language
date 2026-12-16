@@ -1,0 +1,263 @@
+package Libraries.Data.Formats
+
+use Libraries.Containers.ByteArray
+
+/*
+    ByteArrayBuilder collects bytes one at a time or in runs, growing as
+    needed, and gives them back as a ByteArray of exactly the right size.
+    ByteArray:SetSize replaces an array's contents, so a ByteArray can't
+    grow by itself.
+
+    Bytes are given as integers. Only the lowest 8 bits are kept, so 255
+    and -1 add the same byte. Numbers can be added in little-endian order,
+    least significant byte first, as zip files store them.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Formats.ByteArrayBuilder
+
+    ByteArrayBuilder builder
+    builder:Add(80)
+    builder:Add(75)
+    builder:AddLittleEndian16(772)
+    ByteArray bytes = builder:ToByteArray()
+    output bytes:GetSize()
+*/
+class ByteArrayBuilder
+    BinaryConstants binaryConstants
+    ByteArray buffer
+    integer size = 0
+
+    constant integer FIRST_CAPACITY = 256
+    constant integer BYTE_SIGN = 128
+
+    on create
+        buffer:SetSize(FIRST_CAPACITY)
+    end
+
+    /*
+        Removes every byte, for a new start.
+    */
+    action Empty
+        size = 0
+    end
+
+    /*
+        Returns how many bytes were added.
+
+        Attribute: Returns The number of bytes.
+    */
+    action GetSize returns integer
+        return size
+    end
+
+    /*
+        Adds one byte.
+
+        Attribute: Parameter value The byte; only its lowest 8 bits are kept.
+    */
+    action Add(integer value)
+        if size = buffer:GetSize()
+            Grow(size + 1)
+        end
+        buffer:Set(size, ToSigned(value))
+        size = size + 1
+    end
+
+    /*
+        Adds a run of bytes from a ByteArray.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Parameter start The first index to add.
+        Attribute: Parameter count How many bytes to add.
+    */
+    action AddBytes(ByteArray bytes, integer start, integer count)
+        if size + count > buffer:GetSize()
+            Grow(size + count)
+        end
+        integer i = 0
+        repeat while i < count
+            buffer:Set(size + i, bytes:Get(start + i))
+            i = i + 1
+        end
+        size = size + count
+    end
+
+    /*
+        Adds every byte of a ByteArray.
+
+        Attribute: Parameter bytes The bytes.
+    */
+    action AddBytes(ByteArray bytes)
+        AddBytes(bytes, 0, bytes:GetSize())
+    end
+
+    /*
+        Adds text one byte per character, as PDF and other formats with
+        ASCII keywords need. Each character's code is kept to its lowest 8
+        bits, so the text should hold only codes up to 255.
+
+        Attribute: Parameter value The text.
+    */
+    action AddByteText(text value)
+        integer i = 0
+        repeat while i < value:GetSize()
+            Add(value:GetUnicodeInteger(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        Adds a number from 0 to 65535 as 2 bytes, least significant first.
+
+        Attribute: Parameter value The number.
+    */
+    action AddLittleEndian16(integer value)
+        Add(value mod binaryConstants:BYTE_VALUES)
+        Add((value / binaryConstants:BYTE_VALUES) mod binaryConstants:BYTE_VALUES)
+    end
+
+    /*
+        Adds a number as 4 bytes, least significant first. Negative numbers
+        are added as their 32-bit two's complement, as a CRC-32 value can
+        be.
+
+        Attribute: Parameter value The number.
+    */
+    action AddLittleEndian32(integer value)
+        AddLittleEndian16(LowWord(value))
+        AddLittleEndian16(HighWord(value))
+    end
+
+    /*
+        Adds a 32-bit value, most significant byte first, as PNG and PDF
+        cross-reference streams write them. Negative values are written as
+        their two's complement bits.
+
+        Attribute: Parameter value The value.
+    */
+    action AddBigEndian32(integer value)
+        AddBigEndian16(HighWord(value))
+        AddBigEndian16(LowWord(value))
+    end
+
+    /*
+        Adds a 16-bit value, most significant byte first.
+
+        Attribute: Parameter value The value, from 0 to 65535.
+    */
+    action AddBigEndian16(integer value)
+        Add(value / binaryConstants:BYTE_VALUES)
+        Add(value mod binaryConstants:BYTE_VALUES)
+    end
+
+    /*
+        Adds a non-negative value of any width up to 4 bytes, most
+        significant byte first, as a PDF cross-reference stream's fields are
+        stored.
+
+        Attribute: Parameter value The value, which must fit in the width.
+        Attribute: Parameter width How many bytes to add.
+
+        Attribute: Example
+        use Libraries.Data.Formats.ByteArrayBuilder
+
+        ByteArrayBuilder builder
+        builder:AddBigEndian(258, 3)
+        output builder:GetSize()
+    */
+    action AddBigEndian(integer value, integer width)
+        integer divisor = 1
+        integer i = 1
+        repeat while i < width
+            divisor = divisor * binaryConstants:BYTE_VALUES
+            i = i + 1
+        end
+        repeat while divisor >= 1 and width > 0
+            Add((value / divisor) mod binaryConstants:BYTE_VALUES)
+            divisor = divisor / binaryConstants:BYTE_VALUES
+        end
+    end
+
+    /*
+        The low 16 bits of a 32-bit value, from 0 to 65535.
+
+        Attribute: Parameter value The 32-bit value.
+        Attribute: Returns The low 16 bits.
+    */
+    private action LowWord(integer value) returns integer
+        integer low = value mod binaryConstants:WORD_VALUES
+        if low < 0
+            low = low + binaryConstants:WORD_VALUES
+        end
+        return low
+    end
+
+    /*
+        The high 16 bits of a 32-bit value, from 0 to 65535.
+
+        Attribute: Parameter value The 32-bit value.
+        Attribute: Returns The high 16 bits.
+    */
+    private action HighWord(integer value) returns integer
+        integer high = (value - LowWord(value)) / binaryConstants:WORD_VALUES
+        if high < 0
+            high = high + binaryConstants:WORD_VALUES
+        end
+        return high
+    end
+
+    /*
+        Returns the bytes added, in a new ByteArray of exactly their size.
+
+        Attribute: Returns The bytes.
+    */
+    action ToByteArray returns ByteArray
+        ByteArray result
+        result:SetSize(size)
+        integer i = 0
+        repeat while i < size
+            result:Set(i, buffer:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        At least doubles the capacity, keeping the bytes added so far.
+
+        Attribute: Parameter needed The smallest capacity that will do.
+    */
+    private action Grow(integer needed)
+        integer capacity = buffer:GetSize() * 2
+        if capacity < needed
+            capacity = needed
+        end
+        ByteArray larger
+        larger:SetSize(capacity)
+        integer i = 0
+        repeat while i < size
+            larger:Set(i, buffer:Get(i))
+            i = i + 1
+        end
+        buffer = larger
+    end
+
+    /*
+        A byte as ByteArray holds it, from -128 to 127.
+
+        Attribute: Parameter value The byte's value. Only its low 8 bits are
+        kept.
+        Attribute: Returns The byte, from -128 to 127.
+    */
+    private action ToSigned(integer value) returns integer
+        integer result = value mod binaryConstants:BYTE_VALUES
+        if result < 0
+            result = result + binaryConstants:BYTE_VALUES
+        end
+        if result >= BYTE_SIGN
+            result = result - binaryConstants:BYTE_VALUES
+        end
+        return result
+    end
+end

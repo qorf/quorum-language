@@ -1,0 +1,123 @@
+package Libraries.Compute.Statistics.Distributions
+
+use Libraries.Containers.Array
+use Libraries.Compute.Math
+
+/*
+    The IntegrationPoints class holds the nodes and weights of an n-point
+    Gauss-Legendre quadrature rule on (-1, 1): the integral of g(y) from -1
+    to 1 is approximately the sum of weight i times g(node i), exactly for
+    polynomials of degree up to 2n - 1. The nodes are the roots of the
+    Legendre polynomial P_n, found by Newton's method from the starting
+    guesses cos(pi (i - 1/4) / (n + 1/2)); each weight is
+    2 / ((1 - x^2) P_n'(x)^2), as in Abramowitz and Stegun (1970), 25.4.29.
+    RangeRatioDistribution uses 12 and 16 points, as Copenhaver and
+    Holland (1988) do.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Distributions.IntegrationPoints
+
+    IntegrationPoints rule
+    rule:Setup(12)
+    // the integral of y^2 from -1 to 1 is 2/3
+    number total = 0
+    integer i = 0
+    repeat while i < rule:GetSize()
+        total = total + rule:GetWeight(i) * rule:GetNode(i) * rule:GetNode(i)
+        i = i + 1
+    end
+    output total
+*/
+class IntegrationPoints
+    // Newton's method stops when a step is smaller than this.
+    private constant number TOLERANCE = 0.000000000000001
+    private constant integer MAXIMUM_STEPS = 100
+
+    Array<number> nodes
+    Array<number> weights
+    Math math
+
+    /*
+        This action computes the nodes and weights of the n-point rule,
+        smallest node first.
+
+        Attribute: Parameter size How many points (n), 1 or more.
+    */
+    action Setup(integer size)
+        if size < 1
+            alert("A Gauss-Legendre rule needs at least one point.")
+        end
+        nodes:Empty()
+        weights:Empty()
+        integer i = 0
+        repeat while i < size
+            nodes:Add(0)
+            weights:Add(0)
+            i = i + 1
+        end
+        // the roots come in pairs, x and -x; find the positive ones
+        integer half = 0
+        repeat while half * 2 < size
+            half = half + 1
+        end
+        i = 1
+        repeat while i <= half
+            number x = math:Cosine(math:pi * (i - 0.25) / (size + 0.5))
+            number derivative = 0
+            integer steps = 0
+            boolean searching = true
+            repeat while searching
+                // P_n(x) and P_(n-1)(x) by the recurrence (k + 1) P_(k+1) = (2k + 1) x P_k - k P_(k-1)
+                number current = 1
+                number previous = 0
+                integer k = 0
+                repeat while k < size
+                    number next = ((2 * k + 1) * x * current - k * previous) / (k + 1)
+                    previous = current
+                    current = next
+                    k = k + 1
+                end
+                derivative = size * (x * current - previous) / (x * x - 1)
+                number change = current / derivative
+                x = x - change
+                steps = steps + 1
+                if math:AbsoluteValue(change) < TOLERANCE or steps >= MAXIMUM_STEPS
+                    searching = false
+                end
+            end
+            number weight = 2 / ((1 - x * x) * derivative * derivative)
+            nodes:Set(i - 1, 0 - x)
+            weights:Set(i - 1, weight)
+            nodes:Set(size - i, x)
+            weights:Set(size - i, weight)
+            i = i + 1
+        end
+    end
+
+    /* This action returns how many points the rule has. */
+    action GetSize returns integer
+        return nodes:GetSize()
+    end
+
+    /*
+        This action returns a node.
+
+        Attribute: Parameter index The node, from 0.
+
+        Attribute: Returns The node, in (-1, 1).
+    */
+    action GetNode(integer index) returns number
+        return nodes:Get(index)
+    end
+
+    /*
+        This action returns a node's weight.
+
+        Attribute: Parameter index The node, from 0.
+
+        Attribute: Returns The weight.
+    */
+    action GetWeight(integer index) returns number
+        return weights:Get(index)
+    end
+end

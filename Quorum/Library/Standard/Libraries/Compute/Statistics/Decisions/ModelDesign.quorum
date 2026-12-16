@@ -1,0 +1,1856 @@
+package Libraries.Compute.Statistics.Decisions
+
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.DataFrame
+use Libraries.Compute.Statistics.DataFrameSelection
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+use Libraries.Compute.Statistics.Decisions.Results.NoTestResult
+use Libraries.Compute.Statistics.Decisions.Variables.NumericalVariable
+use Libraries.Compute.Statistics.Decisions.Variables.CategoricalVariable
+use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+use Libraries.Compute.Statistics.Decisions.Variables.RankedVariable
+use Libraries.Compute.Statistics.Decisions.Variables.InteractionTerm
+
+/*
+    The ModelDesign class describes a study as variables: what kind of
+    values each column of a data frame holds (numerical, categorical or
+    ranked) and what part it plays (an input, an output, a repeated input, a
+    control variable or a random effect). From that, the design chooses a
+    statistical test and runs it, so a program says what the data is rather
+    than which test to call.
+
+    Choose names the test and why, without reading any data. GetPreparedTest gives a
+    PreparedTest for a data frame, with options such as
+    AssumeEqualVariances and Nonparametric; its Run action runs the test and
+    gives back a TestResult. Run does both with no options.
+    GetNormalityCheck, GetVarianceCheck, GetPairwiseTest, GetCorrelation and
+    GetSlopesCheck give the other kinds of test for the same design.
+
+    The comparisons it chooses from (repeated inputs need
+    SetSubjectIdentifier):
+
+        outputs                 inputs                      tests
+        one numerical           none                        one-sample t-test
+        one numerical           categorical and repeated    Welch's or Student's t-test, ANOVA or
+                                                              Welch's ANOVA, paired t-test, repeated
+                                                              measures ANOVA, mixed ANOVA, factorial ANOVA
+        one numerical           one numerical               Pearson correlation
+        one numerical           two or more numerical       linear regression
+        one ranked              none                        one-sample Wilcoxon signed-rank test
+        one ranked              one categorical             Mann-Whitney or Kruskal-Wallis test
+        one ranked              one repeated                Wilcoxon signed-rank or Friedman test
+        one ranked or           one ranked, or one
+          numerical               numerical with a
+                                  ranked output             Spearman correlation
+        one categorical         none or one categorical     chi-squared test (goodness of fit or independence)
+        one categorical         one repeated                McNemar, McNemar-Bowker or Cochran's Q test
+        two or more numerical   none                        Pearson correlation of each pair
+        two or more numerical   categorical and repeated    MANOVA, reported with Pillai's trace
+        none                    two or more numerical       principal component analysis
+
+    With control variables (covariates) or random effects:
+
+        outputs                 other variables             tests
+        one numerical           categorical inputs and      analysis of covariance (ANCOVA),
+                                  control variables           Type II, with adjusted means
+        two or more numerical   categorical inputs and      multivariate analysis of covariance
+                                  control variables           (MANCOVA), Type II
+        one numerical           repeated inputs and         repeated measures ANCOVA, Type II, with
+                                  control variables           Mauchly's test and the Greenhouse-Geisser
+                                  measured once per           and Huynh-Feldt corrections (a mixed
+                                  subject                     model with the test's UseMixedModel)
+        one numerical           one categorical random      linear mixed model: random intercepts
+                                  effect, or repeated         for each group (or subject), and a
+                                  controls with a subject     random slope with SetRandomSlope
+                                  identifier
+
+    With Nonparametric, a single numerical output is ranked and goes the way
+    of a ranked output. Unequal variances work with one input only.
+
+    These are fitted by the Decisions.Models package (GeneralLinearModel,
+    RepeatedMeasuresModel and MixedModel). GetSlopesCheck checks the analysis of covariance's
+    assumption that each group's slope on the control variables is the
+    same. Any other design no test fits gets a TestChoice saying so.
+
+    A chi-squared test of independence, Cramér's V and pairwise counts
+    between groups are computed by the Models package's CountTable:
+    the standard library's CompareCounts on two selected columns compares
+    the columns' distributions instead of crossing them.
+
+    Running a test gives back a TestResult of the test's own class (a
+    CompareTwoMeansResult for Welch's t-test, a CompareSeveralMeansResult
+    for the one-way ANOVA, a CompareMeansWithControlResult for the ANCOVA,
+    ...), with the steps that ran before and after it (its assumption checks
+    and pairwise comparisons) as its children; TestRunner's
+    description lists them, and a TestResultListener visits them in
+    order. Each result class's description names its test.
+
+    Interactions (AddInputInteraction) are kept with the design. Without
+    one, the between-subjects tests use every combination of the
+    categorical inputs (the full factorial). With one, they use exactly the
+    design's terms: each input added directly, and each interaction, with
+    its lower terms when they are asked for, as an R formula does. Designs
+    with a repeated input use the full factorial; their choice's reason
+    says so.
+
+    Running a design doesn't change the data frame's selection.
+
+    Based on the stats-report branch's experiment
+    (its ModelDesign, by commit authors Hannah Williams and GabeContra) and
+    "Statistical Test Heirarchy.docx".
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+    DataFrame frame
+    frame:Load("Data.csv")
+
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    output design:Choose():ToText()
+
+    TestResult result = design:Run(frame)
+    output result:GetFormalSummary()
+*/
+class ModelDesign
+    // What IndexOfVariable returns for a variable that isn't in the design.
+    private constant integer NOT_FOUND = -1
+
+    // The fewest variables an interaction can have.
+    private constant integer FEWEST_INTERACTION_TERMS = 2
+
+    Array<ModelVariable> variables
+    Array<InteractionTerm> interactions
+    // the variables in the design only through their interactions: they have no main effect of their own
+    Array<ModelVariable> interactionOnly
+    text subjectIdentifier = ""
+    number comparisonValue = 0
+
+    // ----------------------------------------------------------------
+    // Adding variables
+    // ----------------------------------------------------------------
+
+    /*
+        This action adds a numerical input: a variable that holds numbers on
+        a scale, such as the hours each person studied, and that may explain
+        an output.
+
+        For example, a file with the headers Hours and Score might begin
+        like this, with one row for each person:
+
+            Hours,Score
+            3.9,88.5
+            1.7,80.6
+            5.8,76.1
+
+        A numerical input can lead to these tests, depending on the output
+        and the other variables:
+            - one numerical output: a Pearson correlation;
+            - one numerical output and other numerical inputs: a linear
+              regression;
+            - one ranked output, or a numerical one with Nonparametric: a
+              Spearman correlation;
+            - no output and other numerical inputs: a principal component
+              analysis;
+            - with categorical inputs as well: no test yet, because the
+              categories would need to be turned into numbers (encoding).
+
+        Attribute: Parameter header The header of the column that holds the
+        input.
+
+        Attribute: Returns The new variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddNumericalInput("Hours")
+        design:AddNumericalOutput("Score")
+        TestResult result = design:Run(frame)
+        output result:GetFormalSummary()
+    */
+    action AddNumericalInput(text header) returns NumericalVariable
+        NumericalVariable variable
+        variable:SetHeader(header)
+        variable:SetToInput()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a numerical output: a variable that holds numbers
+        on a scale, such as a test score, and that the study measures.
+
+        For example, a file with the headers Group and Score might begin
+        like this, with one row for each person:
+
+            Group,Score
+            Tutor,88.5
+            Video,80.6
+            Reading,76.1
+
+        A numerical output can lead to these tests, depending on the inputs:
+            - no inputs: a one-sample t-test, against SetComparisonValue;
+            - categorical inputs: Welch's t-test (two groups, the default),
+              Student's t-test (two groups, with AssumeEqualVariances), an
+              ANOVA (three or more groups), Welch's ANOVA (three or more,
+              with AssumeEqualVariances false) or a factorial ANOVA (two or
+              more inputs);
+            - a repeated input: a paired t-test, a repeated measures ANOVA,
+              or a mixed ANOVA with categorical inputs as well;
+            - one numerical input: a Pearson correlation; several: a linear
+              regression;
+            - one ranked input: a Spearman correlation;
+            - with Nonparametric: the Mann-Whitney, Kruskal-Wallis, Wilcoxon
+              signed-rank or Friedman test instead;
+            - with other numerical outputs: a MANOVA or a repeated measures
+              MANOVA, reported with Pillai's trace, or, with no inputs, a
+              Pearson correlation of each pair.
+        It can also be checked for normality (Shapiro-Wilk) and equal
+        variances (Brown-Forsythe, Levene, Mauchly's sphericity or Box's M),
+        and compared pair by pair (Tukey, Games-Howell or Bonferroni).
+
+        Attribute: Parameter header The header of the column that holds the
+        output.
+
+        Attribute: Returns The new variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        TestResult result = design:Run(frame)
+        output result:GetFormalSummary()
+    */
+    action AddNumericalOutput(text header) returns NumericalVariable
+        NumericalVariable variable
+        variable:SetHeader(header)
+        variable:SetToOutput()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a numerical control variable (a covariate): a
+        variable that holds numbers on a scale, such as each person's age,
+        whose effect on the output is to be held constant while the inputs
+        are compared.
+
+        For example, a file with the headers Group, Age and Score might
+        begin like this, with one row for each person:
+
+            Group,Age,Score
+            Tutor,19,88.5
+            Video,23,80.6
+            Reading,21,76.1
+
+        With categorical inputs, a control variable leads to an analysis of
+        covariance: an ANCOVA with one numerical output (Type II F tests,
+        with each group's mean adjusted to the control variables' averages,
+        and each pair of groups compared), or a MANCOVA with several.
+        GetSlopesCheck checks that each group's slope on the control
+        variable is the same, as an analysis of covariance assumes. With a
+        categorical random effect, or repeated inputs, it is a fixed effect
+        in a linear mixed model.
+
+        Attribute: Parameter header The header of the column that holds the
+        control variable.
+
+        Attribute: Returns The new variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalControl("Age")
+        design:AddNumericalOutput("Score")
+        output design:Choose():GetReason()
+    */
+    action AddNumericalControl(text header) returns NumericalVariable
+        NumericalVariable variable
+        variable:SetHeader(header)
+        variable:SetToControl()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a numerical repeated control variable: a covariate
+        measured on every subject each time, such as the room's temperature
+        at each session. The data must be long, with one row per
+        measurement and a column naming the subject (SetSubjectIdentifier).
+
+        For example, a file with the headers Person, Session, Temperature
+        and Score might begin like this:
+
+            Person,Session,Temperature,Score
+            P01,First,20.5,66.9
+            P01,Second,22.0,71.3
+            P02,First,21.0,57.6
+
+        A repeated control variable leads to a repeated measures ANCOVA,
+        fitted as a linear mixed model: each subject gets a random intercept,
+        and the control variable is a fixed effect. A numerical one, such as
+        the time of each measurement, can also be given a random slope with
+        the test's SetRandomSlope.
+
+        Attribute: Parameter header The header of the column that holds the
+        control variable.
+
+        Attribute: Returns The new variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:SetSubjectIdentifier("Person")
+        design:AddRepeatedInput("Session")
+        design:AddNumericalRepeatedControl("Temperature")
+        design:AddNumericalOutput("Score")
+        output design:Choose():GetReason()
+    */
+    action AddNumericalRepeatedControl(text header) returns NumericalVariable
+        NumericalVariable variable
+        variable:SetHeader(header)
+        variable:SetToRepeatedControl()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a numerical random effect: a numerical variable
+        whose values are treated as a sample from many possible ones, so the
+        study's conclusions reach beyond them.
+
+        For example, a file with the headers Group, Age and Score might
+        begin like this:
+
+            Group,Age,Score
+            Tutor,19,88.5
+            Video,23,80.6
+            Reading,21,76.1
+
+        A numerical variable can't be a random effect by itself: a design
+        with one chooses no test, and its choice says why. To let a
+        numerical variable's slope vary from group to group in a mixed
+        model, add it as an input or control and name it in the test's
+        SetRandomSlope, with a categorical random effect naming the groups.
+
+        Attribute: Parameter header The header of the column that holds the
+        random effect.
+
+        Attribute: Returns The new variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalRandom("Age")
+        design:AddNumericalOutput("Score")
+        output design:Choose():GetReason()
+    */
+    action AddNumericalRandom(text header) returns NumericalVariable
+        NumericalVariable variable
+        variable:SetHeader(header)
+        variable:SetToRandom()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a categorical input: a variable that sorts the
+        subjects into groups with no order, such as the way each person was
+        taught (a between-subjects factor).
+
+        For example, a file with the headers Group and Score might begin
+        like this, with one row for each person:
+
+            Group,Score
+            Tutor,88.5
+            Video,80.6
+            Reading,76.1
+
+        A categorical input can lead to these tests, depending on the output
+        and the other variables:
+            - one numerical output: Welch's or Student's t-test (two
+              groups), an ANOVA or Welch's ANOVA (three or more), or a
+              factorial ANOVA (two or more categorical inputs);
+            - with a repeated input as well: a mixed ANOVA;
+            - several numerical outputs: a MANOVA, reported with Pillai's
+              trace (with two groups, its F is the same as Hotelling's
+              T-squared test's);
+            - one ranked output, or a numerical one with Nonparametric: the
+              Mann-Whitney test (two groups) or the Kruskal-Wallis test
+              (three or more);
+            - one categorical output: a chi-squared test of independence,
+              with Cramer's V as a correlation.
+        With a numerical output, it can also be checked for normality in
+        each group (Shapiro-Wilk) and equal variances (Brown-Forsythe,
+        Levene, or Box's M for several outputs), and the groups compared
+        pair by pair: Tukey, Games-Howell or Bonferroni for numerical
+        outputs, Nemenyi, Dunn or Conover for ranked ones, and pairwise
+        chi-squared tests for categorical ones.
+
+        Attribute: Parameter header The header of the column that holds the
+        groups.
+
+        Attribute: Returns The new variable, which can be used in
+        AddInputInteraction.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        TestResult result = design:Run(frame)
+        output result:GetFormalSummary()
+    */
+    action AddCategoricalInput(text header) returns CategoricalVariable
+        CategoricalVariable variable
+        variable:SetHeader(header)
+        variable:SetToInput()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a categorical output: a variable that holds groups
+        with no order, such as whether each person passed, and that the
+        study measures.
+
+        For example, a file with the headers Group and Passed might begin
+        like this, with one row for each person:
+
+            Group,Passed
+            Tutor,Yes
+            Video,Yes
+            Reading,No
+
+        A categorical output can lead to these tests, depending on the
+        inputs:
+            - no inputs: a chi-squared goodness of fit test, of whether its
+              groups are equally common;
+            - one categorical input: a chi-squared test of independence,
+              with Cramer's V as a correlation;
+            - one repeated input: McNemar's test (two measurements and two
+              outcomes), the McNemar-Bowker test (two measurements and three
+              or more outcomes) or Cochran's Q test (three or more
+              measurements and two outcomes).
+        After a chi-squared test, the groups can be compared pair by pair.
+
+        Attribute: Parameter header The header of the column that holds the
+        output.
+
+        Attribute: Returns The new variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddCategoricalOutput("Passed")
+        TestResult result = design:Run(frame)
+        output result:GetFormalSummary()
+    */
+    action AddCategoricalOutput(text header) returns CategoricalVariable
+        CategoricalVariable variable
+        variable:SetHeader(header)
+        variable:SetToOutput()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a repeated input: a categorical variable measured
+        on every subject, such as the session or the time of each
+        measurement (a within-subjects factor). The data must be long, with
+        one row per measurement and a column naming the subject, which is
+        set with SetSubjectIdentifier. Without a subject identifier, the
+        design chooses no test.
+
+        For example, a file with the headers Person, Session and Score might
+        begin like this, with one row for each person in each session:
+
+            Person,Session,Score
+            P01,First,66.9
+            P01,Second,71.3
+            P01,Third,71.9
+            P02,First,57.6
+
+        A repeated input can lead to these tests, depending on the output
+        and the other variables:
+            - one numerical output: a paired t-test (two measurements) or a
+              repeated measures ANOVA (three or more), with Mauchly's test
+              of sphericity as its check of variances;
+            - with a categorical input as well: a mixed ANOVA;
+            - several numerical outputs: a repeated measures MANOVA;
+            - one ranked output, or a numerical one with Nonparametric: a
+              Wilcoxon signed-rank test (two measurements) or a Friedman
+              test (three or more);
+            - one categorical output: McNemar's test (two measurements and
+              two outcomes), the McNemar-Bowker test (two measurements and
+              three or more outcomes) or Cochran's Q test (three or more
+              measurements and two outcomes);
+            - pairwise comparisons between the measurements, after any of
+              these.
+
+        Attribute: Parameter header The header of the column that holds the
+        measurement each row belongs to.
+
+        Attribute: Returns The new variable, which can be used in
+        AddInputInteraction.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:SetSubjectIdentifier("Person")
+        design:AddRepeatedInput("Session")
+        design:AddNumericalOutput("Score")
+        TestResult result = design:Run(frame)
+        output result:GetFormalSummary()
+    */
+    action AddRepeatedInput(text header) returns CategoricalVariable
+        CategoricalVariable variable
+        variable:SetHeader(header)
+        variable:SetToRepeated()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a categorical control variable (a covariate): a
+        variable that sorts the subjects into groups, such as each person's
+        experience level, whose effect on the output is to be held constant
+        while the inputs are compared.
+
+        For example, a file with the headers Group, Level and Score might
+        begin like this:
+
+            Group,Level,Score
+            Tutor,Beginner,88.5
+            Video,Expert,80.6
+            Reading,Beginner,76.1
+
+        With categorical inputs, a categorical control variable leads to an
+        ANCOVA with one numerical output, or a MANCOVA with several, in which
+        it is a main effect (a blocking variable) that isn't crossed with
+        the inputs. With a categorical random effect, or repeated inputs, it
+        is a fixed effect in a linear mixed model.
+
+        Attribute: Parameter header The header of the column that holds the
+        control variable.
+
+        Attribute: Returns The new variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddCategoricalControl("Level")
+        design:AddNumericalOutput("Score")
+        output design:Choose():GetReason()
+    */
+    action AddCategoricalControl(text header) returns CategoricalVariable
+        CategoricalVariable variable
+        variable:SetHeader(header)
+        variable:SetToControl()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a categorical repeated control variable: a
+        covariate that sorts each measurement into groups, such as the room
+        each session was held in. The data must be long, with one row per
+        measurement and a column naming the subject (SetSubjectIdentifier).
+
+        For example, a file with the headers Person, Session, Room and Score
+        might begin like this:
+
+            Person,Session,Room,Score
+            P01,First,North,66.9
+            P01,Second,South,71.3
+            P02,First,South,57.6
+
+        A repeated control variable leads to a repeated measures ANCOVA,
+        fitted as a linear mixed model: each subject gets a random intercept,
+        and the control variable is a fixed effect. A numerical one, such as
+        the time of each measurement, can also be given a random slope with
+        the test's SetRandomSlope.
+
+        Attribute: Parameter header The header of the column that holds the
+        control variable.
+
+        Attribute: Returns The new variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:SetSubjectIdentifier("Person")
+        design:AddRepeatedInput("Session")
+        design:AddCategoricalRepeatedControl("Room")
+        design:AddNumericalOutput("Score")
+        output design:Choose():GetReason()
+    */
+    action AddCategoricalRepeatedControl(text header) returns CategoricalVariable
+        CategoricalVariable variable
+        variable:SetHeader(header)
+        variable:SetToRepeatedControl()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a categorical random effect: a variable whose
+        groups are a sample from many possible ones, such as the place each
+        sample came from when the places were picked from many.
+
+        For example, a file with the headers Group, Location and Score might
+        begin like this:
+
+            Group,Location,Score
+            Tutor,Reno,88.5
+            Video,Elko,80.6
+            Reading,Reno,76.1
+
+        With one numerical output, a categorical random effect leads to a
+        linear mixed model, as lmer fits in R: each group (each location
+        here, or each subject when the rows are repeated measurements) gets
+        its own random intercept, and the inputs and control variables are
+        fixed effects. The test's SetRandomSlope also gives each group its
+        own slope for a numerical variable. A design can have one
+        categorical random effect for now.
+
+        Attribute: Parameter header The header of the column that holds the
+        random effect.
+
+        Attribute: Returns The new variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddCategoricalRandom("Location")
+        design:AddNumericalOutput("Score")
+        output design:Choose():GetReason()
+    */
+    action AddCategoricalRandom(text header) returns CategoricalVariable
+        CategoricalVariable variable
+        variable:SetHeader(header)
+        variable:SetToRandom()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a ranked input: a variable whose values have an
+        order but no fixed distance between them, such as a rating from 1 to
+        5. Text levels, such as Low, Medium and High, can be put in order
+        with the variable's SetLevelOrder.
+
+        For example, a file with the headers Rating and Score might begin
+        like this, with one row for each person:
+
+            Rating,Score
+            4,88.5
+            3,80.6
+            2,76.1
+
+        A ranked input can lead to a Spearman correlation, with one
+        numerical or ranked output. With categorical inputs as well, there
+        is no test yet.
+
+        Attribute: Parameter header The header of the column that holds the
+        input.
+
+        Attribute: Returns The new variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddRankedInput("Rating")
+        design:AddNumericalOutput("Score")
+        TestResult result = design:Run(frame)
+        output result:GetFormalSummary()
+    */
+    action AddRankedInput(text header) returns RankedVariable
+        RankedVariable variable
+        variable:SetHeader(header)
+        variable:SetToInput()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a ranked output: a variable whose values have an
+        order but no fixed distance between them, such as a rating from 1 to
+        5, and that the study measures. Its values are compared by rank, so
+        these are nonparametric tests.
+
+        For example, a file with the headers Group and Rating might begin
+        like this, with one row for each person:
+
+            Group,Rating
+            Tutor,4
+            Video,3
+            Reading,2
+
+        A ranked output can lead to these tests, depending on the inputs:
+            - no inputs: a one-sample Wilcoxon signed-rank test, against
+              SetComparisonValue;
+            - one categorical input: the Mann-Whitney test (two groups) or
+              the Kruskal-Wallis test (three or more);
+            - one repeated input: the Wilcoxon signed-rank test (two
+              measurements) or the Friedman test (three or more);
+            - one numerical or ranked input: a Spearman correlation.
+        After comparing groups, they can be compared pair by pair (Nemenyi,
+        Dunn or Conover).
+
+        Attribute: Parameter header The header of the column that holds the
+        output.
+
+        Attribute: Returns The new variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddRankedOutput("Rating")
+        TestResult result = design:Run(frame)
+        output result:GetFormalSummary()
+    */
+    action AddRankedOutput(text header) returns RankedVariable
+        RankedVariable variable
+        variable:SetHeader(header)
+        variable:SetToOutput()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a ranked control variable (a covariate): a variable
+        with ordered values, such as a level of experience from 1 to 3, whose
+        effect on the output is to be held constant while the inputs are
+        compared.
+
+        For example, a file with the headers Group, Experience and Score
+        might begin like this:
+
+            Group,Experience,Score
+            Tutor,1,88.5
+            Video,3,80.6
+            Reading,2,76.1
+
+        Ranked variables can't be used in an ANCOVA, MANCOVA or mixed model
+        yet, so a design with a ranked control variable chooses no test,
+        and its choice says why. A ranked control with few levels can be
+        added as a categorical control instead.
+
+        Attribute: Parameter header The header of the column that holds the
+        control variable.
+
+        Attribute: Returns The new variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddRankedControl("Experience")
+        design:AddNumericalOutput("Score")
+        output design:Choose():GetReason()
+    */
+    action AddRankedControl(text header) returns RankedVariable
+        RankedVariable variable
+        variable:SetHeader(header)
+        variable:SetToControl()
+        variables:Add(variable)
+        return variable
+    end
+
+    /*
+        This action adds a variable made elsewhere, with its header and role
+        already set. The Add actions for each kind and role are usually
+        simpler; this one is for a variable made by hand, such as one with a
+        level order set before it is added.
+
+        Attribute: Parameter variable The variable, with its header and role
+        set.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Variables.RankedVariable
+
+        RankedVariable level
+        level:SetHeader("Level")
+        level:SetToOutput()
+        level:SetLevelOrder("Low,Medium,High")
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:Add(level)
+        output design:Describe()
+    */
+    action Add(ModelVariable variable)
+        variables:Add(variable)
+    end
+
+    /*
+        This action adds an interaction between two inputs, with each
+        input's own effect included as well (written A * B). An interaction
+        asks whether the output changes with one input differently at
+        different levels of the other. Variables not yet in the design are
+        added.
+
+        Between two categorical inputs, with a numerical output, this leads
+        to a two-way (factorial) ANOVA; with a categorical and a repeated
+        input, a mixed ANOVA; with several numerical outputs, a factorial
+        MANOVA. For two inputs added directly, A * B is the full factorial,
+        the same model a design without the interaction runs; the
+        interaction makes it part of the design. An interaction with a numerical or ranked input
+        would need a regression with interaction terms, which isn't here
+        yet.
+
+        Attribute: Parameter first The first input.
+
+        Attribute: Parameter second The second input.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        ModelVariable group = design:AddCategoricalInput("Group")
+        ModelVariable gender = design:AddCategoricalInput("Gender")
+        design:AddInputInteraction(group, gender)
+        design:AddNumericalOutput("Score")
+        TestResult result = design:Run(frame)
+        output result:GetFormalSummary()
+    */
+    action AddInputInteraction(ModelVariable first, ModelVariable second)
+        AddInputInteraction(first, second, true)
+    end
+
+    /*
+        This action adds an interaction between two inputs. With
+        includeLower true, each input's own effect is included as well
+        (A * B); with it false, only the interaction term itself is added
+        (A : B). Variables not yet in the design are added, without an effect
+        of their own (see AddWithoutMainEffect).
+
+        Each input added to the design directly, such as with
+        AddCategoricalInput, always keeps its own effect, whatever its
+        interactions ask for. So false changes the model only for inputs
+        that aren't in the design directly:
+            - both inputs added directly: A, B and A:B, as with true (the
+              choice's reason says so);
+            - A added directly, B not: A and A:B (B nested in A);
+            - neither added directly: A:B alone.
+        In R's formulas, these are y ~ A + B + A:B, y ~ A + A:B and y ~ A:B.
+
+        Once a design has an interaction, its between-subjects tests (a
+        factorial ANOVA or MANOVA, an ANCOVA or MANCOVA) use exactly its
+        terms: each input added directly, and each interaction, with its
+        lower terms when they are asked for. Without one, every combination
+        of the categorical inputs is used (the full factorial). Designs with
+        a repeated input always use the full factorial, and their choice's
+        reason says so.
+
+        Attribute: Parameter first The first input.
+
+        Attribute: Parameter second The second input.
+
+        Attribute: Parameter includeLower True to include each input's own
+        effect; false for the interaction only.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+
+        ModelDesign design
+        ModelVariable group = design:AddCategoricalInput("Group")
+        ModelVariable gender = design:AddCategoricalInput("Gender")
+        design:AddInputInteraction(group, gender, false)
+        design:AddNumericalOutput("Score")
+        output design:Choose():GetReason()
+    */
+    action AddInputInteraction(ModelVariable first, ModelVariable second, boolean includeLower)
+        Array<ModelVariable> terms
+        terms:Add(first)
+        terms:Add(second)
+        AddInputInteraction(terms, includeLower)
+    end
+
+    /*
+        This action adds an interaction between three inputs, with each
+        input's own effect and every smaller interaction included as well
+        (written A * B * C). Variables not yet in the design are added.
+
+        Between three categorical inputs, with a numerical output, this
+        leads to a three-way (factorial) ANOVA.
+
+        Attribute: Parameter first The first input.
+
+        Attribute: Parameter second The second input.
+
+        Attribute: Parameter third The third input.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+
+        ModelDesign design
+        ModelVariable group = design:AddCategoricalInput("Group")
+        ModelVariable gender = design:AddCategoricalInput("Gender")
+        ModelVariable school = design:AddCategoricalInput("School")
+        design:AddInputInteraction(group, gender, school)
+        design:AddNumericalOutput("Score")
+        output design:Describe()
+    */
+    action AddInputInteraction(ModelVariable first, ModelVariable second, ModelVariable third)
+        AddInputInteraction(first, second, third, true)
+    end
+
+    /*
+        This action adds an interaction between three inputs. With
+        includeLower true, the lower terms are included as well
+        (A * B * C: each input's own effect and the three two-way
+        interactions); with it false, only the three-way interaction term
+        itself is added (A : B : C). Variables not yet in the design are
+        added, without an effect of their own (see AddWithoutMainEffect).
+
+        Each input added to the design directly keeps its own effect, so
+        with all three added directly, false gives A, B, C and A:B:C,
+        without the two-way interactions. See AddInputInteraction with two
+        inputs for which tests use the design's terms.
+
+        Attribute: Parameter first The first input.
+
+        Attribute: Parameter second The second input.
+
+        Attribute: Parameter third The third input.
+
+        Attribute: Parameter includeLower True to include the lower terms;
+        false for the interaction only.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+
+        ModelDesign design
+        ModelVariable group = design:AddCategoricalInput("Group")
+        ModelVariable gender = design:AddCategoricalInput("Gender")
+        ModelVariable school = design:AddCategoricalInput("School")
+        design:AddInputInteraction(group, gender, school, false)
+        design:AddNumericalOutput("Score")
+        output design:Describe()
+    */
+    action AddInputInteraction(ModelVariable first, ModelVariable second, ModelVariable third, boolean includeLower)
+        Array<ModelVariable> terms
+        terms:Add(first)
+        terms:Add(second)
+        terms:Add(third)
+        AddInputInteraction(terms, includeLower)
+    end
+
+    /*
+        This action adds an interaction between any number of inputs, with
+        the lower terms included. Variables not yet in the design are added.
+
+        Attribute: Parameter terms The inputs, two or more.
+
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+
+        ModelDesign design
+        Array<ModelVariable> terms
+        terms:Add(design:AddCategoricalInput("Group"))
+        terms:Add(design:AddCategoricalInput("Gender"))
+        design:AddInputInteraction(terms)
+        design:AddNumericalOutput("Score")
+        output design:Describe()
+    */
+    action AddInputInteraction(Array<ModelVariable> terms)
+        AddInputInteraction(terms, true)
+    end
+
+    /*
+        This action adds an interaction between any number of inputs. With
+        includeLower true, every lower term is included as well; with it
+        false, only the interaction term itself is added. Variables not yet
+        in the design are added, without an effect of their own (see
+        AddWithoutMainEffect); each input added directly keeps its own
+        effect. It stops with a message if there are fewer than two inputs.
+
+        Between categorical inputs, with numerical outputs, this leads to a
+        factorial ANOVA or MANOVA, which use exactly the design's terms (see
+        AddInputInteraction with two inputs); with a repeated input, a mixed
+        ANOVA, which uses the full factorial.
+
+        Attribute: Parameter terms The inputs, two or more.
+
+        Attribute: Parameter includeLower True to include the lower terms;
+        false for the interaction only.
+
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+
+        ModelDesign design
+        Array<ModelVariable> terms
+        terms:Add(design:AddCategoricalInput("Group"))
+        terms:Add(design:AddCategoricalInput("Gender"))
+        design:AddInputInteraction(terms, false)
+        design:AddNumericalOutput("Score")
+        output design:Describe()
+    */
+    action AddInputInteraction(Array<ModelVariable> terms, boolean includeLower)
+        if terms:GetSize() < FEWEST_INTERACTION_TERMS
+            alert("An interaction needs two or more variables.")
+        end
+        integer i = 0
+        repeat while i < terms:GetSize()
+            AddWithoutMainEffect(terms:Get(i))
+            i = i + 1
+        end
+        InteractionTerm interaction
+        interaction:Set(terms, includeLower)
+        interactions:Add(interaction)
+    end
+
+    /*
+        This action returns the design's interactions, in the order they
+        were added.
+
+        Attribute: Returns The interactions.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+
+        ModelDesign design
+        ModelVariable group = design:AddCategoricalInput("Group")
+        ModelVariable gender = design:AddCategoricalInput("Gender")
+        design:AddInputInteraction(group, gender)
+        output design:GetInteractions():GetSize()
+    */
+    action GetInteractions returns Array<InteractionTerm>
+        return interactions
+    end
+
+    /*
+        This action adds a variable without an effect of its own: it enters
+        the model only through the interactions it is in. AddInputInteraction
+        adds its variables this way when they aren't in the design yet. A
+        variable already in the design is left as it is, so an input added
+        directly keeps its own effect.
+
+        Attribute: Parameter variable The variable.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+        use Libraries.Compute.Statistics.Decisions.Variables.CategoricalVariable
+
+        // School is nested in District: District's own effect, and School within each District
+        ModelDesign design
+        ModelVariable district = design:AddCategoricalInput("District")
+        CategoricalVariable school
+        school:SetHeader("School")
+        school:SetToInput()
+        design:AddWithoutMainEffect(school)
+        design:AddInputInteraction(district, school, false)
+        design:AddNumericalOutput("Score")
+        output design:Describe()
+    */
+    action AddWithoutMainEffect(ModelVariable variable)
+        if not Contains(variable)
+            variables:Add(variable)
+            interactionOnly:Add(variable)
+        end
+    end
+
+    /*
+        This action returns true if a variable is in the design only through
+        its interactions, without an effect of its own (see
+        AddWithoutMainEffect).
+
+        Attribute: Parameter variable One of the design's variables.
+
+        Attribute: Returns True if it has no effect of its own.
+    */
+    action IsInteractionOnly(ModelVariable variable) returns boolean
+        integer i = 0
+        repeat while i < interactionOnly:GetSize()
+            if interactionOnly:Get(i) = variable
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        This action sets the column that names each subject, such as each
+        person's identifier. Designs with a repeated input need it, to know
+        which measurements belong to the same subject: the paired t-test,
+        repeated measures ANOVA and MANOVA, mixed ANOVA, Wilcoxon
+        signed-rank and Friedman tests, McNemar's, McNemar-Bowker and
+        Cochran's Q tests, and Mauchly's test of sphericity.
+
+        For example, in a file that begins like this, the subject identifier
+        is Person:
+
+            Person,Session,Score
+            P01,First,66.9
+            P01,Second,71.3
+
+        Attribute: Parameter header The header of the column that names each
+        subject.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:SetSubjectIdentifier("Person")
+        design:AddRepeatedInput("Session")
+        design:AddNumericalOutput("Score")
+        output design:Choose():ToText()
+    */
+    action SetSubjectIdentifier(text header)
+        subjectIdentifier = header
+    end
+
+    /*
+        This action returns the column that names each subject, or "" if
+        none was set.
+
+        Attribute: Returns The header of the column that names each subject.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:SetSubjectIdentifier("Person")
+        output design:GetSubjectIdentifier()
+    */
+    action GetSubjectIdentifier returns text
+        return subjectIdentifier
+    end
+
+    /*
+        This action sets the value a single output is compared to when the
+        design has no inputs: the mean in a one-sample t-test, for a
+        numerical output, or the middle value in a one-sample Wilcoxon
+        signed-rank test, for a ranked one. It is 0 unless set.
+
+        Attribute: Parameter value The value to compare to.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddNumericalOutput("Score")
+        design:SetComparisonValue(75)
+        TestResult result = design:Run(frame)
+        output result:GetFormalSummary()
+    */
+    action SetComparisonValue(number value)
+        comparisonValue = value
+    end
+
+    /*
+        This action returns the value a single output is compared to when
+        the design has no inputs.
+
+        Attribute: Returns The value to compare to.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:SetComparisonValue(75)
+        output design:GetComparisonValue()
+    */
+    action GetComparisonValue returns number
+        return comparisonValue
+    end
+
+    /*
+        This action returns the design's variables, in the order they were
+        added.
+
+        Attribute: Returns The variables.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        output design:GetVariables():GetSize()
+    */
+    action GetVariables returns Array<ModelVariable>
+        return variables
+    end
+
+    /*
+        This action removes every variable and interaction, and the subject
+        identifier, so the design can be used for another study.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:Empty()
+        output design:GetVariables():GetSize()
+    */
+    action Empty
+        variables:Empty()
+        interactions:Empty()
+        interactionOnly:Empty()
+        subjectIdentifier = ""
+    end
+
+    /*
+        This action returns a copy of the design: a copy of each variable
+        (its kind, header, role, level order and reference level, and
+        whether it is in the design only through its interactions), the
+        interactions between the copied variables, the subject identifier
+        and the comparison value. GetPreparedTest and the other Get actions give
+        their test a copy, so changing the design afterward doesn't change a
+        test already made from it, and each result keeps the design it came
+        from (TestResult's GetDesign).
+
+        Attribute: Returns The copy.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        ModelDesign copy = design:Copy()
+        design:AddNumericalControl("Age")
+        output copy:Describe()
+    */
+    action Copy returns ModelDesign
+        ModelDesign copy
+        Array<ModelVariable> copies
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variableCopy = variables:Get(i):Copy()
+            copies:Add(variableCopy)
+            if IsInteractionOnly(variables:Get(i))
+                copy:AddWithoutMainEffect(variableCopy)
+            else
+                copy:Add(variableCopy)
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < interactions:GetSize()
+            InteractionTerm interaction = interactions:Get(i)
+            Array<ModelVariable> terms
+            Array<ModelVariable> originals = interaction:GetVariables()
+            integer j = 0
+            repeat while j < originals:GetSize()
+                terms:Add(copies:Get(IndexOfVariable(originals:Get(j))))
+                j = j + 1
+            end
+            copy:AddInputInteraction(terms, interaction:IncludesLowerTerms())
+            i = i + 1
+        end
+        copy:SetSubjectIdentifier(subjectIdentifier)
+        copy:SetComparisonValue(comparisonValue)
+        return copy
+    end
+
+    /*
+        This action returns the design in words: each variable, each
+        interaction and the subject identifier, each on its own line, such
+        as "Score, a numerical output".
+
+        Attribute: Returns A description of the design.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        output design:Describe()
+    */
+    action Describe returns text
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        text result = ""
+        integer i = 0
+        repeat while i < variables:GetSize()
+            result = result + variables:Get(i):ToText()
+            if IsInteractionOnly(variables:Get(i))
+                result = result + ", only in its interactions"
+            end
+            result = result + lineFeed
+            i = i + 1
+        end
+        i = 0
+        repeat while i < interactions:GetSize()
+            result = result + "Interaction: " + interactions:Get(i):ToText() + lineFeed
+            i = i + 1
+        end
+        if subjectIdentifier not= ""
+            result = result + "Subjects are named in " + subjectIdentifier + lineFeed
+        end
+        return result
+    end
+
+    // ----------------------------------------------------------------
+    // Choosing a test
+    // ----------------------------------------------------------------
+
+    /*
+        This action chooses the comparison that fits the design, from the
+        kinds and roles of its variables, with the standard library's
+        defaults: no options set. No data is read. The table in this class's
+        description lists the tests it chooses from; a design no test fits
+        gets a choice of NO_TEST, with the reason.
+
+        Attribute: Returns The choice, with the test's name and the reason
+        for it.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        output design:Choose():ToText()
+    */
+    action Choose returns TestChoice
+        PreparedTest options
+        return Choose(false, options:LIBRARY_DEFAULT)
+    end
+
+    /*
+        This action chooses the comparison that fits the design with two of
+        a PreparedTest's options: Nonparametric, which ranks a single
+        numerical output (leading to the Mann-Whitney, Kruskal-Wallis,
+        Wilcoxon signed-rank or Friedman test instead of a t-test or ANOVA),
+        and the variance assumption (Student's or Welch's t-test and ANOVA).
+        No data is read.
+
+        Attribute: Parameter nonparametric True to rank a numerical output.
+
+        Attribute: Parameter varianceAssumption One of PreparedTest's
+        variance constants: LIBRARY_DEFAULT, EQUAL_VARIANCES or
+        UNEQUAL_VARIANCES.
+
+        Attribute: Returns The choice, with the test's name and the reason
+        for it.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.PreparedTest
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        PreparedTest options
+        output design:Choose(true, options:LIBRARY_DEFAULT):ToText()
+    */
+    action Choose(boolean nonparametric, integer varianceAssumption) returns TestChoice
+        PreparedTest options
+        return Choose(options:COMPARE, nonparametric, varianceAssumption)
+    end
+
+    /*
+        This action chooses the test of a kind that fits the design. The
+        kinds are PreparedTest's constants:
+            - COMPARE: the comparison (or correlation, regression or
+              principal component analysis) in this class's table;
+            - CHECK_NORMALITY: the Shapiro-Wilk test, on each numerical
+              output or on each group;
+            - CHECK_VARIANCES: the Brown-Forsythe or Levene test across
+              groups, Mauchly's test of sphericity across repeated
+              measurements, or Box's M test for several outputs;
+            - COMPARE_PAIRWISE: the post hoc tests that compare each pair of
+              groups (Tukey, Games-Howell or Bonferroni for means; Nemenyi,
+              Dunn or Conover for ranks; pairwise chi-squared tests for
+              counts);
+            - CORRELATE: Pearson's r, Spearman's rho, or Cramer's V for two
+              categorical variables;
+            - CHECK_SLOPES: whether each group's regression slope on the
+              numerical control variables is the same, as an ANCOVA or
+              MANCOVA assumes.
+        With control variables or random effects, COMPARE chooses an ANCOVA,
+        MANCOVA or linear mixed model, and CHECK_SLOPES is the only other
+        kind. No data is read.
+
+        Attribute: Parameter kind One of PreparedTest's kind constants.
+
+        Attribute: Parameter nonparametric True to rank a numerical output.
+
+        Attribute: Parameter varianceAssumption One of PreparedTest's
+        variance constants: LIBRARY_DEFAULT, EQUAL_VARIANCES or
+        UNEQUAL_VARIANCES.
+
+        Attribute: Returns The choice, with the test's name and the reason
+        for it.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.PreparedTest
+
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        PreparedTest options
+        output design:Choose(options:CHECK_VARIANCES, false, options:LIBRARY_DEFAULT):ToText()
+    */
+    action Choose(integer kind, boolean nonparametric, integer varianceAssumption) returns TestChoice
+        return Choose(kind, nonparametric, varianceAssumption, false)
+    end
+
+    /*
+        This action chooses the test of a kind that fits the design, as
+        Choose(kind, nonparametric, varianceAssumption) does, and can fit a
+        repeated input with control variables measured once per subject as a
+        linear mixed model instead of the repeated measures ANCOVA.
+        PreparedTest's GetChoice and Run call this with its UseMixedModel
+        option.
+
+        Attribute: Parameter kind One of PreparedTest's kind constants.
+
+        Attribute: Parameter nonparametric True to rank a numerical output.
+
+        Attribute: Parameter varianceAssumption One of PreparedTest's
+        variance constants.
+
+        Attribute: Parameter mixedModel True for a mixed model instead of
+        the repeated measures ANCOVA.
+
+        Attribute: Returns The choice.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.PreparedTest
+
+        ModelDesign design
+        design:SetSubjectIdentifier("Person")
+        design:AddRepeatedInput("Session")
+        design:AddNumericalControl("Age")
+        design:AddNumericalOutput("Score")
+        PreparedTest options
+        output design:Choose(options:COMPARE, false, options:LIBRARY_DEFAULT, true):ToText()
+    */
+    action Choose(integer kind, boolean nonparametric, integer varianceAssumption, boolean mixedModel) returns TestChoice
+        TestChooser chooser
+        chooser:SetDesign(me)
+        return chooser:Choose(kind, nonparametric, varianceAssumption, mixedModel)
+    end
+
+    // ----------------------------------------------------------------
+    // Running a test
+    // ----------------------------------------------------------------
+
+    /*
+        This action returns the design's comparison as a PreparedTest on
+        a data frame, with no options set: the test Choose names, such as a
+        t-test, an ANOVA, a chi-squared test or a regression. Set options on
+        it (AssumeEqualVariances for Student's or Welch's tests,
+        Nonparametric for rank tests such as Mann-Whitney or Kruskal-Wallis),
+        then Run it. Made with an undefined frame, it can only be asked for
+        its choice.
+
+        Attribute: Parameter frame The data, with a column for each variable.
+
+        Attribute: Returns The test, ready to run.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.PreparedTest
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        PreparedTest test = design:GetPreparedTest(frame)
+        test:AssumeEqualVariances(true)
+        TestResult result = test:Run()
+        output result:GetFormalSummary()
+    */
+    action GetPreparedTest(DataFrame frame) returns PreparedTest
+        PreparedTest test
+        test:Set(Copy(), frame)
+        return test
+    end
+
+    /*
+        This action returns a check of normality for the design's numerical
+        outputs: the Shapiro-Wilk test on each output, or on each group when
+        there is one categorical or repeated input. Tests that compare means,
+        such as the t-test and ANOVA, assume normal distributions; when this
+        check fails, Nonparametric tests are an option.
+
+        Attribute: Parameter frame The data, with a column for each variable.
+
+        Attribute: Returns The check, ready to run.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        TestResult result = design:GetNormalityCheck(frame):Run()
+        output result:GetFormalSummary()
+    */
+    action GetNormalityCheck(DataFrame frame) returns PreparedTest
+        PreparedTest test
+        test:Set(Copy(), frame)
+        test:SetKind(test:CHECK_NORMALITY)
+        return test
+    end
+
+    /*
+        This action returns a check of equal variances across the design's
+        groups: the Brown-Forsythe test (around the median, the default) or
+        Levene's test (around the mean, with UseMeanAsCenter) across groups,
+        Mauchly's test of sphericity across a repeated input, or Box's M test
+        for several outputs. Student's t-test and the ANOVA assume equal
+        variances; when this check fails, Welch's tests
+        (AssumeEqualVariances false) are an option.
+
+        Attribute: Parameter frame The data, with a column for each variable.
+
+        Attribute: Returns The check, ready to run.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.PreparedTest
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        PreparedTest varianceCheck = design:GetVarianceCheck(frame)
+        varianceCheck:UseMeanAsCenter(true)
+        TestResult result = varianceCheck:Run()
+        output result:GetFormalSummary()
+    */
+    action GetVarianceCheck(DataFrame frame) returns PreparedTest
+        PreparedTest test
+        test:Set(Copy(), frame)
+        test:SetKind(test:CHECK_VARIANCES)
+        return test
+    end
+
+    /*
+        This action returns pairwise comparisons of the design's groups: the
+        post hoc tests that follow a comparison of three or more groups,
+        comparing each pair. For numerical outputs these are Tukey's test,
+        the Games-Howell test (with unequal variances) or Bonferroni-corrected
+        tests; for ranked outputs, or with Nonparametric, Nemenyi's test (the
+        default), Dunn's test (CorrectForChosenPairs) or the Conover-Iman test
+        (CorrectForChosenPairs with BuildOnSignificantTest); for categorical
+        outputs, pairwise chi-squared tests. Set the correction
+        (CorrectForEveryPair, CorrectForChosenPairs or TestEachPairSeparately)
+        and other options, then Run it.
+
+        Attribute: Parameter frame The data, with a column for each variable.
+
+        Attribute: Returns The pairwise test, ready to run.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.PreparedTest
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        PreparedTest pairs = design:GetPairwiseTest(frame)
+        pairs:CorrectForChosenPairs(true)
+        TestResult result = pairs:Run()
+        output result:GetFormalSummary()
+    */
+    action GetPairwiseTest(DataFrame frame) returns PreparedTest
+        PreparedTest test
+        test:Set(Copy(), frame)
+        test:SetKind(test:COMPARE_PAIRWISE)
+        return test
+    end
+
+    /*
+        This action returns a correlation of the design's variables, with
+        inputs and outputs treated alike: Pearson's r for numerical
+        variables, Spearman's rho when any is ranked (or with
+        Nonparametric), or Cramer's V for two categorical variables. With
+        more than two numerical or ranked variables, each pair is
+        correlated. For a single pair, the result's GetCoefficient gives the
+        coefficient.
+
+        Attribute: Parameter frame The data, with a column for each variable.
+
+        Attribute: Returns The correlation, ready to run.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddNumericalInput("Hours")
+        design:AddNumericalOutput("Score")
+        TestResult result = design:GetCorrelation(frame):Run()
+        output result:GetEffectSizeName() + " = " + result:GetEffectSize()
+    */
+    action GetCorrelation(DataFrame frame) returns PreparedTest
+        PreparedTest test
+        test:Set(Copy(), frame)
+        test:SetKind(test:CORRELATE)
+        return test
+    end
+
+    /*
+        This action returns a check of equal regression slopes for an
+        analysis of covariance: the ANCOVA (or MANCOVA) with each numerical
+        control variable's interactions with the categorical inputs added,
+        such as pretest:group. An ANCOVA assumes each group's output rises
+        with the control variable at the same rate; a significant
+        interaction says the slopes differ, and the adjusted means then
+        depend on where the control variable is held.
+
+        Attribute: Parameter frame The data, with a column for each variable.
+
+        Attribute: Returns The check, ready to run.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddCategoricalInput("group")
+        design:AddNumericalControl("pretest")
+        design:AddNumericalOutput("posttest")
+        TestResult result = design:GetSlopesCheck(frame):Run()
+        output "The slopes differ: p = " + result:GetModelSignificance()
+    */
+    action GetSlopesCheck(DataFrame frame) returns PreparedTest
+        PreparedTest test
+        test:Set(Copy(), frame)
+        test:SetKind(test:CHECK_SLOPES)
+        return test
+    end
+
+    /*
+        This action runs the design's comparison on a data frame with no
+        options set: the same as GetPreparedTest, then Run.
+
+        Attribute: Parameter frame The data, with a column for each variable.
+
+        Attribute: Returns The result, with the test's summaries, or the
+        reason no test fits.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        TestResult result = design:Run(frame)
+        output result:GetFormalSummary()
+    */
+    action Run(DataFrame frame) returns TestResult
+        return GetPreparedTest(frame):Run()
+    end
+
+    /*
+        This action chooses the test of a PreparedTest's kind with its
+        options, runs it on its data frame with the standard library, and
+        returns the result. PreparedTest's Run action calls this; a
+        program usually calls Run instead. The frame's selection is the same
+        afterward. If no test fits, the result is a NoTestResult whose
+        summaries say why.
+
+        Before running, a DesignValidator checks the design against the
+        data: an error stops with a message naming the problem; warnings,
+        such as a group with fewer than 5 rows, go into the result's notes.
+
+        Attribute: Parameter test The test, with its kind, data frame and
+        options.
+
+        Attribute: Returns The result.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.PreparedTest
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        PreparedTest test = design:GetPreparedTest(frame)
+        TestResult result = design:RunWith(test)
+        output result:GetFormalSummary()
+    */
+    action RunWith(PreparedTest test) returns TestResult
+        DataFrame frame = test:GetDataFrame()
+        TestChooser chooser
+        chooser:SetDesign(me)
+        TestChoice choice = chooser:Choose(test:GetKind(), test:IsNonparametric(), test:GetVarianceAssumption(), test:IsMixedModel(), test:GetPairwiseApproach())
+        chooser:ApplyExpectedValuesToChoice(choice, test)
+        if not choice:IsSupported()
+            NoTestResult none
+            none:SetDescription(choice, "", choice:ToText(), choice:ToText())
+            none:SetDesign(me)
+            return none
+        end
+        DesignValidator validator
+        validator:Validate(me, frame)
+
+        // the library's tests read and change the frame's selection; each step gets a selection of
+        // its own, and the program's is put back after
+        DataFrameSelection saved = frame:GetSelection()
+        TestResult result = undefined
+        TestRunner runner
+        runner:SetDesign(me)
+        check
+            result = runner:Run(choice, frame, test)
+        detect problem
+            frame:SetSelection(saved)
+            alert(problem)
+        end
+        frame:SetSelection(saved)
+        // the validator's warnings go into the notes
+        if validator:HasWarnings()
+            text notes = result:GetNotes()
+            if notes not= ""
+                notes = notes + " "
+            end
+            result:SetNotes(notes + validator:GetWarnings())
+        end
+        // each step of the sequence keeps the design it came from
+        Array<TestResult> sequence = result:GetSequence()
+        integer step = 0
+        repeat while step < sequence:GetSize()
+            sequence:Get(step):SetDesign(me)
+            step = step + 1
+        end
+        return result
+    end
+
+    // ----------------------------------------------------------------
+    // Helpers
+    // ----------------------------------------------------------------
+
+    /*
+        This action says whether a variable is already in the design.
+
+        Attribute: Parameter variable The variable.
+
+        Attribute: Returns True if the design holds this variable.
+    */
+    private action IndexOfVariable(ModelVariable variable) returns integer
+        integer i = 0
+        repeat while i < variables:GetSize()
+            if variables:Get(i) = variable
+                return i
+            end
+            i = i + 1
+        end
+        return NOT_FOUND
+    end
+
+    private action Contains(ModelVariable variable) returns boolean
+        integer i = 0
+        repeat while i < variables:GetSize()
+            if variables:Get(i) = variable
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+end

@@ -16,8 +16,7 @@ to another item, such as a car, so that it moves and turns with it. Its
 direction is given in its own space: when the item it belongs to turns,
 the cone turns with it.
 
-Under Vulkan, spotlights don't cast shadows yet. Under OpenGL they are not
-drawn yet.
+Under Vulkan, spotlights cast shadows, as point lights do. Under OpenGL they are not drawn yet.
 
 Attribute: Example
 
@@ -269,7 +268,45 @@ class SpotLight is Light, Item3D
         copy:SetConeAngles(innerAngle, outerAngle)
         copy:SetIntensity(intensity)
         copy:SetRange(range)
+        copy:SetCastsShadows(CastsShadows())
         return copy
+    end
+
+    /*
+    This action turns the light off without changing its intensity or
+    color, so Show turns it back on as it was. A hidden light lights
+    nothing and draws no shadows.
+
+    Attribute: Example
+
+        use Libraries.Game.Game
+        use Libraries.Game.Graphics.SpotLight
+
+        class Main is Game
+            SpotLight lamp
+
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                lamp:SetIntensity(5)
+                Add(lamp)
+                lamp:Hide()
+            end
+        end
+    */
+    action Hide
+        parent:Item3D:Hide()
+        NotifyChanged()
+    end
+
+    /*
+    This action turns a hidden light back on, as bright as it was.
+    */
+    action Show
+        parent:Item3D:Show()
+        NotifyChanged()
     end
 
     /*

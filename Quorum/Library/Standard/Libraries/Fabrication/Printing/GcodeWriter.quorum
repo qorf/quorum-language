@@ -1,0 +1,2834 @@
+package Libraries.Fabrication.Printing
+
+use Libraries.Containers.Array
+use Libraries.Compute.Math
+use Libraries.System.File
+use Libraries.System.FileWriter
+use Libraries.Data.Formats.NumberFormatter
+use Libraries.Fabrication.ArgumentChecker
+use Libraries.Fabrication.Geometry.Contour
+use Libraries.Fabrication.Geometry.ContourLayers
+use Libraries.Fabrication.Geometry.GeometryUtilities
+use Libraries.Fabrication.Geometry.PathRole
+use Libraries.Data.Containers.NumberBuffer
+use Libraries.Data.Containers.IntegerBuffer
+
+/*
+The GcodeWriter class writes ordered toolpaths (from PathOrderer) as
+Marlin-flavoured G-code.
+
+- Absolute XYZ (G90), relative extrusion (M83): every G1 carries the
+  filament length for that move alone, which keeps retraction simple.
+- Extrusion per move = length * lineWidth * layerHeight / filament area.
+- Layer p is printed at Z = (p + 1) * layerHeight (the slice plane sits in
+  the middle of the layer, the nozzle at its top).
+- The model is centred on the bed.
+- Retracts before any travel longer than the retraction minimum and before
+  each layer change; small layers are slowed down, and paused if needed, to
+  get their minimum cooling time.
+- ;LAYER: and ;TYPE: comments use Cura's names, so G-code previewers can
+  colour moves by feature. SetBambuExtras adds the header block and progress
+  reports Bambu Lab printers use, and Bambu Studio's own "; FEATURE: "
+  names (Outer wall, Top surface, Ironing, Overhang wall, Gap infill, ...)
+  so its preview shows each feature.
+
+The printer's own start and end G-code come from two text files (see
+SetStartGCodeFile). Placeholders like {BED_TEMP} in them are filled in when
+the G-code is written. If a file doesn't exist it is created from a generic
+Marlin template, with instructions at the top saying what to paste where, and
+a warning says so.
+
+Statistics (filament used, estimated time) and warnings are available after
+Write through the Get actions; nothing is printed.
+
+Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Fabrication.Geometry.Contour
+    use Libraries.Fabrication.Printing.GcodeWriter
+
+    class Main
+        action Main
+            Array<Contour> ordered      // from PathOrderer:Order
+            GcodeWriter gcode
+            gcode:SetLayerHeight(0.2)
+            gcode:SetLineWidth(0.4)
+            gcode:SetTemperatures(210, 60)
+            gcode:SetBed(220, 220)
+            gcode:SetStartGCodeFile("Templates/ender3-v2/start.gcode")
+            gcode:SetEndGCodeFile("Templates/ender3-v2/end.gcode")
+            gcode:Write(ordered, "Outputs/part.gcode")
+            output gcode:GetFilamentLength() + " mm of filament"
+        end
+    end
+*/
+class GcodeWriter
+    Math math
+    GeometryUtilities utils
+    NumberFormatter format
+    PathRole roles
+    ArgumentChecker checker
+    Array<text> warnings
+
+    text generatorName = "Quorum Libraries.Fabrication"
+    number layerHeight = 0.2
+    number lineWidth = 0.4
+    number filamentDiameter = 1.75
+    number nozzleDiameter = 0.4
+    number flow = 1.0
+    text filamentType = "PLA"
+
+    integer nozzleTemp = 210
+    integer bedTemp = 60
+
+    number bedCenterX = 110.0
+    number bedCenterY = 110.0
+    number bedSizeX = 220.0
+    number bedSizeY = 220.0
+    number bedSizeZ = 250.0       // tallest print the printer can make
+    number topZ = 0.0             // nozzle height on the last layer (set by Write)
+    // first layer's footprint on the bed, for printers that level only
+    // where the print goes (set by Write)
+    number firstMinX = 0.0
+    number firstMinY = 0.0
+    number firstSizeX = 0.0
+    number firstSizeY = 0.0
+
+    // speeds in mm/s
+    number travelSpeed = 150.0
+    number outerWallSpeed = 30.0
+    number innerWallSpeed = 50.0
+    number skinSpeed = 40.0
+    number infillSpeed = 60.0
+    number supportSpeed = 50.0
+    number firstLayerSpeed = 20.0
+    // top surfaces (PathRole TOP_SURFACE) and their ironing (IRONING)
+    number topSurfaceSpeed = 30.0
+    number topSurfaceFlow = 1.0
+    number ironingSpeed = 15.0
+    number ironingFlow = 0.15
+    number ironingSpacing = 0.1
+    // walls that hang past the layer below slow to these speeds (mm/s):
+    // 25-50%, 50-75% and 75-100% of the line width unsupported (0 = no
+    // slowdown for that much)
+    // seams: outer wall loops stop seamGap mm short of where they started,
+    // then the nozzle wipes wipeDistance mm along the wall while retracting
+    // (0 = off)
+    number seamGap = 0.0
+    number wipeDistance = 0.0
+    number overhangSpeed25 = 0.0
+    number overhangSpeed50 = 0.0
+    number overhangSpeed75 = 0.0
+    // the model's outlines, to measure overhangs against (SetModelOutlines)
+    ContourLayers outlineLayers
+    boolean haveOutlines = false
+    // per-segment speed caps for the paths of the current Write:
+    // segmentCap[capStart[i] + s] for segment s of path i; capStart[i] = -1
+    // when path i has none
+    NumberBuffer segmentCap
+    IntegerBuffer capStart
+    // the outlines of the layer below the one being measured, with their boxes
+    integer belowLayer = -2
+    Array<Contour> belowLoops
+    NumberBuffer belowLowX
+    NumberBuffer belowHighX
+    NumberBuffer belowLowY
+    NumberBuffer belowHighY
+
+    // Most plastic the hotend can melt, in mm^3/s (0 = no limit). Every
+    // speed is capped at maxFlow / (lineWidth * layerHeight * flow).
+    number maxFlow = 0.0
+    number firstLayerFlow = 1.15
+
+    number retractLength = 1.0       // ~1 mm direct drive, 4-6 mm Bowden
+    number retractSpeed = 35.0
+    number minTravelForRetract = 1.5
+    number infillTravelLimit = 5.0
+
+    // Z hop: on travels that retract, lift the nozzle this many mm, move,
+    // then lower it, so it can't drag across the bed or the print (0 = off).
+    number zHop = 0.0
+    number zHopMinTravel = 1.5    // travels longer than this hop (mm)
+    // true: only hop while the filament is retracted (a lift without a
+    // retract just lets the nozzle ooze in the air). false: hop on every
+    // travel longer than zHopMinTravel, retracted or not (the old behaviour).
+    boolean zHopNeedsRetract = true
+
+    // Retraction limit: at most maxRetracts retracts while less than
+    // retractWindow mm of filament has been pushed through. Stops the
+    // extruder gear from grinding one spot of filament (a common clog).
+    integer maxRetracts = 10
+    number retractWindow = 1.0
+
+    // Minimum layer time: small layers (ear tips) are slowed so each layer
+    // gets at least this long to cool, but never below minPrintSpeed.
+    // Travel, retracts and Z hops count toward the layer's time.
+    number minLayerTime = 10.0
+    number minPrintSpeed = 10.0
+
+    // Cooling pause: a layer that is still shorter than minLayerTime at
+    // minPrintSpeed ends with the nozzle lifted coolLift mm, parked
+    // coolClear mm beside the model, waiting out the rest (G4).
+    // coolLift 0 = off (the layer just prints short, as before).
+    number coolLift = 3.0
+    number coolClear = 10.0
+    number minDwell = 0.5         // shorter waits aren't worth the trip
+    NumberBuffer layerDwell      // seconds to wait after each layer
+    integer dwellLayers = 0
+    number modelMinX = 0.0        // model footprint on the bed (set by CenterOnBed)
+    number modelMaxX = 0.0
+
+    // part cooling fan: off for the first fanOffLayers layers, then ramps
+    // up to fanMax (0-255), reaching it on layer fanFullLayer
+    integer fanMax = 255
+    integer fanOffLayers = 1
+    integer fanFullLayer = 3
+    integer lastFan = 0
+
+    text startFile = "start.gcode"
+    text endFile = "end.gcode"
+    // Start and end G-code given as text; when set, used instead of the files.
+    text startCode = ""
+    text endCode = ""
+
+    // Dry run: no heating, no filament, every move lifted dryRunLift mm.
+    boolean dryRun = false
+    number dryRunLift = 20.0
+
+    // state while writing
+    FileWriter writer
+    number posX = 0.0
+    number posY = 0.0
+    number posZ = 0.0             // nozzle height right now
+    number layerZ = 0.0           // height of the layer being printed
+    boolean zKnown = false        // false until the first move after the start code
+    boolean zPending = false      // layer changed, nozzle not yet at layerZ
+    boolean retracted = false
+    number offsetX = 0.0
+    number offsetY = 0.0
+    number filamentArea = 1.0
+    number totalFilament = 0.0
+    number totalSeconds = 0.0
+    integer lastRole = -1
+    Contour lastSupportLoop       // the last closed support wall written (to tell a tine's inner ring from a new tine)
+    integer lastSpeed = -1
+    NumberBuffer retractHistory
+    integer skippedRetracts = 0
+    NumberBuffer layerFactor
+    NumberBuffer layerTime       // estimated seconds per layer, after slow-down
+    number estimatedSeconds = 0.0
+
+    // Bambu Lab extras: header block, layer / progress reports (M73, M991)
+    // and Bambu Studio's "; FEATURE: " names
+    boolean bambu = false
+    // the skirt loops are a brim (named "Brim" for Bambu Studio)
+    boolean brim = false
+    // the last "; FEATURE: " written ("" = none yet)
+    text lastFeature = ""
+
+    // accelerations in mm/s^2 (0 = leave the printer's setting alone)
+    number accelOuterWall = 0.0
+    number accelInnerWall = 0.0
+    number accelSkin = 0.0
+    number accelTopSurface = 0.0      // 0 = the same as accelSkin
+    number accelInfill = 0.0
+    number accelSupport = 0.0
+    number accelFirstLayer = 0.0
+    number accelTravel = 0.0
+    integer lastAccel = -1
+    integer slowedLayers = 0
+
+    // Digit texts for WriteFixed, made once: "0" to "999", "000" to "999"
+    // and "00" to "99". Moves are written from these a piece at a time, so
+    // writing a coordinate makes no new text.
+    Array<text> wholeTexts
+    Array<text> threeDigitTexts
+    Array<text> twoDigitTexts
+
+    on create
+        integer i = 0
+        repeat while i < 1000
+            text digits = "" + i
+            wholeTexts:Add(digits)
+            if i < 10
+                threeDigitTexts:Add("00" + digits)
+                twoDigitTexts:Add("0" + digits)
+            elseif i < 100
+                threeDigitTexts:Add("0" + digits)
+                twoDigitTexts:Add(digits)
+            else
+                threeDigitTexts:Add(digits)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+    The layer height (mm).
+
+    Attribute: Parameter height The height (mm), greater than 0.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetLayerHeight(0.2)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetLayerHeight(number height)
+        checker:RequirePositive("GcodeWriter:SetLayerHeight height", height)
+        layerHeight = height
+    end
+
+    /*
+    The extrusion width (mm).
+
+    Attribute: Parameter width The width (mm), greater than 0.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetLineWidth(0.4)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetLineWidth(number width)
+        checker:RequirePositive("GcodeWriter:SetLineWidth width", width)
+        lineWidth = width
+    end
+
+    /*
+    Nozzle size in mm, for {NOZZLE_DIAMETER} in start / end G-code.
+
+    Attribute: Parameter diameter The diameter (mm), greater than 0.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetNozzleDiameter(0.4)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetNozzleDiameter(number diameter)
+        checker:RequirePositive("GcodeWriter:SetNozzleDiameter diameter", diameter)
+        nozzleDiameter = diameter
+    end
+
+    /*
+    Filament diameter (mm), usually 1.75 or 2.85.
+
+    Attribute: Parameter diameter The diameter (mm), greater than 0.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetFilamentDiameter(1.75)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetFilamentDiameter(number diameter)
+        checker:RequirePositive("GcodeWriter:SetFilamentDiameter diameter", diameter)
+        filamentDiameter = diameter
+    end
+
+    /*
+    The filament's material (PLA, PETG, ...), for {FILAMENT_TYPE} in start
+    and end G-code. Bambu printers read it from "M1002 set_filament_type:".
+
+    Attribute: Parameter type The material, such as "PLA" (written in capitals).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetFilamentType("PETG")
+        gcode:Write(ordered, "part.gcode")
+    */
+    action SetFilamentType(text type)
+        if type = ""
+            alert("GcodeWriter:SetFilamentType needs a material name, such as PLA.")
+        end
+        filamentType = type:ToUpperCase()
+    end
+
+    /*
+    Nozzle and bed temperatures (C), for the start / end G-code placeholders.
+
+    Attribute: Parameter nozzle The nozzle temperature (C).
+    Attribute: Parameter bed The bed temperature (C).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetTemperatures(210, 60)      // PLA
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetTemperatures(integer nozzle, integer bed)
+        checker:RequireAtLeast("GcodeWriter:SetTemperatures nozzle", nozzle, 0)
+        checker:RequireAtLeast("GcodeWriter:SetTemperatures bed", bed, 0)
+        nozzleTemp = nozzle
+        bedTemp = bed
+    end
+
+    /*
+    The bed size (mm); the model is centred on it.
+
+    Attribute: Parameter sizeX The bed width along X (mm).
+    Attribute: Parameter sizeY The bed depth along Y (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetBed(220, 220)      // an Ender-3
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetBed(number sizeX, number sizeY)
+        checker:RequirePositive("GcodeWriter:SetBed sizeX", sizeX)
+        checker:RequirePositive("GcodeWriter:SetBed sizeY", sizeY)
+        bedSizeX = sizeX
+        bedSizeY = sizeY
+        bedCenterX = sizeX / 2.0
+        bedCenterY = sizeY / 2.0
+    end
+
+    /*
+    Build height in mm (Ender-3: 250, Bambu P2S: 256). Caps {PARK_Z}.
+
+    Attribute: Parameter sizeZ The build height (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetBedHeight(250)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetBedHeight(number sizeZ)
+        checker:RequirePositive("GcodeWriter:SetBedHeight sizeZ", sizeZ)
+        bedSizeZ = sizeZ
+    end
+
+    /*
+    Travels between infill lines shorter than this (mm) don't retract.
+
+    Attribute: Parameter distance The distance (mm), 0 or more.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetInfillTravel(2.0)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetInfillTravel(number distance)
+        checker:RequireAtLeast("GcodeWriter:SetInfillTravel distance", distance, 0)
+        infillTravelLimit = distance
+    end
+
+    /*
+    The part cooling fan: off for the first offLayers layers, then ramping up
+    to maxSpeed (0 - 255), which it reaches on layer fullLayers.
+
+    Attribute: Parameter maxSpeed The full fan speed, 0 to 255.
+    Attribute: Parameter offLayers How many layers start with the fan off.
+    Attribute: Parameter fullLayers The layer the fan reaches maxSpeed on.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetFan(255, 1, 3)      // off on layer 0, full speed from layer 3
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetFan(integer maxSpeed, integer offLayers, integer fullLayers)
+        checker:RequireRange("GcodeWriter:SetFan maxSpeed", maxSpeed, 0, 255)
+        checker:RequireAtLeast("GcodeWriter:SetFan offLayers", offLayers, 0)
+        checker:RequireAtLeast("GcodeWriter:SetFan fullLayers", fullLayers, 0)
+        fanMax = maxSpeed
+        fanOffLayers = offLayers
+        fanFullLayer = fullLayers
+    end
+
+    /*
+    Retraction length (mm: about 1 for direct drive, 4 - 6 for Bowden) and
+    speed (mm/s). Also resets the retraction limit's window to the length,
+    so call SetRetractionLimit after this.
+
+    Attribute: Parameter length How far to pull the filament back (mm).
+    Attribute: Parameter speed How fast (mm/s).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetRetraction(5, 45)      // a Bowden extruder
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetRetraction(number length, number speed)
+        checker:RequireAtLeast("GcodeWriter:SetRetraction length", length, 0)
+        checker:RequirePositive("GcodeWriter:SetRetraction speed", speed)
+        retractLength = length
+        retractSpeed = speed
+        retractWindow = length
+    end
+
+    /*
+    Lift the nozzle `height` mm on travels that retract (0 = off). 0.2 - 0.4
+    mm stops it scraping the bed or the top of the print.
+
+    Attribute: Parameter height The lift (mm), 0 for none.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetZHop(0.4)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetZHop(number height)
+        checker:RequireAtLeast("GcodeWriter:SetZHop height", height, 0)
+        zHop = height
+    end
+
+    /*
+    Travels longer than `distance` mm hop (default 1.5, the same as
+    retraction). Lower it (e.g. 0.8) to also lift on the short hops across
+    already-printed lines; neighbouring skin lines (0.57 mm apart on the
+    diagonal) stay unlifted so solid layers don't slow down. While
+    SetZHopNeedsRetract is on (the default) a travel also has to retract to
+    hop.
+
+    Attribute: Parameter distance The shortest travel that hops (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetZHopMinTravel(0.8)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetZHopMinTravel(number distance)
+        checker:RequireAtLeast("GcodeWriter:SetZHopMinTravel distance", distance, 0)
+        zHopMinTravel = distance
+    end
+
+    /*
+    true (default): hop only on travels that retract. false: hop on every
+    travel longer than zHopMinTravel, even without a retract.
+
+    Attribute: Parameter toggle True to hop only on travels that retract.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetZHopNeedsRetract(false)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetZHopNeedsRetract(boolean toggle)
+        zHopNeedsRetract = toggle
+    end
+
+    /*
+    After a layer that is still under the minimum layer time at the slowest
+    speed, lift `lift` mm, park `clearance` mm beside the model and wait out
+    the rest. lift 0 turns the pause off.
+
+    Attribute: Parameter lift How far to lift the nozzle (mm); 0 turns the pause off.
+    Attribute: Parameter clearance How far beside the model to park (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetCoolingPause(5, 10)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetCoolingPause(number lift, number clearance)
+        checker:RequireAtLeast("GcodeWriter:SetCoolingPause lift", lift, 0)
+        checker:RequireAtLeast("GcodeWriter:SetCoolingPause clearance", clearance, 0)
+        coolLift = lift
+        coolClear = clearance
+    end
+
+    /*
+    At most `count` retracts within `window` mm of extruded filament (stops the extruder grinding the filament).
+
+    Attribute: Parameter count The most retracts allowed in the window.
+    Attribute: Parameter window The window (mm of filament).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetRetraction(5, 45)
+        gcode:SetRetractionLimit(10, 5)      // after SetRetraction
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetRetractionLimit(integer count, number window)
+        checker:RequireAtLeast("GcodeWriter:SetRetractionLimit count", count, 0)
+        checker:RequireAtLeast("GcodeWriter:SetRetractionLimit window", window, 0)
+        maxRetracts = count
+        retractWindow = window
+    end
+
+    /*
+    Slow down layers that would print in less than `seconds`, but never below slowestSpeed (mm/s).
+
+    Attribute: Parameter seconds The shortest time a layer may take (s).
+    Attribute: Parameter slowestSpeed The slowest speed allowed (mm/s).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetMinLayerTime(8, 10)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetMinLayerTime(number seconds, number slowestSpeed)
+        checker:RequireAtLeast("GcodeWriter:SetMinLayerTime seconds", seconds, 0)
+        checker:RequirePositive("GcodeWriter:SetMinLayerTime slowestSpeed", slowestSpeed)
+        minLayerTime = seconds
+        minPrintSpeed = slowestSpeed
+    end
+
+    /*
+    Printing speeds in mm/s. The first layer uses firstLayer for everything
+    (skirt and brim always do).
+
+    Attribute: Parameter outerWall Outer walls (mm/s).
+    Attribute: Parameter innerWall Inner walls (mm/s).
+    Attribute: Parameter skin Top and bottom skin (mm/s).
+    Attribute: Parameter infill Sparse infill (mm/s).
+    Attribute: Parameter support Support (mm/s).
+    Attribute: Parameter firstLayer Everything on the first layer (mm/s).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetSpeeds(40, 60, 50, 80, 50, 20)      // outer wall, inner wall, skin, infill, support, first layer
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetSpeeds(number outerWall, number innerWall, number skin, number infill,
+                     number support, number firstLayer)
+        checker:RequirePositive("GcodeWriter:SetSpeeds outerWall", outerWall)
+        checker:RequirePositive("GcodeWriter:SetSpeeds innerWall", innerWall)
+        checker:RequirePositive("GcodeWriter:SetSpeeds skin", skin)
+        checker:RequirePositive("GcodeWriter:SetSpeeds infill", infill)
+        checker:RequirePositive("GcodeWriter:SetSpeeds support", support)
+        checker:RequirePositive("GcodeWriter:SetSpeeds firstLayer", firstLayer)
+        outerWallSpeed = outerWall
+        innerWallSpeed = innerWall
+        skinSpeed = skin
+        infillSpeed = infill
+        supportSpeed = support
+        firstLayerSpeed = firstLayer
+    end
+
+    /*
+    The program named in the G-code's header comments, for example
+    "My Slicer" (default "Quorum Libraries.Fabrication").
+
+    Attribute: Parameter name The name.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetGeneratorName("My Slicer")
+        gcode:Write(ordered, "part.gcode")      // starts ";Generated by My Slicer"
+    */
+    action SetGeneratorName(text name)
+        generatorName = name
+    end
+
+    /*
+    How top surfaces (PathGenerator:SetTopSurfaceLayers) are printed: their
+    speed, an extrusion multiplier on top of SetFlow (a little over 1, such
+    as 1.03, closes the gaps between lines), and their acceleration (0 =
+    the same as skin). On the first layer the speed is never above the first
+    layer speed.
+
+    Attribute: Parameter speed Top surface speed (mm/s).
+    Attribute: Parameter flowRatio Extra extrusion multiplier for top surfaces.
+    Attribute: Parameter acceleration Top surface acceleration (mm/s^2); 0 = the skin's.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetTopSurface(30, 1.03, 0)      // slower, 3% more plastic
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetTopSurface(number speed, number flowRatio, number acceleration)
+        checker:RequirePositive("GcodeWriter:SetTopSurface speed", speed)
+        checker:RequirePositive("GcodeWriter:SetTopSurface flowRatio", flowRatio)
+        checker:RequireAtLeast("GcodeWriter:SetTopSurface acceleration", acceleration, 0)
+        topSurfaceSpeed = speed
+        topSurfaceFlow = flowRatio
+        accelTopSurface = acceleration
+    end
+
+    /*
+    How ironing (PathGenerator:SetIroning) is printed. flowRatio is the
+    share of a full layer's plastic laid over the area ironed, so 0.15 puts
+    back 15% of a layer: enough to fill the gaps between the top surface's
+    lines, not enough to pile up. spacing must match the spacing given to
+    PathGenerator:SetIroning, since the plastic per mm of ironing line
+    depends on it.
+
+    Attribute: Parameter speed Ironing speed (mm/s); 15 - 30 is typical.
+    Attribute: Parameter flowRatio Share of a full layer's plastic, 0 to 1; 0.1 - 0.2 is typical.
+    Attribute: Parameter spacing Distance between ironing lines (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetIroning(15, 0.15, 0.1)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetIroning(number speed, number flowRatio, number spacing)
+        checker:RequirePositive("GcodeWriter:SetIroning speed", speed)
+        checker:RequireRange("GcodeWriter:SetIroning flowRatio", flowRatio, 0, 1)
+        checker:RequirePositive("GcodeWriter:SetIroning spacing", spacing)
+        ironingSpeed = speed
+        ironingFlow = flowRatio
+        ironingSpacing = spacing
+    end
+
+    /*
+    How the outer wall's seam is closed. A loop that ends exactly where it
+    started lays its last bit of plastic on top of its first and leaves a
+    bump, and a nozzle that leaves the seam without retracting oozes a
+    string or a blob there. So each outer wall loop stops `gap` mm short of
+    its start, and then the nozzle keeps going along the wall for `wipe` mm
+    without extruding, pulling the filament back as it goes (the whole
+    retraction, if the retraction limit allows it), before travelling on.
+    Bambu Studio uses a gap of 15% of the nozzle (0.06 mm) and a 2 mm wipe.
+    0 turns either off.
+
+    Attribute: Parameter gap How far short of its start an outer wall loop stops (mm).
+    Attribute: Parameter wipe How far the nozzle wipes along the wall afterwards (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetSeam(0.06, 2)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetSeam(number gap, number wipe)
+        checker:RequireAtLeast("GcodeWriter:SetSeam gap", gap, 0)
+        checker:RequireAtLeast("GcodeWriter:SetSeam wipe", wipe, 0)
+        seamGap = gap
+        wipeDistance = wipe
+    end
+
+    /*
+    The model's outlines (from ContourGenerator:Build), so overhanging walls
+    can be found: a wall segment is measured against the outline of the
+    layer below it. Needed for SetOverhangSpeeds.
+
+    Attribute: Parameter contours The outlines of every plane.
+    Attribute: Parameter planeCount The number of planes.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetModelOutlines(outlines, 100)
+        gcode:SetOverhangSpeeds(50, 30, 10)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetModelOutlines(Array<Contour> contours, integer planeCount)
+        outlineLayers:Index(contours, planeCount, true)
+        haveOutlines = true
+    end
+
+    /*
+    Walls that hang out past the layer below curl up and look rough when
+    printed fast. Each wall segment is measured against the layer below
+    (see SetModelOutlines): how much of the line's width has nothing under
+    it. Segments with 25-50%, 50-75% or 75% and more unsupported slow down
+    to these speeds (mm/s); 0 leaves that much overhang at full speed. A
+    speed is only ever lowered, never raised. Bambu Studio's A1 and P1/X1
+    profiles use 50, 30 and 10.
+
+    Attribute: Parameter quarter Speed for 25-50% unsupported (mm/s); 0 = no slowdown.
+    Attribute: Parameter half Speed for 50-75% unsupported (mm/s); 0 = no slowdown.
+    Attribute: Parameter threeQuarters Speed for 75-100% unsupported (mm/s); 0 = no slowdown.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetModelOutlines(outlines, 100)
+        gcode:SetOverhangSpeeds(50, 30, 10)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetOverhangSpeeds(number quarter, number half, number threeQuarters)
+        checker:RequireAtLeast("GcodeWriter:SetOverhangSpeeds quarter", quarter, 0)
+        checker:RequireAtLeast("GcodeWriter:SetOverhangSpeeds half", half, 0)
+        checker:RequireAtLeast("GcodeWriter:SetOverhangSpeeds threeQuarters", threeQuarters, 0)
+        overhangSpeed25 = quarter
+        overhangSpeed50 = half
+        overhangSpeed75 = threeQuarters
+    end
+
+    /*
+    Bambu Lab printers: write the header block and the layer / progress
+    reports their screen, time estimate and timelapse use:
+    M73 P<percent> R<minutes left>, M73 L<layer>, M991 S0 P<layer>.
+
+    Attribute: Parameter toggle True for a Bambu Lab printer.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetBambuExtras(true)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetBambuExtras(boolean toggle)
+        bambu = toggle
+    end
+
+    /*
+    Whether the skirt loops (PathRole SKIRT) are a brim. Only changes their
+    name in Bambu Studio's "; FEATURE: " comments ("Brim" instead of
+    "Skirt"); G-code previewers that read Cura's ;TYPE: call both SKIRT.
+
+    Attribute: Parameter toggle True for a brim.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetBambuExtras(true)
+        gcode:SetBrim(true)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetBrim(boolean toggle)
+        brim = toggle
+    end
+
+    /*
+    Accelerations in mm/s^2, sent with M204 when they change (0 = never
+    sent, the printer keeps whatever the start G-code set).
+
+    Attribute: Parameter outerWall Outer walls (mm/s^2).
+    Attribute: Parameter innerWall Inner walls (mm/s^2).
+    Attribute: Parameter skin Top and bottom skin (mm/s^2).
+    Attribute: Parameter infill Sparse infill (mm/s^2).
+    Attribute: Parameter support Support (mm/s^2).
+    Attribute: Parameter firstLayer The first layer (mm/s^2).
+    Attribute: Parameter travel Moves that don't print (mm/s^2).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetAccelerations(5000, 8000, 8000, 10000, 8000, 500, 10000)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetAccelerations(number outerWall, number innerWall, number skin, number infill,
+                            number support, number firstLayer, number travel)
+        checker:RequireAtLeast("GcodeWriter:SetAccelerations outerWall", outerWall, 0)
+        checker:RequireAtLeast("GcodeWriter:SetAccelerations innerWall", innerWall, 0)
+        checker:RequireAtLeast("GcodeWriter:SetAccelerations skin", skin, 0)
+        checker:RequireAtLeast("GcodeWriter:SetAccelerations infill", infill, 0)
+        checker:RequireAtLeast("GcodeWriter:SetAccelerations support", support, 0)
+        checker:RequireAtLeast("GcodeWriter:SetAccelerations firstLayer", firstLayer, 0)
+        checker:RequireAtLeast("GcodeWriter:SetAccelerations travel", travel, 0)
+        accelOuterWall = outerWall
+        accelInnerWall = innerWall
+        accelSkin = skin
+        accelInfill = infill
+        accelSupport = support
+        accelFirstLayer = firstLayer
+        accelTravel = travel
+    end
+
+    /*
+    Speed of moves that don't print (mm/s).
+
+    Attribute: Parameter mmPerSecond The speed (mm/s), greater than 0.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetTravelSpeed(150)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetTravelSpeed(number mmPerSecond)
+        checker:RequirePositive("GcodeWriter:SetTravelSpeed mmPerSecond", mmPerSecond)
+        travelSpeed = mmPerSecond
+    end
+
+    /*
+    Hotend melt limit in mm^3/s (0 = none). Faster moves than the hotend can
+    feed come out thin and weak, so every speed is capped to fit.
+
+    Attribute: Parameter mm3PerSecond The most plastic the hotend can melt (mm^3/s); 0 for no limit.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetMaxFlow(12)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetMaxFlow(number mm3PerSecond)
+        checker:RequireAtLeast("GcodeWriter:SetMaxFlow mm3PerSecond", mm3PerSecond, 0)
+        maxFlow = mm3PerSecond
+    end
+
+    /*
+    Extrusion multiplier (1 = as calculated).
+
+    Attribute: Parameter ratio The multiplier, greater than 0.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetFlow(0.98)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetFlow(number ratio)
+        checker:RequirePositive("GcodeWriter:SetFlow ratio", ratio)
+        flow = ratio
+    end
+
+    /*
+    Extra extrusion multiplier on the first layer (default 1.15), on top of
+    SetFlow, so the first layer squishes into the bed.
+
+    Attribute: Parameter ratio The first layer's extra multiplier, greater than 0.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetFirstLayerFlow(1.1)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetFirstLayerFlow(number ratio)
+        checker:RequirePositive("GcodeWriter:SetFirstLayerFlow ratio", ratio)
+        firstLayerFlow = ratio
+    end
+
+    /*
+    Only travels longer than `distance` mm retract (default 1.5).
+
+    Attribute: Parameter distance The shortest travel that retracts (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetMinTravelForRetract(1.5)
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetMinTravelForRetract(number distance)
+        checker:RequireAtLeast("GcodeWriter:SetMinTravelForRetract distance", distance, 0)
+        minTravelForRetract = distance
+    end
+
+    /*
+    The file holding the printer's own start G-code, copied in before the
+    first layer. A missing file is created from a generic template. An
+    empty path uses the generic template without writing a file.
+
+    Attribute: Parameter path The start G-code file, or "" for the generic template.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetStartGCodeFile("Templates/ender3-v2/start.gcode")
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetStartGCodeFile(text path)
+        startFile = path
+    end
+
+    /*
+    The file holding the printer's own end G-code, copied in after the last
+    layer. An empty path uses the generic template without writing a file.
+
+    Attribute: Parameter path The end G-code file, or "" for the generic template.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetEndGCodeFile("Templates/ender3-v2/end.gcode")
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetEndGCodeFile(text path)
+        endFile = path
+    end
+
+    /*
+    The printer's own start G-code, as text, copied in before the first
+    layer with its placeholders filled in. When set (not empty), it is used
+    instead of the start G-code file.
+
+    Attribute: Parameter code The start G-code, or "" to use the file.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetStartGCode("PRINT_START BED={BED_TEMP} EXTRUDER={NOZZLE_TEMP}")
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetStartGCode(text code)
+        startCode = code
+    end
+
+    /*
+    The printer's own end G-code, as text, copied in after the last layer.
+    When set (not empty), it is used instead of the end G-code file.
+
+    Attribute: Parameter code The end G-code, or "" to use the file.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetEndGCode("PRINT_END")
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetEndGCode(text code)
+        endCode = code
+    end
+
+    /*
+    A safe test file: the printer homes, then traces every move of the print
+    `lift` mm above the bed with the heaters off and no extrusion. Watch it
+    to check the print stays on the bed and nothing collides. The custom
+    start / end G-code is NOT used in a dry run.
+
+    Attribute: Parameter toggle True for a dry run.
+    Attribute: Parameter lift How high above the bed to trace (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetDryRun(true, 20)      // trace the print 20 mm up, heaters off
+        gcode:Write(ordered, "Outputs/part.gcode")
+    */
+    action SetDryRun(boolean toggle, number lift)
+        checker:RequireAtLeast("GcodeWriter:SetDryRun lift", lift, 0)
+        dryRun = toggle
+        dryRunLift = lift
+    end
+
+    /*
+    Writes the G-code file, creating its folder if needed. The path is
+    relative to the working directory.
+
+    Attribute: Parameter paths The paths in printing order, with roles set (PathOrderer:Order).
+    Attribute: Parameter filePath Where to write the G-code.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:SetTemperatures(210, 60)
+        gcode:Write(ordered, "Outputs/part.gcode")
+        output gcode:GetFilamentLength() + " mm of filament"
+    */
+    action Write(Array<Contour> paths, text filePath)
+        File file
+        file:SetPath(filePath)
+        Write(paths, file)
+    end
+
+    /*
+    Writes the G-code file, creating its folder if needed.
+
+    Attribute: Parameter paths The paths in printing order, with roles set (PathOrderer:Order).
+    Attribute: Parameter file Where to write the G-code.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.System.File
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        File file
+        file:SetPath("Outputs/part.gcode")
+        GcodeWriter gcode
+        gcode:Write(ordered, file)
+    */
+    action Write(Array<Contour> paths, File file)
+        warnings:Empty()
+        if paths:GetSize() = 0
+            warnings:Add("There are no paths to print, so " + file:GetPath() + " only holds the start and end G-code.")
+        end
+        filamentArea = 3.141592653589793 * (filamentDiameter / 2.0) * (filamentDiameter / 2.0)
+        totalFilament = 0.0
+        totalSeconds = 0.0
+        retracted = false
+        lastSpeed = -1
+        retractHistory:Empty()
+        skippedRetracts = 0
+        lastAccel = -1
+        CenterOnBed(paths)
+        PlanOverhangs(paths)
+        PlanLayerSpeeds(paths)
+        FindTopZ(paths)
+        FindFirstLayerBox(paths)
+        if not dryRun
+            // no template file is made when the G-code is given as text
+            if startCode = ""
+                EnsureTemplate(startFile, true)
+            end
+            if endCode = ""
+                EnsureTemplate(endFile, false)
+            end
+        end
+
+        File folder = file:GetParentDirectory()
+        if folder not= undefined
+            if not folder:Exists()
+                folder:CreateDirectories()
+            end
+        end
+        writer:OpenForWrite(file)
+
+        WriteStart()
+
+        integer layer = -1
+        integer i = 0
+        repeat while i < paths:GetSize()
+            Contour path = paths:Get(i)
+            if path:planeIndex not= layer
+                if layer >= 0
+                    CoolDown(layer)
+                end
+                layer = path:planeIndex
+                ChangeLayer(layer)
+            end
+            WritePath(path, layer, i)
+            i = i + 1
+        end
+
+        WriteEnd()
+        if bambu and not dryRun
+            Line("; EXECUTABLE_BLOCK_END")
+        end
+        writer:Close()
+    end
+
+    /*
+    The filament the last Write extruded (mm).
+
+    Attribute: Returns The filament the last Write extruded (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:Write(ordered, "Outputs/part.gcode")
+        output "Uses " + gcode:GetFilamentLength() / 1000 + " m of filament"
+    */
+    action GetFilamentLength returns number
+        return totalFilament
+    end
+
+    /*
+    The time the last Write's moves take at their programmed speeds (s); real prints run slower, as acceleration isn't counted.
+
+    Attribute: Returns The time the last Write's moves take at their programmed speeds (s); real prints run slower, as acceleration isn't counted.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:Write(ordered, "Outputs/part.gcode")
+        output "About " + gcode:GetMoveSeconds() / 60 + " minutes of moves"
+    */
+    action GetMoveSeconds returns number
+        return totalSeconds
+    end
+
+    /*
+    How many layers the last Write slowed down to get their minimum layer time.
+
+    Attribute: Returns How many layers the last Write slowed down to get their minimum layer time.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:Write(ordered, "Outputs/part.gcode")
+        output gcode:GetSlowedLayerCount() + " layers slowed down to cool"
+    */
+    action GetSlowedLayerCount returns integer
+        return slowedLayers
+    end
+
+    /*
+    How many layers were still too quick at the slowest speed, so the nozzle parks and waits after them.
+
+    Attribute: Returns How many layers were still too quick at the slowest speed, so the nozzle parks and waits after them.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:Write(ordered, "Outputs/part.gcode")
+        output gcode:GetPausedLayerCount() + " layers pause to cool"
+    */
+    action GetPausedLayerCount returns integer
+        return dwellLayers
+    end
+
+    /*
+    How many retracts the last Write skipped to avoid grinding the filament.
+
+    Attribute: Returns How many retracts the last Write skipped to avoid grinding the filament.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:Write(ordered, "Outputs/part.gcode")
+        output gcode:GetSkippedRetractCount() + " retracts skipped"
+    */
+    action GetSkippedRetractCount returns integer
+        return skippedRetracts
+    end
+
+    /*
+    Warnings from the last Write (a model too big for the bed, unknown placeholders, a created template), as sentences.
+
+    Attribute: Returns Warnings from the last Write (a model too big for the bed, unknown placeholders, a created template), as sentences.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Printing.GcodeWriter
+
+        Array<Contour> ordered      // from PathOrderer:Order
+        GcodeWriter gcode
+        gcode:Write(ordered, "Outputs/part.gcode")
+        Array<text> warnings = gcode:GetWarnings()
+        integer i = 0
+        repeat while i < warnings:GetSize()
+            output "warning: " + warnings:Get(i)
+            i = i + 1
+        end
+    */
+    action GetWarnings returns Array<text>
+        return warnings
+    end
+
+    // ------------------------------------------------------------ sections
+
+    private action WriteStart
+        lastFeature = ""
+        if dryRun
+            Line(";DRY RUN generated by " + generatorName)
+            Line(";No heating, no extrusion. Every move is lifted " + Fixed(dryRunLift, 1) + " mm above the bed.")
+            Line("M104 S0")
+            Line("M140 S0")
+            Line("M107")
+            Line("G28 ;home all axes")
+            Line("G90 ;absolute XYZ")
+            Line("M83 ;relative extrusion")
+            Line("G1 Z" + Fixed(dryRunLift + 5.0, 3) + " F600")
+            retracted = false
+            posX = -1000.0
+            posY = -1000.0
+            zKnown = false
+            zPending = false
+            lastRole = -1
+            Contour noLoop
+            lastSupportLoop = noLoop
+            lastSpeed = -1
+            return now
+        end
+        if bambu
+            integer layerCount = layerTime:GetSize()
+            Line("; HEADER_BLOCK_START")
+            Line("; generated by " + generatorName)
+            Line("; total estimated time: " + MinutesLeft(estimatedSeconds) + "m")
+            Line("; total layer number: " + layerCount)
+            Line("; filament_diameter: " + Fixed(filamentDiameter, 2))
+            Line("; max_z_height: " + Fixed(topZ, 2))
+            Line("; filament: 1")
+            Line("; HEADER_BLOCK_END")
+            Line("")
+            Line("; EXECUTABLE_BLOCK_START")
+            Line("M73 P0 R" + MinutesLeft(estimatedSeconds))
+        end
+        Line(";Generated by " + generatorName)
+        Line(";Layer height: " + Fixed(layerHeight, 3) + " mm, line width: " + Fixed(lineWidth, 3) + " mm")
+        if startCode not= ""
+            Line(";========== START G-CODE (from the printer profile) ==========")
+            CopyLines(SplitLines(startCode), "the printer profile's start G-code")
+        else
+            Line(";========== START G-CODE (from " + CustomName(startFile) + ") ==========")
+            CopyCustom(startFile, true)
+        end
+        Line(";========== END OF START G-CODE ==========")
+        // whatever the custom code did, the moves below need these modes
+        Line("G90 ;absolute XYZ")
+        Line("M83 ;relative extrusion")
+        Line("G92 E0")
+        Line("M107 ;fan off for the first layer")
+        lastFan = 0
+        retracted = false
+        // unknown position: forces a real travel (and retract) before the first path
+        posX = -1000.0
+        posY = -1000.0
+        zKnown = false
+        zPending = false
+        lastRole = -1
+        Contour noSupportLoop
+        lastSupportLoop = noSupportLoop
+        lastSpeed = -1
+    end
+
+    private action WriteEnd
+        if dryRun
+            Line(";END OF DRY RUN")
+            Line("G91")
+            Line("G1 Z10 F600 ;lift away")
+            Line("G90")
+            Line("M84 ;motors off")
+            return now
+        end
+        Retract()
+        if endCode not= ""
+            Line(";========== END G-CODE (from the printer profile) ==========")
+            CopyLines(SplitLines(endCode), "the printer profile's end G-code")
+        else
+            Line(";========== END G-CODE (from " + CustomName(endFile) + ") ==========")
+            CopyCustom(endFile, false)
+        end
+    end
+
+    // Copies a custom G-code file into the output, filling in placeholders.
+    // An empty path copies the generic template instead.
+    private action CopyCustom(text path, boolean isStart)
+        Array<text> lines = undefined
+        if path = ""
+            lines = GenericTemplateLines(isStart)
+        else
+            File file
+            file:SetPath(path)
+            lines = SplitLines(file:Read())
+        end
+        CopyLines(lines, CustomName(path))
+    end
+
+    // Copies G-code lines into the output, filling in placeholders. The
+    // name says where they came from, in warnings.
+    private action CopyLines(Array<text> lines, text name)
+        text carriageReturn = ""
+        carriageReturn = carriageReturn:GetCarriageReturn()
+        integer i = 0
+        repeat while i < lines:GetSize()
+            text raw = lines:Get(i)
+            text value = Substitute(raw:Replace(carriageReturn, ""))
+            if not value:StartsWith(";")
+                if value:Contains("{") or value:Contains("[")
+                    warnings:Add(name + " line " + (i + 1) + " still has a placeholder the slicer doesn't know: '"
+                        + value + "'. The printer can't read it; replace it with a number or one of the {...} names listed at the top of the file.")
+                end
+            end
+            Line(value)
+            i = i + 1
+        end
+    end
+
+    private action SplitLines(text contents) returns Array<text>
+        return contents:SplitIntoLines()
+    end
+
+    // The name used for a start or end G-code file in comments and warnings.
+    private action CustomName(text path) returns text
+        if path = ""
+            return "the generic template"
+        end
+        return path
+    end
+
+    // Bounding box of everything printed on layer 0 (skirt, brim, supports
+    // included), in bed coordinates.
+    private action FindFirstLayerBox(Array<Contour> paths)
+        boolean any = false
+        number lowX = 0.0
+        number lowY = 0.0
+        number highX = 0.0
+        number highY = 0.0
+        integer i = 0
+        repeat while i < paths:GetSize()
+            Contour path = paths:Get(i)
+            if path:planeIndex = 0
+                integer j = 0
+                repeat while j < path:GetSize()
+                    number x = path:xs:Get(j) + offsetX
+                    number y = path:ys:Get(j) + offsetY
+                    if not any
+                        lowX = x
+                        highX = x
+                        lowY = y
+                        highY = y
+                        any = true
+                    end
+                    lowX = utils:Min2(lowX, x)
+                    highX = utils:Max2(highX, x)
+                    lowY = utils:Min2(lowY, y)
+                    highY = utils:Max2(highY, y)
+                    j = j + 1
+                end
+            end
+            i = i + 1
+        end
+        firstMinX = lowX
+        firstMinY = lowY
+        firstSizeX = highX - lowX
+        firstSizeY = highY - lowY
+    end
+
+    // Hotend melt limit used by the flow macros; 12 mm^3/s (generic PLA)
+    // when SetMaxFlow wasn't called.
+    private action MacroFlow returns number
+        if maxFlow > 0
+            return maxFlow
+        end
+        return 12.0
+    end
+
+    // Height of the nozzle on the last layer.
+    private action FindTopZ(Array<Contour> paths)
+        integer top = -1
+        integer i = 0
+        repeat while i < paths:GetSize()
+            Contour path = paths:Get(i)
+            if path:planeIndex > top
+                top = path:planeIndex
+            end
+            i = i + 1
+        end
+        topZ = cast(number, top + 1) * layerHeight
+    end
+
+    // Where the end G-code drops the bed to, the way Bambu's end code does
+    // it: 80 - Z/2 mm below the print while that's positive, otherwise
+    // 4 mm, never past the bottom of the build volume.
+    private action ParkZ returns number
+        number lift = 4.0
+        if 80.0 - topZ / 2.0 > 0
+            lift = 80.0 - topZ / 2.0
+        end
+        return utils:Min2(topZ + lift, bedSizeZ)
+    end
+
+    // The second, settling move goes back up 2 mm, unless the first one
+    // hit the bottom of the build volume.
+    private action ParkBack returns number
+        if ParkZ() >= bedSizeZ
+            return 0.0
+        end
+        return 2.0
+    end
+
+    // Where a bed-slinger's end code (Bambu A1) raises the nozzle to: 100 mm
+    // above the print, never past the top of the build volume.
+    private action ParkUpZ returns number
+        return utils:Min2(topZ + 100.0, bedSizeZ)
+    end
+
+    // The A1's settling move comes back down 2 mm, unless the first one hit
+    // the top of the build volume (then it stays there, as Bambu's does).
+    private action ParkUpBack returns number
+        if ParkUpZ() >= bedSizeZ
+            return 0.0
+        end
+        return 2.0
+    end
+
+    // Fills in our placeholders, plus the most common Cura {...} and
+    // PrusaSlicer [...] ones, so pasted profiles mostly work as-is.
+    private action Substitute(text value) returns text
+        text nozzle = "" + nozzleTemp
+        text bed = "" + bedTemp
+        text result = value
+        result = result:Replace("{NOZZLE_TEMP}", nozzle)
+        result = result:Replace("{BED_TEMP}", bed)
+        result = result:Replace("{BED_X}", Fixed(bedSizeX, 1))
+        result = result:Replace("{BED_Y}", Fixed(bedSizeY, 1))
+        result = result:Replace("{PARK_Y}", Fixed(bedSizeY - 10.0, 1))
+        result = result:Replace("{LAYER_HEIGHT}", Fixed(layerHeight, 3))
+        result = result:Replace("{RETRACT}", Fixed(retractLength, 3))
+        result = result:Replace("{MAX_Z}", Fixed(topZ, 2))
+        result = result:Replace("{LIFT_Z}", Fixed(utils:Min2(topZ + 0.4, bedSizeZ), 2))
+        result = result:Replace("{CLEAR_Z}", Fixed(utils:Min2(topZ + 10.0, bedSizeZ), 2))
+        result = result:Replace("{NOZZLE_DIAMETER}", Fixed(nozzleDiameter, 2))
+        result = result:Replace("{FIRST_MIN_X}", Fixed(firstMinX, 3))
+        result = result:Replace("{FIRST_MIN_Y}", Fixed(firstMinY, 3))
+        result = result:Replace("{FIRST_SIZE_X}", Fixed(firstSizeX, 3))
+        result = result:Replace("{FIRST_SIZE_Y}", Fixed(firstSizeY, 3))
+        // max flow as filament feed (mm/min), Bambu's calibration value
+        // (flow / 2.4) and its purge-line feed (flow / 2 / filament area)
+        result = result:Replace("{FLOW_FEED}", Fixed(MacroFlow() / filamentArea * 60.0, 2))
+        result = result:Replace("{CALI_FLOW}", Fixed(MacroFlow() / 2.4, 2))
+        result = result:Replace("{PURGE_FEED}", Fixed(MacroFlow() / 2.0 / filamentArea, 2))
+        result = result:Replace("{PARK_Z_BACK}", Fixed(ParkZ() - ParkBack(), 2))
+        result = result:Replace("{PARK_Z}", Fixed(ParkZ(), 2))
+        // Bambu A1 (bed slinger): its end code raises the gantry instead
+        result = result:Replace("{PARK_Z_UP_BACK}", Fixed(ParkUpZ() - ParkUpBack(), 2))
+        result = result:Replace("{PARK_Z_UP}", Fixed(ParkUpZ(), 2))
+        result = result:Replace("{FIRST_CENTER_X}", Fixed(firstMinX + firstSizeX / 2.0, 3))
+        result = result:Replace("{FIRST_CENTER_Y}", Fixed(firstMinY + firstSizeY / 2.0, 3))
+        // Bambu A1 start code feeds, all from the max flow like ones above:
+        // its prime line (0.5 x 0.3 mm), the same quarter speed, its long
+        // purge (flow / 1.2) and the calibration feed (flow / 2.4, in mm/min)
+        result = result:Replace("{PRIME_FEED_SLOW}", Fixed(MacroFlow() / 0.15 / 4.0 * 60.0, 2))
+        result = result:Replace("{PRIME_FEED}", Fixed(MacroFlow() / 0.15 * 60.0, 2))
+        result = result:Replace("{LINE_FEED}", Fixed(MacroFlow() / 1.2 * 60.0, 2))
+        result = result:Replace("{CALI_FEED}", Fixed(MacroFlow() / 2.4 * 60.0, 2))
+        result = result:Replace("{FILAMENT_TYPE}", filamentType)
+        result = result:Replace("{NOZZLE_TEMP_LESS_50}", "" + (nozzleTemp - 50))
+        // Cura
+        result = result:Replace("{material_print_temperature_layer_0}", nozzle)
+        result = result:Replace("{material_print_temperature}", nozzle)
+        result = result:Replace("{material_bed_temperature_layer_0}", bed)
+        result = result:Replace("{material_bed_temperature}", bed)
+        result = result:Replace("{machine_width}", Fixed(bedSizeX, 1))
+        result = result:Replace("{machine_depth}", Fixed(bedSizeY, 1))
+        // PrusaSlicer
+        result = result:Replace("[first_layer_temperature]", nozzle)
+        result = result:Replace("[temperature]", nozzle)
+        result = result:Replace("[first_layer_bed_temperature]", bed)
+        result = result:Replace("[bed_temperature]", bed)
+        return result
+    end
+
+    // Creates the start or end template if the file doesn't exist yet.
+    // An empty path means the generic template is used from memory, so
+    // there is no file to create.
+    private action EnsureTemplate(text path, boolean isStart)
+        if path = ""
+            return now
+        end
+        File file
+        file:SetPath(path)
+        if file:Exists()
+            return now
+        end
+
+        FileWriter template
+        template:OpenForWrite(file)
+        text which = "END"
+        text when = "AFTER the last layer"
+        text cura = "Machine Settings > End G-code"
+        text prusa = "Custom G-code > End G-code"
+        if isStart
+            which = "START"
+            when = "BEFORE the first layer"
+            cura = "Machine Settings > Start G-code"
+            prusa = "Custom G-code > Start G-code"
+        end
+        template:WriteLine("; ================================================================")
+        template:WriteLine("; " + which + " G-CODE for " + generatorName)
+        template:WriteLine("; Runs once, " + when + ".")
+        template:WriteLine(";")
+        template:WriteLine("; The code below is a GENERIC Marlin template (Ender-3 style, 220 x 220")
+        template:WriteLine("; bed). Replace it with your printer's own " + which + " G-code:")
+        template:WriteLine(";   1. Open your printer's profile in another slicer:")
+        template:WriteLine(";        Cura:        Preferences > Printers > " + cura)
+        template:WriteLine(";        PrusaSlicer: Printer Settings > " + prusa)
+        template:WriteLine(";   2. Copy everything in that box.")
+        template:WriteLine(";   3. Delete everything BELOW the 'PASTE BELOW' line in this file,")
+        template:WriteLine(";      paste your printer's code there, and save.")
+        template:WriteLine(";")
+        template:WriteLine("; Placeholders filled in when the G-code is written:")
+        template:WriteLine(";   {NOZZLE_TEMP} {BED_TEMP} {BED_X} {BED_Y} {PARK_Y} {LAYER_HEIGHT} {RETRACT}")
+        template:WriteLine("; The common Cura and PrusaSlicer temperature and bed-size placeholders")
+        template:WriteLine("; ({material_print_temperature}, [first_layer_bed_temperature], ...) work")
+        template:WriteLine("; too. The slicer warns about any placeholder it doesn't recognise.")
+        if isStart
+            template:WriteLine(";")
+            template:WriteLine("; After this block the slicer itself sets G90 (absolute XYZ) and M83")
+            template:WriteLine("; (relative extrusion), so pasted code may use either extrusion mode.")
+        end
+        template:WriteLine("; Lines starting with ; are comments; the printer ignores them.")
+        template:WriteLine("; ================================================================")
+        template:WriteLine("; ---------- PASTE BELOW THIS LINE ----------")
+        Array<text> lines = GenericTemplateLines(isStart)
+        integer i = 0
+        repeat while i < lines:GetSize()
+            template:WriteLine(lines:Get(i))
+            i = i + 1
+        end
+        template:Close()
+        warnings:Add("Created " + path + " with a generic Marlin template. Open it and paste your printer's own "
+            + which + " G-code below the 'PASTE BELOW' line before printing.")
+    end
+
+    // The generic Marlin start or end G-code (Ender-3 style, 220 x 220 bed).
+    private action GenericTemplateLines(boolean isStart) returns Array<text>
+        Array<text> lines
+        if isStart
+            lines:Add("M140 S{BED_TEMP} ;start heating the bed")
+            lines:Add("M104 S{NOZZLE_TEMP} ;start heating the nozzle")
+            lines:Add("G28 ;home all axes")
+            lines:Add("M190 S{BED_TEMP} ;wait for the bed")
+            lines:Add("M109 S{NOZZLE_TEMP} ;wait for the nozzle")
+            lines:Add("G90")
+            lines:Add("M83")
+            lines:Add("G1 Z2.0 F3000")
+            lines:Add("G1 X5 Y20 Z0.3 F5000")
+            lines:Add("G1 X5 Y120 E12 F1500 ;prime line")
+            lines:Add("G1 X5.4 Y120 F5000")
+            lines:Add("G1 X5.4 Y20 E12 F1500 ;prime line")
+            lines:Add("G1 Z2.0 F3000")
+        else
+            lines:Add("G91 ;relative positioning")
+            lines:Add("G1 Z10 F600 ;lift away from the print")
+            lines:Add("G90")
+            lines:Add("G1 X0 Y{PARK_Y} F6000 ;present the print")
+            lines:Add("M104 S0 ;nozzle heater off")
+            lines:Add("M140 S0 ;bed heater off")
+            lines:Add("M107 ;fan off")
+            lines:Add("M84 ;motors off")
+        end
+        return lines
+    end
+
+    private action ChangeLayer(integer layer)
+        Retract()
+        number z = cast(number, layer + 1) * layerHeight
+        if dryRun
+            z = z + dryRunLift
+        end
+        Line(";LAYER:" + layer)
+        if bambu and not dryRun
+            // what Bambu's own layer-change code reports
+            Line("; CHANGE_LAYER")
+            Line("; Z_HEIGHT: " + Fixed(z, 2))
+            Line("; LAYER_HEIGHT: " + Fixed(layerHeight, 2))
+            Line("M73 L" + (layer + 1))
+            Line("M991 S0 P" + layer + " ;notify layer change")
+            number done = TimeBefore(layer)
+            integer percent = cast(integer, 100.0 * done / utils:Max2(estimatedSeconds, 1.0))
+            Line("M73 P" + percent + " R" + MinutesLeft(estimatedSeconds - done))
+        end
+        if not dryRun
+            integer fan = FanFor(layer)
+            if fan not= lastFan
+                if fan = 0
+                    Line("M107 ;fan off")
+                else
+                    Line("M106 S" + fan + " ;fan " + (fan * 100 / 255) + "%")
+                end
+            end
+            lastFan = fan
+        end
+        // the next travel takes the nozzle to this height (up before
+        // moving sideways, down only after it has arrived)
+        layerZ = z
+        zPending = true
+    end
+
+    // Fan speed for a layer: 0 for the first fanOffLayers layers, then an
+    // even ramp that reaches fanMax on layer fanFullLayer.
+    private action FanFor(integer layer) returns integer
+        if layer < fanOffLayers
+            return 0
+        end
+        if layer >= fanFullLayer
+            return fanMax
+        end
+        number fraction = cast(number, layer - fanOffLayers + 1) / cast(number, fanFullLayer - fanOffLayers + 1)
+        return cast(integer, fraction * cast(number, fanMax) + 0.5)
+    end
+
+    private action WritePath(Contour path, integer layer, integer index)
+        integer n = path:GetSize()
+        if n < 2
+            return now
+        end
+
+        writer:Write(";TYPE:")
+        writer:WriteLine(roles:GetFeatureName(path:role))
+        text feature = BambuFeature(path, layer)
+        Feature(feature)
+
+        // a new tine, or a switch between model and support, means crossing
+        // an air gap: always retract for it, however short the move. A
+        // support loop that starts inside the loop just printed is the same
+        // tine (its inner ring), so that hop stays over support.
+        // short hops inside infill, or between ironing zigzags (the nozzle
+        // stays over printed plastic), don't need a retract
+        boolean infillToInfill = path:role = roles:INFILL and lastRole = roles:INFILL
+        if path:role = roles:IRONING and lastRole = roles:IRONING
+            infillToInfill = true
+        end
+        boolean supportNow = roles:IsSupport(path:role)
+        boolean supportBefore = roles:IsSupport(lastRole)
+        boolean newPart = lastRole >= 0 and supportNow not= supportBefore
+        if path:role = roles:SUPPORT_WALL
+            boolean sameTine = false
+            if roles:IsSupport(lastRole)
+                sameTine = lastSupportLoop:ContainsPoint(path:HeadX(), path:HeadY())
+            end
+            if not sameTine
+                newPart = true
+            end
+            if path:closed
+                lastSupportLoop = path
+            end
+        end
+        lastRole = path:role
+        TravelTo(path:HeadX() + offsetX, path:HeadY() + offsetY, newPart, infillToInfill)
+        Unretract()
+        SetAccel(AccelFor(path, layer))
+
+        integer segments = n - 1
+        if path:closed
+            segments = n
+        end
+        boolean outerLoop = path:closed and path:role = roles:OUTER_WALL
+        integer i = 0
+        repeat while i < segments
+            integer k = i + 1
+            if k = n
+                k = 0
+            end
+            number x = path:xs:Get(k) + offsetX
+            number y = path:ys:Get(k) + offsetY
+            number dx = x - posX
+            number dy = y - posY
+            number len = math:SquareRoot(dx * dx + dy * dy)
+            if outerLoop and seamGap > 0 and i = segments - 1 and len > seamGap + 0.0001
+                // the closing segment stops seamGap short of the start
+                x = x - dx * seamGap / len
+                y = y - dy * seamGap / len
+                dx = x - posX
+                dy = y - posY
+                len = len - seamGap
+            end
+            if len > 0.0001
+                number e = SegmentWidth(path, i) * layerHeight / filamentArea * flow * RoleFlow(path)
+                if layer = 0
+                    e = e * firstLayerFlow
+                end
+                number amount = len * e
+
+                // an overhanging stretch of wall goes slower
+                number segmentSpeed = SegmentPrintSpeed(path, layer, i, LayerFactor(layer), true)
+                number cap = SegmentCap(index, i)
+                if cap > 0 and cap < segmentSpeed
+                    segmentSpeed = cap
+                end
+                // and Bambu Studio shows it as overhang wall
+                if cap > 0
+                    Feature("Overhang wall")
+                else
+                    Feature(feature)
+                end
+                // the move, written a piece at a time after the feature
+                // line: "G1 X.. Y.. E.. F.."
+                writer:Write("G1 X")
+                WriteFixed(x, 3)
+                writer:Write(" Y")
+                WriteFixed(y, 3)
+                if not dryRun
+                    writer:Write(" E")
+                    WriteFixed(amount, 5)
+                end
+                integer feed = Feed(segmentSpeed)
+                if feed not= lastSpeed
+                    writer:Write(" F" + feed)
+                    lastSpeed = feed
+                end
+                writer:WriteLine("")
+                totalFilament = totalFilament + amount
+                totalSeconds = totalSeconds + len / segmentSpeed
+                posX = x
+                posY = y
+            end
+            i = i + 1
+        end
+        if outerLoop and wipeDistance > 0
+            Wipe(path)
+        end
+    end
+
+    // After an outer wall loop: keep going along the start of the loop for
+    // wipeDistance mm without extruding, retracting along the way, so the
+    // seam is smoothed over instead of left with a blob, and nothing oozes
+    // on the way to the next path. Done at 80% of the travel speed, like
+    // Bambu Studio (the printer slows the move if the retraction can't keep up).
+    private action Wipe(Contour path)
+        integer n = path:GetSize()
+        if dryRun or retracted or n < 2
+            return now
+        end
+        number total = utils:Min2(wipeDistance, utils:PathLength(path))
+        if total < 0.05
+            return now
+        end
+        boolean pull = retractLength > 0 and TakeRetract()
+        number wipeSpeed = travelSpeed * 0.8
+        number done = 0.0
+        number pulled = 0.0
+        integer k = 1
+        integer guard = 0
+        repeat while done < total - 0.0001 and guard <= n
+            integer target = k mod n
+            number tx = path:xs:Get(target) + offsetX
+            number ty = path:ys:Get(target) + offsetY
+            number dx = tx - posX
+            number dy = ty - posY
+            number dist = math:SquareRoot(dx * dx + dy * dy)
+            if dist > 0.0001
+                number step = utils:Min2(dist, total - done)
+                number x = posX + dx * step / dist
+                number y = posY + dy * step / dist
+                writer:Write("G1 X")
+                WriteFixed(x, 3)
+                writer:Write(" Y")
+                WriteFixed(y, 3)
+                if pull
+                    number back = retractLength * step / total
+                    if done + step >= total - 0.0001
+                        back = retractLength - pulled
+                    end
+                    writer:Write(" E-")
+                    WriteFixed(back, 5)
+                    pulled = pulled + back
+                end
+                integer feed = Feed(wipeSpeed)
+                if feed not= lastSpeed
+                    writer:Write(" F" + feed)
+                    lastSpeed = feed
+                end
+                writer:WriteLine("")
+                totalSeconds = totalSeconds + step / wipeSpeed
+                posX = x
+                posY = y
+                done = done + step
+            end
+            k = k + 1
+            guard = guard + 1
+        end
+        if pull
+            if pulled < retractLength - 0.00001
+                Line("G1 E-" + Fixed(retractLength - pulled, 5) + " F" + Feed(retractSpeed))
+            end
+            retracted = true
+            lastSpeed = -1
+        end
+    end
+
+    // ------------------------------------------------------------ overhangs
+
+    // Works out, for every wall segment of every path, the speed its
+    // overhang allows (segmentCap / capStart). Nothing is stored unless
+    // overhang speeds and the model's outlines were given.
+    private action PlanOverhangs(Array<Contour> paths)
+        segmentCap:Empty()
+        capStart:Empty()
+        belowLayer = -2
+        boolean active = haveOutlines and (overhangSpeed25 > 0 or overhangSpeed50 > 0 or overhangSpeed75 > 0)
+        integer i = 0
+        repeat while i < paths:GetSize()
+            Contour path = paths:Get(i)
+            integer layer = path:planeIndex
+            boolean wall = path:role = roles:OUTER_WALL or path:role = roles:INNER_WALL
+            if active and wall and layer >= 1 and path:GetSize() >= 2
+                capStart:Add(segmentCap:GetSize())
+                PrepareBelow(layer - 1)
+                integer n = path:GetSize()
+                integer segments = n - 1
+                if path:closed
+                    segments = n
+                end
+                integer s = 0
+                repeat while s < segments
+                    integer k = s + 1
+                    if k = n
+                        k = 0
+                    end
+                    number mx = (path:xs:Get(s) + path:xs:Get(k)) / 2.0
+                    number my = (path:ys:Get(s) + path:ys:Get(k)) / 2.0
+                    segmentCap:Add(OverhangCap(Unsupported(mx, my, SegmentWidth(path, s))))
+                    s = s + 1
+                end
+            else
+                capStart:Add(-1)
+            end
+            i = i + 1
+        end
+    end
+
+    // The speed cap for segment `segment` of path `index` (0 = none).
+    private action SegmentCap(integer index, integer segment) returns number
+        if index < 0 or index >= capStart:GetSize()
+            return 0.0
+        end
+        integer start = capStart:Get(index)
+        if start < 0
+            return 0.0
+        end
+        return segmentCap:Get(start + segment)
+    end
+
+    // The speed for a share of the line width hanging in the air.
+    private action OverhangCap(number unsupported) returns number
+        if unsupported >= 0.75
+            return overhangSpeed75
+        elseif unsupported >= 0.5
+            return overhangSpeed50
+        elseif unsupported >= 0.25
+            return overhangSpeed25
+        end
+        return 0.0
+    end
+
+    // Loads the outlines of `layer` and their bounding boxes, unless they
+    // are already loaded.
+    private action PrepareBelow(integer layer)
+        if layer = belowLayer
+            return now
+        end
+        belowLayer = layer
+        belowLoops = outlineLayers:GetLayer(layer)
+        belowLowX:Empty()
+        belowHighX:Empty()
+        belowLowY:Empty()
+        belowHighY:Empty()
+        integer c = 0
+        repeat while c < belowLoops:GetSize()
+            Contour loop = belowLoops:Get(c)
+            number lowX = 0.0
+            number highX = 0.0
+            number lowY = 0.0
+            number highY = 0.0
+            integer v = 0
+            repeat while v < loop:GetSize()
+                number vx = loop:xs:Get(v)
+                number vy = loop:ys:Get(v)
+                if v = 0 or vx < lowX
+                    lowX = vx
+                end
+                if v = 0 or vx > highX
+                    highX = vx
+                end
+                if v = 0 or vy < lowY
+                    lowY = vy
+                end
+                if v = 0 or vy > highY
+                    highY = vy
+                end
+                v = v + 1
+            end
+            belowLowX:Add(lowX)
+            belowHighX:Add(highX)
+            belowLowY:Add(lowY)
+            belowHighY:Add(highY)
+            c = c + 1
+        end
+    end
+
+    // How much of a line centred on (x, y) has nothing under it, as a share
+    // of the line width (0 to 1), measured against the outlines loaded by
+    // PrepareBelow. A line whose centre sits on the edge below is half
+    // unsupported; one a half line width or more inside is fully supported.
+    private action Unsupported(number x, number y, number width) returns number
+        // only edges within a line width matter: further in is fully
+        // supported, further out fully in the air
+        number reach = width
+        number nearest2 = reach * reach
+        boolean inside = false
+        integer c = 0
+        repeat while c < belowLoops:GetSize()
+            Contour loop = belowLoops:Get(c)
+            integer n = loop:GetSize()
+            boolean near = x >= belowLowX:Get(c) - reach and x <= belowHighX:Get(c) + reach
+            if near
+                near = y >= belowLowY:Get(c) - reach and y <= belowHighY:Get(c) + reach
+            end
+            if n >= 3 and near
+                // even-odd: holes are loops too
+                if loop:ContainsPoint(x, y)
+                    inside = not inside
+                end
+                integer j = n - 1
+                integer k = 0
+                repeat while k < n
+                    number ax = loop:xs:Get(j)
+                    number ay = loop:ys:Get(j)
+                    number bx = loop:xs:Get(k)
+                    number by = loop:ys:Get(k)
+                    // skip edges whose box is out of reach
+                    boolean skip = (ax < x - reach and bx < x - reach) or (ax > x + reach and bx > x + reach)
+                    if not skip
+                        skip = (ay < y - reach and by < y - reach) or (ay > y + reach and by > y + reach)
+                    end
+                    if not skip
+                        number d2 = utils:SegmentDistance2(x, y, ax, ay, bx, by)
+                        if d2 < nearest2
+                            nearest2 = d2
+                        end
+                    end
+                    j = k
+                    k = k + 1
+                end
+            end
+            c = c + 1
+        end
+        number d = math:SquareRoot(nearest2)
+        number share = 0.0
+        if inside
+            share = (width / 2.0 - d) / width
+        else
+            share = (width / 2.0 + d) / width
+        end
+        if share < 0
+            return 0.0
+        end
+        if share > 1
+            return 1.0
+        end
+        return share
+    end
+
+    // Seconds the overhang slowdown adds to a path, at the speed each of its segments is printed.
+    private action OverhangSeconds(integer index, Contour path, integer layer, number factor, boolean floored) returns number
+        if index < 0 or index >= capStart:GetSize()
+            return 0.0
+        end
+        if capStart:Get(index) < 0
+            return 0.0
+        end
+        number extra = 0.0
+        integer n = path:GetSize()
+        integer segments = n - 1
+        if path:closed
+            segments = n
+        end
+        integer s = 0
+        repeat while s < segments
+            integer k = s + 1
+            if k = n
+                k = 0
+            end
+            number cap = SegmentCap(index, s)
+            if cap > 0
+                number speed = SegmentPrintSpeed(path, layer, s, factor, floored)
+                if cap < speed
+                    number dx = path:xs:Get(k) - path:xs:Get(s)
+                    number dy = path:ys:Get(k) - path:ys:Get(s)
+                    number len = math:SquareRoot(dx * dx + dy * dy)
+                    extra = extra + len / cap - len / speed
+                end
+            end
+            s = s + 1
+        end
+        return extra
+    end
+
+    // calculates the width of a segment
+    // adative path: the mean of both end points
+    // uniform path: default line width
+    private action SegmentWidth(Contour path, integer s) returns number
+        if path:IsAdaptive()
+            integer k = (s + 1) mod path:GetSize()
+            return (path:ws:Get(s) + path:ws:Get(k)) / 2.0
+        end
+        return lineWidth
+    end
+
+    // speed for a segment
+    private action SegmentSpeed(Contour path, integer layer, integer s) returns number
+        number speed = BaseSpeed(path, layer)
+        // capped by the hotend's melt limit at that segment's own width
+        if maxFlow > 0
+            speed = utils:Min2(speed, maxFlow / (SegmentWidth(path, s) * layerHeight * flow * RoleFlow(path)))
+        end
+        return speed
+    end
+
+    // printing speed for a segment
+    // includes slow-down for cooling and uses minPrintSpeed when floored
+    private action SegmentPrintSpeed(Contour path, integer layer, integer s, number factor, boolean floored) returns number
+        number speed = SegmentSpeed(path, layer, s) * factor
+        if floored
+            speed = utils:Max2(speed, minPrintSpeed)
+        end
+        return speed
+    end
+
+    // adaptive path time segment by segment
+    private action PathSeconds(Contour path, integer layer, number factor, boolean floored) returns number
+        if not path:IsAdaptive()
+            return utils:PathLength(path) / SegmentPrintSpeed(path, layer, 0, factor, floored)
+        end
+
+        number time = 0.0
+        integer size = path:GetSize()
+        integer segments = size - 1
+        if path:closed
+            segments = size
+        end
+
+        integer s = 0
+        repeat while s < segments
+            integer k = (s + 1) mod size
+            number dx = path:xs:Get(k) - path:xs:Get(s)
+            number dy = path:ys:Get(k) - path:ys:Get(s)
+            time = time + math:SquareRoot(dx * dx + dy * dy) / SegmentPrintSpeed(path, layer, s, factor, floored)
+            s = s + 1
+        end
+        return time
+    end
+
+    // The name Bambu Studio's preview gives a path (see PathRole:GetBambuFeatureName):
+    // solid fill on the first layer is its bottom surface, and the short
+    // lines PathGenerator marks keepShort (gap fill, thin-part center lines
+    // and dots) are gap infill.
+    private action BambuFeature(Contour path, integer layer) returns text
+        if path:role = roles:SKIN
+            if path:keepShort
+                return "Gap infill"
+            elseif layer = 0
+                return "Bottom surface"
+            end
+        elseif path:role = roles:SKIRT and brim
+            return "Brim"
+        end
+        return roles:GetBambuFeatureName(path:role)
+    end
+
+    // Writes Bambu Studio's "; FEATURE: " comment when the feature changes
+    // (Bambu extras only).
+    private action Feature(text name)
+        if not bambu or name = lastFeature
+            return now
+        end
+        Line("; FEATURE: " + name)
+        lastFeature = name
+    end
+
+    // Extrusion multiplier for a path's role, on top of SetFlow: 1 except
+    // for top surfaces and ironing. Ironing lines lie ironingSpacing apart
+    // instead of a line width, so their share of a layer is spread over
+    // that much less width.
+    private action RoleFlow(Contour path) returns number
+        if path:role = roles:TOP_SURFACE
+            return topSurfaceFlow
+        elseif path:role = roles:IRONING
+            return ironingFlow * ironingSpacing / lineWidth
+        end
+        return 1.0
+    end
+
+    private action BaseSpeed(Contour path, integer layer) returns number
+        if layer = 0
+            if path:role = roles:TOP_SURFACE
+                return utils:Min2(firstLayerSpeed, topSurfaceSpeed)
+            elseif path:role = roles:IRONING
+                return utils:Min2(firstLayerSpeed, ironingSpeed)
+            end
+            return firstLayerSpeed
+        end
+        if path:role = roles:OUTER_WALL
+            return outerWallSpeed
+        elseif path:role = roles:INNER_WALL
+            return innerWallSpeed
+        elseif path:role = roles:SKIN
+            return skinSpeed
+        elseif path:role = roles:TOP_SURFACE
+            return topSurfaceSpeed
+        elseif path:role = roles:IRONING
+            return ironingSpeed
+        elseif path:role = roles:SKIRT
+            return firstLayerSpeed
+        elseif roles:IsSupport(path:role)
+            return supportSpeed
+        end
+        return infillSpeed
+    end
+
+    private action LayerFactor(integer layer) returns number
+        if layer < 0 or layer >= layerFactor:GetSize()
+            return 1.0
+        end
+        return layerFactor:Get(layer)
+    end
+
+    // Works out each layer's time: printing at normal speed plus everything
+    // else (travel, retracts, Z hops, the layer change). Layers under
+    // minLayerTime have their printing slowed (factor < 1) so the whole
+    // layer reaches it. Whatever the minPrintSpeed floor still leaves short
+    // becomes a cooling pause after the layer (see CoolDown).
+    private action PlanLayerSpeeds(Array<Contour> paths)
+        layerFactor:Empty()
+        layerDwell:Empty()
+        slowedLayers = 0
+        dwellLayers = 0
+        integer top = -1
+        integer i = 0
+        repeat while i < paths:GetSize()
+            Contour path = paths:Get(i)
+            if path:planeIndex > top
+                top = path:planeIndex
+            end
+            i = i + 1
+        end
+        // seconds spent extruding, and seconds spent on everything else
+        NumberBuffer seconds
+        NumberBuffer overhead
+        // extra seconds the overhang slowdown adds (it isn't stretched by
+        // the cooling slowdown, so it is kept apart from `seconds`)
+        NumberBuffer overhangTime
+        i = 0
+        repeat while i <= top
+            seconds:Add(0.0)
+            overhead:Add(0.0)
+            overhangTime:Add(0.0)
+            i = i + 1
+        end
+
+        // a retract and its unretract
+        number retractTime = 0.0
+        if retractLength > 0 and retractSpeed > 0
+            retractTime = 2.0 * retractLength / retractSpeed
+        end
+        number lastX = 0.0
+        number lastY = 0.0
+        boolean haveLast = false
+        integer lastPlane = -1
+        i = 0
+        repeat while i < paths:GetSize()
+            Contour path2 = paths:Get(i)
+            integer pl = path2:planeIndex
+            if pl >= 0 and path2:GetSize() >= 2
+                number t = seconds:Get(pl) + PathSeconds(path2, pl, 1.0, false)
+                seconds:Set(pl, t)
+                overhangTime:Set(pl, overhangTime:Get(pl) + OverhangSeconds(i, path2, pl, 1.0, false))
+
+                number extra = 0.0
+                if pl not= lastPlane
+                    // layer change: always retracts, Z moves at 10 mm/s (F600)
+                    extra = extra + retractTime + layerHeight / 10.0
+                    lastPlane = pl
+                end
+                if haveLast
+                    number tdx = path2:HeadX() - lastX
+                    number tdy = path2:HeadY() - lastY
+                    number hop = math:SquareRoot(tdx * tdx + tdy * tdy)
+                    extra = extra + hop / travelSpeed
+                    if hop > minTravelForRetract
+                        extra = extra + retractTime
+                        if zHop > 0 and hop > zHopMinTravel
+                            extra = extra + 2.0 * zHop / 10.0
+                        end
+                    end
+                end
+                overhead:Set(pl, overhead:Get(pl) + extra)
+
+                // closed loops end where they started
+                if path2:closed
+                    lastX = path2:HeadX()
+                    lastY = path2:HeadY()
+                else
+                    lastX = path2:TailX()
+                    lastY = path2:TailY()
+                end
+                haveLast = true
+            end
+            i = i + 1
+        end
+
+        // slow-down factor: printing time stretched to fill what the
+        // overhead leaves of minLayerTime. Overhang slowdown doesn't count, so a layer with
+        // slow overhangs still slows its other walls like its neighbours (no speed jump, no band)
+        i = 0
+        repeat while i <= top
+            number printing = seconds:Get(i)
+            number other = overhead:Get(i)
+            number factor = 1.0
+            if minLayerTime > 0 and printing > 0 and printing + other < minLayerTime
+                factor = printing / (minLayerTime - other)
+                slowedLayers = slowedLayers + 1
+            end
+            layerFactor:Add(factor)
+            i = i + 1
+        end
+
+        // what the layer really takes once the minPrintSpeed floor is applied
+        // (the same formula WritePath uses)
+        NumberBuffer actual
+        i = 0
+        repeat while i <= top
+            actual:Add(overhead:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < paths:GetSize()
+            Contour path3 = paths:Get(i)
+            integer pl3 = path3:planeIndex
+            if pl3 >= 0 and path3:GetSize() >= 2
+                actual:Set(pl3, actual:Get(pl3) + PathSeconds(path3, pl3, layerFactor:Get(pl3), true) + OverhangSeconds(i, path3, pl3, layerFactor:Get(pl3), true))
+            end
+            i = i + 1
+        end
+
+        layerTime:Empty()
+        estimatedSeconds = 0.0
+        i = 0
+        repeat while i <= top
+            number layerSeconds = actual:Get(i)
+            number dwell = 0.0
+            // the last layer has nothing above it, so it never waits
+            if coolLift > 0 and minLayerTime > 0 and seconds:Get(i) > 0 and i < top
+                if minLayerTime - layerSeconds >= minDwell
+                    dwell = minLayerTime - layerSeconds
+                    dwellLayers = dwellLayers + 1
+                end
+            end
+            layerDwell:Add(dwell)
+            layerTime:Add(layerSeconds + dwell)
+            estimatedSeconds = estimatedSeconds + layerSeconds + dwell
+            i = i + 1
+        end
+    end
+
+    private action LayerDwell(integer layer) returns number
+        if layer < 0 or layer >= layerDwell:GetSize()
+            return 0.0
+        end
+        return layerDwell:Get(layer)
+    end
+
+    // Cooling pause after `layer` (planned in PlanLayerSpeeds): retract,
+    // lift, park beside the model so the hot nozzle isn't sitting over the
+    // tiny layer, and wait. The next layer's first travel brings the nozzle
+    // back and down (TravelTo already handles starting high).
+    private action CoolDown(integer layer)
+        if dryRun
+            return now
+        end
+        number dwell = LayerDwell(layer)
+        if dwell <= 0
+            return now
+        end
+        Retract()
+        number upZ = utils:Min2(posZ + coolLift, bedSizeZ)
+        if upZ > posZ
+            MoveZ(upZ)
+        end
+
+        // beside the model, never over it, and always on the bed
+        number parkX = modelMaxX + coolClear
+        if parkX > bedSizeX - 1.0
+            parkX = modelMinX - coolClear
+        end
+        parkX = utils:Max2(1.0, utils:Min2(parkX, bedSizeX - 1.0))
+        number away = utils:AbsNum(parkX - posX)
+        SetAccel(accelTravel)
+        integer feed = Feed(travelSpeed)
+        Line("G0 X" + Fixed(parkX, 3) + " Y" + Fixed(posY, 3) + " F" + feed)
+        lastSpeed = feed
+        totalSeconds = totalSeconds + away / travelSpeed
+        posX = parkX
+
+        // the trip out, the trip back and the lift all count as cooling time
+        number left = dwell - 2.0 * away / travelSpeed - 2.0 * coolLift / 10.0
+        if left > 0
+            Line("G4 P" + cast(integer, left * 1000.0 + 0.5) + " ;let layer " + layer + " cool")
+            totalSeconds = totalSeconds + left
+        end
+    end
+
+    // Estimated printing time of all layers below `layer`.
+    private action TimeBefore(integer layer) returns number
+        number total = 0.0
+        integer i = 0
+        repeat while i < layer
+            if i < layerTime:GetSize()
+                total = total + layerTime:Get(i)
+            end
+            i = i + 1
+        end
+        return total
+    end
+
+    // Whole minutes, rounded up, never negative.
+    private action MinutesLeft(number seconds) returns integer
+        if seconds <= 0
+            return 0
+        end
+        integer minutes = cast(integer, seconds / 60.0)
+        if cast(number, minutes) * 60.0 < seconds
+            minutes = minutes + 1
+        end
+        return minutes
+    end
+
+    // ------------------------------------------------------------ moves
+
+    // Moves to (x, y) without printing, ending at the layer height.
+    //   - long travels retract; travels longer than zHopMinTravel lift
+    //     by zHop if it's set;
+    //   - on a new layer the nozzle goes up BEFORE moving sideways, and
+    //     comes down only AFTER it has arrived, so it never travels low;
+    //   - the first move after the start code goes sideways at whatever
+    //     height the start code left the nozzle, then down.
+    private action TravelTo(number x, number y, boolean forceRetract, boolean insideInfill)
+        number dx = x - posX
+        number dy = y - posY
+        number len = math:SquareRoot(dx * dx + dy * dy)
+        boolean staysInside = insideInfill and len < infillTravelLimit
+        if len < 0.0001
+            if zPending
+                MoveZ(layerZ)
+            end
+            zPending = false
+            return now
+        end
+        boolean longTravel = len > minTravelForRetract or (forceRetract and len > lineWidth)
+        if staysInside
+            longTravel = false
+        end
+        if longTravel
+            Retract()
+        end
+
+        // height to travel at
+        number travelZ = layerZ
+        if zKnown
+            travelZ = utils:Max2(posZ, layerZ)
+            // hop only while retracted (unless SetZHopNeedsRetract(false)).
+            // A dry run never retracts, so there a long travel is enough.
+            boolean hopAllowed = retracted or not zHopNeedsRetract or (dryRun and longTravel)
+            if zHop > 0 and len > zHopMinTravel and not staysInside and hopAllowed
+                // the hop is measured from the layer, so a nozzle already
+                // parked higher (cooling pause) doesn't go up again
+                travelZ = utils:Max2(travelZ, layerZ + zHop)
+            end
+            if travelZ > posZ
+                MoveZ(travelZ)
+            end
+        end
+
+        SetAccel(accelTravel)
+        integer feed = Feed(travelSpeed)
+        writer:Write("G0 X")
+        WriteFixed(x, 3)
+        writer:Write(" Y")
+        WriteFixed(y, 3)
+        writer:WriteLine(" F" + feed)
+        lastSpeed = feed
+        totalSeconds = totalSeconds + len / travelSpeed
+        posX = x
+        posY = y
+
+        // arrived: down to the layer
+        if not zKnown or posZ not= layerZ
+            MoveZ(layerZ)
+        end
+        zPending = false
+    end
+
+    // Acceleration for a path (0 = don't change it).
+    private action AccelFor(Contour path, integer layer) returns number
+        if layer = 0
+            return accelFirstLayer
+        end
+        if path:role = roles:OUTER_WALL
+            return accelOuterWall
+        elseif path:role = roles:INNER_WALL
+            return accelInnerWall
+        elseif path:role = roles:SKIN
+            return accelSkin
+        elseif roles:IsTopSurface(path:role)
+            if accelTopSurface > 0
+                return accelTopSurface
+            end
+            return accelSkin
+        elseif path:role = roles:SKIRT
+            return accelFirstLayer
+        elseif roles:IsSupport(path:role)
+            return accelSupport
+        end
+        return accelInfill
+    end
+
+    // Sends M204 only when the acceleration actually changes.
+    private action SetAccel(number accel)
+        if accel <= 0 or dryRun
+            return now
+        end
+        integer a = cast(integer, accel + 0.5)
+        if a not= lastAccel
+            Line("M204 S" + a)
+            lastAccel = a
+        end
+    end
+
+    private action MoveZ(number z)
+        writer:Write("G1 Z")
+        WriteFixed(z, 3)
+        writer:WriteLine(" F600")
+        lastSpeed = -1
+        posZ = z
+        zKnown = true
+    end
+
+    private action Retract
+        if dryRun
+            return now
+        end
+        if not retracted
+            if not TakeRetract()
+                return now
+            end
+            writer:Write("G1 E-")
+            WriteFixed(retractLength, 3)
+            writer:WriteLine(" F" + Feed(retractSpeed))
+            retracted = true
+            lastSpeed = -1
+        end
+    end
+
+    // Whether the retraction limit (SetRetractionLimit) allows a retract
+    // now. If it does the retract is counted; if not, the skip is.
+    private action TakeRetract returns boolean
+        // how many retracts happened within the last retractWindow mm of filament?
+        // (the history only grows, so count backwards until out of the window)
+        integer recent = 0
+        integer h = retractHistory:GetSize() - 1
+        boolean inWindow = true
+        repeat while h >= 0 and inWindow
+            if totalFilament - retractHistory:Get(h) < retractWindow
+                recent = recent + 1
+                h = h - 1
+            else
+                inWindow = false
+            end
+        end
+        if recent >= maxRetracts
+            skippedRetracts = skippedRetracts + 1
+            return false
+        end
+        retractHistory:Add(totalFilament)
+        return true
+    end
+
+    private action Unretract
+        if dryRun
+            return now
+        end
+        if retracted
+            writer:Write("G1 E")
+            WriteFixed(retractLength, 3)
+            writer:WriteLine(" F" + Feed(retractSpeed))
+            retracted = false
+            lastSpeed = -1
+        end
+    end
+
+    // ------------------------------------------------------------ setup
+
+    // Shifts everything so the model's footprint is centred on the bed.
+    private action CenterOnBed(Array<Contour> paths)
+        boolean any = false
+        number lowX = 0.0
+        number highX = 0.0
+        number lowY = 0.0
+        number highY = 0.0
+        integer i = 0
+        repeat while i < paths:GetSize()
+            Contour path = paths:Get(i)
+            integer j = 0
+            repeat while j < path:GetSize()
+                number x = path:xs:Get(j)
+                number y = path:ys:Get(j)
+                if not any
+                    lowX = x
+                    highX = x
+                    lowY = y
+                    highY = y
+                    any = true
+                end
+                lowX = utils:Min2(lowX, x)
+                highX = utils:Max2(highX, x)
+                lowY = utils:Min2(lowY, y)
+                highY = utils:Max2(highY, y)
+                j = j + 1
+            end
+            i = i + 1
+        end
+        offsetX = bedCenterX - (lowX + highX) / 2.0
+        offsetY = bedCenterY - (lowY + highY) / 2.0
+        modelMinX = lowX + offsetX
+        modelMaxX = highX + offsetX
+        if highX - lowX > bedSizeX - 10.0 or highY - lowY > bedSizeY - 10.0
+            warnings:Add("The print (" + Fixed(highX - lowX, 1) + " x " + Fixed(highY - lowY, 1)
+                + " mm) doesn't fit on the " + Fixed(bedSizeX, 0) + " x " + Fixed(bedSizeY, 0) + " mm bed with a 5 mm margin.")
+        end
+    end
+
+    // ------------------------------------------------------------ text
+
+    private action Line(text value)
+        writer:WriteLine(value)
+    end
+
+    // mm/s -> mm/min, the unit G-code F values use
+    private action Feed(number mmPerSecond) returns integer
+        return cast(integer, mmPerSecond * 60.0 + 0.5)
+    end
+
+    // Fixed-point text: no scientific notation, which firmware can't parse.
+    private action Fixed(number value, integer decimals) returns text
+        return format:Fixed(value, decimals)
+    end
+
+    /*
+    Writes Fixed(value, decimals) straight to the file, from the digit
+    tables, without making any text: the same rounding as
+    NumberFormatter:Fixed (value * 10^decimals + 0.5, cut to a whole
+    number), the same digits, and no minus sign on a value that rounds to
+    zero. Only 3 and 5 decimals (coordinates and extrusion) use the tables;
+    anything else, and values of 2,000,000,000 or more once scaled, are
+    written with Fixed itself.
+    */
+    private action WriteFixed(number value, integer decimals)
+        if decimals not= 3 and decimals not= 5
+            writer:Write(Fixed(value, decimals))
+            return now
+        end
+        boolean negative = value < 0
+        number magnitude = value
+        if negative
+            magnitude = -value
+        end
+        number scale = 1000.0
+        integer unit = 1000
+        if decimals = 5
+            scale = 100000.0
+            unit = 100000
+        end
+        number rounded = magnitude * scale + 0.5
+        if not (rounded < 2000000000.0)
+            writer:Write(Fixed(value, decimals))
+            return now
+        end
+        integer scaled = cast(integer, rounded)
+        if negative and scaled not= 0
+            writer:Write("-")
+        end
+        integer whole = scaled / unit
+        integer fraction = scaled mod unit
+        if whole < 1000
+            writer:Write(wholeTexts:Get(whole))
+        else
+            writer:Write("" + whole)
+        end
+        writer:Write(".")
+        if decimals = 3
+            writer:Write(threeDigitTexts:Get(fraction))
+        else
+            writer:Write(twoDigitTexts:Get(fraction / 1000))
+            writer:Write(threeDigitTexts:Get(fraction mod 1000))
+        end
+    end
+end

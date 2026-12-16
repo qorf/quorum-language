@@ -1,0 +1,69 @@
+package Libraries.Compute.Statistics.Decisions.Results.Checks
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareSeveralVariancesAroundMeanResult class is the result of
+    Levene's test of equal variances (around the mean).
+
+    Levene's test: whether groups' variances differ, from the absolute
+    deviations from each group's mean (UseMeanAsCenter). From the standard
+    library's CompareVariances.
+
+    The model's significance: F, with (groups - 1) and (n - groups) degrees
+    of freedom, and its p-value.
+
+    A TestResultListener receives it in VisitCompareSeveralVariancesAroundMean.
+
+    How a design leads here:
+        - the kind: GetVarianceCheck (PreparedTest's CHECK_VARIANCES),
+          or the step before a t-test or ANOVA of independent groups (its
+          GetBefore);
+        - the design: categorical inputs and one numerical output;
+        - the options: UseMeanAsCenter(true): each group's mean is the
+          center.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.PreparedTest
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareSeveralVariancesAroundMeanResult
+
+    // an imaginary study's data: Group has three groups (Reading, Video and Tutor), Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    PreparedTest test = design:GetVarianceCheck(frame)
+    test:UseMeanAsCenter(true)
+    TestResult result = test:Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareSeveralVariancesAroundMeanResult variances = cast(CompareSeveralVariancesAroundMeanResult, result)
+    output "F = " + variances:GetStatistic() + ", p = " + variances:GetModelSignificance()
+*/
+class CompareSeveralVariancesAroundMeanResult is TestResult
+
+    /* Returns the check of equal variances in APA style. */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if not HasModelSignificance()
+            return ""
+        end
+        text verdict = " found that the variances did not differ significantly across the groups"
+        if apa:IsSignificant(GetModelSignificance())
+            verdict = " found that the variances differed significantly across the groups"
+        end
+        return "Levene's test" + verdict + ", F(" + apa:Whole(GetDegreesOfFreedom()) + ", " + apa:Whole(GetDenominatorDegreesOfFreedom()) + ") = " +
+            apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance()) + "."
+    end
+
+    /* Calls the listener's VisitCompareSeveralVariancesAroundMean. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareSeveralVariancesAroundMean(me)
+    end
+end

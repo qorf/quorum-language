@@ -20,6 +20,10 @@ use Libraries.Interface.Controls.Charts.Graphics.ChartDrawable
 use Libraries.Language.Errors.CastError
 use Libraries.System.Properties
 use Libraries.Interface.Controls.Charts.Graphics.PlotItem
+use Libraries.Interface.Controls.Charts.Comparisons.PlotComparison
+use Libraries.Interface.Controls.Charts.Comparisons.PlotGroupComparison
+use Libraries.Interface.Controls.Charts.Writers.ViolinPlotWriter
+use Libraries.Interface.Controls.Charts.Graphics.ChartPoint
 
 /*
     The ViolinPlot class is Chart object that inherits from Control and like other
@@ -130,7 +134,13 @@ class ViolinPlot is Chart
                 Icon plotArea
                 plot:SetPlotArea(plotArea)  
 
-                if IsSeparated()
+                if IsSeparatedByPanel()
+                    chartArea = GetSubChartArea(group:GetPanel())
+                    if chartArea = undefined
+                        chartArea = GetChartArea()
+                    end
+                    chartAreaName = chartArea:GetName()
+                elseif IsSeparated()
                     integer j = 0
                     repeat while j < GetNumberOfChartAreas()
                         if IsSeparatedBySeries()
@@ -308,7 +318,9 @@ class ViolinPlot is Chart
                 plotDescription = plotDescription + medianDot:GetDescription() + ","
                 plotDescription = plotDescription + " data ranges from " + minimumLine:GetDescription() + " to " + maximumLine:GetDescription() + ", "
 
-                if IsSeparated() 
+                if IsSeparatedByPanel()
+                    plotDescription = plotDescription + (k+1) + " of " + group:GetSize() + " plots inside " + groupname + " group in " + chartAreaName + "."
+                elseif IsSeparated() 
                     if IsSeparatedBySeries()
                         plotDescription = plotDescription + (i+1) + " of " + plotGroups:GetSize() + " plots inside " + chartAreaName + " chart area."
                     elseif IsSeparatedByFactor()
@@ -352,6 +364,11 @@ class ViolinPlot is Chart
             // Area covering entire group panel
             group:SetName(group:GetName() + " group, ")
             group:SetDescription((i+1) + " of " + plotGroups:GetSize() + " groups, has " + group:GetSize() + " violin plots.")
+            if IsSeparatedByPanel() and chartArea not= GetChartArea()
+                integer position = chartArea:GetChartAreaItems():GetSize()
+                group:SetDescription((position+1) + " of " + GetNumberOfPlotGroupsInPanel(group:GetPanel()) + " groups in " + chartAreaName + ", has " + group:GetSize() + " violin plots.")
+                chartArea:AddChartAreaItem(group)
+            end
             group:SetInputGroup("Chart")
             group:SetFocusable(true)
             group:SetAccessibilityCode(parent:Item:ITEM)
@@ -388,6 +405,21 @@ class ViolinPlot is Chart
             end
             AddChartAreaInstructions(GetChartArea():GetDescription())
         end
+    end
+
+    /*
+        Returns the number of plot groups whose panel name is the given name.
+    */
+    private action GetNumberOfPlotGroupsInPanel(text panelName) returns integer
+        integer count = 0
+        integer i = 0
+        repeat while i < plotGroups:GetSize()
+            if plotGroups:Get(i):GetPanel() = panelName
+                count = count + 1
+            end
+            i = i + 1
+        end
+        return count
     end
 
     private action CheckIfInteger(number value) returns boolean
@@ -474,7 +506,7 @@ ApplySelectionBoxAroundItem(temp, 5)
             PlotItem plotItem = cast(PlotItem, item)
             ApplySelectionBoxAroundItem(item, 5)
 if not ShowAnnotations()
-                ShowSelectionAnnotation(item," " + plotItem:GetPlotValue()+" ",item:GetWidth() + 8, item:GetHeight()/2-20)
+                ShowSelectionAnnotation(item," " + FormatSelectionValue(GetHorizontalFlag(), plotItem:GetPlotValue(), "" + plotItem:GetPlotValue()) + " ",item:GetWidth() + 8, item:GetHeight()/2-20)
             end
         elseif item is ChartPoint
             ChartPoint medianPoint = cast(ChartPoint, item)
@@ -586,12 +618,15 @@ if not ShowAnnotations()
 
     /* 
         Max and min value will track the highest and lowest values and limit the axis controls to not pass that value.
+
+        On a clamped axis (call SetXAxisClamped(true) first) the maximum can
+        be inside the data, and the plots are cut there.
     */ 
     action SetXAxisMaximum(number max)
         if GetVerticalFlag()
             parent:Chart:SetXAxisMaximum(max)
         else
-            if max >= maxValue
+            if max >= maxValue or IsXAxisClamped()
                 parent:Chart:SetXAxisMaximum(max)
             else
                 output "X-axis maximum cannot be below the highest plot value: " + maxValue
@@ -600,13 +635,17 @@ if not ShowAnnotations()
     end
     /*
         Set the x axis minumum for the violin plot.
+
+        On a clamped axis (call SetXAxisClamped(true) first) the minimum can
+        be inside the data, and the plots are cut there.
+
         Attribute Parameter min the min value on the axis.
     */
     action SetXAxisMinimum(number min)
         if GetVerticalFlag()
             parent:Chart:SetXAxisMinimum(min)
         else
-            if min <= minValue
+            if min <= minValue or IsXAxisClamped()
                 parent:Chart:SetXAxisMinimum(min)
             else
                 output "X-axis minimum cannot be above the lowest plot value: " + minValue
@@ -615,13 +654,17 @@ if not ShowAnnotations()
     end
     /*
         Set the y axis maximum for the violin plot.
+
+        On a clamped axis (call SetYAxisClamped(true) first) the maximum can
+        be inside the data, and the plots are cut there.
+
         Attribute Parameter max the maximum value on the axis.
     */
     action SetYAxisMaximum(number max)
         if GetHorizontalFlag()
             parent:Chart:SetYAxisMaximum(max)
         else
-            if max >= maxValue
+            if max >= maxValue or IsYAxisClamped()
                 parent:Chart:SetYAxisMaximum(max)
             else
                 output "Y-axis maximum cannot be below highest plot maximum value: " + maxValue
@@ -630,13 +673,17 @@ if not ShowAnnotations()
     end
     /*
         Set the y axis minumum for the violin plot.
+
+        On a clamped axis (call SetYAxisClamped(true) first) the minimum can
+        be inside the data, and the plots are cut there.
+
         Attribute Parameter min the min value on the axis
     */
     action SetYAxisMinimum(number min)
         if GetHorizontalFlag()
             parent:Chart:SetYAxisMinimum(min)
         else
-            if min <= minValue
+            if min <= minValue or IsYAxisClamped()
                 parent:Chart:SetYAxisMinimum(min)
             else
                 output "Y-axis minimum cannot be above the lowest plot value: " + minValue
@@ -706,7 +753,16 @@ if not ShowAnnotations()
             GetLegend():GenerateInfoTree(me, chartArea, yAxis, xAxis)
         end
 
-        if IsSeparated()
+        if IsSeparatedByPanel()
+            LinkPanelNavigation(summary, "groups")
+            integer g = 0
+            repeat while g < plotGroups:GetSize()
+                PlotGroup panelGroup = plotGroups:Get(g)
+                panelGroup:SetDisplayName(panelGroup:GetName())
+                AddPlots(summary, panelGroup, panelGroup:GetPlots())
+                g = g + 1
+            end
+        elseif IsSeparated()
             //Chart Areas
             integer subAreaCount = GetLegend():GetSeriesList():GetSize()
             if GetNumberOfChartAreas() > 0

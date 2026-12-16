@@ -1,0 +1,738 @@
+package Libraries.Data.Documents
+
+use Libraries.Containers.Array
+use Libraries.Language.Support.TextBuilder
+
+/*
+    Document is a rich text document, in a form that doesn't depend on any
+    file format. Readers turn Markdown, Word and Pages files into a
+    Document, writers turn a Document into those formats, a web page or a
+    PDF, and a RichTextBox shows one.
+
+    A document is a tree of DocumentNode objects. Its children are blocks:
+    headings, paragraphs, lists, quotes, code, tables, dividers and page
+    breaks. Blocks that hold text hold inline nodes: plain text, strong
+    text, emphasis, links, pictures and the like.
+
+    A document can be written the same way as a Quorum web page, with
+    Title, Section, Paragraph, BulletList and ListItem. Actions that make
+    text return a DocumentText to add styled pieces:
+
+    Attribute: Example
+    use Libraries.Data.Documents.Document
+
+    Document document
+    document:SetLanguage("en")
+    document:Title("Rich Text")
+    document:Section("Reading files")
+    document:Paragraph("Quorum reads "):Strong("three"):Text(" kinds of files:")
+    document:BulletList()
+    document:ListItem("Markdown")
+    document:ListItem("Word"):Text(", with "):Emphasis("styles")
+    output document:ToDebugText()
+*/
+class Document is DocumentNode
+    text title = ""
+    text language = ""
+    text author = ""
+    text description = ""
+    text sourceText = ""
+    text sourceTextFingerprint = ""
+    text leadingSource = ""
+    text lineEnding = ""
+    text sourceFormat = ""
+    Object origin = undefined
+
+    /*
+        The list ListItem adds to, and the lists outside it, for nesting.
+    */
+    DocumentNode currentList = undefined
+    Array<DocumentNode> outerLists
+
+    /*
+        Returns the document's title, or an empty text if it has none.
+
+        Attribute: Returns The title.
+    */
+    action GetTitle returns text
+        return title
+    end
+
+    /*
+        Sets the document's title, which formats store apart from the text:
+        a web page's title, a Word document's title property, a PDF's title.
+        Title() also sets it, if it is empty.
+
+        Attribute: Parameter value The title.
+    */
+    action SetTitle(text value)
+        title = value
+    end
+
+    /*
+        Returns the title to show for the document: its title if it has one,
+        otherwise the text of its first heading, otherwise an empty
+        text.
+
+        Attribute: Returns The title.
+    */
+    action GetTitleOrFirstHeading returns text
+        if not title:IsEmpty()
+            return title
+        end
+        RichTextConstants constants
+        integer i = 0
+        repeat while i < GetChildCount()
+            DocumentNode child = GetChild(i)
+            if child:GetKind() = constants:HEADING
+                return child:GetText()
+            end
+            i = i + 1
+        end
+        return ""
+    end
+
+    /*
+        Gives a document with no title the text of its first level 1
+        heading as its title, as readers do for formats that keep no title
+        of their own. A document that has a title keeps it.
+
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("A note first.")
+        document:Heading(1, "Garden notes")
+        document:SetTitleFromHeading()
+        output document:GetTitle()
+    */
+    action SetTitleFromHeading
+        if not title:IsEmpty()
+            return now
+        end
+        RichTextConstants constants
+        integer i = 0
+        repeat while i < GetChildCount()
+            DocumentNode child = GetChild(i)
+            if child:GetKind() = constants:HEADING
+                Heading heading = cast(Heading, child)
+                if heading:GetLevel() = constants:MINIMUM_HEADING_LEVEL
+                    title = child:GetText()
+                    return now
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns the document's main language, such as en or es-MX, or an
+        empty text.
+
+        Attribute: Returns The language code.
+    */
+    action GetLanguage returns text
+        return language
+    end
+
+    /*
+        Sets the document's main language, such as en or es-MX. Screen
+        readers use it to pronounce the text.
+
+        Attribute: Parameter value The language code.
+    */
+    action SetLanguage(text value)
+        language = value
+    end
+
+    /*
+        Returns the name of the document's author, or an empty text.
+
+        Attribute: Returns The author.
+    */
+    action GetAuthor returns text
+        return author
+    end
+
+    /*
+        Sets the name of the document's author.
+
+        Attribute: Parameter value The author.
+    */
+    action SetAuthor(text value)
+        author = value
+    end
+
+    /*
+        Returns the document's description, a summary that formats store
+        apart from the text, or an empty text.
+
+        Attribute: Returns The description.
+    */
+    action GetDocumentDescription returns text
+        return description
+    end
+
+    /*
+        Sets the document's description, a summary that formats store apart
+        from the text.
+
+        Attribute: Parameter value The description.
+    */
+    action SetDocumentDescription(text value)
+        description = value
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterDocument(me)
+            WalkChildren(listener)
+        end
+        listener:ExitDocument(me)
+    end
+
+    /*
+        Returns DOCUMENT from RichTextConstants, the kind of every Document.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:DOCUMENT
+    end
+
+    /*
+        Returns "Document", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "Document"
+    end
+
+    /*
+        Returns true, since a document is a block.
+
+        Attribute: Returns True.
+    */
+    action IsBlock returns boolean
+        return true
+    end
+
+    /*
+        Returns Document, followed by its title, language and author when
+        they are not empty, escaped.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "Document"
+        if not title:IsEmpty()
+            result = result + " title=" + EscapeText(title)
+        end
+        if not language:IsEmpty()
+            result = result + " language=" + EscapeText(language)
+        end
+        if not author:IsEmpty()
+            result = result + " author=" + EscapeText(author)
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this Document and everything inside it: a new Document
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        Document copy
+        copy:SetTitle(title)
+        copy:SetLanguage(language)
+        copy:SetAuthor(author)
+        copy:SetDocumentDescription(description)
+        copy:SetSourceText(sourceText, sourceTextFingerprint)
+        copy:SetLeadingSource(leadingSource)
+        copy:SetLineEnding(lineEnding)
+        copy:SetSourceFormat(sourceFormat)
+        copy:SetOrigin(origin)
+        CopyContentsInto(copy)
+        return copy
+    end
+
+    /*
+        Adds a block at the end of the document, and ends the current list.
+
+        Attribute: Parameter block The block to add.
+    */
+    action AddBlock(DocumentNode block)
+        EndLists()
+        Add(block)
+    end
+
+    /*
+        Ends the current list and any lists it is nested in, so the next
+        ListItem starts a new list.
+    */
+    private action EndLists
+        currentList = undefined
+        outerLists:Empty()
+    end
+
+    /*
+        Returns a writer that adds text to a node, with no outer writer for
+        End to return to.
+
+        Attribute: Parameter node The node to write into.
+        Attribute: Returns The writer.
+    */
+    private action Writer(DocumentNode node) returns DocumentText
+        DocumentText writer
+        writer:SetTarget(node, undefined)
+        return writer
+    end
+
+    /*
+        Adds a heading at a level from 1 to 6 and returns a writer for its
+        text.
+
+        Attribute: Parameter level The heading's level.
+        Attribute: Parameter headingText The heading's words.
+        Attribute: Returns A writer to add more to the heading.
+    */
+    action Heading(integer level, text headingText) returns DocumentText
+        Heading heading
+        heading:SetLevel(level)
+        AddBlock(heading)
+        DocumentText writer = Writer(heading)
+        if not headingText:IsEmpty()
+            writer:Text(headingText)
+        end
+        return writer
+    end
+
+    /*
+        Adds the document's title, a level 1 heading, and sets the title
+        property if it is empty.
+
+        Attribute: Parameter headingText The title.
+        Attribute: Returns A writer to add more to the heading.
+    */
+    action Title(text headingText) returns DocumentText
+        if title:IsEmpty()
+            title = headingText
+        end
+        return Heading(1, headingText)
+    end
+
+    /*
+        Adds a level 2 heading, which starts a section.
+
+        Attribute: Parameter headingText The heading's words.
+        Attribute: Returns A writer to add more to the heading.
+    */
+    action Section(text headingText) returns DocumentText
+        return Heading(2, headingText)
+    end
+
+    /*
+        Adds a level 3 heading, which starts a part of a section.
+
+        Attribute: Parameter headingText The heading's words.
+        Attribute: Returns A writer to add more to the heading.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Section("Reading files")
+        document:Subsection("Markdown")
+    */
+    action Subsection(text headingText) returns DocumentText
+        return Heading(3, headingText)
+    end
+
+    /*
+        Adds a level 4 heading.
+
+        Attribute: Parameter headingText The heading's words.
+        Attribute: Returns A writer to add more to the heading.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Section("Reading files")
+        document:Subsubsection("Links")
+    */
+    action Subsubsection(text headingText) returns DocumentText
+        return Heading(4, headingText)
+    end
+
+    /*
+        Adds a level 5 heading.
+
+        Attribute: Parameter headingText The heading's words.
+        Attribute: Returns A writer to add more to the heading.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Section("Reading files")
+        document:Subsubsubsection("Titles")
+    */
+    action Subsubsubsection(text headingText) returns DocumentText
+        return Heading(5, headingText)
+    end
+
+    /*
+        Adds a paragraph and returns a writer for its text.
+
+        Attribute: Parameter value The paragraph's first words.
+        Attribute: Returns A writer to add more to the paragraph.
+    */
+    action Paragraph(text value) returns DocumentText
+        Paragraph paragraph
+        AddBlock(paragraph)
+        DocumentText writer = Writer(paragraph)
+        if not value:IsEmpty()
+            writer:Text(value)
+        end
+        return writer
+    end
+
+    /*
+        Adds an empty paragraph and returns a writer for its text.
+
+        Attribute: Returns A writer for the paragraph.
+    */
+    action Paragraph returns DocumentText
+        return Paragraph("")
+    end
+
+    /*
+        Adds a quote set apart from the text, with one paragraph.
+
+        Attribute: Parameter value The quoted words.
+        Attribute: Returns A writer to add more to the quote.
+    */
+    action Quote(text value) returns DocumentText
+        BlockQuote quote
+        AddBlock(quote)
+        Paragraph paragraph
+        quote:Add(paragraph)
+        DocumentText writer = Writer(paragraph)
+        if not value:IsEmpty()
+            writer:Text(value)
+        end
+        return writer
+    end
+
+    /*
+        Adds lines of computer code.
+
+        Attribute: Parameter codeLanguage The code's language, such as quorum, or an empty text.
+        Attribute: Parameter code The code.
+        Attribute: Returns The code block added, to change it further if needed.
+    */
+    action CodeBlock(text codeLanguage, text code) returns CodeBlock
+        CodeBlock block
+        block:SetLanguage(codeLanguage)
+        block:SetValue(code)
+        AddBlock(block)
+        return block
+    end
+
+    /*
+        Adds a line that marks a break between topics.
+
+        Attribute: Returns The divider added.
+    */
+    action Divider returns Divider
+        Divider divider
+        AddBlock(divider)
+        return divider
+    end
+
+    /*
+        Adds a page break.
+
+        Attribute: Returns The page break added.
+
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.PageBreak
+
+        Document document
+        document:Paragraph("The first page.")
+        PageBreak pageBreak = document:PageBreak()
+        document:Paragraph("The second page.")
+    */
+    action PageBreak returns PageBreak
+        PageBreak pageBreak
+        AddBlock(pageBreak)
+        return pageBreak
+    end
+
+    /*
+        Adds a picture on its own line.
+
+        Attribute: Parameter source The picture's file name or web address.
+        Attribute: Parameter imageDescription What the picture shows, for people who can't see it.
+        Attribute: Returns The picture added, to give it a size or title if needed.
+    */
+    action Image(text source, text imageDescription) returns Image
+        Paragraph paragraph
+        AddBlock(paragraph)
+        Image picture
+        picture:SetSource(source)
+        picture:SetDescription(imageDescription)
+        paragraph:Add(picture)
+        return picture
+    end
+
+    /*
+        Starts a bulleted list. It becomes the current list, so ListItem adds
+        to it, until anything else is added.
+
+        Attribute: Returns The list added.
+    */
+    action BulletList returns BulletList
+        BulletList list
+        AddBlock(list)
+        currentList = list
+        return list
+    end
+
+    /*
+        Starts a numbered list. It becomes the current list, so ListItem adds
+        to it, until anything else is added.
+
+        Attribute: Returns The list added, to set where its numbers start if needed.
+    */
+    action NumberedList returns NumberedList
+        NumberedList list
+        AddBlock(list)
+        currentList = list
+        return list
+    end
+
+    /*
+        Adds an item to the current list, starting a bulleted list if there
+        is none, and returns a writer for its text.
+
+        Attribute: Parameter value The item's words.
+        Attribute: Returns A writer to add more to the item.
+    */
+    action ListItem(text value) returns DocumentText
+        if currentList = undefined
+            BulletList()
+        end
+        ListItem item
+        currentList:Add(item)
+        Paragraph paragraph
+        item:Add(paragraph)
+        DocumentText writer = Writer(paragraph)
+        if not value:IsEmpty()
+            writer:Text(value)
+        end
+        return writer
+    end
+
+    /*
+        Adds an empty item to the current list, starting a bulleted list if
+        there is none, and returns a writer for its text.
+
+        Attribute: Returns A writer for the item.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:NumberedList()
+        document:ListItem():Strong("Read"):Text(" the file")
+    */
+    action ListItem returns DocumentText
+        return ListItem("")
+    end
+
+    /*
+        Starts a bulleted list inside the current list's last item. ListItem
+        adds to it until EndNestedList.
+
+        Attribute: Returns The list added.
+    */
+    action NestedBulletList returns BulletList
+        BulletList list
+        Nest(list)
+        return list
+    end
+
+    /*
+        Starts a numbered list inside the current list's last item. ListItem
+        adds to it until EndNestedList.
+
+        Attribute: Returns The list added.
+    */
+    action NestedNumberedList returns NumberedList
+        NumberedList list
+        Nest(list)
+        return list
+    end
+
+    /*
+        Adds a list inside the last item of the current list and makes it
+        the current list. With no current list, or one with no items yet,
+        the list is added as a block at the end of the document instead.
+
+        Attribute: Parameter list The list to add.
+    */
+    private action Nest(DocumentNode list)
+        if currentList = undefined or currentList:GetChildCount() = 0
+            AddBlock(list)
+            currentList = list
+            return now
+        end
+        DocumentNode lastItem = currentList:GetChild(currentList:GetChildCount() - 1)
+        lastItem:Add(list)
+        outerLists:Add(currentList)
+        currentList = list
+    end
+
+    /*
+        Ends a nested list, so ListItem adds to the list outside it again.
+    */
+    action EndNestedList
+        if outerLists:IsEmpty()
+            currentList = undefined
+        else
+            currentList = outerLists:RemoveFromEnd()
+        end
+    end
+
+    /*
+        Returns the whole document tree as text, one node per line, indented
+        by depth. Tests compare this to check readers, since it doesn't
+        depend on any writer.
+
+        Attribute: Returns The tree as text.
+    */
+    action ToDebugText returns text
+        return GetDebugTree()
+    end
+
+    /* ----- The text the document was read from ----- */
+
+    /*
+        Keeps the whole text the document was read from, and the document's
+        debug text just after reading. A writer that finds the document
+        unchanged (the same debug text) can write that text back exactly.
+
+        Attribute: Parameter original The text that was read.
+        Attribute: Parameter fingerprint The document's debug text after reading.
+    */
+    action SetSourceText(text original, text fingerprint)
+        sourceText = original
+        sourceTextFingerprint = fingerprint
+    end
+
+    /*
+        Returns the whole text the document was read from, or an empty text.
+
+        Attribute: Returns The text.
+    */
+    action GetSourceText returns text
+        return sourceText
+    end
+
+    /*
+        Returns true if the document has the text it was read from and is
+        unchanged since: its debug text is the same as just after reading.
+
+        Attribute: Returns Whether it is unchanged.
+    */
+    action IsSameAsSourceText returns boolean
+        return not sourceTextFingerprint:IsEmpty() and ToDebugText() = sourceTextFingerprint
+    end
+
+    /*
+        Sets the source lines before the first block, such as blank lines
+        and link reference definitions.
+
+        Attribute: Parameter value The lines, each ending with a line feed.
+    */
+    action SetLeadingSource(text value)
+        leadingSource = value
+    end
+
+    /*
+        Returns the source lines before the first block, or an empty text.
+
+        Attribute: Returns The lines.
+    */
+    action GetLeadingSource returns text
+        return leadingSource
+    end
+
+    /*
+        Sets the line ending the source used: a line feed, or a carriage
+        return and a line feed.
+
+        Attribute: Parameter value The line ending.
+    */
+    action SetLineEnding(text value)
+        lineEnding = value
+    end
+
+    /*
+        Returns the line ending the source used, or an empty text if the
+        document wasn't read from text.
+
+        Attribute: Returns The line ending.
+    */
+    action GetLineEnding returns text
+        return lineEnding
+    end
+
+    /*
+        Sets the format the blocks' sources (DocumentNode:SetSource) are
+        in, such as RichTextConstants:SOURCE_MARKDOWN, so that a writer
+        uses only sources in its own format.
+
+        Attribute: Parameter value The format.
+    */
+    action SetSourceFormat(text value)
+        sourceFormat = value
+    end
+
+    /*
+        Returns the format of the blocks' sources, or an empty text.
+
+        Attribute: Returns The format.
+    */
+    action GetSourceFormat returns text
+        return sourceFormat
+    end
+
+    /*
+        Keeps what a reader needs to write the file back with the parts the
+        document doesn't hold, such as a Word file's headers, footers and
+        page setup (WordOrigin). Copies of the document share it.
+
+        Attribute: Parameter value The origin, or undefined.
+    */
+    action SetOrigin(Object value)
+        origin = value
+    end
+
+    /*
+        Returns what SetOrigin kept, or undefined.
+
+        Attribute: Returns The origin.
+    */
+    action GetOrigin returns Object
+        return origin
+    end
+end

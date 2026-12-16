@@ -1,0 +1,405 @@
+package Libraries.Compute.Statistics.Decisions
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Compute.Statistics.DataFrame
+use Libraries.Compute.Statistics.DataFrameColumn
+use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+
+/*
+    A DesignValidator checks a design against its data before a test runs.
+    ModelDesign's RunWith uses one, so every Get and Run action is checked
+    the same way. An error stops the test with a message naming the problem
+    and what to do. A warning lets the test run and goes into the result's
+    notes (TestResult's GetNotes).
+
+    The checks, in the order they run, with their messages:
+
+    Errors
+        - A column in the design twice, or both a variable and the subject
+          identifier: "[column] is in the design twice (as the [role] and
+          the [role]), but each column can have one role." or "[column] is
+          the subject identifier and also the [role], but each column can
+          have one role."
+        - A variable or the subject identifier with no column in the data:
+          "The design's variable [column] has no column in the data frame."
+          or "The subject identifier [column] has no column in the data
+          frame."
+        - A value not in its variable's level order: "The value [value] in
+          [column] (row [n]) isn't one of its levels."
+        - A reference level that isn't one of the variable's levels: "The
+          reference level [level] of [column] isn't one of its levels:
+          [levels]."
+        - A variable with every value missing: "[column] has no values:
+          it's missing in every row."
+        - A categorical or repeated input with one level: "[column] has only
+          one level ([level]), so there's nothing to compare across."
+        - A numerical output with one value: "[column] has the same value
+          ([value]) in every row, so there's no variation to test."
+        - One subject: "Only one subject ([subject]) is in [column], but
+          measurements repeated within subjects need two or more."
+
+    Warnings
+        - A group with fewer than 5 rows: "[column]'s group [level] has only
+          [n] rows; results may be unreliable with groups this small."
+        - Subjects with different numbers of measurements: "[column]'s
+          subjects don't all have the same number of rows ([n] to [m]);
+          subjects with missing measurements may be left out of the test."
+        - A ranked variable holding words with no level order: "[column] is
+          ranked but holds words with no level order, so its levels are
+          ranked alphabetically; SetLevelOrder gives their real order."
+
+    Checks that need a model's own work (for example, terms that can be made
+    from other terms) stay in the models, with their own messages.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.DesignValidator
+
+    DataFrame frame
+    frame:Load("Data.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    DesignValidator validator
+    validator:Validate(design, frame)
+    output validator:GetWarnings()
+*/
+class DesignValidator
+    // A group with fewer rows than this gets a warning.
+    public constant integer SMALL_GROUP = 5
+    private constant integer NOT_FOUND = -1
+
+    Array<text> warnings
+
+    /*
+        This action checks the design against the data: it stops with a
+        message at the first error, and keeps the warnings for GetWarnings.
+
+        Attribute: Parameter design The design.
+
+        Attribute: Parameter frame The data.
+    */
+    action Validate(ModelDesign design, DataFrame frame)
+        warnings:Empty()
+        Array<ModelVariable> variables = design:GetVariables()
+        text subjectIdentifier = design:GetSubjectIdentifier()
+        CheckRepeatedColumns(variables, subjectIdentifier)
+        CheckColumns(variables, subjectIdentifier, frame)
+        CheckLevels(variables, frame)
+        CheckReferenceLevels(variables, frame)
+        CheckValues(variables, subjectIdentifier, frame)
+        WarnSmallGroups(variables, frame)
+        WarnUnequalMeasurements(variables, subjectIdentifier, frame)
+        WarnUnorderedRankedWords(variables, frame)
+    end
+
+    /* Returns the warnings from the last Validate, separated by spaces, or an empty text. */
+    action GetWarnings returns text
+        text result = ""
+        integer i = 0
+        repeat while i < warnings:GetSize()
+            if i > 0
+                result = result + " "
+            end
+            result = result + warnings:Get(i)
+            i = i + 1
+        end
+        return result
+    end
+
+    /* Returns true if the last Validate found warnings. */
+    action HasWarnings returns boolean
+        return not warnings:IsEmpty()
+    end
+
+    // each column has one role
+    private action CheckRepeatedColumns(Array<ModelVariable> variables, text subjectIdentifier)
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable first = variables:Get(i)
+            integer j = i + 1
+            repeat while j < variables:GetSize()
+                ModelVariable second = variables:Get(j)
+                if first:GetHeader() = second:GetHeader()
+                    alert(first:GetHeader() + " is in the design twice (as the " + first:GetRoleName() + " and the " + second:GetRoleName() +
+                        "), but each column can have one role.")
+                end
+                j = j + 1
+            end
+            if subjectIdentifier not= "" and first:GetHeader() = subjectIdentifier
+                alert(subjectIdentifier + " is the subject identifier and also the " + first:GetRoleName() + ", but each column can have one role.")
+            end
+            i = i + 1
+        end
+    end
+
+    // every variable and the subject identifier have a column
+    private action CheckColumns(Array<ModelVariable> variables, text subjectIdentifier, DataFrame frame)
+        integer i = 0
+        repeat while i < variables:GetSize()
+            text header = variables:Get(i):GetHeader()
+            if not frame:HasColumn(header)
+                alert("The design's variable " + header + " has no column in the data frame.")
+            end
+            i = i + 1
+        end
+        if subjectIdentifier not= "" and not frame:HasColumn(subjectIdentifier)
+            alert("The subject identifier " + subjectIdentifier + " has no column in the data frame.")
+        end
+    end
+
+    // every value of a variable with a level order is one of its levels; undefined values are left for the tests
+    private action CheckLevels(Array<ModelVariable> variables, DataFrame frame)
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:HasLevelOrder()
+                DataFrameColumn column = frame:GetColumn(variable:GetHeader())
+                integer row = 0
+                repeat while row < column:GetSize()
+                    if not column:IsUndefined(row)
+                        text value = column:GetAsText(row)
+                        if variable:GetLevelPosition(value) = variable:NOT_A_LEVEL
+                            // rows are counted from 1 in the message, as people count them
+                            alert("The value " + value + " in " + variable:GetHeader() + " (row " + (row + 1) + ") isn't one of its levels.")
+                        end
+                    end
+                    row = row + 1
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    // a chosen reference level is one of the variable's levels
+    private action CheckReferenceLevels(Array<ModelVariable> variables, DataFrame frame)
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:HasReferenceLevel()
+                Array<text> levels = Levels(variable, frame)
+                if IndexOfText(levels, variable:GetReferenceLevel()) = NOT_FOUND
+                    alert("The reference level " + variable:GetReferenceLevel() + " of " + variable:GetHeader() + " isn't one of its levels: " + Join(levels) + ".")
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        The data give a test something to compare: no variable missing in
+        every row, no categorical or repeated input with one level, no
+        numerical output with one value, and two or more subjects.
+    */
+    private action CheckValues(Array<ModelVariable> variables, text subjectIdentifier, DataFrame frame)
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            DataFrameColumn column = frame:GetColumn(variable:GetHeader())
+            text firstValue = ""
+            boolean found = false
+            boolean varies = false
+            integer row = 0
+            repeat while row < column:GetSize()
+                if not IsMissingValue(column, row)
+                    text value = column:GetAsText(row)
+                    if not found
+                        firstValue = value
+                        found = true
+                    elseif value not= firstValue
+                        varies = true
+                    end
+                end
+                row = row + 1
+            end
+            if not found
+                alert(variable:GetHeader() + " has no values: it's missing in every row.")
+            end
+            if (not varies) and variable:IsCategorical() and (variable:IsInput() or variable:IsRepeated())
+                alert(variable:GetHeader() + " has only one level (" + firstValue + "), so there's nothing to compare across.")
+            end
+            if (not varies) and variable:IsNumerical() and variable:IsOutput()
+                alert(variable:GetHeader() + " has the same value (" + firstValue + ") in every row, so there's no variation to test.")
+            end
+            i = i + 1
+        end
+        if subjectIdentifier not= ""
+            DataFrameColumn subjects = frame:GetColumn(subjectIdentifier)
+            text firstSubject = ""
+            boolean anySubject = false
+            boolean severalSubjects = false
+            integer subjectRow = 0
+            repeat while subjectRow < subjects:GetSize()
+                if not IsMissingValue(subjects, subjectRow)
+                    text subject = subjects:GetAsText(subjectRow)
+                    if not anySubject
+                        firstSubject = subject
+                        anySubject = true
+                    elseif subject not= firstSubject
+                        severalSubjects = true
+                    end
+                end
+                subjectRow = subjectRow + 1
+            end
+            if not severalSubjects
+                alert("Only one subject (" + firstSubject + ") is in " + subjectIdentifier + ", but measurements repeated within subjects need two or more.")
+            end
+        end
+    end
+
+    // a warning for each group of a categorical input with fewer than SMALL_GROUP rows
+    private action WarnSmallGroups(Array<ModelVariable> variables, DataFrame frame)
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:IsCategorical() and variable:IsInput()
+                HashTable<text, integer> counts = Counts(frame:GetColumn(variable:GetHeader()))
+                Array<text> levels = Levels(variable, frame)
+                integer j = 0
+                repeat while j < levels:GetSize()
+                    text level = levels:Get(j)
+                    integer count = 0
+                    if counts:HasKey(level)
+                        count = counts:GetValue(level)
+                    end
+                    if count < SMALL_GROUP
+                        warnings:Add(variable:GetHeader() + "'s group " + level + " has only " + count + " rows; results may be unreliable with groups this small.")
+                    end
+                    j = j + 1
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    // a warning when subjects have different numbers of rows
+    private action WarnUnequalMeasurements(Array<ModelVariable> variables, text subjectIdentifier, DataFrame frame)
+        if subjectIdentifier = ""
+            return now
+        end
+        boolean repeated = false
+        integer i = 0
+        repeat while i < variables:GetSize()
+            if variables:Get(i):IsRepeated() or variables:Get(i):IsRepeatedControl()
+                repeated = true
+            end
+            i = i + 1
+        end
+        if not repeated
+            return now
+        end
+        HashTable<text, integer> counts = Counts(frame:GetColumn(subjectIdentifier))
+        integer fewest = -1
+        integer most = -1
+        Array<text> keys = counts:CopyToKeyArray()
+        i = 0
+        repeat while i < keys:GetSize()
+            integer count = counts:GetValue(keys:Get(i))
+            if fewest < 0 or count < fewest
+                fewest = count
+            end
+            if count > most
+                most = count
+            end
+            i = i + 1
+        end
+        if fewest not= most
+            warnings:Add(subjectIdentifier + "'s subjects don't all have the same number of rows (" + fewest + " to " + most +
+                "); subjects with missing measurements may be left out of the test.")
+        end
+    end
+
+    // a warning for a ranked variable of words with no level order
+    private action WarnUnorderedRankedWords(Array<ModelVariable> variables, DataFrame frame)
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:IsRanked() and not variable:HasLevelOrder()
+                DataFrameColumn column = frame:GetColumn(variable:GetHeader())
+                if not column:IsNumberColumn() and not column:IsIntegerColumn()
+                    warnings:Add(variable:GetHeader() + " is ranked but holds words with no level order, so its levels are ranked alphabetically; SetLevelOrder gives their real order.")
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    // How many rows hold each value of a column, leaving out missing values.
+    private action Counts(DataFrameColumn column) returns HashTable<text, integer>
+        HashTable<text, integer> counts
+        integer row = 0
+        repeat while row < column:GetSize()
+            if not IsMissingValue(column, row)
+                text value = column:GetAsText(row)
+                if counts:HasKey(value)
+                    counts:Set(value, counts:GetValue(value) + 1)
+                else
+                    counts:Add(value, 1)
+                end
+            end
+            row = row + 1
+        end
+        return counts
+    end
+
+    // A variable's levels: its level order, or the values in its column, sorted.
+    private action Levels(ModelVariable variable, DataFrame frame) returns Array<text>
+        Array<text> levels
+        if variable:HasLevelOrder()
+            Array<text> order = variable:GetLevelOrder()
+            integer i = 0
+            repeat while i < order:GetSize()
+                levels:Add(order:Get(i))
+                i = i + 1
+            end
+            return levels
+        end
+        DataFrameColumn column = frame:GetColumn(variable:GetHeader())
+        integer row = 0
+        repeat while row < column:GetSize()
+            if not IsMissingValue(column, row)
+                text value = column:GetAsText(row)
+                if IndexOfText(levels, value) = NOT_FOUND
+                    levels:Add(value)
+                end
+            end
+            row = row + 1
+        end
+        levels:Sort()
+        return levels
+    end
+
+    // A value is missing if it's undefined or empty.
+    private action IsMissingValue(DataFrameColumn column, integer row) returns boolean
+        if column:IsUndefined(row)
+            return true
+        end
+        return column:GetAsText(row):Trim() = ""
+    end
+
+    private action IndexOfText(Array<text> values, text value) returns integer
+        integer i = 0
+        repeat while i < values:GetSize()
+            if values:Get(i) = value
+                return i
+            end
+            i = i + 1
+        end
+        return NOT_FOUND
+    end
+
+    private action Join(Array<text> values) returns text
+        text result = ""
+        integer i = 0
+        repeat while i < values:GetSize()
+            if i > 0
+                result = result + ", "
+            end
+            result = result + values:Get(i)
+            i = i + 1
+        end
+        return result
+    end
+end

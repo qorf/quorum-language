@@ -1,0 +1,567 @@
+package Libraries.Compute.Statistics.Decisions
+
+use Libraries.Compute.Statistics.DataFrame
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    A PreparedTest is a design's test, ready to run on a data frame,
+    with options for how to run it, and gives back a TestResult when Run.
+    Its kind says what it does; ModelDesign makes each kind:
+
+        GetPreparedTest      COMPARE: the comparison (or correlation,
+                             regression, principal components) the design
+                             leads to
+        GetNormalityCheck    CHECK_NORMALITY: Shapiro-Wilk on each
+                             numerical output, or on each group
+        GetVarianceCheck     CHECK_VARIANCES: Levene or Brown-Forsythe,
+                             Mauchly's sphericity, or Box's M
+        GetPairwiseTest      COMPARE_PAIRWISE: the post hoc tests, each pair
+                             of groups compared
+        GetCorrelation       CORRELATE: how closely the variables go
+                             together: Pearson's r, Spearman's rho, or
+                             Cramer's V for two categorical variables
+        GetSlopesCheck       CHECK_SLOPES: whether each group's regression
+                             slope on the control variables is the same,
+                             which an ANCOVA or MANCOVA assumes
+
+    Options:
+        AssumeEqualVariances  For comparing means: true for the classic
+                              t-test and ANOVA, false for Welch's. Not set,
+                              the standard library's defaults apply:
+                              Welch's t-test for two groups, the classic
+                              ANOVA for three or more.
+        Nonparametric         True to rank a numerical output and compare
+                              ranks instead (Mann-Whitney, Kruskal-Wallis,
+                              Wilcoxon signed-rank, Friedman).
+        CorrectForEveryPair, CorrectForChosenPairs,
+        TestEachPairSeparately
+                              For pairwise tests: how they correct for making
+                              many comparisons. CorrectForEveryPair uses a
+                              correction built for comparing every pair:
+                              Tukey's HSD (Games-Howell with unequal
+                              variances, and Nemenyi's test for ranks), the
+                              default for means and ranks. CorrectForChosenPairs applies
+                              Bonferroni's correction to the comparisons of
+                              the fitted model: estimated marginal means, and
+                              Dunn's test for ranks. TestEachPairSeparately
+                              runs each pair as its own two-group test with
+                              Bonferroni's correction.
+        BuildOnSignificantTest
+                              For pairwise comparisons of ranks with
+                              CorrectForChosenPairs: true runs the
+                              Conover-Iman test instead of Dunn's test. It
+                              measures each pair's error from the ranks left
+                              unexplained by the overall test (Kruskal-Wallis
+                              or Friedman), which is smaller when that test
+                              was significant, so it finds differences more
+                              readily. It is meant to follow a significant
+                              overall test. False by default.
+        UseMeanAsCenter       For checking equal variances across groups:
+                              true for Levene's test (around the mean);
+                              the default is Brown-Forsythe's (around the
+                              median).
+        UseMaximumLikelihood  For mixed models: true to fit by maximum
+                              likelihood, as models must be to compare
+                              their fixed effects; the default is REML.
+        SetRandomSlope        For mixed models: a numerical variable whose
+                              slope varies from group to group, as well as
+                              the intercept.
+        UseCorrelatedRandomEffects
+                              For mixed models with a random slope: true
+                              (the default) lets the intercept and slope be
+                              correlated, as (Time | Pig) does in R; false
+                              doesn't, as (Time || Pig) does.
+        IncludeAssumptionChecks
+                              For a comparison: false leaves out the checks
+                              that run before it (Shapiro-Wilk and
+                              Brown-Forsythe or Levene before a t-test or
+                              ANOVA, Box's M before a MANOVA, Bartlett's test
+                              and the Kaiser-Meyer-Olkin measure before a
+                              principal component analysis, the check of
+                              equal slopes before an ANCOVA or MANCOVA).
+                              True by default.
+        IncludePairwise       For a comparison of three or more groups:
+                              false leaves out the pairwise comparisons
+                              that run after it. True by default; they run
+                              whether or not the comparison is significant.
+        IncludeRotation       For a principal component analysis: false
+                              leaves out the varimax rotation after it.
+                              True by default.
+
+    The options can change which test runs, so GetChoice asks the design
+    again with them. An option that doesn't apply to the test that runs is
+    ignored, and the result's notes say so.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.PreparedTest
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Passed")
+    design:AddNumericalOutput("Hours")
+    PreparedTest test = design:GetPreparedTest(frame)
+    test:AssumeEqualVariances(true)
+    TestResult result = test:Run()
+    output result:GetFormalSummary()
+*/
+class PreparedTest
+    public constant integer LIBRARY_DEFAULT = 0
+    public constant integer EQUAL_VARIANCES = 1
+    public constant integer UNEQUAL_VARIANCES = 2
+
+    public constant integer COMPARE = 0
+    public constant integer CHECK_NORMALITY = 1
+    public constant integer CHECK_VARIANCES = 2
+    public constant integer COMPARE_PAIRWISE = 3
+    public constant integer CORRELATE = 4
+    public constant integer CHECK_SLOPES = 5
+
+    public constant integer EVERY_PAIR = 1
+    public constant integer CHOSEN_PAIRS = 2
+    public constant integer EACH_PAIR_SEPARATELY = 3
+
+    // the alternative hypothesis: ExpectDifferent, ExpectGreaterThan, ExpectLessThan
+    public constant integer DIFFERENT = 0
+    public constant integer GREATER = 1
+    public constant integer LESS = 2
+
+    ModelDesign design = undefined
+    DataFrame frame = undefined
+    integer varianceAssumption = 0
+    boolean nonparametric = false
+    integer kind = 0
+    integer pairwiseApproach = 0
+    boolean buildOnSignificantTest = false
+    boolean meanAsCenter = false
+    boolean maximumLikelihood = false
+    text randomSlope = ""
+    boolean correlatedRandomEffects = true
+    boolean mixedModel = false
+    boolean assumptionChecks = true
+    boolean pairwise = true
+    boolean rotation = true
+    integer alternative = 0
+    number expectedDifference = 0
+    boolean hasExpectedDifference = false
+    text expectedProportions = ""
+    text expectedCounts = ""
+
+    /*
+        Sets the design and the data. ModelDesign:GetPreparedTest calls this.
+
+        Attribute: Parameter design The design.
+        Attribute: Parameter frame The data, or undefined to only ask for
+            the choice.
+    */
+    action Set(ModelDesign design, DataFrame frame)
+        me:design = design
+        me:frame = frame
+    end
+
+    /*
+        Sets what the test does, as one of the kind constants. ModelDesign's
+        Get actions call this.
+    */
+    action SetKind(integer value)
+        kind = value
+    end
+
+    /* Returns what the test does, as one of the kind constants. */
+    action GetKind returns integer
+        return kind
+    end
+
+    /*
+        For pairwise tests: true to correct with a method built for comparing
+        every pair (Tukey's HSD, Games-Howell, Nemenyi's test), the default
+        for means and ranks; false goes back to the library's default.
+
+        Attribute: Parameter yes True to correct for every pair.
+    */
+    action CorrectForEveryPair(boolean yes)
+        SetApproach(EVERY_PAIR, yes)
+    end
+
+    /*
+        For pairwise tests: true to apply Bonferroni's correction to the
+        fitted model's comparisons (estimated marginal means, or Dunn's test
+        for ranks), a correction that suits any chosen set of pairs; false
+        goes back to the library's default.
+
+        Attribute: Parameter yes True to correct for chosen pairs.
+    */
+    action CorrectForChosenPairs(boolean yes)
+        SetApproach(CHOSEN_PAIRS, yes)
+    end
+
+    /*
+        For pairwise tests: true to run each pair as its own two-group test
+        (t-tests, Welch's t-tests, paired t-tests, Mann-Whitney U or Wilcoxon
+        signed-rank tests), with Bonferroni's correction; false goes back to
+        the library's default.
+
+        Attribute: Parameter yes True to test each pair separately.
+    */
+    action TestEachPairSeparately(boolean yes)
+        SetApproach(EACH_PAIR_SEPARATELY, yes)
+    end
+
+    /*
+        For pairwise comparisons of ranks with CorrectForChosenPairs: true
+        runs the Conover-Iman test instead of Dunn's test. Both compare the
+        groups' mean ranks with Bonferroni's correction; the Conover-Iman
+        test measures each pair's error from the ranks the overall test
+        (Kruskal-Wallis or Friedman) left unexplained, which is smaller when
+        that test was significant, so it finds differences more readily. It
+        is meant to follow a significant overall test. Neither test assumes
+        or corrects for unequal variances. With any other test the option is
+        ignored, and the result's notes say so.
+
+        Attribute: Parameter yes True to build on a significant overall test.
+    */
+    action BuildOnSignificantTest(boolean yes)
+        buildOnSignificantTest = yes
+    end
+
+    /* Returns true if pairwise comparisons of ranks build on the overall test (the Conover-Iman test). */
+    action IsBuildingOnSignificantTest returns boolean
+        return buildOnSignificantTest
+    end
+
+    private action SetApproach(integer approach, boolean yes)
+        if yes
+            pairwiseApproach = approach
+        elseif pairwiseApproach = approach
+            pairwiseApproach = LIBRARY_DEFAULT
+        end
+    end
+
+    /*
+        Returns the pairwise approach: LIBRARY_DEFAULT, EVERY_PAIR,
+        CHOSEN_PAIRS or EACH_PAIR_SEPARATELY.
+    */
+    action GetPairwiseApproach returns integer
+        return pairwiseApproach
+    end
+
+    /*
+        For checking equal variances across groups: true for Levene's test,
+        around the mean; false for Brown-Forsythe's, around the median (the
+        default).
+    */
+    action UseMeanAsCenter(boolean yes)
+        meanAsCenter = yes
+    end
+
+    /* Returns true if variances are checked around the mean. */
+    action IsMeanAsCenter returns boolean
+        return meanAsCenter
+    end
+
+    /*
+        For mixed models: true to fit by maximum likelihood, false for REML
+        (restricted maximum likelihood, the default, as in R's lmer). Fit
+        two models by maximum likelihood to compare their fixed effects with
+        a likelihood ratio test (MixedModelResult:Compare).
+
+        Attribute: Parameter yes True for maximum likelihood.
+    */
+    action UseMaximumLikelihood(boolean yes)
+        maximumLikelihood = yes
+    end
+
+    /* Returns true if a mixed model is fitted by maximum likelihood. */
+    action IsMaximumLikelihood returns boolean
+        return maximumLikelihood
+    end
+
+    /*
+        For mixed models: gives each group its own slope for a numerical
+        variable, such as the time of each measurement, as well as its own
+        intercept. "" (the default) gives random intercepts only.
+
+        Attribute: Parameter header The numerical variable's column, one of
+        the design's numerical inputs, controls or repeated controls.
+    */
+    action SetRandomSlope(text header)
+        randomSlope = header
+    end
+
+    /* Returns the random slope's column, or "" for random intercepts only. */
+    action GetRandomSlope returns text
+        return randomSlope
+    end
+
+    /*
+        For mixed models with a random slope: true (the default) lets each
+        group's intercept and slope be correlated; false makes them
+        independent.
+
+        Attribute: Parameter yes True for correlated random effects.
+    */
+    action UseCorrelatedRandomEffects(boolean yes)
+        correlatedRandomEffects = yes
+    end
+
+    /* Returns true if a random intercept and slope may be correlated. */
+    action IsCorrelatedRandomEffects returns boolean
+        return correlatedRandomEffects
+    end
+
+    /*
+        For a repeated input with control variables measured once per
+        subject: true fits a linear mixed model (a random intercept for each
+        subject) instead of the repeated measures ANCOVA, the default.
+
+        Attribute: Parameter yes True for a mixed model.
+    */
+    action UseMixedModel(boolean yes)
+        mixedModel = yes
+    end
+
+    /* Returns true if a repeated measures design with controls is fitted as a mixed model. */
+    action IsMixedModel returns boolean
+        return mixedModel
+    end
+
+    /*
+        For a comparison: false leaves out the assumption checks that run
+        before it, true (the default) runs them. TestRunner's
+        description lists each comparison's checks.
+
+        Attribute: Parameter yes True to run the checks.
+    */
+    action IncludeAssumptionChecks(boolean yes)
+        assumptionChecks = yes
+    end
+
+    /* Returns true if a comparison's assumption checks run before it. */
+    action IncludesAssumptionChecks returns boolean
+        return assumptionChecks
+    end
+
+    /*
+        For a comparison of three or more groups: false leaves out the
+        pairwise comparisons that run after it, true (the default) runs
+        them, whether or not the comparison is significant.
+
+        Attribute: Parameter yes True to run the pairwise comparisons.
+    */
+    action IncludePairwise(boolean yes)
+        pairwise = yes
+    end
+
+    /* Returns true if a comparison's pairwise comparisons run after it. */
+    action IncludesPairwise returns boolean
+        return pairwise
+    end
+
+    /*
+        For a principal component analysis: false leaves out the varimax
+        rotation that runs after it, true (the default) runs it.
+
+        Attribute: Parameter yes True to run the rotation.
+    */
+    action IncludeRotation(boolean yes)
+        rotation = yes
+    end
+
+    /* Returns true if a principal component analysis's rotation runs after it. */
+    action IncludesRotation returns boolean
+        return rotation
+    end
+
+    /* Returns the design. */
+    action GetDesign returns ModelDesign
+        return design
+    end
+
+    /* Returns the data frame the test runs on, or undefined. */
+    action GetDataFrame returns DataFrame
+        return frame
+    end
+
+    /*
+        Sets whether comparing means assumes the groups' variances are
+        equal: true for the classic t-test and ANOVA, false for Welch's.
+
+        Attribute: Parameter assume True to assume equal variances.
+    */
+    action AssumeEqualVariances(boolean assume)
+        if assume
+            varianceAssumption = EQUAL_VARIANCES
+        else
+            varianceAssumption = UNEQUAL_VARIANCES
+        end
+    end
+
+    /*
+        Returns LIBRARY_DEFAULT if AssumeEqualVariances wasn't called,
+        otherwise EQUAL_VARIANCES or UNEQUAL_VARIANCES.
+    */
+    action GetVarianceAssumption returns integer
+        return varianceAssumption
+    end
+
+    /*
+        Sets whether a numerical output is ranked and its ranks compared.
+
+        Attribute: Parameter yes True to rank the output.
+    */
+    action Nonparametric(boolean yes)
+        nonparametric = yes
+    end
+
+    /* Returns true if a numerical output is ranked. */
+    action IsNonparametric returns boolean
+        return nonparametric
+    end
+
+    /*
+        Returns the test the design leads to with these options, and why.
+        No data is read.
+    */
+    action GetChoice returns TestChoice
+        // the pairwise approach names the test a pairwise comparison of ranks runs
+        TestChooser chooser
+        chooser:SetDesign(design)
+        TestChoice choice = chooser:Choose(kind, nonparametric, varianceAssumption, mixedModel, pairwiseApproach)
+        chooser:ApplyExpectedValuesToChoice(choice, me)
+        return choice
+    end
+
+    /*
+        Runs the test on the data frame and returns the result. Stops with a
+        message if no data frame was given.
+    */
+    action Run returns TestResult
+        if frame = undefined
+            alert("This test has no data frame to run on: make it with ModelDesign:GetPreparedTest(frame).")
+        end
+        return design:RunWith(me)
+    end
+
+    /*
+        Tests whether the difference is greater than expected (a one-sided
+        test), rather than whether it differs in either direction. It applies
+        to tests of two groups or measurements, or of one sample against a
+        value: the t-tests (one-sample, Student's, Welch's and paired), the
+        Wilcoxon signed-rank tests (one-sample and paired), the Mann-Whitney U
+        test, and McNemar's test. With two groups or measurements, the
+        difference is the first level minus the second: the reference level
+        (CategoricalVariable's SetReferenceLevel) is second; otherwise the
+        level order, or alphabetical order, decides. With one sample, it is
+        the mean (or the values) minus the comparison value. For McNemar's
+        test, it asks whether the output's first level (not its reference
+        level) was more common at the first measurement than at the second,
+        with the exact binomial test of the subjects who changed. Elsewhere it
+        is ignored, with a note.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Variables.CategoricalVariable
+        use Libraries.Compute.Statistics.Decisions.PreparedTest
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        CategoricalVariable group = design:AddCategoricalInput("Group")
+        group:SetReferenceLevel("Control")
+        design:AddNumericalOutput("Score")
+        PreparedTest test = design:GetPreparedTest(frame)
+        test:ExpectGreaterThan()
+        TestResult result = test:Run()
+        output result:GetFormalSummary()
+    */
+    action ExpectGreaterThan
+        alternative = GREATER
+    end
+
+    /*
+        Tests whether the difference is less than expected (a one-sided
+        test). See ExpectGreaterThan for which tests it applies to and how
+        the difference is taken.
+    */
+    action ExpectLessThan
+        alternative = LESS
+    end
+
+    /* Tests whether the difference differs from expected in either direction (two-sided), the default. */
+    action ExpectDifferent
+        alternative = DIFFERENT
+    end
+
+    /* Returns DIFFERENT, GREATER or LESS. */
+    action GetAlternative returns integer
+        return alternative
+    end
+
+    /*
+        Sets the difference expected under the null hypothesis, instead of
+        0: for a two-sample or paired t-test, the difference between the
+        first and second level's means (see ExpectGreaterThan); for a
+        one-sample test (t or Wilcoxon), the value the mean or median is
+        compared with, replacing the design's comparison value. Elsewhere it
+        is ignored, with a note.
+
+        Attribute: Parameter value The expected difference.
+    */
+    action SetExpectedDifference(number value)
+        expectedDifference = value
+        hasExpectedDifference = true
+    end
+
+    /* Returns the expected difference, or 0 if none was set. */
+    action GetExpectedDifference returns number
+        return expectedDifference
+    end
+
+    /* Returns true if SetExpectedDifference was called. */
+    action HasExpectedDifference returns boolean
+        return hasExpectedDifference
+    end
+
+    /*
+        Sets the proportions a goodness-of-fit test compares the categories
+        with, instead of equal ones: one per category, separated by commas,
+        in the output's level order (or alphabetical order without one),
+        adding up to 1, such as "0.5,0.3,0.2". Elsewhere it is ignored, with a
+        note.
+
+        Attribute: Parameter values The proportions.
+    */
+    action SetExpectedProportions(text values)
+        expectedProportions = values
+        expectedCounts = ""
+    end
+
+    /* Returns the expected proportions, or an empty text. */
+    action GetExpectedProportions returns text
+        return expectedProportions
+    end
+
+    /*
+        Sets the counts a goodness-of-fit test compares the categories with:
+        one per category, separated by commas, in the output's level order
+        (or alphabetical order without one), adding up to the number of rows
+        used. Elsewhere it is ignored, with a note.
+
+        Attribute: Parameter values The counts.
+    */
+    action SetExpectedCounts(text values)
+        expectedCounts = values
+        expectedProportions = ""
+    end
+
+    /* Returns the expected counts, or an empty text. */
+    action GetExpectedCounts returns text
+        return expectedCounts
+    end
+
+end

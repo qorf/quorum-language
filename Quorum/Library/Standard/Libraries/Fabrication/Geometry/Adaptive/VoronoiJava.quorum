@@ -1,0 +1,265 @@
+package Libraries.Fabrication.Geometry.Adaptive
+
+/*
+The VoronoiJava class is the Java plugin that builds the Voronoi diagram of a
+layer's outline for VoronoiDiagram, with the JTS Topology Suite (pure Java, so
+no native library is needed on any operating system). Its Java side is
+Plugins/src/plugins/quorum/Libraries/Fabrication/Geometry/Adaptive/VoronoiJava.java.
+
+JTS diagrams points, so the outline is sampled: every corner, plus points about
+`spacing` mm apart along each segment. Only the skeleton's edges (inside the
+outline) are returned, each twice (once per direction), with the cells reported
+in the categories Boost.Polygon's Voronoi diagram uses: a reflex corner as category 1 (its segment's start
+point), a convex corner as the nearer of its two segments, any other sample as
+its own segment (category 8). Runs of edges between the same two segments are
+joined into one straight edge.
+
+Most code should use VoronoiDiagram rather than this class.
+
+Attribute: Example
+
+    use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+    class Main
+        action Main
+            VoronoiJava plugin
+            plugin:AddSegment(0, 0, 1, 0)
+            plugin:AddSegment(1, 0, 1, 1)
+            plugin:AddSegment(1, 1, 0, 1)
+            plugin:AddSegment(0, 1, 0, 0)
+            if plugin:Build(0.1) = 0
+                output plugin:GetEdgeCount() + " directed edges"
+            else
+                output plugin:GetError()
+            end
+        end
+    end
+*/
+class VoronoiJava
+    /*
+    Removes all segments and results.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        plugin:Clear()
+    */
+    system action Clear
+
+    /*
+    Adds one outline segment. Segments are numbered from 0 in the order they
+    are added; those numbers are the cells the results refer to.
+
+    Attribute: Parameter x0 The x of the segment's start (mm).
+
+    Attribute: Parameter y0 The y of the segment's start (mm).
+
+    Attribute: Parameter x1 The x of the segment's end (mm).
+
+    Attribute: Parameter y1 The y of the segment's end (mm).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        plugin:AddSegment(0, 0, 1, 0)
+    */
+    system action AddSegment(number x0, number y0, number x1, number y1)
+
+    /*
+    Builds the diagram, sampling the segments about spacing mm apart.
+
+    Attribute: Parameter spacing The distance between samples (mm).
+
+    Attribute: Returns 0 if it succeeded; otherwise an error code, with GetError saying why, and no results.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        // ... plugin:AddSegment for each outline segment ...
+        integer status = plugin:Build(0.1)
+    */
+    system action Build(number spacing) returns integer
+
+    /*
+    Why the last Build failed.
+
+    Attribute: Returns The reason, or an empty text if it succeeded.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        output plugin:GetError()
+    */
+    system action GetError returns text
+
+    /*
+    How many outline samples the last Build used.
+
+    Attribute: Returns The number of samples.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        output plugin:GetSampleCount()
+    */
+    system action GetSampleCount returns integer
+
+    /*
+    How many vertices the last Build found.
+
+    Attribute: Returns The number of vertices.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        output plugin:GetVertexCount()
+    */
+    system action GetVertexCount returns integer
+    /*
+    The x coordinate of a vertex (mm).
+
+    Attribute: Parameter index The vertex, from 0 to GetVertexCount() - 1.
+
+    Attribute: Returns The vertex's x (mm).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        number x = plugin:GetVertexX(0)
+    */
+    system action GetVertexX(integer index) returns number
+    /*
+    The y coordinate of a vertex (mm).
+
+    Attribute: Parameter index The vertex, from 0 to GetVertexCount() - 1.
+
+    Attribute: Returns The vertex's y (mm).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        number y = plugin:GetVertexY(0)
+    */
+    system action GetVertexY(integer index) returns number
+
+    /*
+    How many directed edges the last Build found. Every edge is listed twice,
+    once in each direction.
+
+    Attribute: Returns The number of directed edges.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        output plugin:GetEdgeCount()
+    */
+    system action GetEdgeCount returns integer
+    /*
+    The segment whose cell is on the edge's left.
+
+    Attribute: Parameter index The edge, from 0 to GetEdgeCount() - 1.
+
+    Attribute: Returns The segment number.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        integer value = plugin:GetEdgeCell0(0)
+    */
+    system action GetEdgeCell0(integer index) returns integer
+    /*
+    What part of GetEdgeCell0's segment the cell is: 1 for its start point (a reflex corner), 8 for the segment itself.
+
+    Attribute: Parameter index The edge, from 0 to GetEdgeCount() - 1.
+
+    Attribute: Returns The category.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        integer value = plugin:GetEdgeCategory0(0)
+    */
+    system action GetEdgeCategory0(integer index) returns integer
+    /*
+    The segment whose cell is on the edge's right.
+
+    Attribute: Parameter index The edge, from 0 to GetEdgeCount() - 1.
+
+    Attribute: Returns The segment number.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        integer value = plugin:GetEdgeCell1(0)
+    */
+    system action GetEdgeCell1(integer index) returns integer
+    /*
+    What part of GetEdgeCell1's segment the cell is: 1 for its start point (a reflex corner), 8 for the segment itself.
+
+    Attribute: Parameter index The edge, from 0 to GetEdgeCount() - 1.
+
+    Attribute: Returns The category.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        integer value = plugin:GetEdgeCategory1(0)
+    */
+    system action GetEdgeCategory1(integer index) returns integer
+    /*
+    The vertex the edge starts at.
+
+    Attribute: Parameter index The edge, from 0 to GetEdgeCount() - 1.
+
+    Attribute: Returns The vertex number.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        integer value = plugin:GetEdgeVertex0(0)
+    */
+    system action GetEdgeVertex0(integer index) returns integer
+    /*
+    The vertex the edge ends at.
+
+    Attribute: Parameter index The edge, from 0 to GetEdgeCount() - 1.
+
+    Attribute: Returns The vertex number.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.VoronoiJava
+
+        VoronoiJava plugin
+        integer value = plugin:GetEdgeVertex1(0)
+    */
+    system action GetEdgeVertex1(integer index) returns integer
+end

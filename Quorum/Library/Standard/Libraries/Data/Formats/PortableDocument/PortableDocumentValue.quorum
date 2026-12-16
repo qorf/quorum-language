@@ -1,0 +1,561 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+
+/*
+    PortableDocumentValue is one value read from a PDF file: null, a
+    boolean, an integer, a real number, a name such as /Alt, a string, an
+    array, a dictionary, a stream (a dictionary with bytes) or a reference
+    to a numbered object, such as 12 0 R. GetKind says which.
+
+    A dictionary keeps its keys in the order they were read, so writing it
+    back changes only what was changed. A real number keeps the text it was
+    written as. A stream keeps where its bytes are in the file it was read
+    from, so they can be copied without decoding them.
+
+    Ported from Apache PDFBox: the classes in org.apache.pdfbox.cos
+    (COSBase, COSNull, COSBoolean, COSInteger, COSFloat, COSName, COSString,
+    COSArray, COSDictionary, COSStream and COSObject). Changed: translated
+    to Quorum, and the class hierarchy folded into one class with a kind.
+    The ported parts are licensed under the Apache License, Version 2.0;
+    see ThirdParty/PDFBox/LICENSE.txt and NOTICE.txt.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentValue
+
+    PortableDocumentValue figure
+    figure:SetDictionary()
+    PortableDocumentValue kind
+    kind:SetName("Figure")
+    figure:Set("S", kind)
+    output figure:GetName("S")
+*/
+class PortableDocumentValue
+    /*
+        The kinds of value.
+    */
+    public constant integer NULL_VALUE = 0
+    public constant integer BOOLEAN_VALUE = 1
+    public constant integer INTEGER_VALUE = 2
+    public constant integer REAL_VALUE = 3
+    public constant integer NAME_VALUE = 4
+    public constant integer STRING_VALUE = 5
+    public constant integer ARRAY_VALUE = 6
+    public constant integer DICTIONARY_VALUE = 7
+    public constant integer STREAM_VALUE = 8
+    public constant integer REFERENCE_VALUE = 9
+
+    integer kind = NULL_VALUE
+    boolean truth = false
+    integer whole = 0
+    text realText = ""
+    text name = ""
+    ByteArray stringBytes = undefined
+    boolean writtenAsHex = false
+    Array<PortableDocumentValue> items
+    Array<text> keys
+    Array<PortableDocumentValue> values
+    integer streamStart = 0
+    integer streamLength = 0
+    ByteArray streamBytes = undefined
+    integer objectNumber = 0
+    integer generation = 0
+
+    /*
+        Returns the kind of value, one of the _VALUE constants.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        return kind
+    end
+
+    /*
+        Returns true if this is the null value.
+
+        Attribute: Returns Whether it is null.
+    */
+    action IsNull returns boolean
+        return kind = NULL_VALUE
+    end
+
+    /*
+        Returns true if this is a dictionary or a stream, which has a
+        dictionary.
+
+        Attribute: Returns Whether it has keys.
+    */
+    action IsDictionary returns boolean
+        return kind = DICTIONARY_VALUE or kind = STREAM_VALUE
+    end
+
+    /*
+        Returns true if this is an array.
+
+        Attribute: Returns Whether it is an array.
+    */
+    action IsArray returns boolean
+        return kind = ARRAY_VALUE
+    end
+
+    /*
+        Returns true if this is a stream.
+
+        Attribute: Returns Whether it is a stream.
+    */
+    action IsStream returns boolean
+        return kind = STREAM_VALUE
+    end
+
+    /*
+        Returns true if this is a reference to a numbered object.
+
+        Attribute: Returns Whether it is a reference.
+    */
+    action IsReference returns boolean
+        return kind = REFERENCE_VALUE
+    end
+
+    /*
+        Returns true if this is a name, such as /Figure.
+
+        Attribute: Returns Whether it is a name.
+    */
+    action IsName returns boolean
+        return kind = NAME_VALUE
+    end
+
+    /*
+        Returns true if this is a string.
+
+        Attribute: Returns Whether it is a string.
+    */
+    action IsString returns boolean
+        return kind = STRING_VALUE
+    end
+
+    /*
+        Returns true if this is an integer or a real number.
+
+        Attribute: Returns Whether it is a number.
+    */
+    action IsNumber returns boolean
+        return kind = INTEGER_VALUE or kind = REAL_VALUE
+    end
+
+    /*
+        Makes this the null value.
+    */
+    action SetNull
+        kind = NULL_VALUE
+    end
+
+    /*
+        Makes this a boolean.
+
+        Attribute: Parameter value The boolean.
+    */
+    action SetBoolean(boolean value)
+        kind = BOOLEAN_VALUE
+        truth = value
+    end
+
+    /*
+        Returns the boolean, or false if this is not a boolean.
+
+        Attribute: Returns The boolean.
+    */
+    action GetBoolean returns boolean
+        return kind = BOOLEAN_VALUE and truth
+    end
+
+    /*
+        Makes this an integer.
+
+        Attribute: Parameter value The integer.
+    */
+    action SetInteger(integer value)
+        kind = INTEGER_VALUE
+        whole = value
+    end
+
+    /*
+        Returns the integer, the whole part of a real number, or 0 if this
+        is not a number.
+
+        Attribute: Returns The integer.
+    */
+    action GetInteger returns integer
+        if kind = INTEGER_VALUE
+            return whole
+        elseif kind = REAL_VALUE
+            number value = GetNumber()
+            return cast(integer, value)
+        end
+        return 0
+    end
+
+    /*
+        Makes this a real number, kept as the text it was written as, such
+        as 0.5 or -.25.
+
+        Attribute: Parameter value The number's text.
+    */
+    action SetReal(text value)
+        kind = REAL_VALUE
+        realText = value
+    end
+
+    /*
+        Returns the text a real number was written as, or the integer as
+        text.
+
+        Attribute: Returns The number's text.
+    */
+    action GetNumberText returns text
+        if kind = REAL_VALUE
+            return realText
+        end
+        return "" + whole
+    end
+
+    /*
+        Returns the number, or 0 if this is not a number.
+
+        Attribute: Returns The number.
+    */
+    action GetNumber returns number
+        if kind = INTEGER_VALUE
+            return whole
+        elseif kind = REAL_VALUE
+            text value = realText
+            if value:StartsWith(".")
+                value = "0" + value
+            elseif value:StartsWith("-.")
+                value = "-0" + value:GetSubtext(1)
+            elseif value:StartsWith("+")
+                value = value:GetSubtext(1)
+            end
+            if value:EndsWith(".")
+                value = value + "0"
+            end
+            check
+                return value:ParseNumber()
+            detect problem
+                return 0
+            end
+        end
+        return 0
+    end
+
+    /*
+        Makes this a name. The name is given without its slash: Figure, not
+        /Figure.
+
+        Attribute: Parameter value The name.
+    */
+    action SetName(text value)
+        kind = NAME_VALUE
+        name = value
+    end
+
+    /*
+        Returns the name without its slash, or an empty text if this is not
+        a name.
+
+        Attribute: Returns The name.
+    */
+    action GetNameText returns text
+        if kind = NAME_VALUE
+            return name
+        end
+        return ""
+    end
+
+    /*
+        Makes this a string holding the given bytes.
+
+        Attribute: Parameter value The bytes.
+        Attribute: Parameter hexadecimal Whether it was written as <...> rather than (...).
+    */
+    action SetString(ByteArray value, boolean hexadecimal)
+        kind = STRING_VALUE
+        stringBytes = value
+        writtenAsHex = hexadecimal
+    end
+
+    /*
+        Returns a string's bytes, or undefined if this is not a string.
+
+        Attribute: Returns The bytes.
+    */
+    action GetStringBytes returns ByteArray
+        if kind = STRING_VALUE
+            return stringBytes
+        end
+        return undefined
+    end
+
+    /*
+        Returns true if the string was written as hexadecimal, <...>.
+
+        Attribute: Returns Whether it was hexadecimal.
+    */
+    action IsWrittenAsHex returns boolean
+        return writtenAsHex
+    end
+
+    /*
+        Makes this an empty array.
+    */
+    action SetArray
+        kind = ARRAY_VALUE
+        items:Empty()
+    end
+
+    /*
+        Returns how many items an array has, or 0 if this is not an array.
+
+        Attribute: Returns The count.
+    */
+    action GetItemCount returns integer
+        if kind = ARRAY_VALUE
+            return items:GetSize()
+        end
+        return 0
+    end
+
+    /*
+        Returns one of an array's items.
+
+        Attribute: Parameter index The item's place, from 0.
+        Attribute: Returns The item.
+    */
+    action GetItem(integer index) returns PortableDocumentValue
+        return items:Get(index)
+    end
+
+    /*
+        Adds an item to the end of an array.
+
+        Attribute: Parameter item The item.
+    */
+    action AddItem(PortableDocumentValue item)
+        items:Add(item)
+    end
+
+    /*
+        Makes this an empty dictionary.
+    */
+    action SetDictionary
+        kind = DICTIONARY_VALUE
+        keys:Empty()
+        values:Empty()
+    end
+
+    /*
+        Makes this dictionary a stream whose bytes are in the file it was
+        read from.
+
+        Attribute: Parameter start Where the stream's bytes begin in the file.
+        Attribute: Parameter length How many bytes the stream has.
+    */
+    action SetStreamPlace(integer start, integer length)
+        kind = STREAM_VALUE
+        streamStart = start
+        streamLength = length
+    end
+
+    /*
+        Makes this dictionary a stream holding the given bytes, as they are
+        to be written, with any filters already applied.
+
+        Attribute: Parameter bytes The stream's bytes.
+    */
+    action SetStreamBytes(ByteArray bytes)
+        kind = STREAM_VALUE
+        streamBytes = bytes
+        streamStart = 0
+        streamLength = bytes:GetSize()
+    end
+
+    /*
+        Returns where a stream's bytes begin in the file it was read from.
+
+        Attribute: Returns The place.
+    */
+    action GetStreamStart returns integer
+        return streamStart
+    end
+
+    /*
+        Returns how many bytes a stream has.
+
+        Attribute: Returns The length.
+    */
+    action GetStreamLength returns integer
+        return streamLength
+    end
+
+    /*
+        Returns a stream's own bytes if it was made with SetStreamBytes, or
+        undefined if its bytes are in the file it was read from.
+
+        Attribute: Returns The bytes.
+    */
+    action GetStreamBytes returns ByteArray
+        return streamBytes
+    end
+
+    /*
+        Returns how many keys a dictionary or stream has.
+
+        Attribute: Returns The count.
+    */
+    action GetKeyCount returns integer
+        if IsDictionary()
+            return keys:GetSize()
+        end
+        return 0
+    end
+
+    /*
+        Returns one of a dictionary's keys, in the order they were read.
+
+        Attribute: Parameter index The key's place, from 0.
+        Attribute: Returns The key, without its slash.
+    */
+    action GetKey(integer index) returns text
+        return keys:Get(index)
+    end
+
+    /*
+        Returns the value for one of a dictionary's keys, by its place.
+
+        Attribute: Parameter index The key's place, from 0.
+        Attribute: Returns The value.
+    */
+    action GetValueAt(integer index) returns PortableDocumentValue
+        return values:Get(index)
+    end
+
+    /*
+        Returns true if a dictionary has a key.
+
+        Attribute: Parameter key The key, without its slash.
+        Attribute: Returns Whether the key is there.
+    */
+    action Has(text key) returns boolean
+        return IndexOfKey(key) >= 0
+    end
+
+    /*
+        Returns a dictionary's value for a key, or undefined if it has none.
+        A reference is returned as it is; PortableDocumentReader:Resolve
+        follows it.
+
+        Attribute: Parameter key The key, without its slash.
+        Attribute: Returns The value.
+    */
+    action Get(text key) returns PortableDocumentValue
+        integer index = IndexOfKey(key)
+        if index < 0
+            return undefined
+        end
+        return values:Get(index)
+    end
+
+    /*
+        Returns a dictionary's name value for a key, without its slash, or
+        an empty text if the value is missing or not a name.
+
+        Attribute: Parameter key The key, without its slash.
+        Attribute: Returns The name.
+    */
+    action GetName(text key) returns text
+        PortableDocumentValue value = Get(key)
+        if value = undefined
+            return ""
+        end
+        return value:GetNameText()
+    end
+
+    /*
+        Sets a dictionary's value for a key. A key that is already there
+        keeps its place; a new key goes at the end.
+
+        Attribute: Parameter key The key, without its slash.
+        Attribute: Parameter value The value.
+    */
+    action Set(text key, PortableDocumentValue value)
+        integer index = IndexOfKey(key)
+        if index >= 0
+            values:Set(index, value)
+        else
+            keys:Add(key)
+            values:Add(value)
+        end
+    end
+
+    /*
+        Removes a key from a dictionary, if it is there.
+
+        Attribute: Parameter key The key, without its slash.
+    */
+    action Remove(text key)
+        integer index = IndexOfKey(key)
+        if index >= 0
+            keys:RemoveAt(index)
+            values:RemoveAt(index)
+        end
+    end
+
+    /*
+        Makes this a reference to a numbered object, such as 12 0 R.
+
+        Attribute: Parameter identifier The object's number.
+        Attribute: Parameter generationNumber The object's generation, usually 0.
+    */
+    action SetReference(integer identifier, integer generationNumber)
+        kind = REFERENCE_VALUE
+        objectNumber = identifier
+        generation = generationNumber
+    end
+
+    /*
+        Returns the object number a reference points to.
+
+        Attribute: Returns The number.
+    */
+    action GetObjectNumber returns integer
+        return objectNumber
+    end
+
+    /*
+        Returns the generation a reference points to.
+
+        Attribute: Returns The generation.
+    */
+    action GetGeneration returns integer
+        return generation
+    end
+
+    /*
+        Finds where a key is among a dictionary's keys.
+
+        Attribute: Parameter key The key, without the slash.
+        Attribute: Returns The key's index, or -1 if the dictionary does not
+            have it.
+    */
+    private action IndexOfKey(text key) returns integer
+        integer i = 0
+        repeat while i < keys:GetSize()
+            if keys:Get(i) = key
+                return i
+            end
+            i = i + 1
+        end
+        return -1
+    end
+end

@@ -1,0 +1,720 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Containers.Array
+use Libraries.Data.Documents.RichTextConstants
+
+/*
+    TextLayout breaks blocks of styled runs into lines that fit a width,
+    with a font per run and a height per line, and answers where each
+    character is and which character is at a point. Y grows downward from
+    the top of the layout. A rich text box draws with it and a PDF writer
+    can page with it; both measure through a TextMeasurer.
+
+    Lines break after spaces, at line feeds, and inside a word only when
+    the word is wider than the line.
+
+    Laying out needs a measurer, such as FontTextMeasurer, which measures
+    the text: for example, layout:Layout(blocks, 300, measurer).
+
+    Attribute: Example
+    use Libraries.Containers.Array
+    use Libraries.Interface.Controls.Support.all
+
+    TextLayoutRun run
+    run:SetText("Some words to wrap")
+    TextLayoutBlock block
+    block:AddRun(run)
+    Array<TextLayoutBlock> blocks
+    blocks:Add(block)
+    TextLayout layout
+*/
+class TextLayout
+    /*
+        A divider takes this much height.
+    */
+    constant number DIVIDER_HEIGHT = 16
+    /*
+        When finding the line nearest a point, being a row away counts far
+        more than being off to the side.
+    */
+    constant number ROW_DISTANCE_WEIGHT = 1000
+    /*
+        How far, in pixels, lines may overlap and still count as one above
+        the other, so rounding doesn't hide a line.
+    */
+    constant number LINE_OVERLAP = 0.5
+    RichTextConstants constants
+    Array<TextLayoutBlock> blocks
+    Array<TextLayoutLine> lines
+    TextMeasurer measurer = undefined
+    number layoutWidth = 0
+    number layoutHeight = 0
+    number cellPadding = 4
+    text lineFeed = ""
+    text lineSeparator = ""
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+        lineSeparator = lineFeed:GetUnicodeValue(constants:CODE_LINE_SEPARATOR)
+    end
+
+    /*
+        Returns the lines from the last call to Layout, in order.
+
+        Attribute: Returns The lines.
+    */
+    action GetLines returns Array<TextLayoutLine>
+        return lines
+    end
+
+    /*
+        Returns the blocks given to the last call to Layout.
+
+        Attribute: Returns The blocks.
+    */
+    action GetBlocks returns Array<TextLayoutBlock>
+        return blocks
+    end
+
+    /*
+        Returns the height of everything laid out by the last call to Layout.
+
+        Attribute: Returns The height.
+    */
+    action GetHeight returns number
+        return layoutHeight
+    end
+
+    /*
+        Returns the width given to the last call to Layout.
+
+        Attribute: Returns The width.
+    */
+    action GetWidth returns number
+        return layoutWidth
+    end
+
+    /*
+        Returns the measurer given to the last call to Layout, or undefined
+        before the first.
+
+        Attribute: Returns The measurer.
+    */
+    action GetMeasurer returns TextMeasurer
+        return measurer
+    end
+
+    /*
+        Lays the blocks out in a width.
+
+        Attribute: Parameter newBlocks The blocks, in order.
+        Attribute: Parameter width The width to fit.
+        Attribute: Parameter newMeasurer What measures the text.
+    */
+    action Layout(Array<TextLayoutBlock> newBlocks, number width, TextMeasurer newMeasurer)
+        blocks = newBlocks
+        measurer = newMeasurer
+        layoutWidth = width
+        Array<TextLayoutLine> fresh
+        lines = fresh
+        number y = 0
+        integer currentRow = -1
+        integer rowFirstBlock = 0
+        number rowTop = 0
+        number rowBottom = 0
+        integer i = 0
+        repeat while i < blocks:GetSize()
+            TextLayoutBlock block = blocks:Get(i)
+            number blockY = 0
+            if block:GetRow() >= 0
+                if block:GetRow() not= currentRow
+                    if currentRow >= 0
+                        FinishRow(rowFirstBlock, i, rowBottom)
+                        y = rowBottom
+                    end
+                    currentRow = block:GetRow()
+                    rowFirstBlock = i
+                    rowTop = y + block:GetSpaceBefore()
+                    rowBottom = rowTop
+                end
+                blockY = rowTop
+            else
+                if currentRow >= 0
+                    FinishRow(rowFirstBlock, i, rowBottom)
+                    y = rowBottom
+                    currentRow = -1
+                end
+                blockY = y + block:GetSpaceBefore()
+            end
+
+            number left = block:GetColumnLeft() + block:GetIndent()
+            number available = width - left
+            if block:GetColumnWidth() >= 0
+                left = left + cellPadding
+                available = block:GetColumnWidth() - block:GetIndent() - 2 * cellPadding
+            end
+            if available < 1
+                available = 1
+            end
+            number textTop = blockY
+            if block:IsBoxed()
+                textTop = blockY + cellPadding
+            end
+            number bottom = textTop
+            if block:IsDivider()
+                bottom = textTop + DIVIDER_HEIGHT
+            else
+                bottom = LayoutBlock(block, i, left, available, textTop)
+            end
+            if block:IsBoxed()
+                bottom = bottom + cellPadding
+            end
+            block:SetBounds(blockY, bottom)
+            if block:GetRow() >= 0
+                if bottom + block:GetSpaceAfter() > rowBottom
+                    rowBottom = bottom + block:GetSpaceAfter()
+                end
+            else
+                y = bottom + block:GetSpaceAfter()
+            end
+            i = i + 1
+        end
+        if currentRow >= 0
+            FinishRow(rowFirstBlock, blocks:GetSize(), rowBottom)
+            y = rowBottom
+        end
+        layoutHeight = y
+    end
+
+    /*
+        Makes every cell of a table row as tall as the row, so their borders
+        and backgrounds line up.
+
+        Attribute: Parameter first The index of the row's first cell block.
+        Attribute: Parameter finish The index just after the row's last cell
+        block.
+        Attribute: Parameter rowBottom The bottom of the row, including space
+        after.
+    */
+    private action FinishRow(integer first, integer finish, number rowBottom)
+        integer i = first
+        repeat while i < finish
+            TextLayoutBlock cell = blocks:Get(i)
+            cell:SetBounds(cell:GetTop(), rowBottom - cell:GetSpaceAfter())
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns the font of a block's first run, which sets the height of an
+        empty line.
+
+        Attribute: Parameter block The block.
+        Attribute: Returns The font, or a plain font if the block has no runs.
+    */
+    private action FontOf(TextLayoutBlock block) returns TextLayoutFont
+        if block:GetRuns():IsEmpty()
+            TextLayoutFont plain
+            return plain
+        end
+        return block:GetRuns():Get(0):GetFont()
+    end
+
+    /*
+        Lays out one block, breaking its runs into lines. A line ends at a line
+        feed or line separator, before a word or picture that doesn't fit, and
+        inside a word only when the word is wider than the line.
+
+        Attribute: Parameter block The block.
+        Attribute: Parameter blockIndex The block's index.
+        Attribute: Parameter left Where the block's text area starts.
+        Attribute: Parameter available How wide the block's text area is.
+        Attribute: Parameter top The Y of the block's first line.
+        Attribute: Returns The Y just below the block's last line.
+    */
+    private action LayoutBlock(TextLayoutBlock block, integer blockIndex, number left, number available, number top) returns number
+        TextLayoutLine line = NewLine(block, blockIndex, left, available, top)
+        line:SetStart(block:GetTextStart())
+        line:SetFinish(block:GetTextStart())
+        number x = 0
+        number y = top
+        Array<TextLayoutRun> runs = block:GetRuns()
+        integer r = 0
+        repeat while r < runs:GetSize()
+            TextLayoutRun run = runs:Get(r)
+            if run:IsPicture()
+                number pictureWidth = run:GetPictureWidth()
+                if pictureWidth > available
+                    pictureWidth = available
+                end
+                if x > 0 and x + pictureWidth > available
+                    y = FinishLine(line, block, y)
+                    line = NewLine(block, blockIndex, left, available, y)
+                    line:SetStart(run:GetStart())
+                    line:SetFinish(run:GetStart())
+                    x = 0
+                end
+                TextLayoutPiece piece
+                piece:SetRun(run)
+                piece:SetStart(run:GetStart())
+                piece:SetX(left + x)
+                piece:SetWidth(pictureWidth)
+                AddPiece(line, piece)
+                x = x + pictureWidth
+            else
+                text value = run:GetText()
+                TextLayoutFont font = run:GetFont()
+                integer i = 0
+                repeat while i < value:GetSize()
+                    /*
+                        A word and the spaces after it.
+                    */
+                    if value:GetCharacter(i) = lineFeed or value:GetCharacter(i) = lineSeparator
+                        line:SetFinish(run:GetStart() + i + 1)
+                        y = FinishLine(line, block, y)
+                        line = NewLine(block, blockIndex, left, available, y)
+                        line:SetStart(run:GetStart() + i + 1)
+                        line:SetFinish(run:GetStart() + i + 1)
+                        x = 0
+                        i = i + 1
+                    else
+                        integer wordEnd = i
+                        repeat while wordEnd < value:GetSize() and value:GetCharacter(wordEnd) not= " " and value:GetCharacter(wordEnd) not= lineFeed and value:GetCharacter(wordEnd) not= lineSeparator
+                            wordEnd = wordEnd + 1
+                        end
+                        integer spaceEnd = wordEnd
+                        repeat while spaceEnd < value:GetSize() and value:GetCharacter(spaceEnd) = " "
+                            spaceEnd = spaceEnd + 1
+                        end
+                        text word = value:GetSubtext(i, wordEnd)
+                        number wordWidth = measurer:GetWidth(word, font)
+                        if x > 0 and x + wordWidth > available
+                            y = FinishLine(line, block, y)
+                            line = NewLine(block, blockIndex, left, available, y)
+                            line:SetStart(run:GetStart() + i)
+                            line:SetFinish(run:GetStart() + i)
+                            x = 0
+                        end
+                        if wordWidth > available
+                            /*
+                                Too wide for any line: break it between characters.
+                            */
+                            integer k = i
+                            repeat while k < wordEnd
+                                number characterWidth = measurer:GetAdvance(value:GetCharacter(k), font)
+                                if x > 0 and x + characterWidth > available
+                                    y = FinishLine(line, block, y)
+                                    line = NewLine(block, blockIndex, left, available, y)
+                                    line:SetStart(run:GetStart() + k)
+                                    line:SetFinish(run:GetStart() + k)
+                                    x = 0
+                                end
+                                AddText(line, run, k, k + 1, left + x, characterWidth)
+                                x = x + characterWidth
+                                k = k + 1
+                            end
+                            if spaceEnd > wordEnd
+                                number spacesWidth = measurer:GetWidth(value:GetSubtext(wordEnd, spaceEnd), font)
+                                AddText(line, run, wordEnd, spaceEnd, left + x, spacesWidth)
+                                x = x + spacesWidth
+                            end
+                        else
+                            number fullWidth = measurer:GetWidth(value:GetSubtext(i, spaceEnd), font)
+                            AddText(line, run, i, spaceEnd, left + x, fullWidth)
+                            x = x + fullWidth
+                        end
+                        i = spaceEnd
+                    end
+                end
+            end
+            r = r + 1
+        end
+        return FinishLine(line, block, y)
+    end
+
+    /*
+        Makes an empty line for a block, at a place and width.
+
+        Attribute: Parameter block The block the line belongs to.
+        Attribute: Parameter blockIndex The block's index.
+        Attribute: Parameter left Where the line's text area starts.
+        Attribute: Parameter available How wide the line's text area may be.
+        Attribute: Parameter y The top of the line.
+        Attribute: Returns The new line.
+    */
+    private action NewLine(TextLayoutBlock block, integer blockIndex, number left, number available, number y) returns TextLayoutLine
+        TextLayoutLine line
+        line:SetBlockIndex(blockIndex)
+        line:SetLeft(left)
+        line:SetWidth(available)
+        line:SetY(y)
+        return line
+    end
+
+    /*
+        Adds text from a run to a line, joining it to the line's last piece
+        when that piece is the same run and ends where this text starts.
+
+        Attribute: Parameter line The line.
+        Attribute: Parameter run The run the text comes from.
+        Attribute: Parameter from The text's start, counted within the run.
+        Attribute: Parameter to The text's end, counted within the run.
+        Attribute: Parameter x Where the text starts on the line.
+        Attribute: Parameter width The text's width.
+    */
+    private action AddText(TextLayoutLine line, TextLayoutRun run, integer from, integer to, number x, number width)
+        Array<TextLayoutPiece> pieces = line:GetPieces()
+        text part = run:GetText():GetSubtext(from, to)
+        if not pieces:IsEmpty()
+            TextLayoutPiece last = pieces:Get(pieces:GetSize() - 1)
+            if last:GetRun() = run and last:GetFinish() = run:GetStart() + from
+                last:SetText(last:GetText() + part)
+                last:SetWidth(last:GetWidth() + width)
+                line:SetFinish(last:GetFinish())
+                return now
+            end
+        end
+        TextLayoutPiece piece
+        piece:SetRun(run)
+        piece:SetText(part)
+        piece:SetStart(run:GetStart() + from)
+        piece:SetX(x)
+        piece:SetWidth(width)
+        AddPiece(line, piece)
+    end
+
+    /*
+        Adds a piece to a line and moves the line's finish to the piece's.
+        The first piece on a line also sets the line's start.
+
+        Attribute: Parameter line The line.
+        Attribute: Parameter piece The piece.
+    */
+    private action AddPiece(TextLayoutLine line, TextLayoutPiece piece)
+        if line:GetPieces():IsEmpty()
+            line:SetStart(piece:GetStart())
+        end
+        line:AddPiece(piece)
+        line:SetFinish(piece:GetFinish())
+    end
+
+    /*
+        Sets the line's height and baseline from its tallest piece, counting
+        any shift above or below the baseline, and adds the line to the
+        layout. The block's line spacing adds height, split evenly above and
+        below the text. An empty line takes its height from the block's font.
+
+        Attribute: Parameter line The line.
+        Attribute: Parameter block The block the line belongs to.
+        Attribute: Parameter y The top of the line.
+        Attribute: Returns The Y just below the line.
+    */
+    private action FinishLine(TextLayoutLine line, TextLayoutBlock block, number y) returns number
+        number ascent = 0
+        number descent = 0
+        Array<TextLayoutPiece> pieces = line:GetPieces()
+        if pieces:IsEmpty()
+            TextLayoutFont font = FontOf(block)
+            ascent = measurer:GetAscent(font)
+            descent = measurer:GetDescent(font)
+        end
+        integer i = 0
+        repeat while i < pieces:GetSize()
+            TextLayoutRun run = pieces:Get(i):GetRun()
+            number pieceAscent = 0
+            number pieceDescent = 0
+            if run:IsPicture()
+                pieceAscent = run:GetPictureHeight()
+            else
+                pieceAscent = measurer:GetAscent(run:GetFont()) + run:GetBaselineShift()
+                pieceDescent = measurer:GetDescent(run:GetFont()) - run:GetBaselineShift()
+            end
+            if pieceAscent > ascent
+                ascent = pieceAscent
+            end
+            if pieceDescent > descent
+                descent = pieceDescent
+            end
+            i = i + 1
+        end
+        number natural = ascent + descent
+        number height = natural * block:GetLineSpacing()
+        line:SetY(y)
+        line:SetHeight(height)
+        line:SetBaseline(ascent + (height - natural) / 2)
+        lines:Add(line)
+        return y + height
+    end
+
+    /* ----- Finding characters ----- */
+
+    /*
+        Returns the index of the line that shows a character. At the end of
+        a wrapped line, the index belongs to the next line. Lines are in
+        order and don't overlap, so it is the last line starting at or
+        before the index, found by halving: screen readers ask for every
+        line's place.
+
+        Attribute: Parameter index The character's index.
+        Attribute: Returns The line's index, or 0 if there are no lines.
+    */
+    action GetLineIndexOf(integer index) returns integer
+        integer low = 0
+        integer high = lines:GetSize() - 1
+        repeat while low < high
+            integer middle = (low + high + 1) / 2
+            if lines:Get(middle):GetStart() <= index
+                low = middle
+            else
+                high = middle - 1
+            end
+        end
+        return low
+    end
+
+    /*
+        Returns the X of the left edge of a character, or of the end of the
+        text if the index is past it.
+
+        Attribute: Parameter index The character's index.
+        Attribute: Returns The X.
+    */
+    action GetXOf(integer index) returns number
+        if lines:IsEmpty()
+            return 0
+        end
+        TextLayoutLine line = lines:Get(GetLineIndexOf(index))
+        Array<TextLayoutPiece> pieces = line:GetPieces()
+        if pieces:IsEmpty()
+            return line:GetLeft()
+        end
+        integer i = 0
+        repeat while i < pieces:GetSize()
+            TextLayoutPiece piece = pieces:Get(i)
+            if index >= piece:GetStart() and index < piece:GetFinish()
+                if piece:GetRun():IsPicture()
+                    return piece:GetX()
+                end
+                text before = piece:GetText():GetSubtext(0, index - piece:GetStart())
+                return piece:GetX() + measurer:GetWidth(before, piece:GetRun():GetFont())
+            end
+            i = i + 1
+        end
+        TextLayoutPiece last = pieces:Get(pieces:GetSize() - 1)
+        if index < pieces:Get(0):GetStart()
+            return pieces:Get(0):GetX()
+        end
+        return last:GetX() + last:GetWidth()
+    end
+
+    /*
+        Returns the index of the character boundary nearest a point.
+
+        Attribute: Parameter x The X.
+        Attribute: Parameter y The Y, from the top.
+        Attribute: Returns The index.
+    */
+    action GetIndexAt(number x, number y) returns integer
+        if lines:IsEmpty()
+            return 0
+        end
+        return IndexOnLine(LineAt(x, y), x)
+    end
+
+    /*
+        Returns the index of the character boundary nearest an X on one line.
+
+        Attribute: Parameter lineIndex The line's index.
+        Attribute: Parameter x The X.
+        Attribute: Returns The index.
+    */
+    action GetIndexOnLine(integer lineIndex, number x) returns integer
+        if lines:IsEmpty()
+            return 0
+        end
+        return IndexOnLine(lines:Get(lineIndex), x)
+    end
+
+    /*
+        Returns the index of the character boundary on a line nearest an X. A
+        point on the left half of a character or picture is before it; on the
+        right half, after it. Past the end of a line that wrapped after a
+        space, the index is before that space, so it stays on this line.
+
+        Attribute: Parameter line The line.
+        Attribute: Parameter x The X.
+        Attribute: Returns The index.
+    */
+    private action IndexOnLine(TextLayoutLine line, number x) returns integer
+        Array<TextLayoutPiece> pieces = line:GetPieces()
+        if pieces:IsEmpty()
+            return line:GetStart()
+        end
+        if x <= pieces:Get(0):GetX()
+            return pieces:Get(0):GetStart()
+        end
+        integer i = 0
+        repeat while i < pieces:GetSize()
+            TextLayoutPiece piece = pieces:Get(i)
+            if x < piece:GetX() + piece:GetWidth()
+                if piece:GetRun():IsPicture()
+                    if x < piece:GetX() + piece:GetWidth() / 2
+                        return piece:GetStart()
+                    end
+                    return piece:GetStart() + 1
+                end
+                number left = piece:GetX()
+                text value = piece:GetText()
+                integer k = 0
+                repeat while k < value:GetSize()
+                    number advance = measurer:GetAdvance(value:GetCharacter(k), piece:GetRun():GetFont())
+                    if x < left + advance / 2
+                        return piece:GetStart() + k
+                    end
+                    left = left + advance
+                    k = k + 1
+                end
+                return piece:GetFinish()
+            end
+            i = i + 1
+        end
+        /*
+            Past the end: before a wrapped line's trailing space or line feed.
+        */
+        integer finish = line:GetFinish()
+        TextLayoutPiece last = pieces:Get(pieces:GetSize() - 1)
+        if finish > last:GetFinish()
+            return last:GetFinish()
+        end
+        if not last:GetRun():IsPicture() and last:GetText():EndsWith(" ") and LineIndex(line) < lines:GetSize() - 1
+            TextLayoutLine next = lines:Get(LineIndex(line) + 1)
+            if next:GetBlockIndex() = line:GetBlockIndex()
+                return finish - 1
+            end
+        end
+        return finish
+    end
+
+    /*
+        Returns where a line is in the layout's list of lines.
+
+        Attribute: Parameter line The line.
+        Attribute: Returns The line's index, or 0 if it isn't in the list.
+    */
+    private action LineIndex(TextLayoutLine line) returns integer
+        integer i = 0
+        repeat while i < lines:GetSize()
+            if lines:Get(i) = line
+                return i
+            end
+            i = i + 1
+        end
+        return 0
+    end
+
+    /*
+        Returns the line drawn just above or below a line, nearest an X, or
+        -1 if there is none. Lines are found by where they are drawn, not by
+        their order, and a table cell's lines count only for an X in its
+        column. So moving down from a table cell goes to the cell below it,
+        rather than to the next cell in the row or to a taller cell beside
+        it.
+
+        Attribute: Parameter lineIndex The line's index.
+        Attribute: Parameter x The X to stay near.
+        Attribute: Parameter down True for the line below, false for the line above.
+        Attribute: Returns The index of the line, or -1.
+    */
+    action GetLineBeside(integer lineIndex, number x, boolean down) returns integer
+        if lineIndex < 0 or lineIndex >= lines:GetSize()
+            return -1
+        end
+        TextLayoutLine from = lines:Get(lineIndex)
+        number top = from:GetY()
+        number bottom = from:GetY() + from:GetHeight()
+        integer best = -1
+        number bestDistance = -1
+        integer i = 0
+        repeat while i < lines:GetSize()
+            TextLayoutLine line = lines:Get(i)
+            number vertical = -1
+            if down and line:GetY() >= bottom - LINE_OVERLAP
+                vertical = line:GetY() - bottom
+            elseif not down and line:GetY() + line:GetHeight() <= top + LINE_OVERLAP
+                vertical = top - (line:GetY() + line:GetHeight())
+            end
+            if i not= lineIndex and vertical > -LINE_OVERLAP
+                if vertical < 0
+                    vertical = 0
+                end
+                number distance = ColumnDistance(line, x) * ROW_DISTANCE_WEIGHT + vertical
+                if bestDistance < 0 or distance < bestDistance
+                    best = i
+                    bestDistance = distance
+                end
+            end
+            i = i + 1
+        end
+        return best
+    end
+
+    /*
+        Returns how far an X is from the table column a line is in.
+
+        Attribute: Parameter line The line.
+        Attribute: Parameter x The X.
+        Attribute: Returns The distance, or 0 if X is inside the column or
+        the line is outside a table, which spans the whole width.
+    */
+    private action ColumnDistance(TextLayoutLine line, number x) returns number
+        TextLayoutBlock block = blocks:Get(line:GetBlockIndex())
+        if block:GetColumnWidth() < 0
+            return 0
+        end
+        number left = block:GetColumnLeft()
+        number right = left + block:GetColumnWidth()
+        if x < left
+            return left - x
+        elseif x > right
+            return x - right
+        end
+        return 0
+    end
+
+    /*
+        Returns the line at a point: one whose height holds Y and whose text
+        area holds X, or else the nearest. Distance up or down counts
+        ROW_DISTANCE_WEIGHT times as much as distance across.
+
+        Attribute: Parameter x The X.
+        Attribute: Parameter y The Y, from the top.
+        Attribute: Returns The line.
+    */
+    private action LineAt(number x, number y) returns TextLayoutLine
+        TextLayoutLine best = lines:Get(0)
+        number bestDistance = -1
+        integer i = 0
+        repeat while i < lines:GetSize()
+            TextLayoutLine line = lines:Get(i)
+            number vertical = 0
+            if y < line:GetY()
+                vertical = line:GetY() - y
+            elseif y >= line:GetY() + line:GetHeight()
+                vertical = y - (line:GetY() + line:GetHeight()) + 0.001
+            end
+            number horizontal = 0
+            if x < line:GetLeft()
+                horizontal = line:GetLeft() - x
+            elseif x > line:GetLeft() + line:GetWidth()
+                horizontal = x - (line:GetLeft() + line:GetWidth())
+            end
+            number distance = vertical * ROW_DISTANCE_WEIGHT + horizontal
+            if bestDistance < 0 or distance < bestDistance
+                best = line
+                bestDistance = distance
+            end
+            i = i + 1
+        end
+        return best
+    end
+end

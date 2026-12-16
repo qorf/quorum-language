@@ -1,0 +1,130 @@
+package Libraries.Fabrication.Geometry.Adaptive
+
+use Libraries.Containers.Array
+use Libraries.Fabrication.Geometry.Adaptive.Bead
+use Libraries.Data.Containers.NumberBuffer
+
+/*
+The BeadingScheme class decides how many beads (lines of plastic) fill a
+feature of a given width, and how wide each one is and where it lies, for
+the adaptive walls. It follows the beading schemes of Kuipers et al., "A
+Framework for Adaptive Width Control of Dense Contour-Parallel Toolpaths in
+Fused Deposition Modeling" (Computer-Aided Design, 2020). This class is the
+base the schemes inherit from: InwardDistributed, and ShellScheme and
+WideningScheme, which change another scheme's beads.
+
+Attribute: Example
+
+    use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+
+    class Main
+        action Main
+            InwardDistributed scheme
+            scheme:SetWidth(0.4)
+            output scheme:QuantizeCount(1.0)        // 3 beads across 1 mm
+        end
+    end
+*/
+class BeadingScheme
+    public number preferredWidth = 0.4
+
+    /*
+    Sets the preferred bead width (mm), normally the line width.
+
+    Attribute: Parameter w The preferred width (mm).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+
+        InwardDistributed scheme
+        scheme:SetWidth(0.45)
+    */
+    action SetWidth(number w)
+        preferredWidth = w
+    end
+
+    /*
+    The number of beads for a feature of this width, q(d) in the paper. A
+    scheme that inherits from this class gives the real count; this one
+    returns 0.
+
+    Attribute: Parameter diameter The feature's width (mm).
+
+    Attribute: Returns The number of beads.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+
+        InwardDistributed scheme
+        integer count = scheme:QuantizeCount(1.2)
+    */
+    action QuantizeCount(number diameter) returns integer
+        return 0
+    end
+
+    /*
+    The feature width at which the count goes from n to n + 1 beads, the
+    inverse of QuantizeCount: (n + 1/2) times the preferred width.
+
+    Attribute: Parameter n The bead count below the transition.
+
+    Attribute: Returns The width (mm) where the count becomes n + 1.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+
+        InwardDistributed scheme
+        output scheme:TransitionDiameter(2)     // 1.0 at a 0.4 mm width
+    */
+    action TransitionDiameter(integer n) returns number
+        return (cast(number, n) + 0.5) * preferredWidth
+    end
+
+    /*
+    The n beads across a feature of radius r (half its width), B(n, r) in the
+    paper, from the outline inward. A scheme that inherits from this class
+    gives the beads; this one returns none.
+
+    Attribute: Parameter n The number of beads.
+
+    Attribute: Parameter r The feature's radius (mm).
+
+    Attribute: Returns The beads, from the outline inward.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Adaptive.Bead
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+
+        InwardDistributed scheme
+        Array<Bead> beads = scheme:Beads(3, 0.6)
+    */
+    action Beads(integer n, number r) returns Array<Bead>
+        Array<Bead> none
+        return none
+    end
+
+    /*
+    The feature widths at which the scheme's beads change in a way that
+    isn't a straight line between neighbouring widths. The skeleton gets a node
+    at each of them, so the beads are exact there. This class has none.
+
+    Attribute: Returns The widths (mm), in no particular order.
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+        use Libraries.Fabrication.Geometry.Adaptive.ShellScheme
+
+        ShellScheme shell
+        NumberBuffer widths = shell:NonlinearDiameters()
+    */
+    action NonlinearDiameters returns NumberBuffer
+        NumberBuffer none
+        return none
+    end
+end

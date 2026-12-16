@@ -1,0 +1,51 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+
+/*
+    PortableDocumentFigureCollector lists the figures in a structure tree,
+    in reading order. PortableDocumentFigureEditor uses it.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentFigureCollector
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureReader
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureTree
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentReader reader
+    if reader:Read(file)
+        PortableDocumentStructureReader structure
+        PortableDocumentStructureTree tree = structure:Read(reader)
+        if tree not= undefined
+            PortableDocumentFigureCollector collector
+            tree:Walk(collector)
+            output "Figures: " + collector:GetFigures():GetSize()
+        end
+    end
+*/
+class PortableDocumentFigureCollector is PortableDocumentStructureListener
+    Array<PortableDocumentFigure> figures
+
+    /*
+        Adds the figure to the list and keeps walking inside it.
+
+        Attribute: Parameter figure The figure.
+        Attribute: Returns Always true, to walk the figure's children.
+    */
+    action EnterFigure(PortableDocumentFigure figure) returns boolean
+        figures:Add(figure)
+        return true
+    end
+
+    /*
+        Returns the figures found, in reading order.
+
+        Attribute: Returns The figures.
+    */
+    action GetFigures returns Array<PortableDocumentFigure>
+        return figures
+    end
+end

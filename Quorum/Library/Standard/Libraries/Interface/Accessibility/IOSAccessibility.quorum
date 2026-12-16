@@ -1,5 +1,6 @@
 package Libraries.Interface.Accessibility
 
+use Libraries.Interface.Controls.TextBox
 use Libraries.Interface.Item
 use Libraries.Interface.Events.FocusEvent
 use Libraries.Interface.Events.SelectionEvent
@@ -13,7 +14,14 @@ use Libraries.Interface.Events.WindowFocusEvent
 use Libraries.Interface.Controls.Button
 use Libraries.Interface.Controls.ToggleButton
 use Libraries.Interface.Controls.TextField
+use Libraries.Interface.Controls.Control
+use Libraries.Interface.Controls.Tooltip
+use Libraries.Interface.Controls.ComboBox
+use Libraries.Interface.Controls.ColorWell
+use Libraries.Interface.Controls.Calendar
+use Libraries.Interface.Controls.Spreadsheet
 use Libraries.Interface.Events.ProgressBarValueChangedEvent
+use Libraries.Interface.Events.SliderChangedEvent
 use Libraries.Interface.Accessibility
 use Libraries.Game.GameStateManager
 use Libraries.Interface.Selections.TextBoxSelection
@@ -39,6 +47,130 @@ class IOSAccessibility is Accessibility
     system action TextFieldUpdatePassword(TextField field)
 
     system action ProgressBarValueChanged(ProgressBarValueChangedEvent progress)
+
+    /*
+        A slider's value changed. VoiceOver reads the new value (SliderIOS): its text is refreshed and a
+        frame drawn, as for a name change.
+    */
+    action SliderValueChanged(SliderChangedEvent event)
+        if event:GetSlider() not= undefined
+            NameChanged(event:GetSlider())
+        end
+    end
+
+    /*
+        A tooltip opened. A tooltip with buttons offers them as actions on its
+        control, which VoiceOver's rotor lists there; the control is refreshed
+        and a frame drawn, as for a name change.
+    */
+    action TooltipShown(Tooltip tooltip)
+        if tooltip not= undefined
+            NativeTooltipShown(tooltip)
+            Control owner = tooltip:GetOwner()
+            if owner not= undefined
+                NameChanged(owner)
+            end
+        end
+    end
+
+    /*
+        A tooltip is closing: its control no longer offers its buttons.
+    */
+    action TooltipHidden(Tooltip tooltip)
+        if tooltip not= undefined
+            NativeTooltipHidden(tooltip)
+            Control owner = tooltip:GetOwner()
+            if owner not= undefined
+                NameChanged(owner)
+            end
+        end
+    end
+
+    /*
+        A combo box's list opened. VoiceOver reads the combo box as expanded
+        (ComboBoxIOS) and finds the list's choices right after it; the combo
+        box is refreshed and a frame drawn, as for a name change.
+    */
+    action ComboBoxOpened(ComboBox box)
+        if box not= undefined
+            NameChanged(box)
+        end
+    end
+
+    /*
+        A combo box's list closed: the combo box reads as collapsed again.
+    */
+    action ComboBoxClosed(ComboBox box)
+        if box not= undefined
+            NameChanged(box)
+        end
+    end
+
+    /*
+        A color well's color changed. VoiceOver reads the color's words as the
+        well's value (ColorWellIOS); the well is refreshed and a frame drawn.
+    */
+    action ColorWellChanged(ColorWell well)
+        if well not= undefined
+            NameChanged(well)
+        end
+    end
+
+    /*
+        A calendar changed. Its days and month title always read the calendar
+        as it is, and when VoiceOver is on a day, it goes to the current day.
+    */
+    action CalendarChanged(Calendar calendar)
+        if calendar not= undefined
+            NativeCalendarChanged(calendar)
+        end
+    end
+
+    /*
+        A spreadsheet changed: its values, its size, what is on screen, or the
+        selection. Its cell and header elements are made again for the cells
+        on screen, and when VoiceOver is on one of its cells, it goes to the
+        current cell.
+    */
+    action SpreadsheetChanged(Spreadsheet sheet)
+        if sheet not= undefined
+            NativeSpreadsheetChanged(sheet)
+        end
+    end
+
+    /*
+        This action moves VoiceOver to the focused item's new active part,
+        such as a combo box's highlighted row, so it reads the part as the
+        keys move it, while the focus stays on the item. When the active part
+        is undefined, VoiceOver goes back to the item itself.
+
+        Attribute: Parameter focus The focused item.
+        Attribute: Parameter active The item's new active part, or undefined.
+
+        Attribute: Example
+        use Libraries.Interface.Accessibility.IOSAccessibility
+        use Libraries.Interface.Controls.ComboBox
+
+        IOSAccessibility accessibility
+        ComboBox sizes
+        sizes:Add("Small")
+        sizes:Open()
+        sizes:MoveHighlight(1)
+        accessibility:ActiveDescendantChanged(sizes, sizes:GetActiveDescendant())
+    */
+    action ActiveDescendantChanged(Item focus, Item active)
+        NativeActiveDescendantChanged(focus, active)
+    end
+
+    private system action NativeActiveDescendantChanged(Item focus, Item active)
+
+    private system action NativeCalendarChanged(Calendar calendar)
+
+    private system action NativeSpreadsheetChanged(Spreadsheet sheet)
+
+    private system action NativeTooltipShown(Tooltip tooltip)
+
+    private system action NativeTooltipHidden(Tooltip tooltip)
 
     system action ButtonActivated(Button button)
 
@@ -84,4 +216,20 @@ class IOSAccessibility is Accessibility
     system action SetDebug(boolean enabled)
 
     action IsScreenReaderListening returns boolean return false end
+
+    /*
+        This action indicates that the structure or styles of part of a text
+        box's text changed (see TextBox:GetAccessibleStructure). This
+        platform doesn't report text structure to screen readers yet, so it
+        does nothing; that work is part 6.2 of the rich text accessibility
+        plan.
+
+        Attribute: Parameter box The text box.
+        Attribute: Parameter startIndex The index of the first character whose
+        structure may have changed.
+        Attribute: Parameter endIndex The index just after the last such
+        character.
+    */
+    action StructureChanged(TextBox box, integer startIndex, integer endIndex)
+    end
 end

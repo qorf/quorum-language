@@ -1,0 +1,109 @@
+package Libraries.Compute.Statistics.Decisions.Results.Checks
+
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Models.CompareMeansWithControlResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.Descriptives
+use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+
+/*
+    The CheckEqualSlopesResult class is the result of the test of
+    homogeneity of regression slopes for an ANCOVA.
+
+    The check of equal regression slopes for an ANCOVA: the same model with
+    each numerical control variable's interactions with the categorical
+    inputs added. A significant interaction means the groups' slopes
+    differ, which the analysis of covariance assumes they don't. From the
+    Models package's GeneralLinearModel; the rows are the ANCOVA's, with the
+    interactions. It has no adjusted means.
+
+    The model's significance: the F test of the added interaction terms
+    together, the question this check asks: the residual sum of squares of
+    the model without them minus that of the model with them, on the sum of
+    their degrees of freedom, against the full model's residual mean
+    square (computed by TestRunner). It runs before an ANCOVA in
+    its sequence.
+
+    A TestResultListener receives it in VisitCheckEqualSlopes.
+
+    How a design leads here:
+        - the kind: GetSlopesCheck (PreparedTest's CHECK_SLOPES), or
+          the step before an ANCOVA (its GetBefore);
+        - the design: categorical inputs, numerical control variables and
+          one numerical output: the ANCOVA's model with each control's
+          interactions with the inputs added.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Checks.CheckEqualSlopesResult
+
+    // an imaginary study's data: Group is categorical; Pretest and Score are numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalControl("Pretest")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:GetSlopesCheck(frame):Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CheckEqualSlopesResult slopes = cast(CheckEqualSlopesResult, result)
+    output "the added terms' F = " + slopes:GetStatistic() + ", p = " + slopes:GetModelSignificance()
+*/
+class CheckEqualSlopesResult is CompareMeansWithControlResult
+    /*
+        Returns the check in APA style, as the sentences of a Results section
+        that come before the ANCOVA's (a CompareMeansWithControlResult's, the
+        analysis of covariance's, formal summary includes them): why homogeneity
+        of regression slopes matters, the interaction terms tested, their F test
+        and the conclusion. The terms are called significant at p < .05.
+
+        Attribute: Returns The summary.
+    */
+    action GetFormalSummary returns text
+        PsychologyFormatting apa
+        Array<text> interactions
+        Array<EffectTest> rows = GetRows()
+        integer i = 0
+        repeat while i < rows:GetSize()
+            text name = rows:Get(i):GetName()
+            if name:Contains(":")
+                interactions:Add(apa:Interaction(name))
+            end
+            i = i + 1
+        end
+        Array<text> covariates
+        Array<Descriptives> covariateSummaries = GetCovariateSummaries()
+        i = 0
+        repeat while i < covariateSummaries:GetSize()
+            covariates:Add(covariateSummaries:Get(i):GetName())
+            i = i + 1
+        end
+        text covariateList = apa:JoinWords(covariates)
+        text outcome = GetOutputHeader()
+        text summary = "Before the analysis of covariance, we analyzed the homogeneity of regression slopes, to check that the " +
+            "relationship between " + covariateList + " and " + outcome + " was the same in every group, as the ANCOVA assumes: if it " +
+            "differed, the difference between the groups would depend on the value of " + covariateList + ", and a single adjusted " +
+            "comparison could mislead. We tested this with the " + apa:JoinWords(interactions) +
+            apa:Plural(interactions:GetSize(), " interaction", " interactions") + ". "
+        text test = "F(" + apa:Whole(GetDegreesOfFreedom()) + ", " + apa:Whole(GetDenominatorDegreesOfFreedom()) + ") = " +
+            apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance())
+        if GetModelSignificance() < 0.05
+            summary = summary + "The added terms were significant, " + test + ", so the regression slopes differed across groups and " +
+                "the assumption was not met; the adjusted means hold only at the mean of " + covariateList + " and should be " +
+                "interpreted with caution."
+        else
+            summary = summary + "The added terms were not significant, " + test + ", so the regression slopes were treated as equal " +
+                "across groups."
+        end
+        return summary
+    end
+
+    /* Calls the listener's VisitCheckEqualSlopes. */
+    action Visit(TestResultListener listener)
+        listener:VisitCheckEqualSlopes(me)
+    end
+end

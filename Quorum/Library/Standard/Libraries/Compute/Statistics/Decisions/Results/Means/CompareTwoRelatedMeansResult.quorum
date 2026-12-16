@@ -1,0 +1,64 @@
+package Libraries.Compute.Statistics.Decisions.Results.Means
+
+use Libraries.Compute.Math
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareTwoRelatedMeansResult class is the result of the paired
+    t-test (the dependent- or paired-samples t-test).
+
+    The paired t-test: whether the mean of the differences between two
+    measurements of the same subjects differs from 0 (a repeated input with
+    two levels). From CompareMeans:CompareTwoRelatedMeans.
+
+    The model's significance: t, with (number of pairs) - 1 degrees of
+    freedom, and its two-sided p-value.
+
+    A TestResultListener receives it in VisitCompareTwoRelatedMeans.
+
+    How a design leads here:
+        - the variables: categorical or repeated inputs and one numerical
+          output, so Choose picks a comparison of means (TestChoice
+          COMPARE_MEANS);
+        - the design: a repeated input (with SetSubjectIdentifier) and no
+          categorical input;
+        - the data: the repeated input has two levels, so each subject's
+          two measurements are compared: the paired t-test.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Means.CompareTwoRelatedMeansResult
+
+    // an imaginary study's data: each Person measured in two Sessions (First and Second), Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareTwoRelatedMeansResult tTest = cast(CompareTwoRelatedMeansResult, result)
+    output "mean difference " + tTest:GetMeanDifference() + ", t = " + tTest:GetT()
+*/
+class CompareTwoRelatedMeansResult is CompareTwoResult
+
+    /* Returns 1 / sqrt(n): d is the mean difference over its standard deviation, t / sqrt(n). */
+    action GetCohensDScale returns number
+        Math math
+        return 1 / math:SquareRoot(GetDegreesOfFreedom() + 1)
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "paired t-test"
+    end
+
+    /* Calls the listener's VisitCompareTwoRelatedMeans. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareTwoRelatedMeans(me)
+    end
+end

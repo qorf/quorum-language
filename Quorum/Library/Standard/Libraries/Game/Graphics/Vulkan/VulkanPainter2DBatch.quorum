@@ -29,7 +29,7 @@ class VulkanPainter2DBatch
     // Staging buffers are visible from the host (i.e. they're mapped to memory we can access from this code).
     // We use these to put our vertex and index data into, then copy them to the output buffers before drawing.
     // One pair of staging buffers per frame slot, so the CPU never writes a
-    // buffer that an earlier frame's copy is still reading (Item 32).
+    // buffer that an earlier frame's copy is still reading.
     Array<VulkanBuffer> vertexStagingBuffers
     Array<VulkanBuffer> indexStagingBuffers
 
@@ -188,7 +188,10 @@ class VulkanPainter2DBatch
         else
             i = 0
             repeat while i < indices:GetSize()
-                indexData:Set(indexWritePosition + i, indices:Get(i))
+                // A shape's indices count from its own first vertex; in the
+                // batch they follow the vertices already in it, as the quad
+                // indices above do.
+                indexData:Set(indexWritePosition + i, indices:Get(i) + verticesCount)
                 i = i + 1
             end
 
@@ -266,7 +269,7 @@ class VulkanPainter2DBatch
     
     /*
     This action returns the batch's pipeline: its program's current one,
-    which is made again if the 2D sample count changes (Item 29).
+    which is made again if the 2D sample count changes.
 
     Attribute: Returns The pipeline.
     */

@@ -1,0 +1,1000 @@
+package Libraries.Compute.Statistics.Decisions
+
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+use Libraries.Compute.Statistics.Decisions.Variables.InteractionTerm
+
+/*
+    TestChooser chooses the test a design leads to. ModelDesign and
+    PreparedTest make one for each Choose and GetChoice, and TestRunner
+    keeps one to choose each step of a sequence; a program uses ModelDesign
+    rather than this class.
+
+    Choosing reads no data: from the variables' kinds and roles it picks the
+    family of test (a TestChoice), as ModelDesign's class description
+    lists, with the reason the design leads to it. The data decide the
+    exact test when TestRunner runs it.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.TestChoice
+
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    // ModelDesign's Choose uses a TestChooser
+    TestChoice choice = design:Choose()
+    output choice:ToText()
+*/
+class TestChooser
+    // the goodness-of-fit choice's name, which ApplyExpectedValuesToChoice looks for
+    private constant text GOODNESS_OF_FIT = "compare counts (chi-squared goodness of fit)"
+
+    Array<ModelVariable> variables
+    Array<InteractionTerm> interactions
+    // the variables entering only through interactions, with no main effect (ModelDesign's IsInteractionOnly)
+    Array<ModelVariable> interactionOnly
+    text subjectIdentifier = ""
+    number comparisonValue = 0
+
+    /*
+        This action copies the design's variables, interactions, subject
+        identifier and comparison value. ModelDesign calls this.
+
+        Attribute: Parameter design The design.
+    */
+    action SetDesign(ModelDesign design)
+        variables = design:GetVariables()
+        interactions = design:GetInteractions()
+        interactionOnly:Empty()
+        integer i = 0
+        repeat while i < variables:GetSize()
+            if design:IsInteractionOnly(variables:Get(i))
+                interactionOnly:Add(variables:Get(i))
+            end
+            i = i + 1
+        end
+        subjectIdentifier = design:GetSubjectIdentifier()
+        comparisonValue = design:GetComparisonValue()
+    end
+
+    /*
+        This action chooses the test of a kind that fits the design, with
+        the options that can change it. No data is read. ModelDesign's
+        Choose actions call this; their descriptions say what each kind
+        gives.
+
+        Attribute: Parameter kind One of PreparedTest's kind constants.
+
+        Attribute: Parameter nonparametric True to rank a numerical output.
+
+        Attribute: Parameter varianceAssumption One of PreparedTest's
+        variance constants.
+
+        Attribute: Parameter mixedModel True for a mixed model instead of
+        the repeated measures ANCOVA.
+
+        Attribute: Returns The choice.
+    */
+    action Choose(integer kind, boolean nonparametric, integer varianceAssumption, boolean mixedModel) returns TestChoice
+        PreparedTest options
+        return Choose(kind, nonparametric, varianceAssumption, mixedModel, options:LIBRARY_DEFAULT)
+    end
+
+    /*
+        This action is Choose(kind, nonparametric, varianceAssumption,
+        mixedModel) with the pairwise approach, which names the test a
+        pairwise comparison of ranks runs: with TestEachPairSeparately,
+        pairwise Wilcoxon signed-rank or Mann-Whitney U tests.
+
+        Attribute: Parameter pairwiseApproach One of PreparedTest's
+        approach constants (GetPairwiseApproach).
+
+        Attribute: Returns The choice.
+    */
+    action Choose(integer kind, boolean nonparametric, integer varianceAssumption, boolean mixedModel, integer pairwiseApproach) returns TestChoice
+        PreparedTest options
+        if kind = options:CHECK_SLOPES
+            return ChooseSlopes(varianceAssumption)
+        end
+        if HasModelRoles()
+            if kind = options:COMPARE
+                return ChooseModel(nonparametric, varianceAssumption, mixedModel)
+            end
+            TestChoice choice
+            choice:Set(choice:NO_TEST, "",
+                "With control variables or random effects, the comparison (an ANCOVA, MANCOVA or mixed model) and the check of equal slopes (GetSlopesCheck) are here; other checks aren't yet.")
+            return choice
+        end
+        if kind = options:COMPARE
+            return ChooseComparison(nonparametric, varianceAssumption)
+        end
+        return ChooseCheck(kind, nonparametric, varianceAssumption, pairwiseApproach)
+    end
+
+    /*
+        This action rewords a goodness-of-fit choice when the test was given
+        expected proportions or counts (SetExpectedProportions or
+        SetExpectedCounts): the question is then whether the categories
+        match those values, not whether they are equally common. Any other
+        choice is left as it is. ModelDesign's RunWith and PreparedTest's
+        GetChoice call this after Choose.
+
+        Attribute: Parameter choice The choice, from Choose.
+
+        Attribute: Parameter settings The PreparedTest, for its expected
+        values.
+    */
+    action ApplyExpectedValuesToChoice(TestChoice choice, PreparedTest settings)
+        if choice:GetTest() not= choice:COMPARE_COUNTS or choice:GetTestName() not= GOODNESS_OF_FIT
+            return now
+        end
+        text given = ""
+        if settings:GetExpectedProportions() not= ""
+            given = "the expected proportions given (SetExpectedProportions)"
+        elseif settings:GetExpectedCounts() not= ""
+            given = "the expected counts given (SetExpectedCounts)"
+        else
+            return now
+        end
+        choice:Set(choice:COMPARE_COUNTS, GOODNESS_OF_FIT,
+            "The design asks whether the categories of " + Names(true, false, false) + " are as common as " + given + ". With one categorical output and no inputs, that question is answered by a chi-squared goodness-of-fit test.")
+    end
+
+    // ----------------------------------------------------------------
+    // Describing the design, for choosing and for TestRunner
+    // ----------------------------------------------------------------
+
+    /*
+        This action names the design's outputs, inputs and repeated inputs
+        (each when asked for), as a list: "group and level". TestRunner
+        uses it in its reasons.
+
+        Attribute: Parameter outputs True to name the outputs.
+
+        Attribute: Parameter inputs True to name the inputs.
+
+        Attribute: Parameter repeated True to name the repeated inputs.
+
+        Attribute: Returns The names, joined.
+    */
+    action Names(boolean outputs, boolean inputs, boolean repeated) returns text
+        PsychologyFormatting apa
+        Array<text> names
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if (outputs and variable:IsOutput()) or (inputs and variable:IsInput()) or (repeated and variable:IsRepeated())
+                names:Add(variable:GetHeader())
+            end
+            i = i + 1
+        end
+        if names:IsEmpty()
+            return "the variables"
+        end
+        return apa:JoinWords(names)
+    end
+
+    // The headers of the design's control variables, as a list.
+    private action ControlNames returns text
+        PsychologyFormatting apa
+        Array<text> names
+        integer i = 0
+        repeat while i < variables:GetSize()
+            if variables:Get(i):IsControl()
+                names:Add(variables:Get(i):GetHeader())
+            end
+            i = i + 1
+        end
+        if names:IsEmpty()
+            return "the control variables"
+        end
+        return apa:JoinWords(names)
+    end
+
+    /*
+        This action says why a design is an analysis of covariance, as the
+        research question it answers, with the design's own variables: "The
+        design asks whether posttest differs across the groups of group once
+        pretest is taken into account. With one numerical output, groups to
+        compare and a variable to hold constant, that question is answered
+        by an analysis of covariance (ANCOVA): it compares the groups as if
+        everyone had the same pretest." Tabachnick and Fidell (Using
+        Multivariate Statistics, ch. 2) choose tests this way: the question
+        (differences between groups), then the kinds of variables, then
+        whether there are covariates.
+
+        Attribute: Returns The reason.
+    */
+    private action AncovaReason returns text
+        PsychologyFormatting apa
+        Array<text> outputs
+        Array<text> inputs
+        Array<text> controls
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:IsOutput()
+                outputs:Add(variable:GetHeader())
+            elseif variable:IsInput() and variable:IsCategorical()
+                inputs:Add(variable:GetHeader())
+            elseif variable:IsControl()
+                controls:Add(variable:GetHeader())
+            end
+            i = i + 1
+        end
+        text controlList = apa:JoinWords(controls)
+        return "The design asks whether " + apa:JoinWords(outputs) + " differs across the groups of " + apa:JoinWords(inputs) +
+            " once " + controlList + " " + apa:Plural(controls:GetSize(), "is", "are") + " taken into account. With one numerical " +
+            "output, groups to compare and " + apa:Plural(controls:GetSize(), "a variable", "variables") + " to hold constant, that " +
+            "question is answered by an analysis of covariance (ANCOVA): it compares the groups as if everyone had the same " +
+            controlList + "."
+    end
+
+    /*
+        This action says whether the design has control variables,
+        repeated controls or random effects, which lead to the models
+        ChooseModel chooses from.
+
+        Attribute: Returns True if it has any.
+    */
+    private action HasModelRoles returns boolean
+        ModelVariable roles
+        return CountAny(roles:CONTROL) + CountAny(roles:REPEATED_CONTROL) + CountAny(roles:RANDOM) > 0
+    end
+
+    /*
+        This action chooses the model for a design with control variables
+        or random effects:
+            - a repeated measures ANCOVA, with one numerical output, when
+              there are repeated inputs and control variables measured once
+              per subject, but no repeated controls or random effects
+              (unless mixedModel is true);
+            - a linear mixed model, with one numerical output, when there
+              is a categorical random effect (the groups) or repeated inputs
+              or repeated controls (with the subject identifier as the
+              groups);
+            - otherwise, with categorical inputs and control variables, an
+              ANCOVA (one numerical output) or a MANCOVA (several).
+
+        Attribute: Parameter nonparametric True to rank the output, which
+        none of these models can do yet.
+
+        Attribute: Parameter varianceAssumption One of PreparedTest's
+        variance constants.
+
+        Attribute: Parameter mixedModel True to fit a repeated input with
+        control variables as a mixed model instead of a repeated measures
+        ANCOVA.
+
+        Attribute: Returns The choice.
+    */
+    private action ChooseModel(boolean nonparametric, integer varianceAssumption, boolean mixedModel) returns TestChoice
+        ModelVariable roles
+        PreparedTest options
+        integer numericalInputs = CountNumerical(roles:INPUT)
+        integer categoricalInputs = CountCategorical(roles:INPUT)
+        integer repeated = CountAny(roles:REPEATED)
+        integer repeatedControls = CountAny(roles:REPEATED_CONTROL)
+        integer categoricalRandoms = CountCategorical(roles:RANDOM)
+        integer numericalRandoms = CountNumerical(roles:RANDOM)
+        integer numericalOutputs = CountNumerical(roles:OUTPUT)
+        integer outputs = CountAny(roles:OUTPUT)
+        integer ranked = CountRanked(roles:INPUT) + CountRanked(roles:OUTPUT) + CountRanked(roles:REPEATED) + CountRanked(roles:CONTROL) +
+            CountRanked(roles:REPEATED_CONTROL) + CountRanked(roles:RANDOM)
+
+        TestChoice choice
+        if ranked > 0
+            choice:Set(choice:NO_TEST, "",
+                "Ranked variables can't be used in an ANCOVA, MANCOVA or mixed model yet; a ranked control with few levels can be a categorical control instead.")
+        elseif outputs = 0 or numericalOutputs not= outputs
+            choice:Set(choice:NO_TEST, "",
+                "Control variables and random effects need numerical outputs for now: models for categorical outputs, such as logistic regression, aren't here yet.")
+        elseif nonparametric
+            choice:Set(choice:NO_TEST, "",
+                "A rank-based analysis with control variables or random effects (such as Quade's test) isn't here yet.")
+        elseif numericalRandoms > 0
+            choice:Set(choice:NO_TEST, "",
+                "A numerical variable can't be a random effect by itself: add it as an input or control, and give each group its own slope for it with the test's SetRandomSlope, with a categorical random effect naming the groups.")
+        elseif categoricalRandoms > 1
+            choice:Set(choice:NO_TEST, "",
+                "A mixed model can have one categorical random effect (one kind of group, such as subjects) for now.")
+        elseif (categoricalRandoms = 1) or (repeatedControls > 0) or (repeated > 0)
+            if outputs > 1
+                choice:Set(choice:NO_TEST, "",
+                    "A mixed model can have one output for now.")
+            elseif (categoricalRandoms = 0) and (subjectIdentifier = "")
+                choice:Set(choice:NO_TEST, "",
+                    "Measurements repeated within subjects need the column that names each subject: use SetSubjectIdentifier, or add that column as a categorical random effect.")
+            elseif (categoricalRandoms = 0) and (repeatedControls = 0) and not mixedModel
+                if numericalInputs > 0
+                    choice:Set(choice:NO_TEST, "",
+                        "A repeated measures ANCOVA compares groups and repeated measurements, so its inputs are categorical; for a numerical input, fit a mixed model with the test's UseMixedModel.")
+                elseif CountNumerical(roles:REPEATED) > 0
+                    choice:Set(choice:NO_TEST, "",
+                        "A repeated measures ANCOVA needs categorical repeated inputs, such as the session; for a numerical one, such as the time of each measurement, fit a mixed model with the test's UseMixedModel.")
+                elseif varianceAssumption = options:UNEQUAL_VARIANCES
+                    choice:Set(choice:NO_TEST, "",
+                        "Unequal variances aren't supported in a repeated measures ANCOVA yet.")
+                else
+                    choice:Set(choice:REPEATED_ANCOVA, "repeated measures analysis of covariance (ANCOVA)",
+                        "The design asks whether " + Names(true, false, false) + " differs across " + Names(false, true, true) + " once " + ControlNames() + " is taken into account, with each subject measured repeatedly. With one numerical output, repeated inputs and control variables measured once per subject, that question is answered by a repeated measures analysis of covariance (ANCOVA). The test's UseMixedModel fits a linear mixed model instead." +
+                        InteractionNote("the repeated measures analysis of covariance"))
+                end
+            elseif not InteractionsAreFixed()
+                choice:Set(choice:NO_TEST, "",
+                    "Interactions in a mixed model can use its inputs, repeated inputs and control variables, not its random effect or output.")
+            elseif varianceAssumption = options:UNEQUAL_VARIANCES
+                choice:Set(choice:NO_TEST, "",
+                    "Unequal variances aren't supported in a mixed model yet.")
+            else
+                text grouping = GroupingHeader()
+                choice:Set(choice:MIXED_MODEL, "linear mixed model (random intercepts for " + grouping + ")",
+                    "The design asks how " + Names(false, true, true) + " and " + ControlNames() + " relate to " + Names(true, false, false) + " when the rows come in groups of " + grouping + ", whose members are more alike than rows from different groups. With one numerical output and rows grouped this way, that question is answered by a linear mixed model: each group gets its own intercept (and, with SetRandomSlope, its own slope), and the inputs and control variables are fixed effects. It is fitted by REML unless the test's UseMaximumLikelihood is set.")
+            end
+        else
+            if not RolesAreSupported(choice)
+                return choice
+            end
+            if categoricalInputs = 0
+                choice:Set(choice:NO_TEST, "",
+                    "An analysis of covariance compares groups: it needs a categorical input as well as the control variables.")
+            elseif numericalInputs > 0
+                choice:Set(choice:NO_TEST, "",
+                    "Numerical inputs with categorical inputs and control variables need a regression with encoded categories, which isn't here yet; a numerical variable to hold constant can be a control instead.")
+            elseif varianceAssumption = options:UNEQUAL_VARIANCES
+                choice:Set(choice:NO_TEST, "",
+                    "Unequal variances aren't supported in an analysis of covariance yet.")
+            elseif outputs = 1
+                choice:Set(choice:ANCOVA, "analysis of covariance (ANCOVA)", AncovaReason() + DeclaredTermsNote())
+            else
+                choice:Set(choice:MANCOVA, "multivariate analysis of covariance (MANCOVA)",
+                    "The design asks whether " + Names(true, false, false) + ", taken together, differ across the groups of " + Names(false, true, false) + " once " + ControlNames() + " is taken into account. With several numerical outputs, groups to compare and variables to hold constant, that question is answered by a multivariate analysis of covariance (MANCOVA)." +
+                    DeclaredTermsNote())
+            end
+        end
+        return choice
+    end
+
+    /*
+        This action chooses the check of equal regression slopes: for an
+        ANCOVA or MANCOVA with numerical control variables, the same model
+        with each control variable's interactions with the categorical
+        inputs added. A significant interaction means the groups' slopes
+        differ, which the analysis of covariance assumes they don't.
+
+        Attribute: Parameter varianceAssumption One of PreparedTest's
+        variance constants.
+
+        Attribute: Returns The choice.
+    */
+    private action ChooseSlopes(integer varianceAssumption) returns TestChoice
+        ModelVariable roles
+        TestChoice model = ChooseModel(false, varianceAssumption, false)
+        TestChoice choice
+        integer test = model:GetTest()
+        if (test = model:ANCOVA) or (test = model:MANCOVA)
+            if CountNumerical(roles:CONTROL) = 0
+                choice:Set(choice:NO_TEST, "",
+                    "Equal slopes are checked for numerical control variables, and this design has none.")
+            else
+                choice:Set(choice:CHECK_SLOPES, "check equal regression slopes (homogeneity of slopes)",
+                    "The design asks whether the relationship between " + ControlNames() + " and " + Names(true, false, false) + " is the same in every group of " + Names(false, true, false) + ", as the " + model:GetTestName() + " assumes. That question is answered by adding each control variable's interactions with the inputs to the model: a significant interaction means the groups' slopes differ.")
+            end
+            return choice
+        end
+        if not model:IsSupported() and HasModelRoles()
+            return model
+        end
+        choice:Set(choice:NO_TEST, "",
+            "Equal slopes are checked for an analysis of covariance: numerical outputs, categorical inputs and numerical control variables.")
+        return choice
+    end
+
+    /*
+        This action returns the column that names each group in a mixed
+        model: the categorical random effect's, or the subject identifier.
+
+        Attribute: Returns The column's header.
+    */
+    action GroupingHeader returns text
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:IsRandom() and variable:IsCategorical()
+                return variable:GetHeader()
+            end
+            i = i + 1
+        end
+        return subjectIdentifier
+    end
+
+    /*
+        This action says whether every interaction's variables are fixed
+        effects of a mixed model: inputs, repeated inputs, controls and
+        repeated controls.
+
+        Attribute: Returns True if they all are.
+    */
+    private action InteractionsAreFixed returns boolean
+        integer i = 0
+        repeat while i < interactions:GetSize()
+            Array<ModelVariable> terms = interactions:Get(i):GetVariables()
+            integer k = 0
+            repeat while k < terms:GetSize()
+                if not IsFixed(terms:Get(k))
+                    return false
+                end
+                k = k + 1
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        This action says whether a variable is a fixed effect in a mixed
+        model: an input, repeated input, control or repeated control.
+
+        Attribute: Parameter variable The variable.
+
+        Attribute: Returns True if it is.
+    */
+    action IsFixed(ModelVariable variable) returns boolean
+        return variable:IsInput() or variable:IsRepeated() or variable:IsControl() or variable:IsRepeatedControl()
+    end
+
+    /*
+        This action chooses the comparison the design leads to, following
+        the table in this class's description.
+
+        Attribute: Parameter nonparametric True to rank a single numerical
+        output.
+
+        Attribute: Parameter varianceAssumption One of PreparedTest's
+        variance constants.
+
+        Attribute: Returns The choice.
+    */
+    private action ChooseComparison(boolean nonparametric, integer varianceAssumption) returns TestChoice
+        ModelVariable roles
+        PreparedTest options
+        integer numericalInputs = CountNumerical(roles:INPUT)
+        integer categoricalInputs = CountCategorical(roles:INPUT)
+        integer rankedInputs = CountRanked(roles:INPUT)
+        integer repeated = CountAny(roles:REPEATED)
+        integer numericalOutputs = CountNumerical(roles:OUTPUT)
+        integer categoricalOutputs = CountCategorical(roles:OUTPUT)
+        integer rankedOutputs = CountRanked(roles:OUTPUT)
+        integer inputs = numericalInputs + categoricalInputs + rankedInputs
+        integer outputs = numericalOutputs + categoricalOutputs + rankedOutputs
+        // inputs that split the data into groups: categorical and repeated
+        integer groupings = categoricalInputs + repeated
+        boolean onlyGroupings = (numericalInputs = 0) and (rankedInputs = 0)
+        // a numerical output, ranked when the test is nonparametric
+        boolean rankedNumber = nonparametric and (numericalOutputs = 1) and (outputs = 1)
+
+        TestChoice choice
+        if not RolesAreSupported(choice)
+            return choice
+        end
+
+        if outputs = 0
+            if repeated = 0 and inputs >= 2 and numericalInputs = inputs
+                choice:Set(choice:PRINCIPAL_COMPONENTS, "principal components",
+                    "The design asks whether " + Names(false, true, false) + " can be summarized by fewer underlying components. With two or more numerical inputs and no output, that question is answered by a principal component analysis (PCA): it finds the components that explain the most of their variation.")
+            else
+                choice:Set(choice:NO_TEST, "",
+                    "A design needs an output, or, for principal components, two or more numerical inputs and nothing else.")
+            end
+        elseif outputs = 1 and (rankedOutputs = 1 or rankedNumber)
+            text what = "ranked output"
+            if rankedNumber
+                what = "numerical output, ranked (nonparametric),"
+            end
+            if inputs = 0 and repeated = 0
+                choice:Set(choice:COMPARE_RANKED_TO_VALUE, "compare ranks to a value (Wilcoxon signed-rank test)",
+                    "The design asks whether the values of " + Names(true, false, false) + " tend to fall above or below " + comparisonValue + ". With one " + what + " and no inputs, that question is answered by comparing its ranks with the value: a one-sample Wilcoxon signed-rank test.")
+            elseif onlyGroupings and groupings > 1
+                choice:Set(choice:NO_TEST, "",
+                    "Ranks compared across more than one input (a factorial nonparametric test, such as Scheirer-Ray-Hare) aren't in the standard library yet.")
+            elseif onlyGroupings and repeated = 1
+                choice:Set(choice:COMPARE_RANKED_MEANS, "compare ranks across measurements (Wilcoxon signed-rank or Friedman)",
+                    "The design asks whether " + Names(true, false, false) + " tends to rank differently across the measurements of " + Names(false, false, true) + ". With one " + what + " measured repeatedly, that question is answered by a rank-based test of related measurements: the Wilcoxon signed-rank test for two measurements or the Friedman test for more; the data decide which.")
+            elseif onlyGroupings and categoricalInputs = 1
+                choice:Set(choice:COMPARE_RANKED_MEANS, "compare ranked means (Mann-Whitney or Kruskal-Wallis)",
+                    "The design asks whether " + Names(true, false, false) + " tends to rank higher in some groups of " + Names(false, true, false) + " than in others. With one " + what + " and one categorical input, that question is answered by a rank-based comparison of groups: the Mann-Whitney U test for two groups or the Kruskal-Wallis test for more; the data decide which.")
+            elseif inputs = 1 and repeated = 0
+                choice:Set(choice:CORRELATE_RANKED, "ranked correlation (Spearman)",
+                    "The design asks whether " + Names(true, false, false) + " and " + Names(false, true, false) + " rise and fall together in order. With one " + what + " and one ordered input, that question is answered by Spearman's rank correlation.")
+            else
+                choice:Set(choice:NO_TEST, "",
+                    "A ranked output can have one input for now.")
+            end
+        elseif outputs = 1 and numericalOutputs = 1
+            if inputs = 0 and repeated = 0
+                choice:Set(choice:COMPARE_TO_VALUE, "compare to a value (one-sample t-test)",
+                    "The design asks whether the mean of " + Names(true, false, false) + " differs from " + comparisonValue + ". With one numerical output and nothing to compare it with but a fixed value, that question is answered by a one-sample t-test.")
+            elseif onlyGroupings
+                if varianceAssumption = options:UNEQUAL_VARIANCES and groupings > 1
+                    choice:Set(choice:NO_TEST, "",
+                        "Unequal variances (Welch's test) need a single input: the standard library has no factorial test with unequal variances yet.")
+                else
+                    choice:Set(choice:COMPARE_MEANS, "compare means (t-test, ANOVA or repeated measures)",
+                        "The design asks whether " + Names(true, false, false) + " differs across the groups of " + Names(false, true, true) + ". With one numerical output and categorical or repeated inputs, that question is answered by comparing means: a t-test for two groups, an analysis of variance (ANOVA) for more or for several inputs, or their repeated measures forms when the same subjects are measured more than once; the data decide which." + VarianceNote(varianceAssumption, repeated) + FactorialNote(repeated))
+                end
+            elseif repeated > 0
+                choice:Set(choice:NO_TEST, "",
+                    "Repeated inputs can only be combined with categorical inputs for now.")
+            elseif categoricalInputs = 0 and rankedInputs = 0
+                if numericalInputs = 1
+                    choice:Set(choice:CORRELATE, "correlate (Pearson)",
+                        "The design asks how closely " + Names(false, true, false) + " and " + Names(true, false, false) + " rise and fall together. With one numerical output and one numerical input, that question is answered by Pearson's correlation.")
+                else
+                    choice:Set(choice:REGRESSION, "regression",
+                        "The design asks how well " + Names(false, true, false) + " together predict " + Names(true, false, false) + ". With one numerical output and several numerical inputs, that question is answered by a multiple linear regression.")
+                end
+            elseif categoricalInputs = 0 and numericalInputs = 0 and rankedInputs = 1
+                choice:Set(choice:CORRELATE_RANKED, "ranked correlation (Spearman)",
+                    "The design asks whether " + Names(true, false, false) + " and " + Names(false, true, false) + " rise and fall together in order. With one numerical output and one ranked input, that question is answered by Spearman's rank correlation.")
+            else
+                choice:Set(choice:NO_TEST, "",
+                    "Mixing categorical inputs with numerical or ranked ones needs the categories turned into numbers (encoding), which isn't here yet.")
+            end
+        elseif outputs = 1
+            // one categorical output
+            if repeated > 0
+                if inputs = 0 and repeated = 1
+                    choice:Set(choice:COMPARE_COUNTS, "compare counts across measurements (McNemar, McNemar-Bowker or Cochran's Q)",
+                        "The design asks whether " + Names(true, false, false) + " changes across the measurements of " + Names(false, false, true) + ". With one categorical output measured repeatedly, that question is answered by a test of related counts: McNemar's test for two measurements and two categories, the McNemar-Bowker test for more categories, or Cochran's Q for more measurements; the data decide which.")
+                else
+                    choice:Set(choice:NO_TEST, "",
+                        "A categorical output can have one repeated input and nothing else for now.")
+                end
+            elseif inputs = 0
+                choice:Set(choice:COMPARE_COUNTS, GOODNESS_OF_FIT,
+                    "The design asks whether the categories of " + Names(true, false, false) + " are equally common. With one categorical output and no inputs, that question is answered by a chi-squared goodness-of-fit test.")
+            elseif inputs = 1 and categoricalInputs = 1
+                choice:Set(choice:COMPARE_COUNTS, "compare counts (chi-squared test of independence)",
+                    "The design asks whether the categories of " + Names(true, false, false) + " depend on the groups of " + Names(false, true, false) + ". With one categorical output and one categorical input, that question is answered by a chi-squared test of independence.")
+            else
+                choice:Set(choice:NO_TEST, "",
+                    "A categorical output can have one categorical input for now.")
+            end
+        else
+            if numericalOutputs not= outputs
+                choice:Set(choice:NO_TEST, "",
+                    "Several outputs need to all be numerical.")
+            elseif nonparametric
+                choice:Set(choice:NO_TEST, "",
+                    "Several outputs ranked together (a multivariate nonparametric test) aren't in the standard library yet.")
+            elseif inputs = 0 and repeated = 0
+                choice:Set(choice:CORRELATE, "correlate each pair (Pearson)",
+                    "The design asks how closely each pair of " + Names(true, false, false) + " rises and falls together. With several numerical outputs and no inputs, that question is answered by Pearson's correlation of each pair.")
+            elseif onlyGroupings
+                if varianceAssumption = options:UNEQUAL_VARIANCES
+                    choice:Set(choice:NO_TEST, "",
+                        "Unequal variances aren't supported for several outputs together in the standard library yet.")
+                elseif (categoricalInputs > 0) and (repeated > 0)
+                    // the standard library's CompareMeans stops on this design (a multivariate mixed design)
+                    choice:Set(choice:NO_TEST, "",
+                        "Several outputs compared across groups and repeated measurements together (a multivariate mixed design) aren't in the standard library yet; compare them across the groups or across the repeated measurements alone, or test each output with a mixed ANOVA.")
+                else
+                    choice:Set(choice:COMPARE_MEANS, "compare means (MANOVA)",
+                        "The design asks whether " + Names(true, false, false) + ", taken together, differ across the groups of " + Names(false, true, true) + ". With several numerical outputs and categorical or repeated inputs, that question is answered by a multivariate analysis of variance (MANOVA), which compares the outputs together rather than testing each one separately." + FactorialNote(repeated))
+                end
+            else
+                choice:Set(choice:NO_TEST, "",
+                    "Several outputs can only have categorical inputs for now.")
+            end
+        end
+        return choice
+    end
+
+    /*
+        This action sets the choice to no test, with the reason, when the
+        design has something the comparisons and the analysis of covariance
+        can't use yet: an interaction with a numerical or ranked input
+        (which needs a regression with interaction terms), or repeated
+        inputs without a subject identifier.
+
+        Attribute: Parameter choice The choice to set when something isn't
+        supported.
+
+        Attribute: Returns True if every role and interaction can be used;
+        false, with the choice set, if not.
+    */
+    private action RolesAreSupported(TestChoice choice) returns boolean
+        ModelVariable roles
+        integer repeated = CountAny(roles:REPEATED)
+        if not InteractionsAreCategorical()
+            choice:Set(choice:NO_TEST, "",
+                "An interaction with a numerical or ranked input needs a regression with interaction terms, which isn't here yet.")
+            return false
+        end
+        if (repeated > 0) and (subjectIdentifier = "")
+            choice:Set(choice:NO_TEST, "",
+                "Repeated inputs need the column that names each subject: use SetSubjectIdentifier.")
+            return false
+        end
+        return true
+    end
+
+    /*
+        This action chooses the test for every kind but COMPARE:
+            - CORRELATE: Pearson's r for numerical variables, Spearman's rho
+              when any is ranked or with Nonparametric, Cramer's V for two
+              categorical variables;
+            - CHECK_NORMALITY: the Shapiro-Wilk test on each numerical
+              output, or on each group of one categorical or repeated input;
+            - CHECK_VARIANCES: the Brown-Forsythe or Levene test across
+              groups, Mauchly's test of sphericity across a repeated input,
+              or Box's M test for several outputs;
+            - COMPARE_PAIRWISE: pairwise comparisons after comparing means,
+              ranks or counts.
+
+        Attribute: Parameter kind One of PreparedTest's kind constants,
+        other than COMPARE.
+
+        Attribute: Parameter nonparametric True to rank a numerical output.
+
+        Attribute: Parameter varianceAssumption One of PreparedTest's
+        variance constants.
+
+        Attribute: Parameter pairwiseApproach One of PreparedTest's
+        approach constants, for COMPARE_PAIRWISE.
+
+        Attribute: Returns The choice.
+    */
+    private action ChooseCheck(integer kind, boolean nonparametric, integer varianceAssumption, integer pairwiseApproach) returns TestChoice
+        ModelVariable roles
+        PreparedTest options
+        integer numericalInputs = CountNumerical(roles:INPUT)
+        integer categoricalInputs = CountCategorical(roles:INPUT)
+        integer rankedInputs = CountRanked(roles:INPUT)
+        integer repeated = CountAny(roles:REPEATED)
+        integer numericalOutputs = CountNumerical(roles:OUTPUT)
+        integer categoricalOutputs = CountCategorical(roles:OUTPUT)
+        integer rankedOutputs = CountRanked(roles:OUTPUT)
+        integer outputs = numericalOutputs + categoricalOutputs + rankedOutputs
+        integer inputs = numericalInputs + categoricalInputs + rankedInputs
+        integer groupings = categoricalInputs + repeated
+        boolean onlyGroupings = (numericalInputs = 0) and (rankedInputs = 0)
+        boolean allNumerical = (outputs > 0) and (numericalOutputs = outputs)
+        boolean rankedNumber = nonparametric and (numericalOutputs = 1) and (outputs = 1)
+
+        TestChoice choice
+        if not RolesAreSupported(choice)
+            return choice
+        end
+
+        if kind = options:CORRELATE
+            integer variablesCount = inputs + outputs
+            integer categoricalCount = categoricalInputs + categoricalOutputs
+            if repeated > 0
+                choice:Set(choice:NO_TEST, "",
+                    "Correlating repeated measurements (repeated measures correlation) isn't in the standard library yet.")
+            elseif variablesCount < 2
+                choice:Set(choice:NO_TEST, "",
+                    "A correlation needs two or more variables.")
+            elseif (categoricalCount = 0) and (nonparametric or ((rankedInputs + rankedOutputs) > 0))
+                choice:Set(choice:CORRELATE_RANKED, "ranked correlation (Spearman)",
+                    "The design asks whether " + Names(true, true, false) + " rise and fall together in order. With ranked variables (or numerical ones compared by ranks), that question is answered by Spearman's rank correlation." + PairsNote(variablesCount))
+            elseif categoricalCount = 0
+                choice:Set(choice:CORRELATE, "correlate (Pearson)",
+                    "The design asks how closely " + Names(true, true, false) + " rise and fall together. With numerical variables, that question is answered by Pearson's correlation." + PairsNote(variablesCount))
+            elseif (categoricalCount = variablesCount) and (variablesCount = 2)
+                choice:Set(choice:CORRELATE_COUNTS, "Cramér's V (with a chi-squared test of independence)",
+                    "The design asks how strongly the groups of " + Names(true, true, false) + " go together. With two categorical variables, that question is answered by Cramér's V, from a chi-squared test of independence.")
+            elseif categoricalCount = variablesCount
+                choice:Set(choice:NO_TEST, "",
+                    "Cramér's V is for two categorical variables at a time for now.")
+            else
+                choice:Set(choice:NO_TEST, "",
+                    "Correlating a categorical variable with a numerical or ranked one (a point-biserial correlation or eta) isn't here yet.")
+            end
+        elseif kind = options:CHECK_NORMALITY
+            if (not allNumerical) or (not onlyGroupings)
+                choice:Set(choice:NO_TEST, "",
+                    "Normality is checked for numerical outputs, with at most one categorical or repeated input.")
+            elseif groupings = 0
+                choice:Set(choice:CHECK_NORMALITY, "check normality (Shapiro-Wilk)",
+                    "The design asks whether " + Names(true, false, false) + " could come from a normal distribution, as t-tests and ANOVAs assume. That question is answered by the Shapiro-Wilk test.")
+            elseif groupings > 1
+                choice:Set(choice:NO_TEST, "",
+                    "Normality by group can use one categorical or repeated input for now.")
+            elseif outputs > 1
+                choice:Set(choice:NO_TEST, "",
+                    "Normality of several outputs together (multivariate normality, such as Mardia's or Henze-Zirkler's test) isn't in the standard library yet.")
+            else
+                choice:Set(choice:CHECK_NORMALITY, "check normality in each group (Shapiro-Wilk)",
+                    "The design asks whether " + Names(true, false, false) + " could come from a normal distribution in each group of " + Names(false, true, true) + ", as t-tests and ANOVAs assume. That question is answered by the Shapiro-Wilk test in each group.")
+            end
+        elseif kind = options:CHECK_VARIANCES
+            if (not allNumerical) or (not onlyGroupings)
+                choice:Set(choice:NO_TEST, "",
+                    "Equal variances are checked for numerical outputs across categorical or repeated inputs.")
+            elseif groupings = 0
+                choice:Set(choice:NO_TEST, "",
+                    "Checking equal variances needs a categorical or repeated input to split the data into groups.")
+            elseif (repeated > 0) and ((categoricalInputs > 0) or (outputs > 1))
+                choice:Set(choice:NO_TEST, "",
+                    "Variances are checked across a repeated input alone for now.")
+            elseif repeated > 0
+                choice:Set(choice:CHECK_VARIANCES, "check sphericity (Mauchly)",
+                    "The design asks whether the variances of the differences between the measurements of " + Names(false, false, true) + " are equal (sphericity), as a repeated measures ANOVA assumes. That question is answered by Mauchly's test.")
+            elseif outputs > 1
+                choice:Set(choice:CHECK_VARIANCES, "check equal covariances (Box's M)",
+                    "The design asks whether the covariances of " + Names(true, false, false) + " are the same in every group of " + Names(false, true, false) + ", as a MANOVA assumes. That question is answered by Box's M test.")
+            else
+                choice:Set(choice:CHECK_VARIANCES, "check equal variances (Levene or Brown-Forsythe)",
+                    "The design asks whether the variance of " + Names(true, false, false) + " is the same in every group of " + Names(false, true, false) + ", as Student's t-test and the ANOVA assume. That question is answered by the Brown-Forsythe test (Levene's test computed around each group's median, the default) or, with UseMeanAsCenter, Levene's original test around each group's mean.")
+            end
+        else
+            if outputs > 1
+                choice:Set(choice:NO_TEST, "",
+                    "Pairwise comparisons of several outputs together aren't in the standard library yet.")
+            elseif (outputs = 0) or (not onlyGroupings) or (groupings = 0)
+                choice:Set(choice:NO_TEST, "",
+                    "Pairwise comparisons need one output and categorical or repeated inputs to compare across.")
+            elseif rankedOutputs = 1 or rankedNumber
+                if groupings > 1
+                    choice:Set(choice:NO_TEST, "",
+                        "Pairwise comparisons of ranks across more than one input aren't in the standard library yet.")
+                elseif pairwiseApproach = options:EACH_PAIR_SEPARATELY and repeated > 0
+                    choice:Set(choice:COMPARE_RANKED_MEANS_PAIRWISE, "pairwise Wilcoxon signed-rank tests (Bonferroni)",
+                        "The design asks which measurements of " + Names(false, true, true) + " differ in the ranks of " + Names(true, false, false) + ". That question is answered by a Wilcoxon signed-rank test for each pair of measurements, with Bonferroni's correction for making several comparisons.")
+                elseif pairwiseApproach = options:EACH_PAIR_SEPARATELY
+                    choice:Set(choice:COMPARE_RANKED_MEANS_PAIRWISE, "pairwise Mann-Whitney U tests (Bonferroni)",
+                        "The design asks which groups of " + Names(false, true, true) + " differ in the ranks of " + Names(true, false, false) + ". That question is answered by a Mann-Whitney U test for each pair of groups, with Bonferroni's correction for making several comparisons.")
+                else
+                    choice:Set(choice:COMPARE_RANKED_MEANS_PAIRWISE, "pairwise ranked comparisons (Nemenyi, Dunn or Conover)",
+                        "The design asks which groups of " + Names(false, true, true) + " differ in the ranks of " + Names(true, false, false) + ". That question is answered by comparing each pair of groups, with a correction for making several comparisons.")
+                end
+            elseif numericalOutputs = 1
+                if varianceAssumption = options:UNEQUAL_VARIANCES and groupings > 1
+                    choice:Set(choice:NO_TEST, "",
+                        "Unequal variances need a single input: the standard library has no factorial test with unequal variances yet.")
+                else
+                    choice:Set(choice:COMPARE_MEANS_PAIRWISE, "pairwise comparisons of means (Tukey, Games-Howell or Bonferroni)",
+                        "The design asks which groups of " + Names(false, true, true) + " differ in the mean of " + Names(true, false, false) + ". That question is answered by comparing each pair of groups, with a correction for making several comparisons.")
+                end
+            elseif groupings > 1
+                choice:Set(choice:NO_TEST, "",
+                    "Pairwise comparisons of counts across more than one input aren't in the standard library yet.")
+            else
+                choice:Set(choice:COMPARE_COUNTS_PAIRWISE, "pairwise comparisons of counts",
+                    "The design asks which groups of " + Names(false, true, true) + " differ in the categories of " + Names(true, false, false) + ". That question is answered by comparing each pair of groups, with a correction for making several comparisons.")
+            end
+        end
+        return choice
+    end
+
+    /*
+        This action says that each pair is correlated, for a correlation of
+        more than two variables.
+
+        Attribute: Parameter variablesCount How many variables are
+        correlated.
+
+        Attribute: Returns The note, or "" for two variables.
+    */
+    private action PairsNote(integer variablesCount) returns text
+        if variablesCount > 2
+            return " With " + variablesCount + " variables, each pair is correlated."
+        end
+        return ""
+    end
+
+    /*
+        This action says that the variance assumption doesn't change a
+        repeated measures test, whose variances are checked by sphericity
+        (Mauchly's test) instead.
+
+        Attribute: Parameter varianceAssumption One of PreparedTest's
+        variance constants.
+
+        Attribute: Parameter repeated How many repeated inputs the design
+        has.
+
+        Attribute: Returns The note, or "" when it doesn't apply.
+    */
+    private action VarianceNote(integer varianceAssumption, integer repeated) returns text
+        PreparedTest options
+        if varianceAssumption = options:LIBRARY_DEFAULT or repeated = 0
+            return ""
+        end
+        return " With repeated measures, the variances are checked by sphericity instead, so the variance assumption doesn't change the test."
+    end
+
+    /*
+        This action says whether every interaction is between categorical
+        inputs and repeated inputs, the only interactions the standard
+        library's factorial tests can use.
+
+        Attribute: Returns True if every interaction's variables are
+        categorical inputs or repeated inputs.
+    */
+    private action InteractionsAreCategorical returns boolean
+        integer i = 0
+        repeat while i < interactions:GetSize()
+            Array<ModelVariable> terms = interactions:Get(i):GetVariables()
+            integer k = 0
+            repeat while k < terms:GetSize()
+                ModelVariable term = terms:Get(k)
+                if (not term:IsCategorical()) or (not (term:IsInput() or term:IsRepeated()))
+                    return false
+                end
+                k = k + 1
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        This action picks the note for a comparison of means: with repeated
+        inputs, the standard library's factorial test runs every term;
+        otherwise the design's own terms are fitted.
+
+        Attribute: Parameter repeated How many repeated inputs the design has.
+
+        Attribute: Returns The note, or "".
+    */
+    private action FactorialNote(integer repeated) returns text
+        if repeated > 0
+            return InteractionNote("the standard library's factorial test")
+        end
+        return DeclaredTermsNote()
+    end
+
+    /*
+        This action says when an interaction asked for without its lower
+        terms still keeps some main effects, in a test that fits the
+        design's own terms: an input added directly, such as with
+        AddCategoricalInput, always keeps its main effect, and only the
+        inputs that AddInputInteraction(..., false) added itself have none.
+
+        Attribute: Returns The note, or "" when every interaction includes
+        its lower terms or adds all of its own inputs.
+    */
+    private action DeclaredTermsNote returns text
+        PsychologyFormatting apa
+        integer i = 0
+        repeat while i < interactions:GetSize()
+            InteractionTerm interaction = interactions:Get(i)
+            if not interaction:IncludesLowerTerms()
+                Array<ModelVariable> terms = interaction:GetVariables()
+                Array<text> kept
+                integer k = 0
+                repeat while k < terms:GetSize()
+                    if not interactionOnly:Has(terms:Get(k))
+                        kept:Add(terms:Get(k):GetHeader())
+                    end
+                    k = k + 1
+                end
+                if kept:GetSize() > 0
+                    text added = " was added as an input on its own, so it keeps its"
+                    if kept:GetSize() > 1
+                        added = " were added as inputs on their own, so each keeps its"
+                    end
+                    return " The design asks for the interaction " + interaction:ToText() + " without its lower terms, but " +
+                        apa:JoinWords(kept) + added + " main effect in the model."
+                end
+            end
+            i = i + 1
+        end
+        return ""
+    end
+
+    /*
+        This action says when an interaction asked for without its lower
+        terms will still run as the full factorial test.
+
+        Attribute: Parameter testName The test that includes every lower
+        term, such as "the standard library's factorial test".
+
+        Attribute: Returns The note, or "" when every interaction includes
+        its lower terms.
+    */
+    private action InteractionNote(text testName) returns text
+        integer i = 0
+        repeat while i < interactions:GetSize()
+            if not interactions:Get(i):IncludesLowerTerms()
+                return " The design asks for the interaction " + interactions:Get(i):ToText() +
+                    " only, but " + testName + " includes every lower term, so the full factorial test runs."
+            end
+            i = i + 1
+        end
+        return ""
+    end
+
+    /*
+        This action counts the numerical variables with a role.
+
+        Attribute: Parameter role One of ModelVariable's role constants.
+
+        Attribute: Returns How many numerical variables have the role.
+    */
+    action CountNumerical(integer role) returns integer
+        return Count(true, false, false, role)
+    end
+
+    /*
+        This action counts the categorical variables with a role.
+
+        Attribute: Parameter role One of ModelVariable's role constants.
+
+        Attribute: Returns How many categorical variables have the role.
+    */
+    action CountCategorical(integer role) returns integer
+        return Count(false, true, false, role)
+    end
+
+    /*
+        This action counts the ranked variables with a role.
+
+        Attribute: Parameter role One of ModelVariable's role constants.
+
+        Attribute: Returns How many ranked variables have the role.
+    */
+    private action CountRanked(integer role) returns integer
+        return Count(false, false, true, role)
+    end
+
+    /*
+        This action counts the variables of any kind with a role.
+
+        Attribute: Parameter role One of ModelVariable's role constants.
+
+        Attribute: Returns How many variables have the role.
+    */
+    action CountAny(integer role) returns integer
+        return Count(true, true, true, role)
+    end
+
+    /*
+        This action counts the variables with a role whose kind is one of
+        those asked for.
+
+        Attribute: Parameter numerical True to count numerical variables.
+
+        Attribute: Parameter categorical True to count categorical variables.
+
+        Attribute: Parameter ranked True to count ranked variables.
+
+        Attribute: Parameter role One of ModelVariable's role constants.
+
+        Attribute: Returns How many variables match.
+    */
+    private action Count(boolean numerical, boolean categorical, boolean ranked, integer role) returns integer
+        integer total = 0
+        integer i = 0
+        repeat while i < variables:GetSize()
+            ModelVariable variable = variables:Get(i)
+            if variable:GetRole() = role and Matches(variable, numerical, categorical, ranked)
+                total = total + 1
+            end
+            i = i + 1
+        end
+        return total
+    end
+
+    /*
+        This action says whether a variable's kind is one of those asked for.
+
+        Attribute: Parameter variable The variable.
+
+        Attribute: Parameter numerical True to match numerical variables.
+
+        Attribute: Parameter categorical True to match categorical variables.
+
+        Attribute: Parameter ranked True to match ranked variables.
+
+        Attribute: Returns True if the variable's kind matches.
+    */
+    private action Matches(ModelVariable variable, boolean numerical, boolean categorical, boolean ranked) returns boolean
+        return (numerical and variable:IsNumerical()) or (categorical and variable:IsCategorical()) or (ranked and variable:IsRanked())
+    end
+end

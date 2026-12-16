@@ -1,7 +1,10 @@
 package Libraries.Game.Graphics.Vulkan
 
+use Libraries.Compute.BitwiseOperations
 use Libraries.Containers.Array
 use Libraries.Containers.Integer32BitArray
+use Libraries.Containers.Number32BitArray
+use Libraries.Compute.Matrix4
 use Libraries.Game.Graphics.Model
 use Libraries.Game.Graphics.Models.Vulkan.ModelBlueprintVulkan
 use Libraries.Game.Graphics.Models.Vulkan.MeshVulkan
@@ -18,6 +21,15 @@ class VulkanPainter3DBatch
     // It's necessary to store individual models in order to provide per-instance data when drawing occurs.
     Array<Model> models
     integer meshesPerModel = 0
+
+    // Which of the blueprint's meshes this batch draws: all
+    // of them, only those with a see-through material, or only the others.
+    // A model with a paper shade draws its opaque meshes in the scene pass,
+    // where they hide one another, and only the shade after the lighting.
+    public constant integer ALL_MESHES = 0
+    public constant integer SEE_THROUGH_MESHES = 1
+    public constant integer OPAQUE_MESHES = 2
+    integer meshFilter = 0
     integer totalVertices = 0
     
     boolean isTransparent = false
@@ -39,11 +51,17 @@ class VulkanPainter3DBatch
     // entries are in use, one past the highest group seen.
     Integer32BitArray drawQueueUses
     integer drawQueueUseCount = 0
+    // For each draw queue, the point lights whose shadow searches found any
+    // of those meshes' models, ORed together, so each point light draws
+    // only its own casters. Sized with drawQueueUses.
+    Integer32BitArray drawQueueMasks
+    BitwiseOperations bits
 
     on create
         // Integer32BitArray has no storage until SetSize. A few texture
         // groups is the usual most, and it grows if more are needed.
         drawQueueUses:SetSize(4)
+        drawQueueMasks:SetSize(4)
     end
     
     action Create(ModelBlueprintVulkan schematic, boolean isTransparent)
@@ -81,6 +99,38 @@ class VulkanPainter3DBatch
     action GetProgram returns ShaderProgram
         return program
     end
+
+    /*
+    This action sets which of the blueprint's meshes this batch draws:
+    ALL_MESHES, SEE_THROUGH_MESHES or OPAQUE_MESHES.
+
+    Attribute: Parameter filter Which meshes to draw.
+    */
+    action SetMeshFilter(integer filter)
+        meshFilter = filter
+    end
+
+    /*
+    This action returns which of the blueprint's meshes this batch draws.
+
+    Attribute: Returns ALL_MESHES, SEE_THROUGH_MESHES or OPAQUE_MESHES.
+    */
+    action GetMeshFilter returns integer
+        return meshFilter
+    end
+
+    // Whether this batch draws a mesh, by its material.
+    private action DrawsMesh(MeshVulkan mesh) returns boolean
+        if meshFilter = ALL_MESHES
+            return true
+        end
+        MaterialVulkan material = mesh:GetMaterial()
+        boolean seeThrough = material not= undefined and material:IsSeeThrough()
+        if meshFilter = SEE_THROUGH_MESHES
+            return seeThrough
+        end
+        return not seeThrough
+    end
     
     action IsTransparent returns boolean
         return isTransparent
@@ -102,6 +152,7 @@ class VulkanPainter3DBatch
         integer i = 0
         repeat while i < drawQueueUseCount
             drawQueueUses:Set(i, 0)
+            drawQueueMasks:Set(i, 0)
             i = i + 1
         end
     end
@@ -140,6 +191,7 @@ class VulkanPainter3DBatch
             integer i = 0
             repeat while i < meshesPerModel
                 MeshVulkan mesh = schematic:GetMeshes():Get(i)
+                if DrawsMesh(mesh)
                 VulkanBuffer indexBuffer = mesh:GetIndexBuffer()
                 MaterialVulkan material = mesh:GetMaterial()
                 integer baseTextureGroup = material:GetTextureGroupIndex()
@@ -148,6 +200,8 @@ class VulkanPainter3DBatch
                 repeat while j < models:GetSize()
                     Model model = models:Get(j)
                     ModelResourcesVulkan resources = cast(ModelResourcesVulkan, model:GetResources())
+                    // A hidden part isn't drawn, and casts no shadow.
+                    if resources:IsPartShown(i)
                     Color diffuseOverride = resources:GetColor(i)
                     Texture textureOverride = resources:GetTexture(i)
                     
@@ -166,71 +220,177 @@ class VulkanPainter3DBatch
                     end
                     
                     // Each animated model potentially uses a different vertex buffer and must be drawn separately.
-                    queue:AddInstanceData(vertexBuffer, indexBuffer, material, textureOverride, diffuseOverride, model:GetTransform())
-                    queue:AddDrawIndirectCommand(mesh:GetIndexCount(), 1, model:CastsShadows())
+                    // An animated model's copies aren't
+                    // drawn; only the model is. A full queue grows for the
+                    // next frame.
+                    if queue:GetRoom() > 0
+                        queue:AddInstanceData(vertexBuffer, indexBuffer, material, textureOverride, diffuseOverride, model:GetTransform())
+                        queue:AddDrawIndirectCommand(mesh:GetIndexCount(), 1, model:CastsShadows(), painter:GetShadowLightMask(model))
+                    else
+                        queue:NoteDropped(1)
+                    end
+                    end
                     
                     j = j + 1
+                end
                 end
                 
                 i = i + 1
             end
             
             else
-            boolean castsShadows = true
             integer i = 0
             repeat while i < meshesPerModel
                 MeshVulkan mesh = schematic:GetMeshes():Get(i)
+                if DrawsMesh(mesh)
                 integer baseTextureGroup = mesh:GetMaterial():GetTextureGroupIndex()
                 
-                integer j = 0
-                repeat while j < models:GetSize()
-                    Model model = models:Get(j)
-                    ModelResourcesVulkan resources = cast(ModelResourcesVulkan, model:GetResources())
-                    Color diffuseOverride = resources:GetColor(i)
-                    Texture textureOverride = resources:GetTexture(i)
-                    castsShadows = model:CastsShadows()
+                // The models that cast shadows are written first, then the
+                // others, each with their own draw commands, so a command's
+                // shadow setting is right for every instance in it. (It used
+                // to come from the last model for all of them.) Last come
+                // the models that draw only their shadows, whose commands go to the shadows alone.
+                integer pass = 0
+                repeat while pass < 3
+                    boolean shadowPass = pass not= 1
+                    boolean onlyShadows = pass = 2
                     
-                    VulkanDrawQueue3D queue = undefined
-                    if textureOverride not= undefined
-                        queue = painter:GetCurrentDrawQueue(program, textureOverride:GetVulkanTextureGroupIndex())
-                        IncrementUses(textureOverride:GetVulkanTextureGroupIndex())
-                    else
-                        queue = painter:GetCurrentDrawQueue(program, baseTextureGroup)
-                        IncrementUses(baseTextureGroup)
+                    integer j = 0
+                    repeat while j < models:GetSize()
+                        Model model = models:Get(j)
+                        boolean belongs = false
+                        if pass = 0
+                            belongs = model:CastsShadows() and not model:IsShadowOnly()
+                        elseif pass = 1
+                            belongs = not model:CastsShadows() and not model:IsShadowOnly()
+                        else
+                            belongs = model:CastsShadows() and model:IsShadowOnly()
+                        end
+                        ModelResourcesVulkan partResources = cast(ModelResourcesVulkan, model:GetResources())
+                        // A hidden part isn't drawn, and casts no shadow.
+                        if belongs and partResources:IsPartShown(i)
+                            integer shadowMask = 0
+                            if shadowPass
+                                shadowMask = painter:GetShadowLightMask(model)
+                            end
+                            ModelResourcesVulkan resources = cast(ModelResourcesVulkan, model:GetResources())
+                            Color diffuseOverride = resources:GetColor(i)
+                            Texture textureOverride = resources:GetTexture(i)
+                            
+                            integer group = baseTextureGroup
+                            if textureOverride not= undefined
+                                group = textureOverride:GetVulkanTextureGroupIndex()
+                            end
+                            VulkanDrawQueue3D queue = painter:GetCurrentDrawQueue(program, group)
+                            
+                            if model:GetCopyCount() > 0
+                                // One instance per copy,
+                                // packed once.
+                                integer written = AddCopies(queue, i, mesh, model, textureOverride, diffuseOverride)
+                                AddUses(group, written, shadowMask)
+                            elseif queue:GetRoom() > 0
+                                queue:AddInstanceData(mesh, textureOverride, diffuseOverride, model:GetTransform())
+                                AddUses(group, 1, shadowMask)
+                            else
+                                queue:NoteDropped(1)
+                            end
+                        end
+                        j = j + 1
                     end
                     
-                    queue:AddInstanceData(mesh, textureOverride, diffuseOverride, model:GetTransform())
-                    
-                    j = j + 1
+                    FlushDrawCommands(painter, mesh, shadowPass, not onlyShadows)
+                    pass = pass + 1
                 end
-                
-                j = 0
-                repeat while j < drawQueueUseCount
-                    integer uses = drawQueueUses:Get(j)
-                    if uses > 0
-                        // The queue is only looked up for groups that were
-                        // used, since looking one up makes it if it doesn't
-                        // exist yet.
-                        VulkanDrawQueue3D queue = painter:GetCurrentDrawQueue(program, j)
-                        queue:AddDrawIndirectCommand(mesh:GetIndexCount(), uses, castsShadows)
-                        drawQueueUses:Set(j, 0)
-                    end
-                    j = j + 1
                 end
                 
                 i = i + 1
             end
         end
     end
-    
-    private action IncrementUses(integer index)
+
+    /*
+    This action adds one draw command to each draw queue this mesh's
+    instances were written to since the last commands, covering them, and
+    starts the counts again.
+
+    Attribute: Parameter painter The painter, whose queues are used.
+    Attribute: Parameter mesh The mesh the instances draw.
+    Attribute: Parameter castsShadows True if every one of these instances casts shadows.
+    Attribute: Parameter inScene False if these instances draw only their shadows.
+    */
+    private action FlushDrawCommands(VulkanPainter3D painter, MeshVulkan mesh, boolean castsShadows, boolean inScene)
+        integer j = 0
+        repeat while j < drawQueueUseCount
+            integer uses = drawQueueUses:Get(j)
+            if uses > 0
+                // The queue is only looked up for groups that were
+                // used, since looking one up makes it if it doesn't
+                // exist yet.
+                VulkanDrawQueue3D queue = painter:GetCurrentDrawQueue(program, j)
+                queue:AddDrawIndirectCommand(mesh:GetIndexCount(), uses, castsShadows, drawQueueMasks:Get(j), inScene)
+                drawQueueUses:Set(j, 0)
+                drawQueueMasks:Set(j, 0)
+            end
+            j = j + 1
+        end
+    end
+
+    /*
+    This action adds one instance for each of a model's copies, from the copies packed once for
+    this mesh: the model keeps a VulkanCopyBlocks, which packs the model's
+    transform times each copy's, with the copy's color or shade, and packs
+    again only when something changed. A frame copies the packed block into
+    the queue in one move. Copies that don't fit in the queue are left out
+    this frame, and the queue grows for the next.
+
+    Attribute: Parameter queue The draw queue for the mesh's texture group.
+    Attribute: Parameter meshIndex The mesh's place in the model.
+    Attribute: Parameter mesh The mesh to draw.
+    Attribute: Parameter model The model with copies.
+    Attribute: Parameter textureOverride The model's texture for this mesh, or undefined.
+    Attribute: Parameter diffuseOverride The model's color for this mesh, or undefined.
+    Attribute: Returns How many instances were written.
+    */
+    private action AddCopies(VulkanDrawQueue3D queue, integer meshIndex, MeshVulkan mesh, Model model, Texture textureOverride, Color diffuseOverride) returns integer
+        VulkanCopyBlocks blocks = undefined
+        Object cache = model:GetCopyDrawingCache()
+        if cache not= undefined and cache is VulkanCopyBlocks
+            blocks = cast(VulkanCopyBlocks, cache)
+        else
+            VulkanCopyBlocks made
+            blocks = made
+            model:SetCopyDrawingCache(blocks)
+        end
+        VulkanInstanceBlock block = blocks:GetBlock(model, meshIndex, mesh, textureOverride, diffuseOverride)
+        integer count = block:GetCount()
+        integer room = queue:GetRoom()
+        if count > room
+            queue:NoteDropped(count - room)
+            count = room
+        end
+        queue:AddInstanceBlock(block, count)
+        return count
+    end
+
+    /*
+    This action counts instances written to a texture group's draw queue
+    since its last draw command.
+
+    Attribute: Parameter index The texture group.
+    Attribute: Parameter count How many instances were written.
+    */
+    private action AddUses(integer index, integer count, integer shadowMask)
+        if count <= 0
+            return now
+        end
         EnsureUsesCapacity(index)
         if index >= drawQueueUseCount
             drawQueueUseCount = index + 1
         end
-        drawQueueUses:Set(index, drawQueueUses:Get(index) + 1)
+        drawQueueUses:Set(index, drawQueueUses:Get(index) + count)
+        drawQueueMasks:Set(index, bits:Or(drawQueueMasks:Get(index), shadowMask))
     end
-
+    
     /*
     This action makes sure drawQueueUses has room for a texture group. When
     it doesn't, a larger array is made (doubling until it fits), the counts
@@ -254,14 +414,18 @@ class VulkanPainter3DBatch
         end
         Integer32BitArray grown
         grown:SetSize(newCapacity)
+        Integer32BitArray grownMasks
+        grownMasks:SetSize(newCapacity)
         integer i = 0
         repeat while i < capacity
             grown:Set(i, drawQueueUses:Get(i))
+            grownMasks:Set(i, drawQueueMasks:Get(i))
             i = i + 1
         end
         // The new array starts at zero past the old capacity (Java's int
         // array is filled with 0).
         drawQueueUses = grown
+        drawQueueMasks = grownMasks
     end
 
 end

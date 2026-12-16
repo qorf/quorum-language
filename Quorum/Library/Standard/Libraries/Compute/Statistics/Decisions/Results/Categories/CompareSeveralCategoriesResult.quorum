@@ -1,0 +1,265 @@
+package Libraries.Compute.Statistics.Decisions.Results.Categories
+
+use Libraries.Compute.Math
+use Libraries.Compute.Matrix
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Analysis.EffectSizeInterval
+
+/*
+    The CompareSeveralCategoriesResult class is the result of Pearson's chi-
+    squared test of independence, with Cramér's V.
+
+    Pearson's chi-squared test of independence: whether two categorical
+    variables measured on the same rows are associated, with the table of
+    counts, the expected counts, Cramér's V (no bias correction) and, for a
+    2 x 2 table, Yates' continuity-corrected chi-squared. From the Models
+    package's CountTable (as R's chisq.test(table(rows, columns),
+    correct = FALSE)); ModelDesign gives it for a chi-squared test with a
+    categorical input and for Cramér's V. Each pair of the input's groups
+    is the CompareCategoriesPairwiseResult after it in its sequence.
+
+    The model's significance: chi-squared, with (rows - 1)(columns - 1)
+    degrees of freedom, and its p-value (without Yates' correction).
+
+    A TestResultListener receives it in VisitCompareSeveralCategories.
+
+    How a design leads here:
+        - the variables: one categorical input and one categorical output,
+          so Choose picks a comparison of counts (COMPARE_COUNTS); two
+          categorical variables with GetCorrelation give it too, for
+          Cramér's V;
+        - the models: the table is crossed by the Models package's
+          CountTable.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareSeveralCategoriesResult
+
+    // an imaginary study's data: Group and Passed are categorical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddCategoricalOutput("Passed")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareSeveralCategoriesResult independence = cast(CompareSeveralCategoriesResult, result)
+    output "chi-squared = " + independence:GetChiSquared() + ", Cramér's V " + independence:GetCramersV()
+*/
+class CompareSeveralCategoriesResult is CompareCategoriesResult
+    text rowHeader = ""
+    text columnHeader = ""
+    Array<text> rowLevels
+    Array<text> columnLevels
+    Matrix observed
+    Matrix expected
+    number total = 0
+    number cramersV = 0
+    boolean hasYates = false
+    number yatesChiSquared = 0
+    number yatesProbability = 1
+    text reportName = "chi-squared test of independence"
+
+    /*
+        Sets the test's name as the formal summary writes it, such as
+        "chi-squared test of independence with Cramér's V" when the design
+        asked how strongly two categorical variables go together.
+        TestRunner calls this; the default is "chi-squared test of
+        independence".
+
+        Attribute: Parameter value The name.
+    */
+    action SetReportName(text value)
+        reportName = value
+    end
+
+    /*
+        Sets the table's variables and levels. CountTable calls this.
+
+        Attribute: Parameter rows The row variable's column.
+        Attribute: Parameter columns The column variable's column.
+        Attribute: Parameter rowNames The row levels, in order.
+        Attribute: Parameter columnNames The column levels, in order.
+        Attribute: Parameter omitted How many rows of data were left out for a missing value.
+    */
+    action SetTable(text rows, text columns, Array<text> rowNames, Array<text> columnNames, integer omitted)
+        rowHeader = rows
+        columnHeader = columns
+        rowLevels = rowNames
+        columnLevels = columnNames
+        SetLeftOut(omitted)
+    end
+
+    /*
+        Sets the counts and the test. CountTable calls this.
+
+        Attribute: Parameter counts The observed counts: a row for each row level, a column for each column level.
+        Attribute: Parameter expectedCounts The expected counts under independence, in the same shape.
+        Attribute: Parameter n The number of rows of data counted.
+        Attribute: Parameter statistic Pearson's chi-squared.
+        Attribute: Parameter df The degrees of freedom.
+        Attribute: Parameter p The p-value.
+        Attribute: Parameter v Cramér's V.
+    */
+    action SetTest(Matrix counts, Matrix expectedCounts, number n, number statistic, number df, number p, number v)
+        observed = counts
+        expected = expectedCounts
+        total = n
+        cramersV = v
+        number notANumber = 0
+        SetModelSignificance("chi-squared", statistic, df, notANumber:GetNotANumberValue(), p)
+        SetEffectSize("Cramer's V", v)
+    end
+
+    /* Sets Yates' continuity-corrected chi-squared, for a 2 x 2 table. CountTable calls this. */
+    action SetYates(number statistic, number p)
+        hasYates = true
+        yatesChiSquared = statistic
+        yatesProbability = p
+    end
+
+    /* Returns the row variable's column. */
+    action GetRowHeader returns text
+        return rowHeader
+    end
+
+    /* Returns the column variable's column. */
+    action GetColumnHeader returns text
+        return columnHeader
+    end
+
+    /* Returns the row levels, in order. */
+    action GetRowLevels returns Array<text>
+        return rowLevels
+    end
+
+    /* Returns the column levels, in order. */
+    action GetColumnLevels returns Array<text>
+        return columnLevels
+    end
+
+    /* Returns the observed counts: a row for each row level, a column for each column level. */
+    action GetObserved returns Matrix
+        return observed
+    end
+
+    /* Returns the expected counts under independence, in the same shape as the observed counts. */
+    action GetExpected returns Matrix
+        return expected
+    end
+
+    /* Returns the number of rows of data counted. */
+    action GetTotal returns number
+        return total
+    end
+
+    /* Returns Cramér's V: the square root of chi-squared / (n (min(rows, columns) - 1)). */
+    action GetCramersV returns number
+        return cramersV
+    end
+
+    /* Returns true for a 2 x 2 table, which has Yates' corrected chi-squared. */
+    action HasYates returns boolean
+        return hasYates
+    end
+
+    /* Returns Yates' continuity-corrected chi-squared, for a 2 x 2 table. */
+    action GetYatesChiSquared returns number
+        return yatesChiSquared
+    end
+
+    /* Returns the p-value of Yates' continuity-corrected chi-squared. */
+    action GetYatesProbability returns number
+        return yatesProbability
+    end
+
+    /* Returns the result in words. */
+    action GetSummary returns text
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        PsychologyFormatting apa
+        text result = "Chi-squared test of independence of " + rowHeader + " and " + columnHeader + " (" + total + " rows"
+        if GetLeftOut() > 0
+            result = result + ", " + GetLeftOut() + " left out for a missing value"
+        end
+        result = result + ")" + lineFeed
+        result = result + "Chi-squared: " + apa:Fixed(GetChiSquared(), 3) + ", degrees of freedom: " + GetDegreesOfFreedom() +
+            ", " + apa:Probability(GetProbability()) + ", Cramér's V: " + apa:Fixed(cramersV, 3) + lineFeed
+        if hasYates
+            result = result + "With Yates' continuity correction: chi-squared " + apa:Fixed(yatesChiSquared, 3) + ", " +
+                apa:Probability(yatesProbability) + lineFeed
+        end
+        return result
+    end
+
+    /*
+        Returns the test of independence in APA style: chi-squared with its
+        degrees of freedom and N, p, Cramér's V with its 95% confidence
+        interval (the noncentral chi-squared: V = sqrt(lambda / (N (k - 1))),
+        k the smaller of the table's rows and columns), whether every
+        expected count was at least 5 (the chi-squared approximation's
+        usual condition), and, for a 2 x 2 table, Yates' corrected test.
+    */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        EffectSizeInterval interval
+        Math math
+        text verdict = " were not significantly associated"
+        if apa:IsSignificant(GetProbability())
+            verdict = " were significantly associated"
+        end
+        integer k = rowLevels:GetSize()
+        if columnLevels:GetSize() < k
+            k = columnLevels:GetSize()
+        end
+        Array<number> bounds
+        if k > 1 and total > 0
+            Array<number> lambda = interval:ChiSquaredNoncentrality(GetChiSquared(), GetDegreesOfFreedom(), 0.95)
+            bounds:Add(math:SquareRoot(lambda:Get(0) / (total * (k - 1))))
+            bounds:Add(math:SquareRoot(lambda:Get(1) / (total * (k - 1))))
+        end
+        text result = rowHeader + " and " + columnHeader + verdict + ", χ²(" + apa:Whole(GetDegreesOfFreedom()) + ", N = " + apa:Whole(total) +
+            ") = " + apa:Fixed(GetChiSquared(), 2) + ", " + apa:Probability(GetProbability()) + ", V = " + apa:Proportion(cramersV) +
+            apa:Interval(bounds, true) + "."
+        integer small = 0
+        integer cells = 0
+        integer i = 0
+        repeat while i < expected:GetRows()
+            integer j = 0
+            repeat while j < expected:GetColumns()
+                cells = cells + 1
+                if expected:Get(i, j) < 5
+                    small = small + 1
+                end
+                j = j + 1
+            end
+            i = i + 1
+        end
+        if small = 0
+            result = result + " Every expected count was at least 5."
+        else
+            result = result + " " + apa:Capitalized(apa:NumberWords(small)) + " of the " + cells + " expected counts " +
+                apa:Plural(small, "was", "were") + " below 5, so the chi-squared approximation may be inaccurate."
+        end
+        if hasYates
+            result = result + " With Yates' continuity correction, χ²(1, N = " + apa:Whole(total) + ") = " + apa:Fixed(yatesChiSquared, 2) + ", " +
+                apa:Probability(yatesProbability) + "."
+        end
+        return apa:Capitalized(result)
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return reportName
+    end
+
+    /* Calls the listener's VisitCompareSeveralCategories. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareSeveralCategories(me)
+    end
+end

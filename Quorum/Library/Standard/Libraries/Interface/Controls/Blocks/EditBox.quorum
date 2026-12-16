@@ -177,7 +177,14 @@ Array<Label> bottomLabels = GetBottomLabels()
             length = minimumLength
         end
 
-        SetSize(cast(integer, length + 0.5), cast(integer, height + 0.5))
+        // Only a new size lays the box out again: a layout that leaves the
+        // size alone (scrolling, moving the block) would otherwise rebuild
+        // the drawing of every character in it.
+        integer newWidth = cast(integer, length + 0.5)
+        integer newHeight = cast(integer, height + 0.5)
+        if newWidth not= GetWidth() or newHeight not= GetHeight()
+            SetSize(newWidth, newHeight)
+        end
     end
 
     action GetLineCount returns integer

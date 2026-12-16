@@ -1,0 +1,886 @@
+package Libraries.Compute.Statistics.Decisions.Models
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Integer32BitArray
+use Libraries.Compute.Matrix
+use Libraries.Compute.Math
+use Libraries.Compute.Vector
+use Libraries.Compute.Statistics.DataFrame
+use Libraries.Compute.Statistics.DataFrameColumn
+use Libraries.Compute.Statistics.Columns.TextColumn
+use Libraries.Compute.Statistics.Columns.NumberColumn
+use Libraries.Compute.Statistics.Decisions.ModelDesign
+use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+use Libraries.Compute.Statistics.Decisions.Results.Models.CompareSeveralRelatedMeansWithControlResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+use Libraries.Compute.Statistics.Distributions.VarianceRatioDistribution
+use Libraries.Compute.Statistics.Distributions.ClassificationDistribution
+
+/*
+    The RepeatedMeasuresModel class analyzes a repeated measures design:
+    one numerical output measured once for every combination of the
+    within-subjects factors, with between-subjects factors and covariates
+    measured once per subject. With covariates it is a repeated measures
+    ANCOVA; without, a repeated measures (or mixed) ANOVA.
+
+    It uses the multivariate approach to repeated measures (O'Brien and
+    Kaiser, 1985, Psychological Bulletin 97(2), 316-333), as R's car and
+    afex do. The data become one row per subject, with a column for each
+    combination of the within-subjects levels. Each within-subjects effect
+    (a stratum) has orthonormal contrasts C: Helmert contrasts for its
+    factors, crossed with averages over the others. The between-subjects
+    model (the covariates, the categorical controls and the full factorial
+    of the between-subjects factors, as GeneralLinearModel's terms) is fitted to
+    every column at once, giving the residual matrix E and each term's
+    Type II hypothesis matrix H, the intercept's with an empty base model.
+    In a stratum with p contrasts and v residual degrees of freedom, a term
+    with q degrees of freedom gets
+
+        F = (trace(C'HC) / (q p)) / (trace(C'EC) / (v p))
+
+    on q p and v p degrees of freedom: the univariate test, which assumes
+    sphericity. The between-subjects stratum uses C = 1/sqrt(m) for m
+    columns. Type II tests don't depend on where a covariate is centered;
+    Type III tests of the within-subjects effects do.
+
+    Each stratum with two or more contrasts also gets Mauchly's test of
+    sphericity (with the chi-squared approximation and second-order term
+    the standard library's CompareVariances uses), the Greenhouse-Geisser
+    epsilon, and the Huynh-Feldt epsilon in Lecoutre's (1991) form on v,
+    set to 1 if it is larger (Huynh and Feldt, 1976, p. 75), each with its
+    corrected p-value. Generalized eta squared (Olejnik and Algina, 2003)
+    treats every factor as manipulated: an effect's sum of squares over
+    itself plus every stratum's error sum of squares.
+
+    A subject with a missing value, or without exactly one measurement for
+    every combination of the within-subjects levels, is left out. A
+    between-subjects factor or covariate whose value changes within a
+    subject stops the analysis: a covariate measured at every repeat needs
+    a mixed model instead.
+
+    Most programs don't use this class directly: ModelDesign's Run
+    chooses the test, and TestRunner fits a repeated measures ANCOVA here.
+    SetDesign takes the subject, the output, the factors and the
+    between-subjects terms from a design, as GeneralLinearModel's
+    SetDesign does (see DesignTermBuilder); the lower-level actions build
+    a model term by term.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Models.RepeatedMeasuresModel
+    use Libraries.Compute.Statistics.Decisions.Results.Models.CompareSeveralRelatedMeansWithControlResult
+
+    DataFrame frame
+    frame:Load("References/RepeatedMeasures/obk_long.csv")
+    ModelDesign design
+    design:AddCategoricalInput("treatment")
+    design:AddRepeatedInput("phase")
+    design:AddNumericalControl("age")
+    design:AddNumericalOutput("value")
+    design:SetSubjectIdentifier("id")
+
+    RepeatedMeasuresModel model
+    model:SetDataFrame(frame)
+    model:SetDesign(design)
+    CompareSeveralRelatedMeansWithControlResult result = model:Analyze()
+    output result:GetSummary()
+*/
+class RepeatedMeasuresModel
+    // The Huynh-Feldt epsilon's upper bound (Huynh and Feldt, 1976, p. 75).
+    private constant number LARGEST_EPSILON = 1.0
+    // The fewest contrasts a stratum needs for a sphericity test.
+    private constant integer SPHERICITY_CONTRASTS = 2
+
+    DataFrame frame = undefined
+    text subjectHeader = ""
+    text outputHeader = ""
+    Array<ModelVariable> betweenFactors
+    Array<ModelVariable> withinFactors
+    Array<text> covariateHeaders
+    Array<ModelTerm> terms
+    Math math
+
+    /*
+        This action sets the data, in long form: one row per measurement.
+
+        Attribute: Parameter data The data frame.
+    */
+    action SetDataFrame(DataFrame data)
+        frame = data
+    end
+
+    /*
+        This action sets the column that names each subject.
+
+        Attribute: Parameter header The subject identifier's column.
+    */
+    action SetSubject(text header)
+        subjectHeader = header
+    end
+
+    /*
+        This action sets the numerical output.
+
+        Attribute: Parameter header The output's column.
+    */
+    action SetOutput(text header)
+        outputHeader = header
+    end
+
+    /*
+        This action adds a categorical variable measured once per subject:
+        a between-subjects factor or a categorical control. Its terms are
+        added with AddTerm.
+
+        Attribute: Parameter variable The variable.
+    */
+    action AddBetweenFactor(ModelVariable variable)
+        betweenFactors:Add(variable)
+    end
+
+    /*
+        This action adds a within-subjects (repeated) categorical variable.
+        Every effect involving it is tested.
+
+        Attribute: Parameter variable The variable.
+    */
+    action AddWithinFactor(ModelVariable variable)
+        withinFactors:Add(variable)
+    end
+
+    /*
+        This action adds a covariate measured once per subject. Its term is
+        added with AddTerm.
+
+        Attribute: Parameter header The covariate's column.
+    */
+    action AddCovariate(text header)
+        covariateHeaders:Add(header)
+    end
+
+    /*
+        This action adds a between-subjects term: a covariate, a
+        categorical variable or an interaction of categorical variables.
+        Each is tested in every stratum.
+
+        Attribute: Parameter term The term.
+    */
+    action AddTerm(ModelTerm term)
+        terms:Add(term)
+    end
+
+    /*
+        This action sets the model from a design: its subject identifier,
+        its output, its inputs and categorical controls (as
+        between-subjects factors), its repeated inputs (as within-subjects
+        factors) and its numerical controls (as covariates). The
+        between-subjects terms are the covariates, then the categorical
+        controls, then every combination of the inputs, built by
+        DesignTermBuilder. Anything set or added before is replaced.
+
+        Attribute: Parameter design The design.
+    */
+    action SetDesign(ModelDesign design)
+        betweenFactors:Empty()
+        withinFactors:Empty()
+        covariateHeaders:Empty()
+        terms:Empty()
+        DesignTermBuilder termBuilder
+        termBuilder:Build(design, false)
+        subjectHeader = design:GetSubjectIdentifier()
+        outputHeader = ""
+        Array<text> outputs = termBuilder:GetOutputs()
+        if not outputs:IsEmpty()
+            outputHeader = outputs:Get(0)
+        end
+        AddVariables(betweenFactors, termBuilder:GetControlFactors())
+        AddVariables(betweenFactors, termBuilder:GetInputFactors())
+        AddVariables(withinFactors, termBuilder:GetRepeatedFactors())
+        Array<text> covariates = termBuilder:GetCovariates()
+        integer i = 0
+        repeat while i < covariates:GetSize()
+            covariateHeaders:Add(covariates:Get(i))
+            i = i + 1
+        end
+        Array<ModelTerm> builtTerms = termBuilder:GetBaseTerms()
+        i = 0
+        repeat while i < builtTerms:GetSize()
+            terms:Add(builtTerms:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        This action runs the analysis.
+
+        Attribute: Returns The table of effects.
+    */
+    action Analyze returns CompareSeveralRelatedMeansWithControlResult
+        if frame = undefined or subjectHeader = "" or outputHeader = "" or withinFactors:IsEmpty()
+            alert("A repeated measures model needs a data frame, a subject identifier, an output and at least one within-subjects factor.")
+        end
+
+        // each within-subjects factor's levels and the number of cells
+        Array<Array<text>> withinLevels
+        Array<HashTable<text, integer>> withinPositions
+        integer cells = 1
+        integer f = 0
+        repeat while f < withinFactors:GetSize()
+            Array<text> found = FindLevels(withinFactors:Get(f))
+            HashTable<text, integer> positions
+            integer l = 0
+            repeat while l < found:GetSize()
+                positions:Add(found:Get(l), l)
+                l = l + 1
+            end
+            withinLevels:Add(found)
+            withinPositions:Add(positions)
+            cells = cells * found:GetSize()
+            f = f + 1
+        end
+
+        // one record per subject: its measurements, between-subjects values and covariates
+        Array<text> ids
+        HashTable<text, integer> idPositions
+        // each subject's measurement in every cell, and whether it was found (1) or not (0)
+        Array<Vector> values
+        Array<Integer32BitArray> filled
+        Array<boolean> usable
+        Array<HashTable<text, text>> subjectTexts
+        // each subject's covariates, in the order of covariateHeaders; not a number until read
+        Array<Vector> subjectNumbers
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        DataFrameColumn subjects = frame:GetColumn(subjectHeader)
+        DataFrameColumn outputs = frame:GetColumn(outputHeader)
+        Array<DataFrameColumn> withinColumns
+        f = 0
+        repeat while f < withinFactors:GetSize()
+            withinColumns:Add(frame:GetColumn(withinFactors:Get(f):GetHeader()))
+            f = f + 1
+        end
+        Array<DataFrameColumn> betweenColumns
+        f = 0
+        repeat while f < betweenFactors:GetSize()
+            betweenColumns:Add(frame:GetColumn(betweenFactors:Get(f):GetHeader()))
+            f = f + 1
+        end
+        Array<DataFrameColumn> covariateColumns
+        f = 0
+        repeat while f < covariateHeaders:GetSize()
+            covariateColumns:Add(frame:GetColumn(covariateHeaders:Get(f)))
+            f = f + 1
+        end
+        integer row = 0
+        repeat while row < subjects:GetSize()
+            if not subjects:IsUndefined(row)
+                text id = subjects:GetAsText(row)
+                if not idPositions:HasKey(id)
+                    idPositions:Add(id, ids:GetSize())
+                    ids:Add(id)
+                    Vector subjectValues
+                    subjectValues:SetSize(cells)
+                    Integer32BitArray subjectFilled
+                    subjectFilled:SetSize(cells)
+                    subjectFilled:Fill(0)
+                    integer emptyCell = 0
+                    repeat while emptyCell < cells
+                        subjectValues:Set(emptyCell, 0)
+                        emptyCell = emptyCell + 1
+                    end
+                    values:Add(subjectValues)
+                    filled:Add(subjectFilled)
+                    usable:Add(true)
+                    HashTable<text, text> texts
+                    subjectTexts:Add(texts)
+                    Vector numbers
+                    numbers:SetSize(covariateHeaders:GetSize())
+                    integer emptyCovariate = 0
+                    repeat while emptyCovariate < covariateHeaders:GetSize()
+                        numbers:Set(emptyCovariate, notANumber)
+                        emptyCovariate = emptyCovariate + 1
+                    end
+                    subjectNumbers:Add(numbers)
+                end
+                integer subject = idPositions:GetValue(id)
+                ReadSubjectValues(row, id, subject, subjectTexts, subjectNumbers, usable, betweenColumns, covariateColumns)
+
+                // the measurement's cell, the first within-subjects factor varying slowest
+                integer cell = 0
+                boolean complete = true
+                f = 0
+                repeat while f < withinFactors:GetSize()
+                    DataFrameColumn withinColumn = withinColumns:Get(f)
+                    if withinColumn:IsUndefined(row)
+                        complete = false
+                    else
+                        text level = withinColumn:GetAsText(row)
+                        if not withinPositions:Get(f):HasKey(level)
+                            alert(level + " isn't one of the levels of " + withinFactors:Get(f):GetHeader() + ".")
+                        end
+                        cell = cell * withinLevels:Get(f):GetSize() + withinPositions:Get(f):GetValue(level)
+                    end
+                    f = f + 1
+                end
+                if not complete or outputs:IsUndefined(row)
+                    usable:Set(subject, false)
+                else
+                    if filled:Get(subject):Get(cell) = 1
+                        alert("Subject " + id + " has more than one measurement for the same combination of the within-subjects factors.")
+                    end
+                    values:Get(subject):Set(cell, outputs:GetAsNumber(row))
+                    filled:Get(subject):Set(cell, 1)
+                end
+            end
+            row = row + 1
+        end
+
+        // a subject without every measurement is left out
+        integer s = 0
+        repeat while s < ids:GetSize()
+            integer checkedCell = 0
+            repeat while checkedCell < cells
+                if filled:Get(s):Get(checkedCell) = 0
+                    usable:Set(s, false)
+                end
+                checkedCell = checkedCell + 1
+            end
+            s = s + 1
+        end
+
+        // the wide data: one row per subject, one output column per cell
+        DataFrame wide
+        Array<text> cellHeaders
+        integer c = 0
+        repeat while c < cells
+            cellHeaders:Add(outputHeader + " " + (c + 1))
+            c = c + 1
+        end
+        integer used = 0
+        f = 0
+        repeat while f < betweenFactors:GetSize()
+            text header = betweenFactors:Get(f):GetHeader()
+            TextColumn column
+            column:SetHeader(header)
+            s = 0
+            repeat while s < ids:GetSize()
+                if usable:Get(s)
+                    column:Add(subjectTexts:Get(s):GetValue(header))
+                end
+                s = s + 1
+            end
+            wide:AddColumn(column)
+            f = f + 1
+        end
+        integer k = 0
+        repeat while k < covariateHeaders:GetSize()
+            text covariate = covariateHeaders:Get(k)
+            NumberColumn covariateColumn
+            covariateColumn:SetHeader(covariate)
+            s = 0
+            repeat while s < ids:GetSize()
+                if usable:Get(s)
+                    covariateColumn:Add(subjectNumbers:Get(s):Get(k))
+                end
+                s = s + 1
+            end
+            wide:AddColumn(covariateColumn)
+            k = k + 1
+        end
+        c = 0
+        repeat while c < cells
+            NumberColumn cellColumn
+            cellColumn:SetHeader(cellHeaders:Get(c))
+            s = 0
+            repeat while s < ids:GetSize()
+                if usable:Get(s)
+                    cellColumn:Add(values:Get(s):Get(c))
+                end
+                s = s + 1
+            end
+            wide:AddColumn(cellColumn)
+            c = c + 1
+        end
+        s = 0
+        repeat while s < ids:GetSize()
+            if usable:Get(s)
+                used = used + 1
+            end
+            s = s + 1
+        end
+
+        // the between-subjects model, fitted to every cell at once
+        GeneralLinearModel model
+        model:SetDataFrame(wide)
+        f = 0
+        repeat while f < betweenFactors:GetSize()
+            model:AddFactor(betweenFactors:Get(f))
+            f = f + 1
+        end
+        k = 0
+        repeat while k < covariateHeaders:GetSize()
+            model:AddCovariate(covariateHeaders:Get(k))
+            k = k + 1
+        end
+        c = 0
+        repeat while c < cells
+            model:AddOutput(cellHeaders:Get(c))
+            c = c + 1
+        end
+        integer t = 0
+        repeat while t < terms:GetSize()
+            model:AddTerm(terms:Get(t))
+            t = t + 1
+        end
+        Matrix x = model:BuildMatrix(terms)
+        // collinear covariates or factors would give meaningless sums of squares
+        model:CheckRank(x, terms)
+        Matrix error = model:ResidualMatrixFor(terms)
+        integer residualDf = used - x:GetColumns()
+        if residualDf < 1
+            alert("A repeated measures model needs more subjects than between-subjects columns: " + used + " subjects for " + x:GetColumns() + " columns.")
+        end
+
+        // the intercept's hypothesis (its base model is empty), then each term's
+        Matrix responses = model:GetResponses()
+        Array<ModelTerm> none
+        Matrix interceptHypothesis = responses:Transpose():Multiply(responses):SubtractElements(model:ResidualMatrixFor(none))
+        Array<Matrix> hypotheses
+        Array<integer> termDfs
+        t = 0
+        repeat while t < terms:GetSize()
+            hypotheses:Add(model:TypeIIHypothesis(terms:Get(t)))
+            termDfs:Add(model:GetDegreesOfFreedom(terms:Get(t)))
+            t = t + 1
+        end
+
+        // each stratum: the between-subjects one (no within-subjects factors), then every combination
+        Array<Array<integer>> strata
+        Array<integer> between
+        strata:Add(between)
+        integer size = 1
+        repeat while size <= withinFactors:GetSize()
+            Array<integer> current
+            AddCombinations(0, size, current, strata)
+            size = size + 1
+        end
+
+        CompareSeveralRelatedMeansWithControlResult result
+        result:SetSubjects(outputHeader, used, ids:GetSize() - used)
+        number totalErrorSS = 0
+        integer stratum = 0
+        repeat while stratum < strata:GetSize()
+            Array<integer> members = strata:Get(stratum)
+            Matrix contrasts = StratumContrasts(members, withinLevels)
+            integer p = contrasts:GetColumns()
+            Matrix stratumError = contrasts:Transpose():Multiply(error):Multiply(contrasts)
+            number errorSS = stratumError:GetTrace()
+            integer errorDf = residualDf * p
+            totalErrorSS = totalErrorSS + errorSS
+            text stratumName = StratumName(members)
+
+            // sphericity, for two or more contrasts
+            boolean sphericity = p >= SPHERICITY_CONTRASTS
+            number w = 0
+            number wProbability = 0
+            number gg = 1
+            number hf = 1
+            if sphericity
+                w = stratumError:GetDeterminant() / math:RaiseToPower(errorSS / p, p)
+                number rho = 1.0 - (2.0 * p * p + p + 2.0) / (6.0 * p * residualDf)
+                number chi = -1.0 * rho * residualDf * math:NaturalLogarithm(w)
+                number chiDf = 0.5 * p * (p + 1.0) - 1.0
+                number p1 = UpperChiSquared(chi, chiDf)
+                number p2 = UpperChiSquared(chi, chiDf + 4)
+                number w2 = (p + 2.0) * (p - 1.0) * (p - 2.0) * (2.0 * p * p * p + 6.0 * p * p + 3.0 * p + 2.0) /
+                    (288.0 * p * p * residualDf * residualDf * rho * rho)
+                wProbability = p1 + w2 * (p2 - p1)
+                number squares = stratumError:GetSumOfSquares()
+                gg = errorSS * errorSS / (p * squares)
+                hf = ((residualDf + 1.0) * p * gg - 2.0) / (p * (residualDf - p * gg))
+                hf = math:MinimumOf(hf, LARGEST_EPSILON)
+            end
+
+            // the intercept (the within-subjects effect itself), then each term
+            t = -1
+            if members:IsEmpty()
+                t = 0
+            end
+            repeat while t < terms:GetSize()
+                Matrix hypothesis = interceptHypothesis
+                integer q = 1
+                text name = stratumName
+                if t >= 0
+                    hypothesis = hypotheses:Get(t)
+                    q = termDfs:Get(t)
+                    name = terms:Get(t):GetName()
+                    if not members:IsEmpty()
+                        name = name + ":" + stratumName
+                    end
+                end
+                number ss = contrasts:Transpose():Multiply(hypothesis):Multiply(contrasts):GetTrace()
+                integer df = q * p
+                number fValue = (ss / df) / (errorSS / errorDf)
+                EffectTest test
+                test:SetWithError(name, ss, df, errorSS, errorDf, fValue, UpperF(fValue, df, errorDf))
+                if sphericity
+                    test:SetSphericity(w, wProbability, gg, UpperF(fValue, gg * df, gg * errorDf), hf, UpperF(fValue, hf * df, hf * errorDf))
+                end
+                result:AddTest(test)
+                t = t + 1
+            end
+            stratum = stratum + 1
+        end
+
+        // generalized eta squared, now that every stratum's error is known
+        Array<EffectTest> tests = result:GetTests()
+        t = 0
+        repeat while t < tests:GetSize()
+            EffectTest entry = tests:Get(t)
+            entry:SetGeneralizedEtaSquared(entry:GetSumOfSquares() / (entry:GetSumOfSquares() + totalErrorSS))
+            t = t + 1
+        end
+        return result
+    end
+
+    /*
+        This action reads one row of the long data into its subject's
+        record: the subject's between-subjects values (its group, say) and
+        covariates. These are measured once per subject, so every row of a
+        subject must repeat the same values; the first row sets them, and a
+        later row with a different value stops the analysis, since the
+        design would then be wrong (a covariate measured at every repeat
+        needs a mixed model). A missing value marks the subject unusable,
+        and Analyze leaves it out, as a listwise deletion of subjects.
+
+        Attribute: Parameter row The row of the long data.
+        Attribute: Parameter id The subject's identifier, for the error message.
+        Attribute: Parameter subject The subject's place among the subjects.
+        Attribute: Parameter subjectTexts Each subject's between-subjects values, by header.
+        Attribute: Parameter subjectNumbers Each subject's covariates, in the order of covariateHeaders; not a number until read.
+        Attribute: Parameter usable Whether each subject can be used so far.
+        Attribute: Parameter betweenColumns The between-subjects factors' columns, in order.
+        Attribute: Parameter covariateColumns The covariates' columns, in order.
+    */
+    private action ReadSubjectValues(integer row, text id, integer subject, Array<HashTable<text, text>> subjectTexts,
+            Array<Vector> subjectNumbers, Array<boolean> usable, Array<DataFrameColumn> betweenColumns, Array<DataFrameColumn> covariateColumns)
+        HashTable<text, text> texts = subjectTexts:Get(subject)
+        integer f = 0
+        repeat while f < betweenFactors:GetSize()
+            text header = betweenFactors:Get(f):GetHeader()
+            DataFrameColumn column = betweenColumns:Get(f)
+            if column:IsUndefined(row)
+                usable:Set(subject, false)
+            else
+                text value = column:GetAsText(row)
+                if not texts:HasKey(header)
+                    texts:Add(header, value)
+                elseif texts:GetValue(header) not= value
+                    alert(header + " changes within subject " + id + " (" + texts:GetValue(header) + " and " + value + "), but a between-subjects variable is measured once per subject.")
+                end
+            end
+            f = f + 1
+        end
+        Vector numbers = subjectNumbers:Get(subject)
+        integer k = 0
+        repeat while k < covariateHeaders:GetSize()
+            text covariate = covariateHeaders:Get(k)
+            DataFrameColumn covariateColumn = covariateColumns:Get(k)
+            if covariateColumn:IsUndefined(row)
+                usable:Set(subject, false)
+            else
+                number value = covariateColumn:GetAsNumber(row)
+                number earlier = numbers:Get(k)
+                // not a number until the subject's first value is read
+                if earlier not= earlier
+                    numbers:Set(k, value)
+                elseif earlier not= value
+                    alert(covariate + " changes within subject " + id + ", but a control variable here is measured once per subject: one measured at every repeat is a repeated control, which needs a mixed model.")
+                end
+            end
+            k = k + 1
+        end
+    end
+
+    /*
+        This action returns a within-subjects factor's levels, which set the
+        order of the measurement columns: the variable's level order
+        (ModelVariable:SetLevelOrder) if it has one, otherwise the values
+        found in the data, sorted, as R orders a factor's levels. The tests
+        don't depend on the order; the stratum names and the order of the
+        columns do.
+
+        Attribute: Parameter variable The within-subjects factor.
+
+        Attribute: Returns Its levels, in order.
+    */
+    private action FindLevels(ModelVariable variable) returns Array<text>
+        Array<text> found
+        if variable:HasLevelOrder()
+            Array<text> order = variable:GetLevelOrder()
+            integer i = 0
+            repeat while i < order:GetSize()
+                found:Add(order:Get(i))
+                i = i + 1
+            end
+            return found
+        end
+        DataFrameColumn column = frame:GetColumn(variable:GetHeader())
+        HashTable<text, integer> seen
+        integer row = 0
+        repeat while row < column:GetSize()
+            if not column:IsUndefined(row)
+                text value = column:GetAsText(row)
+                if not seen:HasKey(value)
+                    seen:Add(value, 0)
+                    found:Add(value)
+                end
+            end
+            row = row + 1
+        end
+        found:Sort()
+        return found
+    end
+
+    /*
+        This action lists the within-subjects effects of one order: every
+        combination of size of the within-subjects factors, each a list of
+        the factors' places, in increasing order. With factors A, B and C,
+        size 1 gives A, B and C (the main effects) and size 2 gives A:B,
+        A:C and B:C (the two-way interactions). Each effect is a stratum:
+        it gets its own contrasts (StratumContrasts) and its own error term.
+        Analyze calls this for every size from 1 to the number of factors;
+        the stratum with no within-subjects factors, the between-subjects
+        one, is added separately. It builds the combinations recursively,
+        choosing the next factor from start on.
+
+        Attribute: Parameter start The first factor that may be chosen next.
+        Attribute: Parameter size How many factors each combination has.
+        Attribute: Parameter current The factors chosen so far.
+        Attribute: Parameter list The combinations found, which this adds to.
+    */
+    private action AddCombinations(integer start, integer size, Array<integer> current, Array<Array<integer>> list)
+        if current:GetSize() = size
+            Array<integer> copy
+            integer i = 0
+            repeat while i < current:GetSize()
+                copy:Add(current:Get(i))
+                i = i + 1
+            end
+            list:Add(copy)
+            return now
+        end
+        integer next = start
+        repeat while next < withinFactors:GetSize()
+            current:Add(next)
+            AddCombinations(next + 1, size, current, list)
+            current:RemoveAt(current:GetSize() - 1)
+            next = next + 1
+        end
+    end
+
+    /*
+        This action names a stratum as R names an interaction: its
+        within-subjects factors' headers joined by colons, such as
+        phase:hour.
+
+        Attribute: Parameter members The stratum's factors, by place.
+
+        Attribute: Returns The name.
+    */
+    private action StratumName(Array<integer> members) returns text
+        text name = ""
+        integer i = 0
+        repeat while i < members:GetSize()
+            if name = ""
+                name = withinFactors:Get(members:Get(i)):GetHeader()
+            else
+                name = name + ":" + withinFactors:Get(members:Get(i)):GetHeader()
+            end
+            i = i + 1
+        end
+        return name
+    end
+
+    /*
+        This action returns a stratum's contrast matrix C, the heart of the
+        multivariate approach to repeated measures (O'Brien and Kaiser,
+        1985, Psychological Bulletin 97(2), 316-333). Each subject's data is
+        one row of m measurements, one for each cell (combination of the
+        within-subjects levels, the first factor varying slowest). Each
+        within-subjects effect is a question about those m numbers: "does
+        the mean change across phases?" is a question about differences
+        between the phase columns, averaged over the other factors. C has
+        one row per cell and one column per degree of freedom of the
+        effect; multiplying the data by C turns each subject's m
+        measurements into the p numbers that effect is about, and the
+        between-subjects model is then tested on those.
+
+        C is built one factor at a time, in order, and the factors' pieces
+        are crossed with the Kronecker product (Matrix:TensorProduct),
+        which pairs every column of one piece with every column of the
+        next, matching the cells' order:
+            - a factor in the stratum contributes its Helmert contrasts
+              (Helmert): k - 1 columns that compare its k levels;
+            - a factor not in the stratum contributes its average
+              (Average): one column that averages over its levels.
+        For example, with factors phase (2 levels) and hour (3 levels), 6
+        cells:
+            - phase: Helmert(2) crossed with Average(3), 1 column;
+            - hour: Average(2) crossed with Helmert(3), 2 columns;
+            - phase:hour: Helmert(2) crossed with Helmert(3), 2 columns;
+            - the between-subjects stratum (no members): Average(2)
+              crossed with Average(3), 1 column of 1 / sqrt(6).
+
+        Both pieces have orthonormal columns (unit length and at right
+        angles), so their Kronecker product does too. That matters for the
+        univariate tests: only with orthonormal contrasts is trace(C'EC)
+        the effect's error sum of squares, and trace(C'HC) its sum of
+        squares, as the F in the class description uses; the multivariate
+        tests would be the same for any contrasts spanning the effect.
+
+        Attribute: Parameter members The stratum's within-subjects factors, by place; empty for the between-subjects stratum.
+        Attribute: Parameter withinLevels Each within-subjects factor's levels, in order.
+
+        Attribute: Returns C, one row per cell and one column per degree of freedom.
+    */
+    private action StratumContrasts(Array<integer> members, Array<Array<text>> withinLevels) returns Matrix
+        Matrix result
+        result:Fill(1, 1, 1)
+        integer f = 0
+        repeat while f < withinFactors:GetSize()
+            integer levelCount = withinLevels:Get(f):GetSize()
+            Matrix factorContrasts = Average(levelCount)
+            if Contains(members, f)
+                factorContrasts = Helmert(levelCount)
+            end
+            result = result:TensorProduct(factorContrasts)
+            f = f + 1
+        end
+        return result
+    end
+
+    /*
+        This action returns the orthonormal Helmert contrasts for a factor
+        with k levels: a k by (k - 1) matrix whose column j (from 1)
+        compares level j + 1 with the average of the levels before it. The
+        first column compares the second level with the first; the second
+        compares the third with the first two together; and so on. These
+        are the contrasts R's contr.helmert gives (for factor levels, in
+        the stats package), with the opposite sign, which no test depends
+        on, and scaled to unit length. Column j has 1 in its first j rows
+        and -j in row j + 1, so its length is sqrt(j + j * j). The matrices
+        are named for the geodesist F. R. Helmert;
+        Lancaster (1965, The Helmert matrices, The American Mathematical
+        Monthly 72, 4-12) describes them.
+
+        For k = 3 the columns are
+            ( 1 / sqrt(2),  1 / sqrt(6))
+            (-1 / sqrt(2),  1 / sqrt(6))
+            ( 0,           -2 / sqrt(6))
+
+        Each column sums to 0, so it is a contrast (a comparison, blind to
+        the overall level); the columns are at right angles and of unit
+        length, so together they split the factor's k - 1 degrees of
+        freedom into independent pieces without changing any sum of
+        squares (see StratumContrasts). Any orthonormal contrasts would
+        give the same tests; Helmert's are a convenient set that is easy
+        to build for any k.
+
+        Attribute: Parameter k The number of levels, at least 2.
+
+        Attribute: Returns The contrasts, one row per level.
+    */
+    private action Helmert(integer k) returns Matrix
+        Matrix result
+        result:Fill(k, k - 1, 0)
+        integer j = 1
+        repeat while j < k
+            number length = math:SquareRoot(j + j * j)
+            integer i = 0
+            repeat while i < j
+                result:Set(i, j - 1, 1.0 / length)
+                i = i + 1
+            end
+            result:Set(j, j - 1, -1.0 * j / length)
+            j = j + 1
+        end
+        return result
+    end
+
+    /*
+        This action returns the averaging column for a factor with k
+        levels that isn't in a stratum: k rows of 1 / sqrt(k). Crossed with
+        the other factors' pieces in StratumContrasts, it averages the
+        measurements over this factor's levels, so a stratum's test is
+        about its own factors with the others averaged out. It is the mean
+        (each weight 1 / k) scaled to unit length, which keeps the
+        contrasts orthonormal.
+
+        Attribute: Parameter k The number of levels.
+
+        Attribute: Returns The column, one row per level.
+    */
+    private action Average(integer k) returns Matrix
+        Matrix result
+        result:Fill(k, 1, 1.0 / math:SquareRoot(k))
+        return result
+    end
+
+    /* This action says whether a list of factors' places includes one. */
+    private action Contains(Array<integer> values, integer value) returns boolean
+        integer i = 0
+        repeat while i < values:GetSize()
+            if values:Get(i) = value
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /* This action adds every variable of one list to the end of another. */
+    private action AddVariables(Array<ModelVariable> target, Array<ModelVariable> source)
+        integer i = 0
+        repeat while i < source:GetSize()
+            target:Add(source:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        The probability that an F value with these degrees of freedom is at
+        least f: 1 for f at most 0, and not a number without degrees of
+        freedom on both sides.
+    */
+    private action UpperF(number f, number numerator, number denominator) returns number
+        if f <= 0
+            return 1
+        end
+        if not (numerator > 0 and denominator > 0)
+            return f:GetNotANumberValue()
+        end
+        VarianceRatioDistribution distribution
+        distribution:Setup(numerator, denominator)
+        return distribution:Survival(f)
+    end
+
+    /*
+        The probability that a chi-squared value with these degrees of
+        freedom is at least x: 1 for x at most 0, and not a number without
+        degrees of freedom.
+    */
+    private action UpperChiSquared(number x, number degreesOfFreedom) returns number
+        if x <= 0
+            return 1
+        end
+        if not (degreesOfFreedom > 0)
+            return x:GetNotANumberValue()
+        end
+        ClassificationDistribution distribution
+        distribution:Setup(degreesOfFreedom)
+        return distribution:Survival(x)
+    end
+end

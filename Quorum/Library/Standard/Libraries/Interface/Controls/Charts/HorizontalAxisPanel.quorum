@@ -24,6 +24,10 @@ use Libraries.Containers.Array
 use Libraries.Interface.Layouts.ManualLayout
 use Libraries.Compute.Math
 use Libraries.System.DateTime
+use Libraries.Interface.Controls.Charts.Scales.AxisTicks
+use Libraries.Interface.Controls.Charts.Scales.AxisScale
+use Libraries.Interface.Controls.Charts.Scales.TimeScale
+use Libraries.Interface.Controls.Charts.Scales.AxisLabelFormat
 use Libraries.Interface.Views.ControlShaderView
 
 /*
@@ -58,7 +62,18 @@ use Libraries.Interface.Views.ControlShaderView
 class HorizontalAxisPanel is ChartItem
     Math math
     private integer numberOfSections = 1
-    private boolean appendPercent = false
+    private AxisTicks tickRule
+    private AxisScale linearScale
+    private AxisScale scale = undefined
+    private TimeScale timeScale
+    private AxisLabelFormat labelFormat
+    private Array<number> tickValues
+    private number dataMinimum = 0.0
+    private number dataMaximum = 0.0
+    private integer valuesLeftOut = 0
+    private Array<number> chosenTicks = undefined
+    private boolean reversed = false
+    private boolean clamped = false
 
     // Title
     private integer titleFontSize = 0
@@ -160,7 +175,7 @@ class HorizontalAxisPanel is ChartItem
                     description = description + "and " + labels:Get(labels:GetSize()-1):GetText() + "."
                 end
             else
-                description = description + " ranges from " + labels:Get(0):GetText() + " to " + labels:Get(labels:GetSize()-1):GetText() + "."
+                description = description + " ranges from " + labels:Get(0):GetText() + " to " + labels:Get(labels:GetSize()-1):GetText() + "." + GetScaleSummary()
             end
         end
         SetDescription(description)
@@ -387,6 +402,7 @@ class HorizontalAxisPanel is ChartItem
     */
     private action LoadAxisLabels(Chart chart)
         number scaleWidth = CalculateScaleWidth()
+        integer minorPerTick = GetMinorLinesPerTick()
         labelCount = 0
 
         if not blockPaddingOffset and not overrideDefaultPaddingOffsetPercent and tickCount > 0
@@ -444,20 +460,15 @@ class HorizontalAxisPanel is ChartItem
                 //make the labels for each scale tick (auto based on max)
                 text scaleText = ""
                 if textLabels = undefined
-                    if minDate = undefined
-                        scaleText = "" + math:Round(scaleNum, GetContainer():GetTickDigits())
-                        if UseIntegers()
-                            scaleText = "" + cast(integer, math:Round(scaleNum, GetContainer():GetTickDigits()))
-                        end   
-                        if appendPercent
-                            scaleText = scaleText + "%"
-                        end
-                        label:SetDescription(" label. ")
+                    if GetScale():HasOwnLabels()
+                        scaleText = GetScale():GetTickLabel(i)
                     else
-                        // I have to add then subtract days as a hack since I cannot copy DateTime objects.
-                        minDate:AddDays(cast(integer, scaleNum))
-                        scaleText = minDate:GetMonth() + "/" + minDate:GetDayOfMonth() + "/" + minDate:GetYear()
-                        minDate:SubtractDays(cast(integer, scaleNum))   
+                        number tickValue = 0
+                        if i < tickValues:GetSize()
+                            tickValue = tickValues:Get(i)
+                        end
+                        scaleText = labelFormat:Format(tickValue)
+                        label:SetDescription(" label. ")
                     end
                 else
                     scaleText = textLabels:Get(i)
@@ -511,7 +522,7 @@ class HorizontalAxisPanel is ChartItem
                 if chart:IsShowingMinorXGridLines()
                     if subPanel = undefined
                         integer j = 0
-                        repeat while j < minorlinecount
+                        repeat while j < minorPerTick
                             Drawable gridline
                             theMinorLines:Add(gridline)
                             chart:GetChartArea():Add(gridline)
@@ -522,7 +533,7 @@ class HorizontalAxisPanel is ChartItem
                         integer m = 0
                         repeat while m < verticalSections
                             integer j = 0
-                            repeat while j < minorlinecount
+                            repeat while j < minorPerTick
                                 Drawable gridline
                                 theMinorLines:Add(gridline)
                                 if chart:GetSubChartAreas():Get(m + k*verticalSections):IsShowing()
@@ -578,10 +589,11 @@ class HorizontalAxisPanel is ChartItem
     end
 
     /*
-        This action is used by LoadAxisLabels to calculate an aesthetically pleasing, easy-to-read interval, min and max.
-        These default calculations can be overridden by manually setting the min, max, interval, or tickcount.
-        The default number display for a label will be an integer if possible, but can be manually set to a number format.
-        If the labels are text labels the interval will be 1.
+        This action is used by LoadAxisLabels to work out the axis's minimum,
+        maximum and ticks, using the axis's scale (linear unless another is
+        set) and the tick rule in AxisTicks. A minimum, maximum, interval or
+        tick count set by the program wins over the rule. If the labels are
+        text labels the interval will be 1.
         Example:
 
         DataFrame frame
@@ -589,10 +601,8 @@ class HorizontalAxisPanel is ChartItem
         frame:AddSelectedColumns("Information")
         LineChart chart = frame:LineChart()
         chart:SetXTickInterval(75)
-        chart:SetXTickCount(10)
         chart:SetXAxisMinimum(-10)
         chart:SetXAxisMaximum(750)
-        chart:SetXAxisNumberFormat("number")
         chart:Display()
 
         Attribute: Returns the interval between tick marks.
@@ -603,80 +613,105 @@ class HorizontalAxisPanel is ChartItem
 
         // Numerical scale (number intervals)
         if textLabels = undefined
+            tickRule:SetDataRange(dataMinimum, dataMaximum)
+            tickRule:ClearMinimum()
+            tickRule:ClearMaximum()
+            tickRule:ClearInterval()
+            tickRule:ClearTickCount()
+            if overrideDefaultMin
+                tickRule:SetMinimum(dataMinimum)
+            end
+            if overrideDefaultMax
+                tickRule:SetMaximum(dataMaximum)
+            end
+            if overrideDefaultTickInterval and tickInterval > 0
+                tickRule:SetInterval(tickInterval)
+            end
             if overrideDefaultTickCount
-                //Override only the tick count.
                 if tickCount < 2
                     tickCount = 5
                 end
-                scaleWidth = math:Round(range / cast(number, tickCount-1),2)
-            elseif overrideDefaultMin and overrideDefaultMax
-                if overrideDefaultTickInterval
-                    scaleWidth = tickInterval
-                    tickCount = cast(integer, math:Ceiling(range / scaleWidth)) + 1
-                else
-                    if tickCount < 2
-                        tickCount = 5
-                    end
-                    scaleWidth = math:Round(range / cast(number, tickCount-1),2)
-                end
-            elseif overrideDefaultMin
-                //Override the min or the min and interval
-                if overrideDefaultTickInterval
-                    scaleWidth = tickInterval
-                else
-                    scaleWidth = CalculateBestIntervalForRange(range)
-                end
-                if scaleWidth not= 1.0
-                    number minValue = min
-                    number maxValue = math:Ceiling(max)
-                    number modResult = (maxValue - minValue) mod scaleWidth
-                    if modResult not= 0 
-                        if modResult > 0
-                            maxValue = maxValue + (scaleWidth - modResult)
-                        else
-                            maxValue = maxValue - modResult
-                        end
-                    end
-                    max = maxValue
-                    range = max - min
-                    tickCount = cast(integer, range / scaleWidth) + 1
-                else
-                    range = max - min
-                    tickCount = cast(integer, range) + 1
-                end
-            elseif overrideDefaultMax
-                //Override the max or the max and interval
-                if overrideDefaultTickInterval
-                    scaleWidth = tickInterval
-                else
-                    scaleWidth = CalculateBestIntervalForRange(range)
-                end
-                if scaleWidth not= 1.0
-                    number minValue = math:Floor(min)
-                    number maxValue = max
-                    number modResult = (maxValue - minValue) mod scaleWidth
-                    if modResult not= 0 
-                        if modResult > 0
-                            minValue = minValue - (scaleWidth - modResult)
-                        else
-                            minValue = minValue - modResult
-                        end
-                    end
-                    min = minValue
-                    range = max - min
-                    tickCount = cast(integer, range / scaleWidth) + 1
-                else
-                    range = max - min
-                    tickCount = cast(integer, range) + 1
-                end
-            else
-                if overrideDefaultTickInterval
-                    scaleWidth = tickInterval
-                else
-                    scaleWidth = CalculateBestIntervalForRange(range)
-                end
-                RunDefault(scaleWidth)
+                tickRule:SetTickCount(tickCount)
             end
+            tickRule:SetMaximumTicks(GetTicksThatFit())
+
+            // Ticks chosen by the program: the axis reaches them and the data.
+            boolean chosen = chosenTicks not= undefined and minDate = undefined
+            if chosen
+                number lowest = chosenTicks:Get(0)
+                number highest = chosenTicks:Get(chosenTicks:GetSize() - 1)
+                if not overrideDefaultMin
+                    if dataMinimum < lowest
+                        lowest = dataMinimum
+                    end
+                    tickRule:SetMinimum(lowest)
+                end
+                if not overrideDefaultMax
+                    if dataMaximum > highest
+                        highest = dataMaximum
+                    end
+                    tickRule:SetMaximum(highest)
+                end
+            end
+
+            AxisScale active = GetScale()
+            if minDate not= undefined
+                timeScale:SetStartDate(minDate:GetYear(), minDate:GetMonth(), minDate:GetDayOfMonth())
+            end
+            CountValuesLeftOut(active)
+            active:Calculate(tickRule)
+            if chosen
+                Array<number> inside
+                integer c = 0
+                repeat while c < chosenTicks:GetSize()
+                    number value = chosenTicks:Get(c)
+                    if active:CanShow(value) and active:IsInside(value)
+                        inside:Add(value)
+                    end
+                    c = c + 1
+                end
+                if inside:GetSize() > 0
+                    active:UseTicks(inside)
+                else
+                    chosen = false
+                end
+            end
+            min = active:GetMinimum()
+            max = active:GetMaximum()
+            tickValues = active:GetTicks()
+            tickCount = tickValues:GetSize()
+            scaleWidth = tickRule:GetInterval()
+
+            boolean whole = true
+            integer i = 0
+            repeat while i < tickValues:GetSize()
+                if (chosen and active:DecimalsFor(tickValues:Get(i)) > 0) or (not chosen and active:GetDecimals(tickValues:Get(i)) > 0)
+                    whole = false
+                end
+                i = i + 1
+            end
+            if not overrideDefaultNumberFormat
+                if whole
+                    numberformat = "integer"
+                else
+                    numberformat = "number"
+                end
+            end
+
+            labelFormat:SetMinimumDecimals(0)
+            labelFormat:SetMaximumDecimals(-1)
+            if overrideDefaultNumberFormat
+                if numberformat = "integer"
+                    labelFormat:SetMaximumDecimals(0)
+                else
+                    labelFormat:SetMinimumDecimals(1)
+                end
+            end
+            Chart container = GetContainer()
+            if container not= undefined and container:IsTickDigitsSet()
+                labelFormat:SetMaximumDecimals(container:GetTickDigits())
+            end
+            labelFormat:Prepare(tickValues, active:UsesDecimalsPerTick() or chosen)
             
         // Text scale (integer intervals only)
         else
@@ -686,125 +721,63 @@ class HorizontalAxisPanel is ChartItem
             else
                 scaleWidth = cast(integer, range / 1)
             end
-        end
-
-        if not overrideDefaultNumberFormat
-            if CheckIfInteger(scaleWidth) and CheckIfInteger(min) and CheckIfInteger(max) 
-                numberformat = "integer"
-            else
-                numberformat = "number"
+            if not overrideDefaultNumberFormat
+                if CheckIfInteger(scaleWidth) and CheckIfInteger(min) and CheckIfInteger(max) 
+                    numberformat = "integer"
+                else
+                    numberformat = "number"
+                end
             end
         end
         return scaleWidth
     end
 
     /*
-        RunDefault is a supplemental action used in CalculateScaleWidth that will set
-        the min, max and tick count that best shows the data. This action will not be 
-        used if the user has set their own min, max or tickcount.
-
-        In short, this will round the min down to the next divisor of the interval 
-        while max will round up to the next divisor of the interval.
-        After the default min and max are set then the tickCount will get set to divide
-        the whole range by the interval.
-
-        Attribute: Takes a number scaleWidth which is the interval between ticks.
+        The most ticks that fit on the axis: about one for every three label
+        heights of room, as the axis has always spaced them.
     */
-    private action RunDefault(number scaleWidth)
-        if scaleWidth not= 1
-            number minValue = math:Floor(min)
-            number modResult = minValue mod scaleWidth
-            if modResult not= 0
-                if modResult > 0
-                    minValue = minValue - modResult
-                else
-                    minValue = minValue - (scaleWidth + modResult)
-                end
-            end
-            min = minValue
-
-            number maxValue = math:Ceiling(max)
-            modResult = maxValue mod scaleWidth
-            if modResult not= 0
-                if modResult > 0
-                    maxValue = maxValue + (scaleWidth - modResult)
-                else
-                    maxValue = maxValue - modResult
-                end
-            else
-                maxValue = maxValue + scaleWidth //If the max value lands directly on the top add another interval
-            end
-            max = maxValue
-            
-            range = max - min
-            tickCount = cast(integer, math:Round(range / scaleWidth)) + 1
-        else
-            range = max - min
-            tickCount = cast(integer, math:Ceiling(range)) + 1
-            max = min + (tickCount - 1) * scaleWidth
+    private action GetTicksThatFit returns integer
+        number visible = GetWidth()
+        Chart chart = GetContainer()
+        // A chart split into panels has one axis for each panel, as wide as the panel.
+        if chart not= undefined and chart:GetNumberOfChartAreas() > 1 and chart:GetSubChartAreas():GetSize() > 0
+            ChartAreaPanel subPanel = chart:GetSubChartAreas():Get(0)
+            visible = subPanel:GetWidth()
         end
+        integer size = GetFontSize()
+        if size <= 0 or visible <= 0 or visible:IsNotANumber()
+            return 10
+        end
+        return cast(integer, visible / (size * 3)) + 1
     end
 
     /*
-        CalculateBestIntervalForRange takes a range of data and returns a decent 
-        interval, this is only the default. The user can choose any interval they 
-        wish and set it manually. This action will not be used if the user set 
-        their own interval or tickcount.
-
-        Attribute: Takes a range, and returns a reasonable interval.
+        For a scale with no place for some values (0 and negative values on a
+        log scale), counts the chart's values it leaves out and tells the
+        scale the smallest value it can show.
     */
-    private action CalculateBestIntervalForRange(number range) returns number
-        number tickSkips = 0
-        if range <= 2.5
-            if range > 1.5
-                tickSkips = 0.5
-            else
-                tickSkips = 0.1
-            end
-        else //I'm sure a better way to set the default intervals can be produced.
-            if range > 1000000
-                tickSkips = 500000
-            elseif range > 250000
-                tickSkips = 50000
-            elseif range > 50000
-                tickSkips = 10000
-            elseif range > 25000
-                tickSkips = 10000
-            elseif range > 10000
-                tickSkips = 5000
-            elseif range > 5000
-                tickSkips = 1000
-            elseif range > 2500
-                tickSkips = 500
-            elseif range > 1000
-                tickSkips = 250
-            elseif range > 500
-                tickSkips = 100
-            elseif range > 200
-                tickSkips = 50
-            elseif range > 100
-                tickSkips = 20
-            elseif range > 50
-                tickSkips = 10
-            elseif range > 20
-                tickSkips = 5
-            elseif range > 10
-                tickSkips = 2
-            else
-                tickSkips = 1
-            end
-        end
-        number visibleWidth = GetWidth()
+    private action CountValuesLeftOut(AxisScale active)
+        valuesLeftOut = 0
         Chart chart = GetContainer()
-        ChartAreaPanel subPanel = undefined
-        if chart:GetNumberOfChartAreas() > 1 and 1 <= chart:GetSubVerticalPanels():GetSize()
-            subPanel = chart:GetSubChartAreas():Get(1)
-            visibleWidth = subPanel:GetWidth()
+        if chart = undefined or active:CanShow(0)
+            return now
         end
-        if (range / tickSkips) > (visibleWidth / (GetFontSize() * 3))
-            return tickSkips * 2
+        Array<number> values
+        chart:CollectAxisValues(true, values)
+        number smallest = -1
+        integer i = 0
+        repeat while i < values:GetSize()
+            number value = values:Get(i)
+            if active:CanShow(value)
+                if smallest < 0 or value < smallest
+                    smallest = value
+                end
+            else
+                valuesLeftOut = valuesLeftOut + 1
+            end
+            i = i + 1
         end
-        return tickSkips
+        active:SetSmallestPositive(smallest)
     end
 
     /*
@@ -1265,11 +1238,13 @@ class HorizontalAxisPanel is ChartItem
     end
 
     action SetMinimum(number min)
-        me:min = min      
+        me:min = min
+        dataMinimum = min
     end
 
     action SetMaximum(number max)
-        me:max = max 
+        me:max = max
+        dataMaximum = max
     end
 
     action SetMinimumDate(DateTime min)
@@ -1393,12 +1368,189 @@ class HorizontalAxisPanel is ChartItem
         me:overrideDefaultMax = flag
     end
 
-    action UsePercent returns boolean
-        return appendPercent
+    /*
+        The scale of this axis: how values are spread along it and where its
+        ticks go. Linear unless another is set; a date axis uses a TimeScale.
+    */
+    action GetScale returns AxisScale
+        // A text axis places its labels at 0, 1, 2 and so on, evenly.
+        if textLabels not= undefined
+            linearScale:SetDomain(min, max)
+            linearScale:SetReversed(false)
+            linearScale:SetClamped(false)
+            return linearScale
+        end
+        AxisScale active = undefined
+        if minDate not= undefined
+            active = timeScale
+        elseif scale = undefined
+            active = linearScale
+        else
+            active = scale
+        end
+        active:SetReversed(reversed)
+        active:SetClamped(clamped)
+        return active
     end
 
-    action UsePercent(boolean flag)
-        appendPercent = flag
+    /*
+        True puts this axis's maximum at its start (the bottom of a vertical
+        axis, the left of a horizontal one). An axis of text labels isn't
+        reversed.
+    */
+    action SetReversed(boolean value)
+        reversed = value
+    end
+
+    action IsReversed returns boolean
+        return reversed
+    end
+
+    /*
+        True keeps values inside this axis: points past either end are left
+        out, and bars and areas stop at the edge.
+    */
+    action SetClamped(boolean value)
+        clamped = value
+    end
+
+    action IsClamped returns boolean
+        return clamped
+    end
+
+    /*
+        Sets the ticks to draw, in place of the ones the axis picks. They're
+        copied and sorted, and repeats are dropped. undefined or an empty
+        array goes back to the axis's own ticks.
+    */
+    action SetChosenTickValues(Array<number> values)
+        if values = undefined or values:GetSize() = 0
+            chosenTicks = undefined
+            return now
+        end
+        Array<number> sorted
+        integer i = 0
+        repeat while i < values:GetSize()
+            number value = values:Get(i)
+            if not value:IsNotANumber() and not value:IsInfinite()
+                integer place = 0
+                boolean repeated = false
+                repeat while place < sorted:GetSize() and sorted:Get(place) <= value
+                    if sorted:Get(place) = value
+                        repeated = true
+                    end
+                    place = place + 1
+                end
+                if not repeated
+                    sorted:Add(place, value)
+                end
+            end
+            i = i + 1
+        end
+        if sorted:GetSize() = 0
+            chosenTicks = undefined
+        else
+            chosenTicks = sorted
+        end
+    end
+
+    /* The ticks the program chose, or undefined when the axis picks them. */
+    action GetChosenTickValues returns Array<number>
+        return chosenTicks
+    end
+
+    /* Sets the scale of this axis, such as a LogScale. */
+    action SetScale(AxisScale newScale)
+        scale = newScale
+    end
+
+    /* The format of this axis's number labels. */
+    action GetLabelFormat returns AxisLabelFormat
+        return labelFormat
+    end
+
+    action SetLabelFormat(AxisLabelFormat format)
+        if format not= undefined
+            labelFormat = format
+        end
+    end
+
+    /* The scale set on this axis, or undefined for the default linear scale. */
+    action GetSetScale returns AxisScale
+        return scale
+    end
+
+    /* The values of the ticks, from the last layout. */
+    action GetTickValues returns Array<number>
+        return tickValues
+    end
+
+    /*
+        Where tick i falls along the axis, from 0 at the start to 1 at the
+        end. Text label axes space their ticks evenly.
+    */
+    action GetTickFraction(integer index) returns number
+        if textLabels = undefined and index >= 0 and index < tickValues:GetSize()
+            return GetScale():ToFraction(tickValues:Get(index))
+        end
+        if tickCount <= 1
+            return 0
+        end
+        return cast(number, index) / (tickCount - 1)
+    end
+
+    /* How many minor grid lines follow each tick. */
+    action GetMinorLinesPerTick returns integer
+        if textLabels not= undefined
+            return minorlinecount
+        end
+        return GetScale():GetMinorCount(minorlinecount)
+    end
+
+    /*
+        Where minor grid line k (1 to GetMinorLinesPerTick) after tick i
+        falls, from 0 at the start of the axis to 1 at the end, or -1 if it
+        falls past the last tick.
+    */
+    action GetMinorFraction(integer index, integer k) returns number
+        if textLabels not= undefined or index + 1 >= tickValues:GetSize()
+            return -1
+        end
+        AxisScale active = GetScale()
+        number value = active:GetMinorValue(tickValues:Get(index), tickValues:Get(index + 1), k, GetMinorLinesPerTick())
+        return active:ToFraction(value)
+    end
+
+    /*
+        How many of the chart's values the scale has no place for, such as 0
+        and negative values on a log scale. They're left out of the drawing.
+    */
+    action GetValuesLeftOut returns integer
+        return valuesLeftOut
+    end
+
+    /*
+        Words about the scale for the axis summary, or "" for a linear scale.
+        This wording is a placeholder until the screen reader review.
+    */
+    action GetScaleSummary returns text
+        AxisScale active = GetScale()
+        if active:IsLinear() or textLabels not= undefined
+            return ""
+        end
+        text result = " The scale is " + active:GetName() + "."
+        if valuesLeftOut = 1
+            result = result + " 1 value is left out because the scale has no place for it."
+        elseif valuesLeftOut > 1
+            result = result + " " + valuesLeftOut + " values are left out because the scale has no place for them."
+        end
+        if GetContainer() not= undefined and GetContainer():IsShowingLinearRegression()
+            result = result + " The regression line isn't drawn on this scale."
+        end
+        if not active:CanShow(0) and GetContainer() is SharedBarChartParent
+            result = result + " Bars start at " + labelFormat:Format(active:GetBaseline()) + "."
+        end
+        return result
     end
 
     action GetNumberOfSections returns integer

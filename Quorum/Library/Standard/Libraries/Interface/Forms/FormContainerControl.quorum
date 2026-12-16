@@ -1,5 +1,11 @@
 package Libraries.Interface.Forms
 
+use Libraries.Interface.Controls.ComboBox
+use Libraries.Interface.Controls.ColorWell
+use Libraries.Interface.Controls.Calendar
+use Libraries.Interface.Controls.DateField
+use Libraries.Interface.Controls.Spreadsheet
+use Libraries.Game.Graphics.Color
 use Libraries.Containers.Array
 use Libraries.Interface.Item2D
 use Libraries.Interface.Controls.Button
@@ -7,6 +13,9 @@ use Libraries.Interface.Controls.Control
 use Libraries.Game.Graphics.Label
 use Libraries.Interface.Controls.Icon
 use Libraries.Interface.Controls.TextField
+use Libraries.Interface.Controls.SliderField
+use Libraries.Interface.Controls.Slider
+use Libraries.Interface.Controls.ProgressBar
 use Libraries.Game.Graphics.Drawable
 use Libraries.Interface.Controls.List
 use Libraries.Interface.Controls.RadioButton
@@ -506,6 +515,11 @@ class FormContainerControl is Control
                     if item not= undefined and item:IsFocusable()
                         previous = item
                     end
+                elseif control is SliderField
+                    // A slider and its number: two stops, the slider first.
+                    SliderField firstSlider = cast(SliderField, control)
+                    first = firstSlider:GetSlider()
+                    previous = firstSlider:GetField()
                 elseif control not= undefined and control:IsFocusable()
                     first = control
                     previous = control
@@ -534,6 +548,13 @@ class FormContainerControl is Control
                             end
                         end
                         
+                    elseif control is SliderField
+                        // A slider and its number: two stops, the slider
+                        // first (the slider field links the two itself).
+                        SliderField sliderField = cast(SliderField, control)
+                        previous:SetNextFocus(sliderField:GetSlider())
+                        sliderField:GetSlider():SetPreviousFocus(previous)
+                        previous = sliderField:GetField()
                     else //else just set next and previous
                         previous:SetNextFocus(control)
                         control:SetPreviousFocus(previous)
@@ -1001,6 +1022,235 @@ class FormContainerControl is Control
         return field
     end
     /*
+        This action adds a combo box: a text field with a list of choices that
+        opens below it. Typing in the field narrows the list to the choices that
+        start with what was typed. The name is the combo box's name, which
+        screen readers read; a label before it on the page sits beside it, as
+        for a text field.
+
+        Attribute: Parameter name The combo box's name.
+        Attribute: Parameter items The choices, in order.
+        Attribute: Returns The combo box that was added.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.ComboBox
+        use Libraries.Containers.Array
+
+        Form form
+        Page page = form:GetMainPage()
+        Array<text> sizes
+        sizes:Add("Small")
+        sizes:Add("Medium")
+        sizes:Add("Large")
+        ComboBox size = page:AddComboBox("Size", sizes)
+        form:Display()
+    */
+    action AddComboBox(text name, Array<text> items) returns ComboBox
+        ComboBox box
+        box:SetName(name)
+        box:SetToDefaultFontSize()
+        box:SetTopPadding(3)
+        box:SetBottomPadding(3)
+        integer counter = 0
+        repeat while counter < items:GetSize()
+            box:Add(items:Get(counter))
+            counter = counter + 1
+        end
+        Add(box)
+        return box
+    end
+
+    /*
+        This action adds a combo box with no choices yet; add them with the combo
+        box's Add action.
+
+        Attribute: Parameter name The combo box's name.
+        Attribute: Returns The combo box that was added.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.ComboBox
+
+        Form form
+        Page page = form:GetMainPage()
+        ComboBox size = page:AddComboBox("Size")
+        size:Add("Small")
+        size:Add("Large")
+        form:Display()
+    */
+    action AddComboBox(text name) returns ComboBox
+        Array<text> none
+        return AddComboBox(name, none)
+    end
+
+    /*
+        This action adds a color well: a button showing a color, which opens a
+        color picker when pressed. Screen readers read its name, then the color
+        as its hex code and its nearest name, such as "#4A5A6E, dim gray".
+
+        Attribute: Parameter name The color well's name, such as "Fill color".
+        Attribute: Parameter color The color it starts with.
+        Attribute: Returns The color well that was added.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.ColorWell
+        use Libraries.Game.Graphics.Color
+
+        Form form
+        Page page = form:GetMainPage()
+        Color blue
+        blue:SetColor(0.29, 0.35, 0.43, 1)
+        ColorWell fill = page:AddColorWell("Fill color", blue)
+        form:Display()
+    */
+    action AddColorWell(text name, Color color) returns ColorWell
+        ColorWell well
+        well:SetName(name)
+        well:SetColor(color)
+        Add(well)
+        return well
+    end
+
+    /*
+        This action adds a color well that starts black.
+
+        Attribute: Parameter name The color well's name, such as "Fill color".
+        Attribute: Returns The color well that was added.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.ColorWell
+
+        Form form
+        Page page = form:GetMainPage()
+        ColorWell fill = page:AddColorWell("Fill color")
+        form:Display()
+    */
+    action AddColorWell(text name) returns ColorWell
+        Color black
+        black:SetColor(0, 0, 0, 1)
+        return AddColorWell(name, black)
+    end
+
+    /*
+        This action adds a calendar showing a month, to choose a date from. The
+        arrow keys move between days, Page Up and Page Down between months, and
+        Enter or Space chooses a day.
+
+        Attribute: Parameter name The calendar's name.
+        Attribute: Returns The calendar that was added.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.Calendar
+
+        Form form
+        Page page = form:GetMainPage()
+        Calendar calendar = page:AddCalendar("Appointment")
+        form:Display()
+    */
+    action AddCalendar(text name) returns Calendar
+        Calendar calendar
+        calendar:SetDescription(name)
+        Add(calendar)
+        return calendar
+    end
+
+    /*
+        This action adds a date field: a text field for a date, with a button that
+        opens a calendar to choose one. It shows dates as "November 12, 2026"
+        until the field is given another DateFormat. A label before it on the
+        page sits beside it, as for a text field.
+
+        Attribute: Parameter name The date field's name.
+        Attribute: Returns The date field that was added.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.DateField
+
+        Form form
+        Page page = form:GetMainPage()
+        DateField birthday = page:AddDateField("Birthday")
+        form:Display()
+    */
+    action AddDateField(text name) returns DateField
+        DateField field
+        field:SetName(name)
+        field:SetToDefaultFontSize()
+        field:SetTopPadding(3)
+        field:SetBottomPadding(3)
+        Add(field)
+        return field
+    end
+
+    /*
+        This action adds an empty spreadsheet: a grid of cells with column
+        letters along the top and row numbers down the side. It is as wide as
+        the page's rows and 320 points high. Its name is what screen readers
+        call it.
+
+        Attribute: Parameter name The spreadsheet's name.
+        Attribute: Returns The spreadsheet that was added.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.Spreadsheet
+
+        Form form
+        Page page = form:GetMainPage()
+        Spreadsheet sheet = page:AddSpreadsheet("Readings")
+        sheet:SetText(0, 0, "Day")
+        form:Display()
+    */
+    action AddSpreadsheet(text name) returns Spreadsheet
+        Spreadsheet sheet
+        sheet:SetName(name)
+        // No width of its own, so the page gives it a row's full width.
+        sheet:SetPixelWidth(0)
+        sheet:SetPercentageWidth(0)
+        Add(sheet)
+        return sheet
+    end
+
+    /*
+        This action adds a spreadsheet showing a CSV file. The file is read
+        as it is, and saving it with the spreadsheet's Save action writes it
+        back the same way, with only the edited cells changed.
+
+        Attribute: Parameter name The spreadsheet's name.
+        Attribute: Parameter file The CSV file to show.
+        Attribute: Returns The spreadsheet that was added.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.Spreadsheet
+        use Libraries.System.File
+
+        Form form
+        Page page = form:GetMainPage()
+        File file
+        file:SetPath("media/readings.csv")
+        Spreadsheet sheet = page:AddSpreadsheet("Readings", file)
+        form:Display()
+    */
+    action AddSpreadsheet(text name, File file) returns Spreadsheet
+        Spreadsheet sheet = AddSpreadsheet(name)
+        sheet:Load(file)
+        return sheet
+    end
+
+    /*
         This action removes a specified text field from the control.
 
         Attribute: Parameter name The text name identifying the text field.
@@ -1071,6 +1321,515 @@ class FormContainerControl is Control
                 end
             end
             i = i + 1
+        end
+
+        return undefined
+    end
+    /*
+        This action adds a slider with a number box beside it, for choosing a
+        number from 0 to 100. Dragging the slider or pressing its keys changes
+        the number, and typing a number in the box moves the slider. A label
+        added just before it is shown beside it. Use AddSlider instead for a
+        slider without the number box.
+
+        Attribute: Parameter name The text name identifying the slider field, which screen readers also say.
+        Attribute: Returns The slider field that was added to the control.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.SliderField
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddLabel("Volume")
+        SliderField volume = page:AddSliderField("Volume")
+
+        form:Display()
+    */
+    action AddSliderField(text name) returns SliderField
+        return AddSliderField(name, 0, 100, 1)
+    end
+    /*
+        This action adds a slider with a number box beside it, for choosing a
+        number between a minimum and a maximum. One key press moves it by 1
+        when the range is 10 or more, or by a hundredth of the range when it is
+        smaller, so a range of 0 to 1 moves by 0.01. Page Up and Page Down move
+        it by a tenth of the range. A label added just before it is shown
+        beside it.
+
+        Attribute: Parameter name The text name identifying the slider field, which screen readers also say.
+        Attribute: Parameter minimum The smallest number it can choose.
+        Attribute: Parameter maximum The largest number it can choose.
+        Attribute: Returns The slider field that was added to the control.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.SliderField
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddLabel("Opacity")
+        SliderField opacity = page:AddSliderField("Opacity", 0, 1)
+
+        form:Display()
+    */
+    action AddSliderField(text name, number minimum, number maximum) returns SliderField
+        number step = GetDefaultSliderStep(minimum, maximum)
+        number pageStep = (maximum - minimum) / 10.0
+        if pageStep < step
+            pageStep = step
+        end
+        return MakeSliderField(name, minimum, maximum, step, pageStep)
+    end
+    /*
+        This action adds a slider with a number box beside it, for choosing a
+        number between a minimum and a maximum, moving by a given step for each
+        key press. Page Up and Page Down move it by ten steps, or the whole
+        range if that is less. A label added just before it is shown beside it.
+
+        Attribute: Parameter name The text name identifying the slider field, which screen readers also say.
+        Attribute: Parameter minimum The smallest number it can choose.
+        Attribute: Parameter maximum The largest number it can choose.
+        Attribute: Parameter step How much one key press changes the number.
+        Attribute: Returns The slider field that was added to the control.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.SliderField
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddLabel("Price")
+        SliderField price = page:AddSliderField("Price", 0, 50, 0.5)
+
+        form:Display()
+    */
+    action AddSliderField(text name, number minimum, number maximum, number step) returns SliderField
+        number pageStep = step * 10
+        number range = maximum - minimum
+        if range > 0 and pageStep > range
+            pageStep = range
+        end
+        return MakeSliderField(name, minimum, maximum, step, pageStep)
+    end
+    /*
+        This action makes a slider field, sets its name, range and steps, gives
+        its number box the same font size and padding as a form's text field,
+        and adds it.
+
+        Attribute: Parameter name The name for the slider and its number box.
+        Attribute: Parameter minimum The smallest number it can choose.
+        Attribute: Parameter maximum The largest number it can choose.
+        Attribute: Parameter step How much one key press changes the number.
+        Attribute: Parameter pageStep How much Page Up and Page Down change the number.
+        Attribute: Returns The slider field that was added.
+    */
+    private action MakeSliderField(text name, number minimum, number maximum, number step, number pageStep) returns SliderField
+        SliderField sliderField
+        sliderField:Setup(name, "", minimum, maximum, step, pageStep)
+        TextField numberField = sliderField:GetField()
+        numberField:SetToDefaultFontSize()
+        numberField:SetTopPadding(3)
+        numberField:SetBottomPadding(3)
+        Add(sliderField)
+        return sliderField
+    end
+    /*
+        This action removes a slider field, added with AddSliderField, from the
+        control.
+
+        Attribute: Parameter name The text name identifying the slider field.
+        Attribute: Returns The slider field that was removed from the control.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.SliderField
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddSliderField("Volume")
+        SliderField removed = page:RemoveSliderField("Volume")
+
+        form:Display()
+    */
+    action RemoveSliderField(text name) returns SliderField
+        SliderField item = GetSliderField(name)
+        if item not= undefined
+            Remove(item)
+            return item
+        end
+        alert("I couldn't find a slider field named " + name + ". Are you looking for the right item?")
+    end
+    /*
+        This action gets a slider field, added with AddSliderField, from the
+        control, so its value can be read or changed.
+
+        Attribute: Parameter name The text name identifying the slider field.
+        Attribute: Returns The slider field with that name, or undefined if there is none.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.SliderField
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddSliderField("Volume")
+        SliderField volume = page:GetSliderField("Volume")
+        volume:SetValue(75)
+        output volume:GetValue()
+
+        form:Display()
+    */
+    action GetSliderField(text name) returns SliderField
+        Array<Item2D> children = GetFormChildren()
+        integer index = 0
+        repeat while index < children:GetSize()
+            Item2D control = children:Get(index)
+            if control not= undefined and control:GetName() = name and control is SliderField
+                return cast(SliderField, control)
+            elseif control is FormContainerControl
+                FormContainerControl interface = cast(FormContainerControl, cast(Object, control))
+                SliderField candidate = interface:GetSliderField(name)
+                if candidate not= undefined
+                    return candidate
+                end
+            end
+            index = index + 1
+        end
+
+        return undefined
+    end
+    /*
+        This action adds a slider for choosing a number from 0 to 100, by
+        dragging its thumb or pressing its keys. It shows no number; use
+        AddSliderField for a slider with a number box beside it. A label added
+        just before it is shown beside it.
+
+        Attribute: Parameter name The text name identifying the slider, which screen readers also say.
+        Attribute: Returns The slider that was added to the control.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.Slider
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddLabel("Brightness")
+        Slider brightness = page:AddSlider("Brightness")
+
+        form:Display()
+    */
+    action AddSlider(text name) returns Slider
+        return AddSlider(name, 0, 100, 1)
+    end
+    /*
+        This action adds a slider for choosing a number between a minimum and a
+        maximum. One key press moves it by 1 when the range is 10 or more, or by
+        a hundredth of the range when it is smaller. Page Up and Page Down move
+        it by a tenth of the range. It shows no number; use AddSliderField for a
+        slider with a number box beside it.
+
+        Attribute: Parameter name The text name identifying the slider, which screen readers also say.
+        Attribute: Parameter minimum The smallest number it can choose.
+        Attribute: Parameter maximum The largest number it can choose.
+        Attribute: Returns The slider that was added to the control.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.Slider
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddLabel("Speed")
+        Slider speed = page:AddSlider("Speed", 1, 10)
+
+        form:Display()
+    */
+    action AddSlider(text name, number minimum, number maximum) returns Slider
+        number step = GetDefaultSliderStep(minimum, maximum)
+        number pageStep = (maximum - minimum) / 10.0
+        if pageStep < step
+            pageStep = step
+        end
+        return MakeSlider(name, minimum, maximum, step, pageStep)
+    end
+    /*
+        This action adds a slider for choosing a number between a minimum and a
+        maximum, moving by a given step for each key press. Page Up and Page
+        Down move it by ten steps, or the whole range if that is less. It shows
+        no number; use AddSliderField for a slider with a number box beside it.
+
+        Attribute: Parameter name The text name identifying the slider, which screen readers also say.
+        Attribute: Parameter minimum The smallest number it can choose.
+        Attribute: Parameter maximum The largest number it can choose.
+        Attribute: Parameter step How much one key press changes the number.
+        Attribute: Returns The slider that was added to the control.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.Slider
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddLabel("Zoom")
+        Slider zoom = page:AddSlider("Zoom", 0, 4, 0.25)
+
+        form:Display()
+    */
+    action AddSlider(text name, number minimum, number maximum, number step) returns Slider
+        number pageStep = step * 10
+        number range = maximum - minimum
+        if range > 0 and pageStep > range
+            pageStep = range
+        end
+        return MakeSlider(name, minimum, maximum, step, pageStep)
+    end
+    /*
+        This action makes a slider, sets its name, range and steps, and adds
+        it.
+
+        Attribute: Parameter name The slider's name.
+        Attribute: Parameter minimum The smallest number it can choose.
+        Attribute: Parameter maximum The largest number it can choose.
+        Attribute: Parameter step How much one key press changes the number.
+        Attribute: Parameter pageStep How much Page Up and Page Down change the number.
+        Attribute: Returns The slider that was added.
+    */
+    private action MakeSlider(text name, number minimum, number maximum, number step, number pageStep) returns Slider
+        Slider slider
+        slider:SetName(name)
+        slider:SetRange(minimum, maximum)
+        slider:SetStep(step)
+        slider:SetPageStep(pageStep)
+        Add(slider)
+        return slider
+    end
+    /*
+        This action returns how much one key press moves a slider over a range:
+        1 when the range is 10 or more, otherwise a hundredth of the range.
+
+        Attribute: Parameter minimum The smallest number of the range.
+        Attribute: Parameter maximum The largest number of the range.
+        Attribute: Returns The step for one key press.
+    */
+    private action GetDefaultSliderStep(number minimum, number maximum) returns number
+        number range = maximum - minimum
+        if range >= 10 or range <= 0
+            return 1
+        end
+        return range / 100.0
+    end
+    /*
+        This action removes a slider, added with AddSlider, from the control.
+
+        Attribute: Parameter name The text name identifying the slider.
+        Attribute: Returns The slider that was removed from the control.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.Slider
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddSlider("Brightness")
+        Slider removed = page:RemoveSlider("Brightness")
+
+        form:Display()
+    */
+    action RemoveSlider(text name) returns Slider
+        Slider item = GetSlider(name)
+        if item not= undefined
+            Remove(item)
+            return item
+        end
+        alert("I couldn't find a slider named " + name + ". Are you looking for the right item?")
+    end
+    /*
+        This action gets a slider, added with AddSlider, from the control, so
+        its value can be read or changed. It doesn't find the slider inside a
+        slider field; use GetSliderField for those.
+
+        Attribute: Parameter name The text name identifying the slider.
+        Attribute: Returns The slider with that name, or undefined if there is none.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.Slider
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddSlider("Brightness")
+        Slider brightness = page:GetSlider("Brightness")
+        brightness:SetValue(80)
+        output brightness:GetValue()
+
+        form:Display()
+    */
+    action GetSlider(text name) returns Slider
+        Array<Item2D> children = GetFormChildren()
+        integer index = 0
+        repeat while index < children:GetSize()
+            Item2D control = children:Get(index)
+            if control not= undefined and control:GetName() = name and control is Slider
+                return cast(Slider, control)
+            elseif control is FormContainerControl
+                FormContainerControl interface = cast(FormContainerControl, cast(Object, control))
+                Slider candidate = interface:GetSlider(name)
+                if candidate not= undefined
+                    return candidate
+                end
+            end
+            index = index + 1
+        end
+
+        return undefined
+    end
+    /*
+        This action adds a progress bar that shows how far along something is,
+        from 0 to 100. Set its value with SetValue as the work goes on. A label
+        added just before it is shown beside it, and screen readers say the
+        value when it changes.
+
+        Attribute: Parameter name The text name identifying the progress bar, which screen readers also say.
+        Attribute: Returns The progress bar that was added to the control.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.ProgressBar
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddLabel("Download")
+        ProgressBar download = page:AddProgressBar("Download")
+        download:SetValue(40)
+
+        form:Display()
+    */
+    action AddProgressBar(text name) returns ProgressBar
+        ProgressBar bar
+        bar:SetName(name)
+        Add(bar)
+        return bar
+    end
+    /*
+        This action adds a progress bar that shows how far along something is,
+        between a minimum and a maximum, such as 0 to 10 questions answered. It
+        starts at the minimum. Set its value with SetValue as the work goes on.
+
+        Attribute: Parameter name The text name identifying the progress bar, which screen readers also say.
+        Attribute: Parameter minimum The value when nothing is done.
+        Attribute: Parameter maximum The value when everything is done.
+        Attribute: Returns The progress bar that was added to the control.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.ProgressBar
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddLabel("Questions answered")
+        ProgressBar quiz = page:AddProgressBar("Questions answered", 0, 10)
+        quiz:SetValue(3)
+
+        form:Display()
+    */
+    action AddProgressBar(text name, number minimum, number maximum) returns ProgressBar
+        ProgressBar bar
+        bar:SetName(name)
+        bar:SetMinimum(minimum)
+        bar:SetMaximum(maximum)
+        bar:SetValue(minimum)
+        Add(bar)
+        return bar
+    end
+    /*
+        This action removes a progress bar, added with AddProgressBar, from the
+        control.
+
+        Attribute: Parameter name The text name identifying the progress bar.
+        Attribute: Returns The progress bar that was removed from the control.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.ProgressBar
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddProgressBar("Download")
+        ProgressBar removed = page:RemoveProgressBar("Download")
+
+        form:Display()
+    */
+    action RemoveProgressBar(text name) returns ProgressBar
+        ProgressBar item = GetProgressBar(name)
+        if item not= undefined
+            Remove(item)
+            return item
+        end
+        alert("I couldn't find a progress bar named " + name + ". Are you looking for the right item?")
+    end
+    /*
+        This action gets a progress bar, added with AddProgressBar, from the
+        control, so its value can be changed as the work goes on.
+
+        Attribute: Parameter name The text name identifying the progress bar.
+        Attribute: Returns The progress bar with that name, or undefined if there is none.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.ProgressBar
+
+        Form form
+        Page page = form:GetMainPage()
+
+        page:AddProgressBar("Download")
+        ProgressBar download = page:GetProgressBar("Download")
+        download:SetValue(60)
+
+        form:Display()
+    */
+    action GetProgressBar(text name) returns ProgressBar
+        Array<Item2D> children = GetFormChildren()
+        integer index = 0
+        repeat while index < children:GetSize()
+            Item2D control = children:Get(index)
+            if control not= undefined and control:GetName() = name and control is ProgressBar
+                return cast(ProgressBar, control)
+            elseif control is FormContainerControl
+                FormContainerControl interface = cast(FormContainerControl, cast(Object, control))
+                ProgressBar candidate = interface:GetProgressBar(name)
+                if candidate not= undefined
+                    return candidate
+                end
+            end
+            index = index + 1
         end
 
         return undefined
@@ -1550,6 +2309,209 @@ class FormContainerControl is Control
                 end
             end
             i = i + 1
+        end
+
+        return undefined
+    end
+    /*
+        This action finds a combo box on this page or in any grouping on it, by
+        its name.
+
+        Attribute: Parameter name The combo box's name.
+        Attribute: Returns The combo box with that name, or undefined if there is none.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.ComboBox
+
+        Form form
+        Page page = form:GetMainPage()
+        page:AddComboBox("Size")
+        ComboBox size = page:GetComboBox("Size")
+        size:Add("Small")
+        size:Add("Large")
+
+        form:Display()
+    */
+    action GetComboBox(text name) returns ComboBox
+        Array<Item2D> children = GetFormChildren()
+        integer index = 0
+        repeat while index < children:GetSize()
+            Item2D control = children:Get(index)
+            if control is ComboBox
+                if control:GetName() = name
+                    return cast(ComboBox, control)
+                end
+            elseif control is FormContainerControl
+                FormContainerControl interface = cast(FormContainerControl, cast(Object, control))
+                ComboBox candidate = interface:GetComboBox(name)
+                if candidate not= undefined
+                    return candidate
+                end
+            end
+            index = index + 1
+        end
+
+        return undefined
+    end
+    /*
+        This action finds a color well on this page or in any grouping on it, by
+        its name.
+
+        Attribute: Parameter name The color well's name.
+        Attribute: Returns The color well with that name, or undefined if there is none.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.ColorWell
+
+        Form form
+        Page page = form:GetMainPage()
+        page:AddColorWell("Fill color")
+        ColorWell fill = page:GetColorWell("Fill color")
+        output fill:GetColorText()
+
+        form:Display()
+    */
+    action GetColorWell(text name) returns ColorWell
+        Array<Item2D> children = GetFormChildren()
+        integer index = 0
+        repeat while index < children:GetSize()
+            Item2D control = children:Get(index)
+            if control is ColorWell
+                if control:GetName() = name
+                    return cast(ColorWell, control)
+                end
+            elseif control is FormContainerControl
+                FormContainerControl interface = cast(FormContainerControl, cast(Object, control))
+                ColorWell candidate = interface:GetColorWell(name)
+                if candidate not= undefined
+                    return candidate
+                end
+            end
+            index = index + 1
+        end
+
+        return undefined
+    end
+    /*
+        This action finds a calendar on this page or in any grouping on it, by
+        the name given to AddCalendar (a calendar keeps that as its description, since its own name is the month it shows).
+
+        Attribute: Parameter name The calendar's name.
+        Attribute: Returns The calendar with that name, or undefined if there is none.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.Calendar
+
+        Form form
+        Page page = form:GetMainPage()
+        page:AddCalendar("Appointment")
+        Calendar appointment = page:GetCalendar("Appointment")
+
+        form:Display()
+    */
+    action GetCalendar(text name) returns Calendar
+        Array<Item2D> children = GetFormChildren()
+        integer index = 0
+        repeat while index < children:GetSize()
+            Item2D control = children:Get(index)
+            if control is Calendar
+                if control:GetDescription() = name
+                    return cast(Calendar, control)
+                end
+            elseif control is FormContainerControl
+                FormContainerControl interface = cast(FormContainerControl, cast(Object, control))
+                Calendar candidate = interface:GetCalendar(name)
+                if candidate not= undefined
+                    return candidate
+                end
+            end
+            index = index + 1
+        end
+
+        return undefined
+    end
+    /*
+        This action finds a date field on this page or in any grouping on it, by
+        its name.
+
+        Attribute: Parameter name The date field's name.
+        Attribute: Returns The date field with that name, or undefined if there is none.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.DateField
+
+        Form form
+        Page page = form:GetMainPage()
+        page:AddDateField("Birthday")
+        DateField birthday = page:GetDateField("Birthday")
+
+        form:Display()
+    */
+    action GetDateField(text name) returns DateField
+        Array<Item2D> children = GetFormChildren()
+        integer index = 0
+        repeat while index < children:GetSize()
+            Item2D control = children:Get(index)
+            if control is DateField
+                if control:GetName() = name
+                    return cast(DateField, control)
+                end
+            elseif control is FormContainerControl
+                FormContainerControl interface = cast(FormContainerControl, cast(Object, control))
+                DateField candidate = interface:GetDateField(name)
+                if candidate not= undefined
+                    return candidate
+                end
+            end
+            index = index + 1
+        end
+
+        return undefined
+    end
+    /*
+        This action finds a spreadsheet on this page or in any grouping on it, by
+        its name.
+
+        Attribute: Parameter name The spreadsheet's name.
+        Attribute: Returns The spreadsheet with that name, or undefined if there is none.
+
+        Attribute: Example
+        use Libraries.Interface.Forms.Form
+        use Libraries.Interface.Forms.Page
+        use Libraries.Interface.Controls.Spreadsheet
+
+        Form form
+        Page page = form:GetMainPage()
+        page:AddSpreadsheet("Readings")
+        Spreadsheet sheet = page:GetSpreadsheet("Readings")
+
+        form:Display()
+    */
+    action GetSpreadsheet(text name) returns Spreadsheet
+        Array<Item2D> children = GetFormChildren()
+        integer index = 0
+        repeat while index < children:GetSize()
+            Item2D control = children:Get(index)
+            if control is Spreadsheet
+                if control:GetName() = name
+                    return cast(Spreadsheet, control)
+                end
+            elseif control is FormContainerControl
+                FormContainerControl interface = cast(FormContainerControl, cast(Object, control))
+                Spreadsheet candidate = interface:GetSpreadsheet(name)
+                if candidate not= undefined
+                    return candidate
+                end
+            end
+            index = index + 1
         end
 
         return undefined

@@ -5,35 +5,60 @@ use Libraries.Containers.Array
 use Libraries.Interface.Item3D
 use Libraries.Interface.Controls.Scenes.Items.EditorItem
 use Libraries.Interface.Controls.Scenes.Items.Highlights.TerrainSelectionHighlight
+use Libraries.Interface.Controls.Scenes.SceneEditor
 use Libraries.Interface.Behaviors.Behavior
 
 /*
-    This behavior is used in the scene editor to stop a selection. In the scene 
-    editor when an item or items are selected a highlight is created and the user 
-    can cycle through selected items. When this behavior is run the selection is 
-    emptied and the user can no longer cycle through them and interact with other 
-    parts of the editor without affecting the selected items. 
+    This behavior is used in the scene editor to stop a selection. In the scene
+    editor when an item or items are selected a highlight is created and the user
+    can cycle through selected items. When this behavior is run the selection is
+    emptied and the user can no longer cycle through them and interact with other
+    parts of the editor without affecting the selected items. It also works while
+    the scene editor itself has focus, so Escape clears a selection that is still
+    being built with Shift+Enter. Focus stays on the scene editor in that case.
 */
 class SelectionCancelBehavior is Behavior
 
-    // An empty array passed to clear the filtered items list.
-    Array<Item3D> emptyArray
-
     action Run(BehaviorEvent event)
+        // Escape during a mouse drag of a placed item puts it back first.
+        if event:GetItem() is EditorItem
+            EditorItem dragged = cast(EditorItem, event:GetItem())
+            if dragged:GetSceneEditor() not= undefined and dragged:GetSceneEditor():CancelItemDrag()
+                return now
+            end
+        end
         // Escape on a terrain always leaves it for the scene's own cursor,
         // at the same place on the ground, with or without a tool, in one
-        // press (Round 2). A stroke going on is canceled first. The terrain
+        // press. A stroke going on is canceled first. The terrain
         // remembers its tool, brush and cursor for when the user returns.
         if event:GetItem() is TerrainSelectionHighlight
             TerrainSelectionHighlight highlight = cast(TerrainSelectionHighlight, event:GetItem())
             if highlight:GetSceneEditor() not= undefined
+                // A river being drawn is stopped first, without leaving the
+                // terrain.
+                if highlight:GetSceneEditor():CancelRiverDrawing()
+                    return now
+                end
+                // So is a chosen lake let go.
+                if highlight:GetSceneEditor():DropChosenLake()
+                    return now
+                end
+                // So is the region tools' placeholder, with nothing added.
+                if highlight:GetSceneEditor():DropRegionPlaceholder()
+                    return now
+                end
                 highlight:GetSceneEditor():ExitTerrainCursor(highlight)
                 return now
             end
         end
         if event:GetItem() is EditorItem
             EditorItem item = cast(EditorItem, event:GetItem())
-            item:GetSceneEditor():SetFilteredItems(emptyArray, true)
+            if item:GetSceneEditor() not= undefined
+                item:GetSceneEditor():ClearSelection(true)
+            end
+        elseif event:GetItem() is SceneEditor
+            SceneEditor editor = cast(SceneEditor, event:GetItem())
+            editor:ClearSelection(false)
         end
     end
 end

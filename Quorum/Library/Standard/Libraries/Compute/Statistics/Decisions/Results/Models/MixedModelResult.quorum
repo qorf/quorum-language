@@ -1,0 +1,379 @@
+package Libraries.Compute.Statistics.Decisions.Results.Models
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Math
+use Libraries.Compute.Statistics.Decisions.Models.LikelihoodRatioTest
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Parts.FixedEffect
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+use Libraries.Compute.Statistics.Distributions.ClassificationDistribution
+
+/*
+    The MixedModelResult class is the result of a linear mixed model (a
+    linear mixed-effects model, or multilevel model).
+
+    It holds the fixed effects (each with a standard error, z value and
+    p-value), the variance components of the random effects (the variance of
+    each group's intercept, and of its slope and the correlation between
+    them when there is a random slope), the residual variance, and the fit:
+    deviance, log-likelihood, AIC and BIC. Fitted by REML (the default), the
+    deviance is the REML criterion R reports; by maximum likelihood, it is
+    -2 times the log-likelihood.
+
+    The model's significance is a likelihood ratio test of the fixed
+    effects: this model against the same model with the intercept as its
+    only fixed effect (the same grouping, random slope and rows), both
+    fitted by maximum likelihood, since REML likelihoods of models with
+    different fixed effects can't be compared. TestRunner fits the
+    two maximum-likelihood models for this test; the result's own
+    estimates are from the fit the test asked for (REML unless
+    UseMaximumLikelihood). The statistic is chi-squared, with the
+    difference in the number of parameters as its degrees of freedom.
+
+    A TestResultListener receives it in VisitMixedModel.
+
+    How a design leads here:
+        - the variables: a categorical random effect (or repeated control
+          variables with a subject identifier, or a repeated input with
+          controls and the test's UseMixedModel) and one numerical output,
+          so Choose picks a linear mixed model (MIXED_MODEL);
+        - the models: fitted by the Models package's MixedModel, by REML
+          unless UseMaximumLikelihood.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Models.MixedModelResult
+
+    // an imaginary study's data: Students in Schools; Hours and Score are numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddNumericalInput("Hours")
+    design:AddCategoricalRandom("School")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    MixedModelResult model = cast(MixedModelResult, result)
+    output "Hours: " + model:GetFixedEffect("Hours"):GetEstimate()
+*/
+class MixedModelResult is TestResult
+    Array<FixedEffect> effects
+    text outputHeader = ""
+    text groupHeader = ""
+    text slopeHeader = ""
+    text referenceLevels = ""
+    boolean restricted = true
+    boolean correlated = true
+    number deviance = 0
+    integer parameters = 0
+    integer observations = 0
+    integer groups = 0
+    number interceptVariance = 0
+    number slopeVariance = 0
+    number randomCorrelation = 0
+    number residualVariance = 0
+    Math math
+
+    /*
+        This action describes the model. MixedModel calls this.
+
+        Attribute: Parameter outputName The output's header.
+
+        Attribute: Parameter grouping The header of the column that names each group.
+
+        Attribute: Parameter slope The random slope's header, or "".
+
+        Attribute: Parameter reml True if fitted by REML.
+
+        Attribute: Parameter correlatedEffects True if the random intercept and slope are correlated.
+    */
+    action SetModel(text outputName, text grouping, text slope, boolean reml, boolean correlatedEffects)
+        outputHeader = outputName
+        groupHeader = grouping
+        slopeHeader = slope
+        restricted = reml
+        correlated = correlatedEffects
+    end
+
+    /*
+        This action sets the fit. MixedModel calls this.
+
+        Attribute: Parameter value The deviance (or REML criterion).
+
+        Attribute: Parameter count How many parameters were estimated.
+
+        Attribute: Parameter rows How many rows were used.
+
+        Attribute: Parameter groupCount How many groups there are.
+    */
+    action SetFit(number value, integer count, integer rows, integer groupCount)
+        deviance = value
+        parameters = count
+        observations = rows
+        groups = groupCount
+    end
+
+    /*
+        This action sets the variance components. MixedModel calls this.
+
+        Attribute: Parameter intercept The variance of the groups' intercepts.
+
+        Attribute: Parameter slope The variance of their slopes, or 0.
+
+        Attribute: Parameter correlation The correlation of intercepts and slopes, or 0.
+
+        Attribute: Parameter residual The residual variance.
+    */
+    action SetVariances(number intercept, number slope, number correlation, number residual)
+        interceptVariance = intercept
+        slopeVariance = slope
+        randomCorrelation = correlation
+        residualVariance = residual
+    end
+
+    /*
+        This action sets the reference levels chosen with SetReferenceLevel,
+        in words, such as "Standard for program", for the formal summary to
+        name. TestRunner calls this.
+    */
+    action SetReferenceLevels(text value)
+        referenceLevels = value
+    end
+
+    /* This action adds a fixed effect. MixedModel calls this. */
+    action AddFixedEffect(FixedEffect effect)
+        effects:Add(effect)
+    end
+
+    /* This action returns the fixed effects, the intercept first. */
+    action GetFixedEffects returns Array<FixedEffect>
+        return effects
+    end
+
+    /*
+        This action returns a fixed effect by name, or undefined. Names
+        follow R: Intercept, a numerical variable's header, or a categorical
+        variable's header followed by the level, such as treatmentBtheB.
+
+        Attribute: Parameter name The name.
+
+        Attribute: Returns The fixed effect.
+    */
+    action GetFixedEffect(text name) returns FixedEffect
+        integer i = 0
+        repeat while i < effects:GetSize()
+            if effects:Get(i):GetName() = name
+                return effects:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /* This action returns true if the model was fitted by REML, false for maximum likelihood. */
+    action IsRestricted returns boolean
+        return restricted
+    end
+
+    /* This action returns the variance of the groups' intercepts. */
+    action GetInterceptVariance returns number
+        return interceptVariance
+    end
+
+    /* This action returns the variance of the groups' slopes, or 0 without a random slope. */
+    action GetSlopeVariance returns number
+        return slopeVariance
+    end
+
+    /* This action returns the correlation of the groups' intercepts and slopes, or 0. */
+    action GetRandomCorrelation returns number
+        return randomCorrelation
+    end
+
+    /* This action returns the residual variance. */
+    action GetResidualVariance returns number
+        return residualVariance
+    end
+
+    /* This action returns the deviance: the REML criterion, or -2 times the log-likelihood. */
+    action GetDeviance returns number
+        return deviance
+    end
+
+    /* This action returns the log-likelihood (REML or maximum likelihood): -1/2 times the deviance. */
+    action GetLogLikelihood returns number
+        return -deviance / 2
+    end
+
+    /* This action returns the number of parameters: fixed effects, variance parameters and the residual variance. */
+    action GetParameterCount returns integer
+        return parameters
+    end
+
+    /* This action returns Akaike's information criterion: the deviance plus 2 per parameter. */
+    action GetAIC returns number
+        return deviance + 2 * parameters
+    end
+
+    /* This action returns the Bayesian information criterion: the deviance plus ln(rows) per parameter. */
+    action GetBIC returns number
+        return deviance + parameters * math:NaturalLogarithm(observations)
+    end
+
+    /* This action returns how many rows were used. */
+    action GetObservations returns integer
+        return observations
+    end
+
+    /* This action returns how many groups there are. */
+    action GetGroupCount returns integer
+        return groups
+    end
+
+    /*
+        This action compares this model to a smaller one nested in it,
+        fitted to the same rows, with a likelihood ratio test.
+
+        Attribute: Parameter smaller The smaller model.
+
+        Attribute: Returns The test.
+    */
+    action Compare(MixedModelResult smaller) returns LikelihoodRatioTest
+        number statistic = 2 * (GetLogLikelihood() - smaller:GetLogLikelihood())
+        integer df = parameters - smaller:GetParameterCount()
+        LikelihoodRatioTest test
+        test:Set(statistic, df, UpperChiSquared(statistic, df))
+        return test
+    end
+
+    /*
+        This action returns the result in words: the model, the fixed
+        effects, the variance components and the fit.
+
+        Attribute: Returns The summary.
+    */
+    action GetSummary returns text
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        PsychologyFormatting apa
+        text method = "REML"
+        if not restricted
+            method = "maximum likelihood"
+        end
+        text result = "Linear mixed model of " + outputHeader + " (" + method + ", " + observations + " rows in " + groups + " groups of " + groupHeader + ")" + lineFeed
+        result = result + "Fixed effects:" + lineFeed
+        integer i = 0
+        repeat while i < effects:GetSize()
+            result = result + "    " + effects:Get(i):ToText() + lineFeed
+            i = i + 1
+        end
+        result = result + "Random effects:" + lineFeed
+        result = result + "    " + groupHeader + " intercept: variance " + apa:Fixed(interceptVariance, 4) + lineFeed
+        if slopeHeader not= ""
+            result = result + "    " + groupHeader + " " + slopeHeader + " slope: variance " + apa:Fixed(slopeVariance, 4) + lineFeed
+            if correlated
+                result = result + "    correlation of intercept and slope: " + apa:Fixed(randomCorrelation, 3) + lineFeed
+            end
+        end
+        result = result + "    residual: variance " + apa:Fixed(residualVariance, 4) + lineFeed
+        text criterion = "deviance"
+        if restricted
+            criterion = "REML criterion"
+        end
+        result = result + criterion + " " + apa:Fixed(deviance, 2) + ", log-likelihood " + apa:Fixed(GetLogLikelihood(), 2) + ", AIC " +
+            apa:Fixed(GetAIC(), 2) + ", BIC " + apa:Fixed(GetBIC(), 2) + lineFeed
+        return result
+    end
+
+    /*
+        Returns the model in APA style, as the reporting standards ask for
+        hierarchical models (JARS-Quant, Table 1): how it was estimated, its
+        random effects, the likelihood ratio test of the fixed effects, each
+        fixed effect's estimate with its standard error, 95% Wald
+        confidence interval, z and p, the variance components (and the
+        intraclass correlation without a random slope), and AIC and BIC.
+    */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        Math math
+        text method = "maximum likelihood"
+        if restricted
+            method = "restricted maximum likelihood (REML)"
+        end
+        text result = "The model was fitted by " + method + ", with a random intercept for each of the " + groups + " groups of " + groupHeader
+        if slopeHeader not= ""
+            text kind = "an uncorrelated"
+            if correlated
+                kind = "a correlated"
+            end
+            result = result + " and " + kind + " random slope for " + slopeHeader
+        end
+        result = result + " (" + observations + " observations)."
+        if HasModelSignificance()
+            text verdict = " did not improve the fit significantly"
+            if apa:IsSignificant(GetModelSignificance())
+                verdict = " improved the fit significantly"
+            end
+            result = result + " Compared with the model with only an intercept, the fixed effects" + verdict + ", χ²(" +
+                apa:Whole(GetDegreesOfFreedom()) + ") = " + apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance()) + "."
+        end
+        Array<text> parts
+        integer i = 0
+        repeat while i < effects:GetSize()
+            FixedEffect effect = effects:Get(i)
+            number estimate = effect:GetEstimate()
+            number se = effect:GetStandardError()
+            parts:Add("B = " + apa:Fixed(estimate, 2) + ", SE = " + apa:Fixed(se, 2) + ", 95% CI [" + apa:Fixed(estimate - 1.959963984540054 * se, 2) +
+                ", " + apa:Fixed(estimate + 1.959963984540054 * se, 2) + "], z = " + apa:Fixed(effect:GetZ(), 2) + ", " +
+                apa:Probability(effect:GetProbability()) + ", for " + effect:GetName())
+            i = i + 1
+        end
+        if not parts:IsEmpty()
+            result = result + " The fixed effects were " + apa:JoinClauses(parts) + "."
+            if referenceLevels not= ""
+                result = result + " A categorical input's fixed effects are differences from its reference level: " + referenceLevels + "."
+            end
+        end
+        result = result + " The variance of the intercepts was " + apa:Fixed(interceptVariance, 2)
+        if slopeHeader not= ""
+            result = result + ", of the slopes " + apa:Fixed(slopeVariance, 2)
+        end
+        result = result + " and of the residuals " + apa:Fixed(residualVariance, 2)
+        if slopeHeader = "" and interceptVariance + residualVariance > 0
+            result = result + ", an intraclass correlation of " + apa:Proportion(interceptVariance / (interceptVariance + residualVariance))
+        end
+        result = result + ". AIC = " + apa:Fixed(GetAIC(), 2) + ", BIC = " + apa:Fixed(GetBIC(), 2) + "."
+        return result
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "linear mixed model"
+    end
+
+    /* Calls the listener's VisitMixedModel. */
+    action Visit(TestResultListener listener)
+        listener:VisitMixedModel(me)
+    end
+
+    /*
+        The probability that a chi-squared value with these degrees of
+        freedom is at least x: 1 for x at most 0, and not a number without
+        degrees of freedom.
+    */
+    private action UpperChiSquared(number x, number degreesOfFreedom) returns number
+        if x <= 0
+            return 1
+        end
+        if not (degreesOfFreedom > 0)
+            return x:GetNotANumberValue()
+        end
+        ClassificationDistribution distribution
+        distribution:Setup(degreesOfFreedom)
+        return distribution:Survival(x)
+    end
+end

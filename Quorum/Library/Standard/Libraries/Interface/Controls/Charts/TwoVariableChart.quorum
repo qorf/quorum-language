@@ -21,6 +21,10 @@ use Libraries.Interface.Views.ControlShaderView
 use Libraries.Game.Graphics.Label
 use Libraries.Interface.Layouts.FlowLayout
 use Libraries.Interface.Controls.ControlLabel
+use Libraries.Interface.Controls.Charts.Comparisons.ChartPointComparison
+use Libraries.Interface.Controls.Charts.Graphics.ChartPoint
+use Libraries.Interface.Controls.Charts.Graphics.ChartLine
+use Libraries.Interface.Controls.Charts.Graphics.LineSegment
 
 /*
     The TwoVariableChart class is Chart object that inherits from Control and like other
@@ -144,7 +148,14 @@ selectionRing:SetSize(100,100)
             repeat while i < lines:GetSize()
                 ChartLine cline = lines:Get(i)
                 ChartAreaPanel chartArea
-                if IsSeparated()
+                if IsSeparatedByPanel()
+                    chartArea = GetSubChartArea(cline:GetPanel())
+                    if chartArea = undefined
+                        chartArea = GetChartArea()
+                    else
+                        chartArea:AddChartAreaItem(cline)
+                    end
+                elseif IsSeparated()
                     integer j = 0
                     repeat while j < GetNumberOfChartAreas()
                         if IsSeparatedBySeries()
@@ -262,7 +273,7 @@ selectionRing:SetSize(100,100)
                 if scatter:IsShowingSquaresOfResiduals()
                     squares = scatter:GetResidualSquares()
                     
-                    if scatter:HasMovableRegressionLine()
+                    if scatter:HasMovableRegressionLine() and not IsSeparatedByPanel()
                         if IsSeparated()
                             hasSeparatedMovableLines = true
                         else
@@ -282,7 +293,13 @@ selectionRing:SetSize(100,100)
                 GeneratePointSummary(point)
 
                 ChartAreaPanel chartArea = GetChartArea()
-                if IsSeparated()
+                if IsSeparatedByPanel()
+                    ChartAreaPanel panelArea = GetSubChartArea(point:GetPanel())
+                    if panelArea not= undefined
+                        chartArea = panelArea
+                        chartArea:AddChartAreaItem(point)
+                    end
+                elseif IsSeparated()
                     integer j = 0
                     repeat while j < GetNumberOfChartAreas()
                         if IsSeparatedBySeries()
@@ -358,8 +375,17 @@ selectionRing:SetSize(100,100)
                         ResidualSquare square = squares:Get(i)
                         ChartPoint point = square:GetPoint()
                         ChartAreaPanel chartArea = undefined
+                        if IsSeparatedByPanel()
+                            chartArea = GetSubChartArea(point:GetPanel())
+                            if chartArea = undefined
+                                chartArea = GetChartArea()
+                            end
+                        end
 
                         integer j = 0
+                        if chartArea not= undefined
+                            j = GetNumberOfChartAreas()
+                        end
                         repeat while j < GetNumberOfChartAreas()
                             if IsSeparatedBySeries()
                                 if point:GetSeries():GetName() = GetSubChartAreas():Get(j):GetName()
@@ -536,7 +562,8 @@ parent:Chart:LostSelection(item)
             end
         elseif item is ChartPoint
 if not ShowAnnotations()
-                ShowSelectionAnnotation(item, 15, 15)
+                ChartPoint selectedPoint = cast(ChartPoint, item)
+                ShowSelectionAnnotation(item, GetPointOverlay(selectedPoint), 15, 15)
         end
             ApplySelectionRing(item)
             else
@@ -639,6 +666,47 @@ if selectionRing not= undefined and ringShowing
     */
     action GetChartPoints returns Array<ChartPoint> 
         return points
+    end
+
+    /*
+        Adds the values of the chart's points along an axis, from scatter
+        plots and from the lines of line charts, so a log scale can count the
+        values it has no place for.
+
+        Attribute: Parameter xAxis true for the x axis, false for the y axis.
+        Attribute: Parameter values The array to add to.
+    */
+    action CollectAxisValues(boolean xAxis, Array<number> values)
+        if points not= undefined
+            integer i = 0
+            repeat while i < points:GetSize()
+                AddPointValue(points:Get(i), xAxis, values)
+                i = i + 1
+            end
+        end
+        Array<ChartLine> lines = GetAllLines()
+        if lines not= undefined
+            integer j = 0
+            repeat while j < lines:GetSize()
+                Array<ChartPoint> linePoints = lines:Get(j):GetPoints()
+                if linePoints not= undefined
+                    integer k = 0
+                    repeat while k < linePoints:GetSize()
+                        AddPointValue(linePoints:Get(k), xAxis, values)
+                        k = k + 1
+                    end
+                end
+                j = j + 1
+            end
+        end
+    end
+
+    private action AddPointValue(ChartPoint point, boolean xAxis, Array<number> values)
+        if xAxis
+            values:Add(point:GetValueX())
+        else
+            values:Add(point:GetValueY())
+        end
     end
 
     /*
@@ -845,7 +913,9 @@ if selectionRing not= undefined and ringShowing
 
         // Generate Line Chart Info
         if lines:GetSize() > 0
-            if IsSeparated()
+            if IsSeparatedByPanel()
+                GeneratePanelLineInfoTree(summary)
+            elseif IsSeparated()
                 integer subAreaCount = GetNumberOfVisibleChartAreas()
                 if GetNumberOfChartAreas() > 0
                     ChartAreaPanel firstArea = GetSubChartAreas():Get(0)
@@ -933,7 +1003,9 @@ if selectionRing not= undefined and ringShowing
             comparison:SetAscending(true)
             comparison:SetSortByX(true)
 
-            if IsSeparated()
+            if IsSeparatedByPanel()
+                GeneratePanelPointInfoTree(summary, comparison)
+            elseif IsSeparated()
                 integer subAreaCount = GetNumberOfVisibleChartAreas()
                 if GetNumberOfChartAreas() > 0
                     ChartAreaPanel firstArea = GetSubChartAreas():Get(0)
@@ -1167,7 +1239,7 @@ if selectionRing not= undefined and ringShowing
                     i = i + 1
                 end
 
-                if HasMovableRegressionLine()
+                if HasMovableRegressionLine() and not IsSeparatedByPanel()
                     if IsSeparated()
                         integer counter = 0
                         repeat while counter < GetNumberOfChartAreas()
@@ -1189,6 +1261,70 @@ if selectionRing not= undefined and ringShowing
         chartAreaItem = chartArea
         ChartSelection selection = GetSelection()
         selection:Set(chartArea)
+    end
+
+    /*
+        This action links the navigation for a line chart split into panels with 
+        SeparateByPanel: the chart area, then the panels, then the lines in each 
+        panel, then the points on each line.
+    */
+    private action GeneratePanelLineInfoTree(ChartItem summary)
+        integer i = 0
+        repeat while i < GetNumberOfChartAreas()
+            ChartAreaPanel area = GetSubChartAreas():Get(i)
+            Array<ChartItem> items = area:GetChartAreaItems()
+            integer j = 0
+            repeat while j < items:GetSize()
+                ChartItem item = items:Get(j)
+                if item is ChartLine
+                    ChartLine panelLine = cast(ChartLine, item)
+                    panelLine:SetDisplayName(panelLine:GetName())
+                    text lineDescription = panelLine:GetDescription() + " " + (j + 1) + " of " + items:GetSize() + " lines in " + area:GetName() + "."
+                    AddGroupPanelInstructions(panelLine, lineDescription)
+                end
+                j = j + 1
+            end
+            i = i + 1
+        end
+
+        LinkPanelNavigation(summary, "lines")
+
+        i = 0
+        repeat while i < GetNumberOfChartAreas()
+            Array<ChartItem> lineItems = GetSubChartAreas():Get(i):GetChartAreaItems()
+            integer j = 0
+            repeat while j < lineItems:GetSize()
+                ChartItem lineItem = lineItems:Get(j)
+                if lineItem is ChartLine
+                    ChartLine pointLine = cast(ChartLine, lineItem)
+                    AddPoints(summary, pointLine, pointLine:GetPoints(), pointLine:GetSeries())
+                end
+                j = j + 1
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        This action links the navigation for a scatter plot split into panels with 
+        SeparateByPanel: the chart area, then the panels, then the points in each 
+        panel, in order along the X axis.
+    */
+    private action GeneratePanelPointInfoTree(ChartItem summary, ChartPointComparison pointOrder)
+        LinkPanelNavigation(summary, "points")
+
+        integer i = 0
+        repeat while i < GetNumberOfChartAreas()
+            ChartAreaPanel area = GetSubChartAreas():Get(i)
+            if area:IsShowing()
+                Array<ChartPoint> panelPoints = CastToPoints(area:GetChartAreaItems())
+                if not panelPoints:IsEmpty()
+                    panelPoints:Sort(pointOrder)
+                    AddPoints(summary, area, panelPoints, panelPoints:Get(0):GetSeries())
+                end
+            end
+            i = i + 1
+        end
     end
 
     action CastToPoints(Array <Item> chartAreaItems) returns Array <ChartPoint>
@@ -1222,6 +1358,40 @@ if selectionRing not= undefined and ringShowing
             line:SetDescription(" line has " + numOfSegs + " line segments, max at " + line:GetLineMax():GetName() + ", min at " + line:GetLineMin():GetName() + ".")
         end
     end
+    /*
+        The text of a point's selection label: its name, with the numbers
+        written the way their axes write them (commas when an axis has
+        them). An empty text means the name is used as it is. What a screen
+        reader says, the name, doesn't change.
+    */
+    private action GetPointOverlay(ChartPoint point) returns text
+        boolean numericalX = (GetHorizontalPanel():NumericalOverrideLabels() or not GetHorizontalPanel():UseTextLabelOverride())
+        boolean numericalY = (GetVerticalPanel():NumericalOverrideLabels() or not GetVerticalPanel():UseTextLabelOverride())
+        text pointX = point:GetXNameOverride()
+        if pointX = undefined
+            if not numericalX
+                return ""
+            end
+            pointX = FormatSelectionValue(true, point:GetValueX(), PlainPointValue(point:GetValueX()))
+        end
+        text pointY = point:GetYNameOverride()
+        if pointY = undefined
+            if not numericalY
+                return ""
+            end
+            pointY = FormatSelectionValue(false, point:GetValueY(), PlainPointValue(point:GetValueY()))
+        end
+        return "(" + pointX + ", " + pointY + ")"
+    end
+
+    /* A point's value as its name writes it: up to 5 decimals, none for a whole number. */
+    private action PlainPointValue(number value) returns text
+        if CheckIfInteger(value)
+            return cast(text, cast(integer, value))
+        end
+        return cast(text, math:Round(value, 5))
+    end
+
     /*
         This is called to generate the summary that is heard when
         you first focus on the chart points. 
@@ -1352,10 +1522,10 @@ if selectionRing not= undefined and ringShowing
     This is then called recursively on the new quadrants, if any.
     */
     private action SubdivideQuadrant(ChartAreaPanel chartArea, ChartItem item, ChartDrawable region, Array<ChartPoint> points, integer currentLevel)
-        number x1 = math:Round(region:GetPercentageX() * GetXAxisMaximum(), GetTickDigits())
-        number x2 = math:Round((region:GetPercentageX() + region:GetPercentageWidth()) * GetXAxisMaximum(), GetTickDigits())
-        number y1 = math:Round(region:GetPercentageY() * GetYAxisMaximum(), GetTickDigits())
-        number y2 = math:Round((region:GetPercentageY() + region:GetPercentageHeight()) * GetYAxisMaximum(), GetTickDigits())
+        number x1 = math:Round(GetXAxisScale():FromFraction(region:GetPercentageX()), GetTickDigits())
+        number x2 = math:Round(GetXAxisScale():FromFraction(region:GetPercentageX() + region:GetPercentageWidth()), GetTickDigits())
+        number y1 = math:Round(GetYAxisScale():FromFraction(region:GetPercentageY()), GetTickDigits())
+        number y2 = math:Round(GetYAxisScale():FromFraction(region:GetPercentageY() + region:GetPercentageHeight()), GetTickDigits())
 
         text pointsText = ""
         if points:GetSize() = 1
@@ -1376,7 +1546,7 @@ if selectionRing not= undefined and ringShowing
                 ChartItem firstPointItem = firstPoint
                 
                 firstPointItem:SetContainer(me)
-                firstPointItem:SetDisplayName(GetXAxisTitle() + " " + math:Round(firstPoint:GetPercentX() * GetXAxisMaximum(), GetTickDigits()) + ", " + GetYAxisTitle() + " " + math:Round(firstPoint:GetPercentY() * GetYAxisMaximum(), GetTickDigits())
+                firstPointItem:SetDisplayName(GetXAxisTitle() + " " + math:Round(GetXAxisScale():FromFraction(firstPoint:GetPercentX()), GetTickDigits()) + ", " + GetYAxisTitle() + " " + math:Round(GetYAxisScale():FromFraction(firstPoint:GetPercentY()), GetTickDigits())
                     + ", 1 of " + points:GetSize())
                 firstPoint:SetName(firstPointItem:GetDisplayName())
                 firstPoint:SetParentRegion(region)
@@ -1390,7 +1560,7 @@ if selectionRing not= undefined and ringShowing
                     ChartItem pointItem = point
 
                     pointItem:SetContainer(me)
-                    pointItem:SetDisplayName(GetXAxisTitle() + " " + math:Round(point:GetPercentX() * GetXAxisMaximum(), GetTickDigits()) + ", " + GetYAxisTitle() + " " + math:Round(point:GetPercentY() * GetYAxisMaximum(), GetTickDigits())
+                    pointItem:SetDisplayName(GetXAxisTitle() + " " + math:Round(GetXAxisScale():FromFraction(point:GetPercentX()), GetTickDigits()) + ", " + GetYAxisTitle() + " " + math:Round(GetYAxisScale():FromFraction(point:GetPercentY()), GetTickDigits())
                         + ", " + (i + 1) + " of " + points:GetSize())
                     point:SetName(pointItem:GetDisplayName())
                     point:SetParentRegion(region)
@@ -1824,6 +1994,9 @@ if selectionRing not= undefined and ringShowing
         This action sets the X axis maximum value. Max and min point values will track the highest 
         and lowest points and limit the axis controls to not pass that value.
         
+        On a clamped axis (call SetXAxisClamped(true) first) the maximum can
+        be inside the data, and the chart is cut there.
+
         Atrribute: Parameter max the number for the x axis maximum.
     */
     action SetXAxisMaximum(number max)
@@ -1831,7 +2004,7 @@ if selectionRing not= undefined and ringShowing
         if GetVerticalFlag()
             pointMax = maxPointHeightValue
         end
-        if max >= pointMax
+        if max >= pointMax or IsXAxisClamped()
             parent:Chart:SetXAxisMaximum(max)
         else
             output "X-axis maximum cannot be below highest point value: " + pointMax
@@ -1841,6 +2014,9 @@ if selectionRing not= undefined and ringShowing
         This action sets the X axis minimum value. Max and min point values will track the highest 
         and lowest points and limit the axis controls to not pass that value.
         
+        On a clamped axis (call SetXAxisClamped(true) first) the minimum can
+        be inside the data, and the chart is cut there.
+
         Atrribute: Parameter min the number for the x axis minimum.
     */
     action SetXAxisMinimum(number min)
@@ -1848,7 +2024,7 @@ if selectionRing not= undefined and ringShowing
         if GetVerticalFlag()
             pointMin = minPointHeightValue
         end
-        if min <= pointMin
+        if min <= pointMin or IsXAxisClamped()
             parent:Chart:SetXAxisMinimum(min)
         else
             output "X-axis minimum cannot be above lowest point value: " + pointMin
@@ -1858,6 +2034,9 @@ if selectionRing not= undefined and ringShowing
         This action sets the Y axis maximum value. Max and min point values will track the highest 
         and lowest points and limit the axis controls to not pass that value.
         
+        On a clamped axis (call SetYAxisClamped(true) first) the maximum can
+        be inside the data, and the chart is cut there.
+
         Atrribute: Parameter max the number for the Y axis maximum.
     */
     action SetYAxisMaximum(number max)
@@ -1865,7 +2044,7 @@ if selectionRing not= undefined and ringShowing
         if GetVerticalFlag()
             pointMax = maxPointWidthValue
         end
-        if max >= pointMax
+        if max >= pointMax or IsYAxisClamped()
             parent:Chart:SetYAxisMaximum(max)
         else
             output "Y-axis maximum cannot be below highest point value: " + pointMax
@@ -1875,6 +2054,9 @@ if selectionRing not= undefined and ringShowing
         This action sets the X axis minimum value. Max and min point values will track the highest 
         and lowest points and limit the axis controls to not pass that value.
         
+        On a clamped axis (call SetYAxisClamped(true) first) the minimum can
+        be inside the data, and the chart is cut there.
+
         Atrribute: Parameter min the number for the x axis minimum.
     */
     action SetYAxisMinimum(number min)
@@ -1882,7 +2064,7 @@ if selectionRing not= undefined and ringShowing
         if GetVerticalFlag()
             pointMin = minPointWidthValue
         end
-        if min <= pointMin
+        if min <= pointMin or IsYAxisClamped()
             parent:Chart:SetYAxisMinimum(min)
         else
             output "Y-axis minimum cannot be above lowest point value: " + pointMin

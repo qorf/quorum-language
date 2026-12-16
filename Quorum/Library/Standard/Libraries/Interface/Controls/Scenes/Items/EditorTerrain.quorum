@@ -9,6 +9,10 @@ use Libraries.Game.Graphics.Worlds.TerrainTool
 use Libraries.Game.Graphics.Worlds.TerrainMaterial
 use Libraries.Game.Graphics.Worlds.TerrainStroke
 use Libraries.Containers.Integer32BitArray
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Worlds.TerrainFoliage
+use Libraries.Game.Graphics.Worlds.FoliageCell
+use Libraries.Game.Graphics.Worlds.FoliageList
 
 /*
     The EditorTerrain class is a terrain in the Scene Editor. It is saved in
@@ -29,18 +33,18 @@ class EditorTerrain is TerrainItem
     boolean changed = false
 
     // Whether the terrain's material files have changes that the next save
-    // of the scene must write (step 9).
+    // of the scene must write.
     boolean materialChanged = false
 
     // How the terrain collides in games, and whether it streams there, as
-    // saved in the scene (steps 5 and 13): WorldTerrain's COLLISION_FULL,
+    // saved in the scene: WorldTerrain's COLLISION_FULL,
     // COLLISION_DYNAMIC or COLLISION_DISABLED. The editor's own region models
     // never collide, and the editor loads every region.
     integer gameCollisionMode = 2
     boolean streamingInGames = false
     number gameDrawRadius = 100
 
-    // The brush (step 7). The tool is numbered as in the in-game terrain
+    // The brush. The tool is numbered as in the in-game terrain
     // editor, 1 to 9, or 0 for no tool: then the terrain is only selected.
     TerrainBrush brush
     TerrainTool tools
@@ -50,9 +54,40 @@ class EditorTerrain is TerrainItem
     public constant integer STAMP_TOOL = 10
     public constant integer ERODE_TOOL = 11
     public constant integer AUTO_PAINT_TOOL = 12
-    public constant integer LAST_TOOL = 12
+    // Paints foliage, the assets of the terrain's foliage list.
+    public constant integer FOLIAGE_TOOL = 13
+    // Fills the hollow under the brush with water, and paints water with
+    // the brush.
+    public constant integer FILL_WATER_TOOL = 14
+    public constant integer PAINT_WATER_TOOL = 15
+    // Draws a river along a path of points.
+    public constant integer RIVER_TOOL = 16
+    public constant integer LAST_TOOL = 16
 
-    // The ramp tool's two ends (step 8): set at the brush, each with the
+    // A new river's width and depth, set in the Water section.
+    number riverWidth = 4
+    number riverDepth = 1.5
+
+    // How far above the ground under the brush the Fill water and Paint
+    // water tools put the water's level.
+    number waterDepth = 2
+    // How Fill water fills: up to its level (TerrainLake's FILL_TO_LEVEL),
+    // or as poured water, stopping at the hollow's rim (FILL_POURED).
+    integer waterFillMode = 0
+    // True if a river being drawn finishes when a point is put in water.
+    boolean riverEndsInWater = true
+
+    // The foliage asset the Foliage tool paints, by its number in the
+    // foliage list, and whether the foliage list file has
+    // changes the next save of the scene must write.
+    integer foliageAsset = 0
+    // What the Foliage tool's brush does: 0 paints the asset, 1 removes the
+    // chosen asset, 2 removes every asset (FoliageStroke's ADD_COPIES,
+    // REMOVE_ASSET and REMOVE_ALL).
+    integer foliageBrushMode = 0
+    boolean foliageListChanged = false
+
+    // The ramp tool's two ends: set at the brush, each with the
     // ground's height there. The brush gets the ramp once both are set.
     boolean rampStartSet = false
     boolean rampEndSet = false
@@ -64,11 +99,11 @@ class EditorTerrain is TerrainItem
     number rampEndHeight = 0
     integer toolNumber = 0
     // The tool that was chosen when the user last left this terrain, so it
-    // comes back when they return (Round 2), or 0. It isn't saved with the
+    // comes back when they return, or 0. It isn't saved with the
     // scene.
     integer savedToolNumber = 0
 
-    // The Stamp tool's settings (step 10), set in the Generate section: its
+    // The Stamp tool's settings, set in the Generate section: its
     // shape, as TerrainGenerator's STAMP_HILL and the others; how it meets
     // the ground, -1 for the shape's usual way or TerrainGenerator's
     // STAMP_ADD, STAMP_SUBTRACT or STAMP_RAISE; its height; and its turn,
@@ -86,10 +121,10 @@ class EditorTerrain is TerrainItem
         // The editor only draws the terrain.
         parent:TerrainItem:SetCollision(false)
         // Clicks over the terrain go to the scene editor, which picks the
-        // ground itself (step 7); the terrain's models don't take them.
+        // ground itself; the terrain's models don't take them.
         SetAcceptsMouseInput(false)
         // A stronger brush than the library's default of 1, which felt slow
-        // in the editor (the user, 2026-10-21).
+        // in the editor.
         brush:SetStrength(DEFAULT_STRENGTH)
         // Flatten starts by evening the ground to the height where each
         // stroke begins, which needs no setting first.
@@ -120,7 +155,7 @@ class EditorTerrain is TerrainItem
     end
 
     /*
-        Sets how the terrain collides in games (step 13): WorldTerrain's
+        Sets how the terrain collides in games: WorldTerrain's
         COLLISION_FULL (2), COLLISION_DYNAMIC (1) or COLLISION_DISABLED (0).
         It is saved in the scene. In the editor, the terrain only draws.
 
@@ -144,7 +179,7 @@ class EditorTerrain is TerrainItem
 
     /*
         Sets whether the terrain streams in games, and its draw radius
-        there (step 13). It is saved in the scene. The editor always loads
+        there. It is saved in the scene. The editor always loads
         every region.
 
         Attribute: Parameter stream True to stream in games
@@ -222,6 +257,17 @@ class EditorTerrain is TerrainItem
     end
 
     /*
+        Returns whether any of the terrain's own files (its heights and
+        painting, its foliage list, or its material) have changes that the
+        next save of the scene would write.
+
+        Attribute: Returns True if the terrain has unsaved changes
+    */
+    action HasUnsavedChanges returns boolean
+        return changed or foliageListChanged or materialChanged
+    end
+
+    /*
         Saves the terrain's own files, if they have changed, and marks it
         unchanged. The scene editor calls it when the scene is saved.
     */
@@ -229,6 +275,15 @@ class EditorTerrain is TerrainItem
         if changed
             SaveTerrain()
             changed = false
+        end
+        // The foliage list file, after assets were added, removed, moved or
+        // changed in the Foliage section.
+        if foliageListChanged
+            FoliageList list = GetFoliageList()
+            if list not= undefined and list:GetFile() not= undefined
+                list:Save(list:GetFile())
+            end
+            foliageListChanged = false
         end
         if materialChanged
             TerrainMaterial material = GetMaterial()
@@ -251,8 +306,258 @@ class EditorTerrain is TerrainItem
     end
 
     /*
+        Sets whether the terrain's foliage list file has changes that the
+        next save of the scene must write.
+
+        Attribute: Parameter changed True if the list has changed
+    */
+    action SetFoliageListChanged(boolean changed)
+        foliageListChanged = changed
+    end
+
+    /*
+        Returns whether the terrain's foliage list file has changes that the
+        next save of the scene must write.
+
+        Attribute: Returns True if the list has changed since it was saved
+    */
+    action IsFoliageListChanged returns boolean
+        return foliageListChanged
+    end
+
+    /*
+        Returns the foliage asset the Foliage tool paints, by its number in
+        the terrain's foliage list.
+
+        Attribute: Returns The asset's number, from 0
+    */
+    action GetFoliageAsset returns integer
+        return foliageAsset
+    end
+
+    /*
+        Sets the foliage asset the Foliage tool paints.
+
+        Attribute: Parameter asset The asset's number in the foliage list, from 0
+    */
+    action SetFoliageAsset(integer asset)
+        foliageAsset = asset
+    end
+
+    /*
+        Returns what the Foliage tool's brush does: 0 paints the chosen
+        asset, 1 removes the chosen asset, and 2 removes every asset, the
+        same numbers as FoliageStroke's ADD_COPIES, REMOVE_ASSET and
+        REMOVE_ALL.
+
+        Attribute: Returns The mode, from 0 to 2
+    */
+    action GetFoliageBrushMode returns integer
+        return foliageBrushMode
+    end
+
+    /*
+        Sets what the Foliage tool's brush does: 0 paints the chosen asset,
+        1 removes the chosen asset, and 2 removes every asset.
+
+        Attribute: Parameter mode The mode, from 0 to 2
+    */
+    action SetFoliageBrushMode(integer mode)
+        if mode < 0 or mode > 2
+            alert("The Foliage brush's mode is from 0 to 2, but was given " + mode + ".")
+        end
+        foliageBrushMode = mode
+    end
+
+    /*
+        Returns how far above the ground under the brush the Fill water and
+        Paint water tools put the water's level.
+
+        Attribute: Returns The depth, in world units
+    */
+    action GetWaterDepth returns number
+        return waterDepth
+    end
+
+    /*
+        Returns how wide a new river is.
+
+        Attribute: Returns The width
+    */
+    action GetRiverWidth returns number
+        return riverWidth
+    end
+
+    /*
+        Sets how wide a new river is.
+
+        Attribute: Parameter width The width
+    */
+    action SetRiverWidth(number width)
+        riverWidth = width
+    end
+
+    /*
+        Returns how deep a new river is in its middle.
+
+        Attribute: Returns The depth
+    */
+    action GetRiverDepth returns number
+        return riverDepth
+    end
+
+    /*
+        Sets how deep a new river is in its middle.
+
+        Attribute: Parameter depth The depth
+    */
+    action SetRiverDepth(number depth)
+        riverDepth = depth
+    end
+
+    /*
+        Sets how far above the ground under the brush the water tools put
+        the water's level.
+
+        Attribute: Parameter depth The depth, in world units, more than 0
+    */
+    action SetWaterDepth(number depth)
+        waterDepth = depth
+    end
+
+    /*
+        Returns how Fill water fills.
+
+        Attribute: Returns TerrainLake's FILL_TO_LEVEL (0) or FILL_POURED (1)
+    */
+    action GetWaterFillMode returns integer
+        return waterFillMode
+    end
+
+    /*
+        Sets how Fill water fills: up to its level, wherever the hollow's rim
+        is, or as poured water, which stops at the rim.
+
+        Attribute: Parameter mode TerrainLake's FILL_TO_LEVEL (0) or FILL_POURED (1)
+    */
+    action SetWaterFillMode(integer mode)
+        if mode = 1
+            waterFillMode = 1
+        else
+            waterFillMode = 0
+        end
+    end
+
+    /*
+        Returns true if a river being drawn finishes when a point is put in
+        water, the sea or a lake.
+
+        Attribute: Returns True if it finishes in water
+    */
+    action IsRiverEndingInWater returns boolean
+        return riverEndsInWater
+    end
+
+    /*
+        Sets whether a river being drawn finishes when a point is put in
+        water.
+
+        Attribute: Parameter value True to finish in water
+    */
+    action SetRiverEndingInWater(boolean value)
+        riverEndsInWater = value
+    end
+
+    /*
+        Returns how many foliage assets the terrain's foliage list has.
+
+        Attribute: Returns The count, 0 for no list
+    */
+    action GetFoliageAssetCount returns integer
+        if GetFoliageList() = undefined
+            return 0
+        end
+        return GetFoliageList():GetAssetCount()
+    end
+
+    /*
+        Returns how many times the Foliage tool multiplies its asset's
+        density: the brush's strength, where the usual strength is 1.
+
+        Attribute: Returns The multiplier
+    */
+    action GetFoliageDensityScale returns number
+        return brush:GetStrength() / DEFAULT_STRENGTH
+    end
+
+    /*
+        Describes the foliage under the brush: how many copies of each asset,
+        and how much of each asset's coverage is painted at the brush's
+        middle, from 0 to 1, such as "12 Pine, coverage 0.8, 3 Rock,
+        coverage 0.2", or "no foliage".
+
+        Attribute: Returns The description
+    */
+    action DescribeFoliageUnderBrush returns text
+        FoliageList list = GetFoliageList()
+        if list = undefined or list:GetAssetCount() = 0
+            return "no foliage"
+        end
+        Array<integer> counts
+        integer a = 0
+        repeat while a < list:GetAssetCount()
+            counts:Add(0)
+            a = a + 1
+        end
+        number radius = brush:GetSize()
+        number radiusSquared = radius * radius
+        TerrainFoliage foliage = GetTerrainFoliage()
+        integer i = 0
+        repeat while i < foliage:GetCellCount()
+            FoliageCell cell = foliage:GetCellAtIndex(i)
+            number size = cell:GetCellSize()
+            number lowX = cell:GetCellX() * size
+            number lowZ = cell:GetCellZ() * size
+            integer asset = cell:GetAsset()
+            if asset >= 0 and asset < counts:GetSize() and lowX <= brushX + radius and lowX + size >= brushX - radius and lowZ <= brushZ + radius and lowZ + size >= brushZ - radius
+                integer copy = 0
+                repeat while copy < cell:GetCount()
+                    number offsetX = cell:GetX(copy) - brushX
+                    number offsetZ = cell:GetZ(copy) - brushZ
+                    if offsetX * offsetX + offsetZ * offsetZ <= radiusSquared
+                        counts:Set(asset, counts:Get(asset) + 1)
+                    end
+                    copy = copy + 1
+                end
+            end
+            i = i + 1
+        end
+        text result = ""
+        a = 0
+        repeat while a < counts:GetSize()
+            number coverage = foliage:GetCoverage(a, brushX, brushZ)
+            if counts:Get(a) > 0 or coverage > 0
+                if result not= ""
+                    result = result + ", "
+                end
+                result = result + counts:Get(a) + " " + list:GetAsset(a):GetName()
+                // An asset that grows on a material layer has no painted
+                // coverage to report.
+                if list:GetAsset(a):GetGrowsOnLayer() = 0
+                    result = result + ", coverage " + Round(coverage)
+                end
+            end
+            a = a + 1
+        end
+        if result = ""
+            return "no foliage"
+        end
+        return result
+    end
+
+    /*
         Sets whether the terrain's material files have changes that the next
-        save of the scene must write (step 9).
+        save of the scene must write.
 
         Attribute: Parameter changed True if the material has changed
     */
@@ -262,7 +567,7 @@ class EditorTerrain is TerrainItem
 
     /*
         Returns how many ground layers the terrain's material has, from 0 to
-        4 (step 9).
+        4.
 
         Attribute: Returns The number of layers
     */
@@ -276,7 +581,7 @@ class EditorTerrain is TerrainItem
     /*
         Keeps a copy of every region in a stroke, before an operation that
         changes the whole terrain's painting, such as removing a layer, so
-        it can be undone (step 9).
+        it can be undone.
 
         Attribute: Parameter stroke A stroke begun with BeginOperation
     */
@@ -376,11 +681,11 @@ class EditorTerrain is TerrainItem
         Chooses a tool, numbered as in the in-game terrain editor: 1 raise,
         2 lower, 3 smooth, 4 flatten, 5 ramp, 6 paint, 7 blend paint, 8 add
         region, 9 remove region; then, in the scene editor only, 10 stamp,
-        11 erode and 12 auto paint, which act once per click; or 0 for none.
-        The first time a tool is chosen, the brush starts at the terrain's
-        middle.
+        11 erode and 12 auto paint, which are strokes, 13 foliage,
+        14 fill water, 15 paint water and 16 river; or 0 for none. The first time a tool is chosen, the brush starts at
+        the terrain's middle.
 
-        Attribute: Parameter number The tool's number, from 0 to 12
+        Attribute: Parameter number The tool's number, from 0 to 16
     */
     action SetToolNumber(integer tool)
         if tool < 0 or tool > LAST_TOOL
@@ -405,11 +710,19 @@ class EditorTerrain is TerrainItem
             brush:SetTool(tools:REGION, tools:ADD)
         elseif tool = 9
             brush:SetTool(tools:REGION, tools:SUBTRACT)
-        elseif tool = STAMP_TOOL or tool = ERODE_TOOL
-            // These change the ground's shape, but not with the brush's
-            // own strokes.
+        elseif tool = STAMP_TOOL
+            // The stamp changes the ground's shape, but not with the
+            // brush's own strokes.
             brush:SetTool(tools:SCULPT, tools:ADD)
+        elseif tool = ERODE_TOOL
+            // Strokes that rain on the ground under the brush.
+            brush:SetTool(tools:SCULPT, tools:ERODE)
         elseif tool = AUTO_PAINT_TOOL
+            // Strokes that paint by the generator's rules under the brush.
+            brush:SetTool(tools:TEXTURE, tools:AUTO)
+        elseif tool = FOLIAGE_TOOL or tool = FILL_WATER_TOOL or tool = PAINT_WATER_TOOL or tool = RIVER_TOOL
+            // The Foliage and water tools don't change the ground with the
+            // brush; the scene editor places copies and water itself.
             brush:SetTool(tools:TEXTURE, tools:ADD)
         end
         if tool > 0 and not brushPlaced
@@ -418,7 +731,7 @@ class EditorTerrain is TerrainItem
     end
 
     /*
-        Returns the chosen tool's number, from 1 to 12, or 0 for none.
+        Returns the chosen tool's number, from 1 to 16, or 0 for none.
 
         Attribute: Returns The tool's number
     */
@@ -437,9 +750,9 @@ class EditorTerrain is TerrainItem
 
     /*
         Remembers the tool that was chosen when the user left this terrain,
-        so the scene editor can choose it again when they return (Round 2).
+        so the scene editor can choose it again when they return.
 
-        Attribute: Parameter tool The tool's number, from 0 to 12
+        Attribute: Parameter tool The tool's number, from 0 to 16
     */
     action SetSavedToolNumber(integer tool)
         savedToolNumber = tool
@@ -449,7 +762,7 @@ class EditorTerrain is TerrainItem
         Returns the tool that was chosen when the user last left this
         terrain, or 0.
 
-        Attribute: Returns The tool's number, from 0 to 12
+        Attribute: Returns The tool's number, from 0 to 16
     */
     action GetSavedToolNumber returns integer
         return savedToolNumber
@@ -458,7 +771,7 @@ class EditorTerrain is TerrainItem
     /*
         Returns a tool's name, by its number.
 
-        Attribute: Parameter number The tool's number, from 0 to 12
+        Attribute: Parameter number The tool's number, from 0 to 16
         Attribute: Returns Its name, such as "Raise", or "No tool" for 0
     */
     action GetToolName(integer tool) returns text
@@ -486,6 +799,14 @@ class EditorTerrain is TerrainItem
             return "Erode"
         elseif tool = AUTO_PAINT_TOOL
             return "Auto paint"
+        elseif tool = FOLIAGE_TOOL
+            return "Foliage"
+        elseif tool = FILL_WATER_TOOL
+            return "Fill water"
+        elseif tool = PAINT_WATER_TOOL
+            return "Paint water"
+        elseif tool = RIVER_TOOL
+            return "River"
         end
         return "No tool"
     end
@@ -612,7 +933,7 @@ class EditorTerrain is TerrainItem
     */
     action IsBrushOnGround returns boolean
         // Add region works past the edge of the ground, anywhere in the
-        // grid of regions (step 11).
+        // grid of regions.
         if toolNumber = 8
             return brushPlaced and IsBrushInGrid()
         end
@@ -631,7 +952,7 @@ class EditorTerrain is TerrainItem
 
     /*
         Describes the terrain cursor for a screen reader, with or without a
-        tool, for the focus, a key's release and the report key (Round 2):
+        tool, for the focus, a key's release and the report key:
         where it is, the ground's height there, the brush's size, and the
         tool if one is chosen, such as "Terrain cursor at 12, 30, height
         7.4. Size 5. Raise tool." There is no slope: under a big brush there
@@ -706,7 +1027,7 @@ class EditorTerrain is TerrainItem
 
     /*
         Returns the smallest sample along x or z that any region has, or the
-        largest (step 10).
+        largest.
 
         Attribute: Parameter alongX True for x, false for z
         Attribute: Parameter smallest True for the smallest, false for the largest
@@ -759,12 +1080,21 @@ class EditorTerrain is TerrainItem
             integer code = data:GetSampleSplat(data:GetSampleX(brushX), data:GetSampleZ(brushZ))
             result = result + ", " + GetLayerLabel(GetMainLayer(code))
         end
+        if toolNumber = FOLIAGE_TOOL
+            // What foliage the brush is over.
+            result = result + ", " + DescribeFoliageUnderBrush()
+        end
+        // Water over the ground there.
+        number waterDepth = GetWater():GetWaterDepthAt(brushX, brushZ)
+        if waterDepth > 0
+            result = result + ", under water, " + Round(waterDepth) + " deep"
+        end
         return result + ", size " + Round(brush:GetSize())
     end
 
     /*
-        Sets one end of the ramp at the brush, with the ground's height there
-        (step 8). Once both ends are set, the ramp tool shapes the ground
+        Sets one end of the ramp at the brush, with the ground's height there.
+Once both ends are set, the ramp tool shapes the ground
         under the brush toward a straight slope between them.
 
         Attribute: Parameter isEnd True for the ramp's end, false for its start
@@ -803,7 +1133,7 @@ class EditorTerrain is TerrainItem
     end
 
     /*
-        Sets the ramp's next end at the brush, for its key (step 8): the
+        Sets the ramp's next end at the brush, for its key: the
         start if none is set or both are, which begins a new ramp; otherwise
         the end.
 
@@ -857,7 +1187,7 @@ class EditorTerrain is TerrainItem
     end
 
     /*
-        Clears the ramp, so its start and end are set again (step 8).
+        Clears the ramp, so its start and end are set again.
     */
     action ClearRamp
         rampStartSet = false
@@ -897,7 +1227,7 @@ class EditorTerrain is TerrainItem
     /*
         Says the ground's height under the brush in a few words, such as    /*
         Says the ground's height under the brush in a few words, such as
-        "Height 3.2", for each arrow key move (step 12).
+        "Height 3.2", for each arrow key move.
 
         Attribute: Returns The description
     */
@@ -914,7 +1244,7 @@ class EditorTerrain is TerrainItem
     /*
         Says how the ground's height changed with an arrow key step, such
         as "Up 1.4, height 5.6", "Down 2.3, height 5.1" or "Level, height
-        7.4" (Round 2).
+        7.4".
 
         Attribute: Parameter before The ground's height where the step began
         Attribute: Returns The description
@@ -935,8 +1265,8 @@ class EditorTerrain is TerrainItem
 
     /*
         Describes the ground under the whole brush: its lowest and highest
-        heights, their average, and how much of it each layer covers
-        (step 12). There is no slope (Round 2).
+        heights, their average, and how much of it each layer covers.
+There is no slope.
 
         Attribute: Returns The description
     */

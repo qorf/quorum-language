@@ -147,10 +147,25 @@ class RegressionLine is ChartDrawable, LinePath
     end
 
     action RefreshPoints
-        number xMin = GetMappedLeft() + horizontalMapPadding
-        number xMax = GetMappedRight() - horizontalMapPadding
-        number yMin = GetMappedBottom() + verticalMapPadding
-        number yMax = GetMappedTop() - verticalMapPadding
+        // A reversed axis maps its region from the maximum to the minimum.
+        number left = GetMappedLeft()
+        number right = GetMappedRight()
+        if right < left
+            number swap = left
+            left = right
+            right = swap
+        end
+        number bottom = GetMappedBottom()
+        number top = GetMappedTop()
+        if top < bottom
+            number swap = bottom
+            bottom = top
+            top = swap
+        end
+        number xMin = left + horizontalMapPadding
+        number xMax = right - horizontalMapPadding
+        number yMin = bottom + verticalMapPadding
+        number yMax = top - verticalMapPadding
 
         // Starting position for line
         if not IsHorizontalOrientation() and (series is MovableRegressionSeries = false)

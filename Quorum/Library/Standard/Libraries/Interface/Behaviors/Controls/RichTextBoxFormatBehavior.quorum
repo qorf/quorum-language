@@ -1,0 +1,65 @@
+package Libraries.Interface.Behaviors.Controls
+
+use Libraries.Interface.Behaviors.Behavior
+use Libraries.Interface.Events.BehaviorEvent
+use Libraries.Interface.Item
+use Libraries.Interface.Controls.RichTextBox
+
+/*
+    RichTextBoxFormatBehavior runs one of a RichTextBox's formatting
+    commands from a key: strong, emphasis, underline or strikethrough on
+    the selection, a heading level or paragraph, or a bulleted or numbered
+    list. RichTextBox binds these keys itself.
+*/
+class RichTextBoxFormatBehavior is Behavior
+    public constant integer STRONG = 1
+    public constant integer EMPHASIS = 2
+    public constant integer UNDERLINE = 3
+    public constant integer STRIKE_THROUGH = 4
+    public constant integer HEADING = 5
+    public constant integer BULLET_LIST = 6
+    public constant integer NUMBERED_LIST = 7
+
+    integer command = 1
+    integer level = 0
+
+    /*
+        Sets the command the key runs.
+
+        Attribute: Parameter newCommand One of the constants, such as STRONG.
+        Attribute: Parameter newLevel For HEADING, the level: 1 to 6, or 0 for a paragraph.
+    */
+    action SetCommand(integer newCommand, integer newLevel)
+        command = newCommand
+        level = newLevel
+    end
+
+    /*
+        Runs the command on the RichTextBox the event comes from. It does
+        nothing if the item is not a RichTextBox.
+
+        Attribute: Parameter event The event, whose item is the box.
+    */
+    action Run(BehaviorEvent event)
+        Item item = event:GetItem()
+        if not (item is RichTextBox)
+            return now
+        end
+        RichTextBox box = cast(RichTextBox, item)
+        if command = STRONG
+            boolean turned = box:ToggleStrong()
+        elseif command = EMPHASIS
+            boolean turned = box:ToggleEmphasis()
+        elseif command = UNDERLINE
+            boolean turned = box:ToggleUnderline()
+        elseif command = STRIKE_THROUGH
+            boolean turned = box:ToggleStrikeThrough()
+        elseif command = HEADING
+            box:SetHeadingLevel(level)
+        elseif command = BULLET_LIST
+            box:ToggleBulletList()
+        elseif command = NUMBERED_LIST
+            box:ToggleNumberedList()
+        end
+    end
+end

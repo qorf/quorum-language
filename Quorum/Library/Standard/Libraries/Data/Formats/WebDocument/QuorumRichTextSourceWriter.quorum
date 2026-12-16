@@ -1,0 +1,444 @@
+package Libraries.Data.Formats.WebDocument
+
+use Libraries.Web.Page.RichText
+use Libraries.Web.Page.WebPage
+use Libraries.Web.Page.WebTag
+
+/*
+    QuorumRichTextSourceWriter is the RichText writer a
+    QuorumPageSourceWriter hands out, such as for a paragraph or a heading.
+    Each action does two things: it records the call as Quorum source, such
+    as :Code("x"), added to the statement that made the writer, and it makes
+    the same call on the page's own writer, so the page is built as usual.
+    Programs don't make these; QuorumPageSourceWriter does.
+
+    Attribute: Example
+    use Libraries.Data.Formats.WebDocument.QuorumPageSourceWriter
+    use Libraries.Web.Styles.StyleOptions
+
+    StyleOptions options
+    QuorumPageSourceWriter page
+    page:SetStyleOptions(options)
+    page:Paragraph():Text("Hello"):Code("x")
+    output page:GetSource("Hello")
+*/
+class QuorumRichTextSourceWriter is RichText
+    /*
+        The page's own writer, which builds the tags, and the page that
+        records the source, with the number of the statement this writer
+        adds to.
+    */
+    RichText writer = undefined
+    QuorumPageSourceWriter page = undefined
+    WebTagSourceWriter source = undefined
+    integer statement = 0
+
+    /*
+        What separates arguments in a call.
+    */
+    constant text ARGUMENT_SEPARATOR = ", "
+
+    /*
+        Sets the writer this one forwards to and the statement it records
+        into. QuorumPageSourceWriter calls this.
+
+        Attribute: Parameter pageWriter The page's own writer.
+        Attribute: Parameter recorder The page that records the source.
+        Attribute: Parameter sourceWriter The writer of literals.
+        Attribute: Parameter statementNumber The statement to add calls to.
+    */
+    action Forward(RichText pageWriter, QuorumPageSourceWriter recorder, WebTagSourceWriter sourceWriter, integer statementNumber)
+        writer = pageWriter
+        page = recorder
+        source = sourceWriter
+        statement = statementNumber
+    end
+
+    /*
+        Passes the target on to the page's own writer. RichText calls this;
+        people making pages don't.
+
+        Attribute: Parameter target The paragraph or list item to write into.
+        Attribute: Parameter webPage The page the text is on.
+    */
+    action SetTarget(WebTag target, WebPage webPage)
+        writer:SetTarget(target, webPage)
+    end
+
+    /*
+        Records a call in the statement this writer adds to.
+
+        Attribute: Parameter actionName The action called, such as Code.
+        Attribute: Parameter arguments The arguments, as Quorum code.
+    */
+    private action Record(text actionName, text arguments)
+        page:AddCall(statement, actionName, arguments)
+    end
+
+    /*
+        Adds plain words. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Text(text value) returns RichText
+        Record("Text", source:Literal(value))
+        writer:Text(value)
+        return me
+    end
+
+    /*
+        Adds a double quote mark. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Returns This writer, to add more.
+    */
+    action DoubleQuote returns RichText
+        Record("DoubleQuote", "")
+        writer:DoubleQuote()
+        return me
+    end
+
+    /*
+        Adds words in double quote marks. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Quoted(text value) returns RichText
+        Record("Quoted", source:Literal(value))
+        writer:Quoted(value)
+        return me
+    end
+
+    /*
+        Adds a line break. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Returns This writer, to add more.
+    */
+    action NewLine returns RichText
+        Record("NewLine", "")
+        writer:NewLine()
+        return me
+    end
+
+    /*
+        Adds a line feed character, which a browser shows as a space. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Returns This writer, to add more.
+    */
+    action LineFeed returns RichText
+        Record("LineFeed", "")
+        writer:LineFeed()
+        return me
+    end
+
+    /*
+        Adds a term being defined. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Term(text value) returns RichText
+        Record("Term", source:Literal(value))
+        writer:Term(value)
+        return me
+    end
+
+    /*
+        Adds strong words. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Strong(text value) returns RichText
+        Record("Strong", source:Literal(value))
+        writer:Strong(value)
+        return me
+    end
+
+    /*
+        Adds emphasized words. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Emphasis(text value) returns RichText
+        Record("Emphasis", source:Literal(value))
+        writer:Emphasis(value)
+        return me
+    end
+
+    /*
+        Adds code. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Code(text value) returns RichText
+        Record("Code", source:Literal(value))
+        writer:Code(value)
+        return me
+    end
+
+    /*
+        Adds a key on the keyboard. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Key(text value) returns RichText
+        Record("Key", source:Literal(value))
+        writer:Key(value)
+        return me
+    end
+
+    /*
+        Adds bold words. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Bold(text value) returns RichText
+        Record("Bold", source:Literal(value))
+        writer:Bold(value)
+        return me
+    end
+
+    /*
+        Adds the name of a variable. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Variable(text value) returns RichText
+        Record("Variable", source:Literal(value))
+        writer:Variable(value)
+        return me
+    end
+
+    /*
+        Adds what a program writes. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Output(text value) returns RichText
+        Record("Output", source:Literal(value))
+        writer:Output(value)
+        return me
+    end
+
+    /*
+        Adds a combination of two keys. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter first The first key.
+        Attribute: Parameter second The second key.
+        Attribute: Returns This writer, to add more.
+    */
+    action Keys(text first, text second) returns RichText
+        Record("Keys", source:Literal(first) + ARGUMENT_SEPARATOR + source:Literal(second))
+        writer:Keys(first, second)
+        return me
+    end
+
+    /*
+        Adds a combination of three keys. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter first The first key.
+        Attribute: Parameter second The second key.
+        Attribute: Parameter third The third key.
+        Attribute: Returns This writer, to add more.
+    */
+    action Keys(text first, text second, text third) returns RichText
+        Record("Keys", source:Literal(first) + ARGUMENT_SEPARATOR + source:Literal(second) + ARGUMENT_SEPARATOR + source:Literal(third))
+        writer:Keys(first, second, third)
+        return me
+    end
+
+    /*
+        Adds an abbreviation and what it stands for. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter short The abbreviation.
+        Attribute: Parameter full What it stands for.
+        Attribute: Returns This writer, to add more.
+    */
+    action Abbreviation(text short, text full) returns RichText
+        Record("Abbreviation", source:Literal(short) + ARGUMENT_SEPARATOR + source:Literal(full))
+        writer:Abbreviation(short, full)
+        return me
+    end
+
+    /*
+        Adds superscript words. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Superscript(text value) returns RichText
+        Record("Superscript", source:Literal(value))
+        writer:Superscript(value)
+        return me
+    end
+
+    /*
+        Adds subscript words. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Subscript(text value) returns RichText
+        Record("Subscript", source:Literal(value))
+        writer:Subscript(value)
+        return me
+    end
+
+    /*
+        Adds the title of a work. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Citation(text value) returns RichText
+        Record("Citation", source:Literal(value))
+        writer:Citation(value)
+        return me
+    end
+
+    /*
+        Adds words naming a time, with the time in a form computers read. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter words The words shown.
+        Attribute: Parameter moment The time, in a form computers read.
+        Attribute: Returns This writer, to add more.
+    */
+    action Time(text words, text moment) returns RichText
+        Record("Time", source:Literal(words) + ARGUMENT_SEPARATOR + source:Literal(moment))
+        writer:Time(words, moment)
+        return me
+    end
+
+    /*
+        Adds highlighted words. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Highlight(text value) returns RichText
+        Record("Highlight", source:Literal(value))
+        writer:Highlight(value)
+        return me
+    end
+
+    /*
+        Adds words marked as inserted. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Inserted(text value) returns RichText
+        Record("Inserted", source:Literal(value))
+        writer:Inserted(value)
+        return me
+    end
+
+    /*
+        Adds words marked as deleted. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Deleted(text value) returns RichText
+        Record("Deleted", source:Literal(value))
+        writer:Deleted(value)
+        return me
+    end
+
+    /*
+        Adds side comments in small print. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action SmallText(text value) returns RichText
+        Record("SmallText", source:Literal(value))
+        writer:SmallText(value)
+        return me
+    end
+
+    /*
+        Adds a space a line never breaks at. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Returns This writer, to add more.
+    */
+    action NonBreakingSpace returns RichText
+        Record("NonBreakingSpace", "")
+        writer:NonBreakingSpace()
+        return me
+    end
+
+    /*
+        Adds a link to the page documenting a class in a code library. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter className The class's full name, such as Libraries.System.File.
+        Attribute: Returns This writer, to add more.
+    */
+    action LibraryCodeLink(text className) returns RichText
+        Record("LibraryCodeLink", source:Literal(className))
+        writer:LibraryCodeLink(className)
+        return me
+    end
+
+    /*
+        Adds a link, with words of your choice, to the page documenting a class in a code library. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter words The words shown.
+        Attribute: Parameter className The class's full name, such as Libraries.System.File.
+        Attribute: Returns This writer, to add more.
+    */
+    action LibraryCodeLink(text words, text className) returns RichText
+        Record("LibraryCodeLink", source:Literal(words) + ARGUMENT_SEPARATOR + source:Literal(className))
+        writer:LibraryCodeLink(words, className)
+        return me
+    end
+
+    /*
+        Adds a link. It records the call in the page's source and
+        makes the same call on the page's own writer.
+
+        Attribute: Parameter words The words shown.
+        Attribute: Parameter address The address the link goes to.
+        Attribute: Returns This writer, to add more.
+    */
+    action Link(text words, text address) returns RichText
+        Record("Link", source:Literal(words) + ARGUMENT_SEPARATOR + source:Literal(address))
+        writer:Link(words, address)
+        return me
+    end
+end

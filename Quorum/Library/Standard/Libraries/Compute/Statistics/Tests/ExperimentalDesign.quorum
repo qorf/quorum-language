@@ -1233,6 +1233,24 @@ class ExperimentalDesign
         originalFrame = frame
     end 
 
+    /*
+        Adds a subject (by its identifier on a row) to a filter expression
+        that removes it, such as subject_id not= "subject70".
+    */
+    private action AddSubjectRemoval(text removalOperation, DataFrame longFrame, integer row, boolean isNumberID) returns text
+        text dq = removalOperation:GetDoubleQuote()
+        text condition = ""
+        if isNumberID
+            condition = subjectIdentifierHeader + " not= " + longFrame:GetColumn(subjectIdentifierHeader):GetAsNumber(row)
+        else
+            condition = subjectIdentifierHeader + " not= " + dq + longFrame:GetColumn(subjectIdentifierHeader):GetAsText(row) + dq
+        end
+        if removalOperation = ""
+            return condition
+        end
+        return removalOperation + " and " + condition
+    end
+
     private action VerifySelectionAndLengthenFrame(DataFrame frame) returns DataFrame
         boolean variablesLong = not dependentVariableHeaders:IsEmpty()
         boolean variablesWide = not dependentVariableHeadersWide:IsEmpty() 
@@ -1561,6 +1579,38 @@ class ExperimentalDesign
             end
             i = i + 1
         end 
+        // Remove any subject (a row, without a subject identifier) with an undefined factor value
+        Array<text> factorHeaders
+        i = 0
+        repeat while i < betweenSubjectsFactorHeaders:GetSize()
+            factorHeaders:Add(betweenSubjectsFactorHeaders:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < withinSubjectsFactorHeaders:GetSize()
+            factorHeaders:Add(withinSubjectsFactorHeaders:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < longFrame:GetSelectedFactorSize()
+            factorHeaders:Add(longFrame:GetColumn(longFrame:GetSelection():GetFactor(i)):GetHeader())
+            i = i + 1
+        end
+        i = 0
+        repeat while i < factorHeaders:GetSize()
+            if factorHeaders:Get(i) not= subjectIdentifierHeader and longFrame:HasColumn(factorHeaders:Get(i))
+                DataFrameColumn factor = longFrame:GetColumn(factorHeaders:Get(i))
+                j = 0
+                repeat while j < factor:GetSize()
+                    if factor:IsUndefined(j)
+                        removalOperation = AddSubjectRemoval(removalOperation, longFrame, j, isNumberID)
+                    end
+                    j = j + 1
+                end
+            end
+            i = i + 1
+        end
+
         if removalOperation not= ""
             if removeUndefined
                 longFrame:Filter(removalOperation)

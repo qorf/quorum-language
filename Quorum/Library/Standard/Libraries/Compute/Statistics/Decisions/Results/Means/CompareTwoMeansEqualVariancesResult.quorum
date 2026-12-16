@@ -1,0 +1,73 @@
+package Libraries.Compute.Statistics.Decisions.Results.Means
+
+use Libraries.Containers.Array
+use Libraries.Compute.Math
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Parts.Descriptives
+
+/*
+    The CompareTwoMeansEqualVariancesResult class is the result of Student's
+    two-sample t-test (Student's t-test, the independent-samples t-test
+    assuming equal variances).
+
+    Student's two-sample t-test: whether two independent groups' means
+    differ, assuming equal variances (AssumeEqualVariances(true)). From
+    CompareMeans:CompareTwoMeans.
+
+    The model's significance: t, with n1 + n2 - 2 degrees of freedom, and
+    its two-sided p-value.
+
+    A TestResultListener receives it in VisitCompareTwoMeansEqualVariances.
+
+    How a design leads here:
+        - the variables: categorical or repeated inputs and one numerical
+          output, so Choose picks a comparison of means (TestChoice
+          COMPARE_MEANS);
+        - the data: the input has two groups, so two means are compared;
+        - the options: AssumeEqualVariances(true) gives Student's t-test
+          (without it, Welch's).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.PreparedTest
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Means.CompareTwoMeansEqualVariancesResult
+
+    // an imaginary study's data: Group has two groups (Reading and Video), Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    PreparedTest test = design:GetPreparedTest(frame)
+    test:AssumeEqualVariances(true)
+    TestResult result = test:Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareTwoMeansEqualVariancesResult tTest = cast(CompareTwoMeansEqualVariancesResult, result)
+    output "t = " + tTest:GetT() + ", df = " + tTest:GetDegreesOfFreedom()
+*/
+class CompareTwoMeansEqualVariancesResult is CompareTwoResult
+
+    /* Returns sqrt(1/n1 + 1/n2): d uses the pooled standard deviation, so d = t sqrt(1/n1 + 1/n2). */
+    action GetCohensDScale returns number
+        Math math
+        Array<Descriptives> groupList = GetGroups()
+        if groupList:GetSize() < 2
+            number notANumber = 0
+            return notANumber:GetNotANumberValue()
+        end
+        return math:SquareRoot(1 / groupList:Get(0):GetSize() + 1 / groupList:Get(1):GetSize())
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Student's t-test"
+    end
+
+    /* Calls the listener's VisitCompareTwoMeansEqualVariances. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareTwoMeansEqualVariances(me)
+    end
+end

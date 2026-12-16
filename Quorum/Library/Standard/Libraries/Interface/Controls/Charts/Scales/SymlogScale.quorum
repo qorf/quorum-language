@@ -1,0 +1,177 @@
+package Libraries.Interface.Controls.Charts.Scales
+
+use Libraries.Compute.Math
+use Libraries.Containers.Array
+
+/*
+    SymlogScale is a symmetric log scale, for data that spans many orders of
+    magnitude but also has zeros or negative values (profit and loss,
+    changes, counts that are often 0). Every value has a place.
+
+    A value x is placed by sign(x) times ln(1 + |x| / c), where c is the
+    constant (1 by default). Within about one constant of 0 the scale is
+    nearly linear; beyond it, logarithmic, and mirrored for negative values.
+    This is the transform of D3's scaleSymlog (d3-scale, ISC license), which
+    cites Webber, "A bi-symmetric log transformation for wide-range data".
+    A larger constant makes more of the axis near 0 linear.
+
+    Ticks fall on 0 and on plus and minus the constant times the powers of
+    10, out to the data's bounds.
+
+    Attribute: Example
+
+    use Libraries.Interface.Controls.Charts.Scales.SymlogScale
+
+    SymlogScale scale
+    scale:SetDomain(-1000, 1000)
+    output scale:ToFraction(0)     // 0.5
+*/
+class SymlogScale is AxisScale
+    private number symlogConstant = 1
+    Math symlogMath
+
+    /* The constant c: values within about c of 0 are spread linearly. */
+    action SetConstant(number value)
+        if value > 0
+            symlogConstant = value
+        end
+    end
+
+    action GetConstant returns number
+        return symlogConstant
+    end
+
+    action Transform(number value) returns number
+        if value < 0
+            return -symlogMath:NaturalLogarithm(1 + (-value) / symlogConstant)
+        end
+        return symlogMath:NaturalLogarithm(1 + value / symlogConstant)
+    end
+
+    action Invert(number value) returns number
+        if value < 0
+            return -(symlogMath:RaiseNaturalNumberToPower(-value) - 1) * symlogConstant
+        end
+        return (symlogMath:RaiseNaturalNumberToPower(value) - 1) * symlogConstant
+    end
+
+    action IsLinear returns boolean
+        return false
+    end
+
+    action GetName returns text
+        return "symmetric log"
+    end
+
+    action Calculate(AxisTicks rule)
+        number low = rule:GetDataMinimum()
+        number high = rule:GetDataMaximum()
+        if rule:HasMinimum()
+            low = rule:GetSetMinimum()
+        end
+        if rule:HasMaximum()
+            high = rule:GetSetMaximum()
+        end
+        if high < low
+            number swap = low
+            low = high
+            high = swap
+        end
+
+        // The powers of 10 (times the constant) that reach each bound.
+        integer lowPowers = PowersToReach(-low)
+        integer highPowers = PowersToReach(high)
+
+        number start = 0
+        number finish = 0
+        if low < 0
+            start = -symlogConstant * Power(lowPowers)
+        end
+        if high > 0
+            finish = symlogConstant * Power(highPowers)
+        end
+        if rule:HasMinimum()
+            start = low
+        end
+        if rule:HasMaximum()
+            finish = high
+        end
+        if finish <= start
+            finish = start + symlogConstant
+        end
+        SetDomain(start, finish)
+
+        integer total = 1
+        if low < 0
+            total = total + lowPowers + 1
+        end
+        if high > 0
+            total = total + highPowers + 1
+        end
+        integer most = rule:GetMaximumTicks()
+        integer every = 1
+        repeat while total / every > most and every < 20
+            every = every + 1
+        end
+
+        Array<number> values
+        integer p = lowPowers
+        if low < 0
+            repeat while p >= 0
+                if (lowPowers - p) mod every = 0
+                    AddInside(values, -symlogConstant * Power(p), start, finish)
+                end
+                p = p - 1
+            end
+        end
+        AddInside(values, 0, start, finish)
+        if high > 0
+            p = 0
+            repeat while p <= highPowers
+                if (highPowers - p) mod every = 0
+                    AddInside(values, symlogConstant * Power(p), start, finish)
+                end
+                p = p + 1
+            end
+        end
+        SetTicks(values)
+    end
+
+    /* How many powers of 10 past the constant reach the value (0 if within it). */
+    private action PowersToReach(number value) returns integer
+        if value <= symlogConstant
+            return 0
+        end
+        number ratio = value / symlogConstant
+        return cast(integer, symlogMath:Ceiling(symlogMath:Logarithm(ratio) - 0.000000001))
+    end
+
+    private action Power(integer exponent) returns number
+        return symlogMath:RaiseToPower(10, exponent)
+    end
+
+    private action AddInside(Array<number> values, number value, number start, number finish)
+        number room = (finish - start) * 0.000000001
+        if value >= start - room and value <= finish + room
+            values:Add(value)
+        end
+    end
+
+    action GetDecimals(number value) returns integer
+        return DecimalsFor(value)
+    end
+
+    action UsesDecimalsPerTick returns boolean
+        return true
+    end
+
+    /* Minor lines spread by the scale's own spacing between the ticks. */
+    action GetMinorValue(number start, number finish, integer k, integer count) returns number
+        if count <= 0
+            return finish
+        end
+        number a = Transform(start)
+        number b = Transform(finish)
+        return Invert(a + (b - a) * k / count)
+    end
+end

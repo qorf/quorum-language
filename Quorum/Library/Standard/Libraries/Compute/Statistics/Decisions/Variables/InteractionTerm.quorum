@@ -1,0 +1,94 @@
+package Libraries.Compute.Statistics.Decisions.Variables
+
+use Libraries.Containers.Array
+
+/*
+    An InteractionTerm is an interaction between two or more inputs (an
+    interaction term in the model formula, such as A * B or A : B): the
+    output changes with one input differently at different levels of
+    another. With the lower terms included (the default, written A * B), the
+    inputs' own effects are part of the model too; without them (written A :
+    B), only the interaction is.
+
+    ModelDesign:AddInputInteraction makes these. Without lower terms (A : B),
+    only the interaction term itself is added; an input added to the design
+    directly still keeps its own effect, as in R's formulas, so A : B
+    between two inputs added directly gives A, B and A:B. See
+    AddInputInteraction for which tests use a design's terms.
+
+    Based on the stats-report branch's
+    InputInteraction and "Statistical Test Heirarchy.docx".
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+
+    ModelDesign design
+    ModelVariable group = design:AddCategoricalInput("Group")
+    ModelVariable session = design:AddRepeatedInput("Session")
+    design:AddInputInteraction(group, session)
+    output design:Describe()
+*/
+class InteractionTerm
+    Array<ModelVariable> variables
+    boolean includeLower = true
+
+    /*
+        Sets the variables and whether the lower terms are included.
+        ModelDesign calls this.
+
+        Attribute: Parameter terms The variables, two or more.
+        Attribute: Parameter lower True to include each variable's own
+            effect and the smaller interactions.
+    */
+    action Set(Array<ModelVariable> terms, boolean lower)
+        variables:Empty()
+        integer i = 0
+        repeat while i < terms:GetSize()
+            variables:Add(terms:Get(i))
+            i = i + 1
+        end
+        includeLower = lower
+    end
+
+    /*
+        Returns the variables in the interaction.
+
+        Attribute: Returns The variables.
+    */
+    action GetVariables returns Array<ModelVariable>
+        return variables
+    end
+
+    /*
+        Returns true if the lower terms are included.
+
+        Attribute: Returns True for A * B, false for A : B.
+    */
+    action IncludesLowerTerms returns boolean
+        return includeLower
+    end
+
+    /*
+        Returns the interaction as its terms joined by " * " (lower terms
+        included) or " : " (the interaction only), such as "Group * Session".
+
+        Attribute: Returns The interaction, in words.
+    */
+    action ToText returns text
+        text joiner = " * "
+        if not includeLower
+            joiner = " : "
+        end
+        text result = ""
+        integer i = 0
+        repeat while i < variables:GetSize()
+            if i > 0
+                result = result + joiner
+            end
+            result = result + variables:Get(i):GetHeader()
+            i = i + 1
+        end
+        return result
+    end
+end

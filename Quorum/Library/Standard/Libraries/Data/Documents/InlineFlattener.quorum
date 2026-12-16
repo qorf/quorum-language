@@ -1,0 +1,395 @@
+package Libraries.Data.Documents
+
+use Libraries.Containers.Array
+
+/*
+    InlineFlattener turns the nested inline nodes of a paragraph, heading
+    or other block into a flat list of TextRun objects, each with every
+    style that applies to it. Word, Pages, PDF and RichTextBox work with
+    runs, so their writers use this. Neighboring text with the same style
+    becomes one run.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+    use Libraries.Containers.Array
+
+    Document document
+    document:Paragraph("Plain and "):Strong("strong")
+    InlineFlattener flattener
+    Array<TextRun> runs = flattener:GetRuns(document:GetChild(0))
+    output runs:GetSize()
+*/
+class InlineFlattener is DocumentListener
+    Array<TextRun> runs
+    Array<RunStyle> styles
+    /*
+        Returns the runs of a block's inline content.
+
+        Attribute: Parameter container A block that holds inline nodes, such as a Paragraph.
+        Attribute: Returns The runs, in order.
+    */
+    action GetRuns(DocumentNode container) returns Array<TextRun>
+        Array<TextRun> result
+        runs = result
+        styles:Empty()
+        RunStyle style
+        styles:Add(style)
+        container:WalkChildren(me)
+        return result
+    end
+
+    /*
+        Returns the runs of one inline node and everything inside it, with
+        the node's own style, for an inline node found where a block
+        belongs.
+
+        Attribute: Parameter node An inline node, such as StrongText.
+        Attribute: Returns The runs, in order.
+    */
+    action GetRunsOfNode(DocumentNode node) returns Array<TextRun>
+        Array<TextRun> result
+        runs = result
+        styles:Empty()
+        RunStyle style
+        styles:Add(style)
+        node:Walk(me)
+        return result
+    end
+
+    /*
+        Adds the text with the current style.
+
+        Attribute: Parameter plainText The node.
+        Attribute: Returns False, since plain text has no children.
+    */
+    action EnterPlainText(PlainText plainText) returns boolean
+        AddText(plainText:GetValue(), CurrentStyle())
+        return false
+    end
+
+    /*
+        Adds the code with the current style, marked as code.
+
+        Attribute: Parameter code The node.
+        Attribute: Returns False, since code has no children.
+    */
+    action EnterCode(Code code) returns boolean
+        RunStyle codeStyle = CurrentStyle():Copy()
+        codeStyle:SetCode(true)
+        AddText(code:GetValue(), codeStyle)
+        return false
+    end
+
+    /*
+        Adds a run that stands for the line break.
+
+        Attribute: Parameter lineBreak The node.
+        Attribute: Returns False.
+    */
+    action EnterLineBreak(LineBreak lineBreak) returns boolean
+        TextRun run = AddNodeRun()
+        run:SetLineBreak(lineBreak)
+        return false
+    end
+
+    /*
+        Adds a run that stands for the picture.
+
+        Attribute: Parameter picture The node.
+        Attribute: Returns False.
+    */
+    action EnterImage(Image picture) returns boolean
+        TextRun run = AddNodeRun()
+        run:SetPicture(picture)
+        return false
+    end
+
+    /*
+        Adds a run that stands for the footnote's mark.
+
+        Attribute: Parameter footnoteReference The node.
+        Attribute: Returns False.
+    */
+    action EnterFootnoteReference(FootnoteReference footnoteReference) returns boolean
+        TextRun run = AddNodeRun()
+        run:SetFootnoteReference(footnoteReference)
+        return false
+    end
+
+    /*
+        Starts a style, copied from the current one, that is also strong.
+
+        Attribute: Parameter strongText The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterStrongText(StrongText strongText) returns boolean
+        RunStyle inner = PushStyle()
+        inner:SetStrong(true)
+        return true
+    end
+
+    /*
+        Returns to the style outside the strong text.
+
+        Attribute: Parameter strongText The node.
+    */
+    action ExitStrongText(StrongText strongText)
+        PopStyle()
+    end
+
+    /*
+        Starts a style, copied from the current one, that is also emphasized.
+
+        Attribute: Parameter emphasizedText The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterEmphasizedText(EmphasizedText emphasizedText) returns boolean
+        RunStyle inner = PushStyle()
+        inner:SetEmphasis(true)
+        return true
+    end
+
+    /*
+        Returns to the style outside the emphasized text.
+
+        Attribute: Parameter emphasizedText The node.
+    */
+    action ExitEmphasizedText(EmphasizedText emphasizedText)
+        PopStyle()
+    end
+
+    /*
+        Starts a style, copied from the current one, that is also underlined.
+
+        Attribute: Parameter underlineText The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterUnderlineText(UnderlineText underlineText) returns boolean
+        RunStyle inner = PushStyle()
+        inner:SetUnderline(true)
+        return true
+    end
+
+    /*
+        Returns to the style outside the underlined text.
+
+        Attribute: Parameter underlineText The node.
+    */
+    action ExitUnderlineText(UnderlineText underlineText)
+        PopStyle()
+    end
+
+    /*
+        Starts a style, copied from the current one, that is also struck through.
+
+        Attribute: Parameter strikeThrough The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterStrikeThrough(StrikeThrough strikeThrough) returns boolean
+        RunStyle inner = PushStyle()
+        inner:SetStrikeThrough(true)
+        return true
+    end
+
+    /*
+        Returns to the style outside the struck-through text.
+
+        Attribute: Parameter strikeThrough The node.
+    */
+    action ExitStrikeThrough(StrikeThrough strikeThrough)
+        PopStyle()
+    end
+
+    /*
+        Starts a style, copied from the current one, that is also superscript.
+
+        Attribute: Parameter superscriptText The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterSuperscriptText(SuperscriptText superscriptText) returns boolean
+        RunStyle inner = PushStyle()
+        inner:SetSuperscript(true)
+        return true
+    end
+
+    /*
+        Returns to the style outside the superscript text.
+
+        Attribute: Parameter superscriptText The node.
+    */
+    action ExitSuperscriptText(SuperscriptText superscriptText)
+        PopStyle()
+    end
+
+    /*
+        Starts a style, copied from the current one, that is also subscript.
+
+        Attribute: Parameter subscriptText The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterSubscriptText(SubscriptText subscriptText) returns boolean
+        RunStyle inner = PushStyle()
+        inner:SetSubscript(true)
+        return true
+    end
+
+    /*
+        Returns to the style outside the subscript text.
+
+        Attribute: Parameter subscriptText The node.
+    */
+    action ExitSubscriptText(SubscriptText subscriptText)
+        PopStyle()
+    end
+
+    /*
+        Starts a style, copied from the current one, that is also
+        highlighted, with the highlight's color.
+
+        Attribute: Parameter highlight The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterHighlight(Highlight highlight) returns boolean
+        RunStyle inner = PushStyle()
+        inner:SetHighlight(true)
+        inner:SetHighlightColor(highlight:GetColor())
+        return true
+    end
+
+    /*
+        Returns to the style outside the highlighted text.
+
+        Attribute: Parameter highlight The node.
+    */
+    action ExitHighlight(Highlight highlight)
+        PopStyle()
+    end
+
+    /*
+        Starts a style, copied from the current one, with the link's address
+        and title.
+
+        Attribute: Parameter link The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterLink(Link link) returns boolean
+        RunStyle inner = PushStyle()
+        inner:SetLinkAddress(link:GetAddress())
+        inner:SetLinkTitle(link:GetTitle())
+        return true
+    end
+
+    /*
+        Returns to the style outside the link.
+
+        Attribute: Parameter link The node.
+    */
+    action ExitLink(Link link)
+        PopStyle()
+    end
+
+    /*
+        Starts a style, copied from the current one, with each setting the
+        span sets: font family, font size, color, background color and
+        language. Settings the span leaves empty keep the outer value.
+
+        Attribute: Parameter styledSpan The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterStyledSpan(StyledSpan styledSpan) returns boolean
+        RunStyle inner = PushStyle()
+        if not styledSpan:GetFontFamily():IsEmpty()
+            inner:SetFontFamily(styledSpan:GetFontFamily())
+        end
+        if styledSpan:GetFontSize() > 0
+            inner:SetFontSize(styledSpan:GetFontSize())
+        end
+        if not styledSpan:GetColor():IsEmpty()
+            inner:SetColor(styledSpan:GetColor())
+        end
+        if not styledSpan:GetBackgroundColor():IsEmpty()
+            inner:SetBackgroundColor(styledSpan:GetBackgroundColor())
+        end
+        if not styledSpan:GetLanguage():IsEmpty()
+            inner:SetLanguage(styledSpan:GetLanguage())
+        end
+        return true
+    end
+
+    /*
+        Returns to the style outside the span.
+
+        Attribute: Parameter styledSpan The node.
+    */
+    action ExitStyledSpan(StyledSpan styledSpan)
+        PopStyle()
+    end
+
+    /*
+        Returns the style of the node being walked: the style on top of the
+        stack of styles.
+
+        Attribute: Returns The current style.
+    */
+    private action CurrentStyle returns RunStyle
+        return styles:Get(styles:GetSize() - 1)
+    end
+
+    /*
+        Starts a style inside the current one: adds a copy of the current
+        style to the stack, for the caller to change.
+
+        Attribute: Returns The new style.
+    */
+    private action PushStyle returns RunStyle
+        RunStyle inner = CurrentStyle():Copy()
+        styles:Add(inner)
+        return inner
+    end
+
+    /*
+        Returns to the style outside the current one, by removing the top of
+        the stack.
+    */
+    private action PopStyle
+        styles:RemoveAt(styles:GetSize() - 1)
+    end
+
+    /*
+        A run for a node that isn't text: a line break, picture or footnote
+        reference.
+
+        Attribute: Returns The new run, for the caller to give its node.
+    */
+    private action AddNodeRun returns TextRun
+        TextRun run
+        run:SetStyle(CurrentStyle():Copy())
+        runs:Add(run)
+        return run
+    end
+
+    /*
+        Adds text with a style. If the last run is text with the same style,
+        the text joins it; otherwise a new run is added. Empty text adds
+        nothing.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter style The text's style.
+    */
+    private action AddText(text value, RunStyle style)
+        if value:IsEmpty()
+            return now
+        end
+        if not runs:IsEmpty()
+            TextRun last = runs:Get(runs:GetSize() - 1)
+            if last:IsText() and last:GetStyle():IsSameAs(style)
+                last:SetValue(last:GetValue() + value)
+                return now
+            end
+        end
+        TextRun run
+        run:SetValue(value)
+        run:SetStyle(style:Copy())
+        runs:Add(run)
+    end
+end

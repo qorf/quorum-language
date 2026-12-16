@@ -1,0 +1,196 @@
+package Libraries.Data.Formats
+
+use Libraries.Containers.Integer32BitArray
+
+/*
+    IntegerArrayBuilder collects integers one at a time, growing as needed, and keeps
+    them unboxed in a Integer32BitArray. A Libraries.Containers.Array<integer> wraps
+    each integer in an object, which costs time and memory when there are
+    thousands of them, such as one per object in a PDF file. Integer32BitArray holds
+    plain integers but can't grow by itself: its SetSize replaces its
+    contents. This class grows by copying into one twice as large.
+
+    Attribute: Example
+    use Libraries.Data.Formats.IntegerArrayBuilder
+
+    IntegerArrayBuilder values
+    values:Add(7)
+    values:Add(42)
+    output values:Get(1)
+    output values:GetSize()
+*/
+class IntegerArrayBuilder
+    /*
+        The integers, with spare room at the end; only the first size count.
+    */
+    Integer32BitArray buffer
+    /*
+        How many integers were added.
+    */
+    integer size = 0
+
+    /*
+        How many integers fit before the first growth.
+    */
+    constant integer FIRST_CAPACITY = 16
+
+    on create
+        buffer:SetSize(FIRST_CAPACITY)
+    end
+
+    /*
+        Removes every integer, for a new start.
+    */
+    action Empty
+        size = 0
+    end
+
+    /*
+        Returns how many integers were added.
+
+        Attribute: Returns The number of integers.
+    */
+    action GetSize returns integer
+        return size
+    end
+
+    /*
+        Returns whether nothing was added.
+
+        Attribute: Returns True if there are no integers.
+    */
+    action IsEmpty returns boolean
+        return size = 0
+    end
+
+    /*
+        Adds a integer at the end.
+
+        Attribute: Parameter value The integer.
+    */
+    action Add(integer value)
+        if size = buffer:GetSize()
+            Grow(size * 2)
+        end
+        buffer:Set(size, value)
+        size = size + 1
+    end
+
+    /*
+        Inserts a integer at an index, from 0 to GetSize(), moving the
+        integers after it up by one.
+
+        Attribute: Parameter index Where the integer goes.
+        Attribute: Parameter value The integer.
+    */
+    action Add(integer index, integer value)
+        if index < 0 or index > size
+            alert("The index " + index + " is outside 0 to " + size + ".")
+        end
+        if size = buffer:GetSize()
+            Grow(size * 2)
+        end
+        integer i = size
+        repeat while i > index
+            buffer:Set(i, buffer:Get(i - 1))
+            i = i - 1
+        end
+        buffer:Set(index, value)
+        size = size + 1
+    end
+
+    /*
+        Returns the integer at an index, from 0 to GetSize() - 1.
+
+        Attribute: Parameter index The index.
+        Attribute: Returns The integer.
+    */
+    action Get(integer index) returns integer
+        if index < 0 or index >= size
+            alert("The index " + index + " is outside 0 to " + (size - 1) + ".")
+        end
+        return buffer:Get(index)
+    end
+
+    /*
+        Replaces the integer at an index, from 0 to GetSize() - 1.
+
+        Attribute: Parameter index The index.
+        Attribute: Parameter value The new integer.
+    */
+    action Set(integer index, integer value)
+        if index < 0 or index >= size
+            alert("The index " + index + " is outside 0 to " + (size - 1) + ".")
+        end
+        buffer:Set(index, value)
+    end
+
+    /*
+        Returns the last integer added.
+
+        Attribute: Returns The last integer.
+    */
+    action GetLast returns integer
+        return Get(size - 1)
+    end
+
+    /*
+        Removes the last integer added and returns it.
+
+        Attribute: Returns The integer removed.
+    */
+    action RemoveLast returns integer
+        integer value = Get(size - 1)
+        size = size - 1
+        return value
+    end
+
+    /*
+        Returns whether a integer was added.
+
+        Attribute: Parameter value The integer to look for.
+        Attribute: Returns True if it is there.
+    */
+    action Has(integer value) returns boolean
+        integer i = 0
+        repeat while i < size
+            if buffer:Get(i) = value
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        Returns the integers in a Integer32BitArray of exactly the right size.
+
+        Attribute: Returns The integers.
+    */
+    action ToInteger32BitArray returns Integer32BitArray
+        Integer32BitArray result
+        result:SetSize(size)
+        integer i = 0
+        repeat while i < size
+            result:Set(i, buffer:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Copies the integers added so far into a larger array.
+
+        Attribute: Parameter capacity The new array's size.
+    */
+    private action Grow(integer capacity)
+        Integer32BitArray larger
+        larger:SetSize(capacity)
+        integer i = 0
+        repeat while i < size
+            larger:Set(i, buffer:Get(i))
+            i = i + 1
+        end
+        buffer = larger
+    end
+end

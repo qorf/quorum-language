@@ -1,0 +1,170 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.BinaryConstants
+
+/*
+    PagesBlockDecompressor expands data compressed with Snappy's block
+    format: a length, then literals and copies of earlier bytes. Apple's
+    iWork files, such as Pages documents, store their objects in Snappy
+    blocks.
+
+    The format is described in Snappy's format_description.txt
+    (https://github.com/google/snappy, BSD 3-Clause license); this is an
+    independent implementation of that description.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Formats.Pages.PagesBlockDecompressor
+
+    PagesBlockDecompressor decompressor
+    ByteArray compressed = undefined // a Snappy block
+    ByteArray original = decompressor:Decompress(compressed, 0, compressed:GetSize())
+*/
+class PagesBlockDecompressor
+    BinaryConstants binaryConstants
+    text problem = ""
+
+    /*
+        The block's length is a varint: 7 bits a byte, low bits first, with
+        the high bit set on every byte but the last.
+    */
+    constant integer VARINT_VALUES = 128
+
+    /*
+        Each element starts with a tag byte whose low 2 bits give its kind.
+    */
+    constant integer KIND_VALUES = 4
+    constant integer LITERAL = 0
+    constant integer COPY_1_BYTE_OFFSET = 1
+    constant integer COPY_2_BYTE_OFFSET = 2
+
+    /*
+        A literal's length less 1 is in the tag's upper 6 bits; 60 to 63
+        mean the length less 1 follows in 1 to 4 bytes.
+    */
+    constant integer LONGEST_TAG_LITERAL = 60
+
+    /*
+        A copy with a 1-byte offset has a length of 4 to 11 in 3 bits of the
+        tag, and the offset's top 3 bits in the tag's top bits.
+    */
+    constant integer SHORTEST_SHORT_COPY = 4
+    constant integer SHORT_COPY_LENGTHS = 8
+    constant integer TAG_OFFSET_DIVISOR = 32
+
+    /*
+        Returns true if the last call to Decompress found a damaged block.
+
+        Attribute: Returns Whether decompressing failed.
+    */
+    action HasProblem returns boolean
+        return not problem:IsEmpty()
+    end
+
+    /*
+        Returns what went wrong in the last call to Decompress, or an empty
+        text if nothing did.
+
+        Attribute: Returns The reason.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Expands one Snappy block.
+
+        Attribute: Parameter data The bytes holding the block.
+        Attribute: Parameter start Where the block starts.
+        Attribute: Parameter finish Where the block ends (exclusive).
+        Attribute: Returns The expanded bytes, or undefined if the block is damaged.
+    */
+    action Decompress(ByteArray data, integer start, integer finish) returns ByteArray
+        problem = ""
+        integer at = start
+        integer size = 0
+        integer multiplier = 1
+        boolean reading = true
+        repeat while reading
+            if at >= finish
+                problem = "The block ends inside its length."
+                return undefined
+            end
+            integer byte = data:GetUnsigned(at)
+            at = at + 1
+            size = size + (byte mod VARINT_VALUES) * multiplier
+            multiplier = multiplier * VARINT_VALUES
+            reading = byte >= VARINT_VALUES
+        end
+        ByteArray result
+        result:SetSize(size)
+        integer written = 0
+        repeat while at < finish
+            integer tag = data:GetUnsigned(at)
+            at = at + 1
+            integer kind = tag mod KIND_VALUES
+            if kind = LITERAL
+                integer length = tag / KIND_VALUES + 1
+                if length > LONGEST_TAG_LITERAL
+                    integer extra = length - LONGEST_TAG_LITERAL
+                    length = 0
+                    integer scale = 1
+                    integer k = 0
+                    repeat while k < extra
+                        length = length + data:GetUnsigned(at + k) * scale
+                        scale = scale * binaryConstants:BYTE_VALUES
+                        k = k + 1
+                    end
+                    length = length + 1
+                    at = at + extra
+                end
+                if at + length > finish or written + length > size
+                    problem = "A literal runs past the end."
+                    return undefined
+                end
+                integer i = 0
+                repeat while i < length
+                    result:Set(written + i, data:Get(at + i))
+                    i = i + 1
+                end
+                at = at + length
+                written = written + length
+            else
+                integer length = 0
+                integer offset = 0
+                if kind = COPY_1_BYTE_OFFSET
+                    length = SHORTEST_SHORT_COPY + (tag / KIND_VALUES) mod SHORT_COPY_LENGTHS
+                    offset = (tag / TAG_OFFSET_DIVISOR) * binaryConstants:BYTE_VALUES + data:GetUnsigned(at)
+                    at = at + 1
+                elseif kind = COPY_2_BYTE_OFFSET
+                    length = tag / KIND_VALUES + 1
+                    offset = data:GetLittleEndian16(at)
+                    at = at + 2
+                else
+                    length = tag / KIND_VALUES + 1
+                    offset = data:GetLittleEndian32(at)
+                    at = at + 4
+                end
+                if offset <= 0 or offset > written or written + length > size
+                    problem = "A copy refers outside the data."
+                    return undefined
+                end
+                /*
+                    Copies may overlap what they write, so go a byte at a time.
+                */
+                integer i = 0
+                repeat while i < length
+                    result:Set(written + i, result:Get(written + i - offset))
+                    i = i + 1
+                end
+                written = written + length
+            end
+        end
+        if written not= size
+            problem = "The block is shorter than its length says."
+            return undefined
+        end
+        return result
+    end
+end

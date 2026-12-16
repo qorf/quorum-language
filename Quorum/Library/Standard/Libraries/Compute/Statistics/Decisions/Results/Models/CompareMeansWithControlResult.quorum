@@ -1,0 +1,405 @@
+package Libraries.Compute.Statistics.Decisions.Results.Models
+
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Parts.AdjustedMean
+use Libraries.Compute.Statistics.Decisions.Results.Parts.AdjustedMeanDifference
+use Libraries.Compute.Statistics.Decisions.Results.Checks.CheckEqualSlopesResult
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareMeansTableResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.Descriptives
+use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+
+/*
+    The CompareMeansWithControlResult class is the result of the analysis of
+    covariance (ANCOVA).
+
+    The analysis of covariance (ANCOVA): one numerical output, categorical
+    inputs and control variables, each effect tested with the others held
+    constant (Type II sums of squares, as car's Anova in R), and each
+    group's adjusted mean with Bonferroni-corrected comparisons of each
+    pair of groups. From the Models package's GeneralLinearModel.
+
+    For the Journal Article Reporting Standards (JARS-Quant, Appelbaum et
+    al., 2018, Table 1), it also holds the descriptive statistics of the
+    rows used: for each group of each categorical input, its size and the
+    output's unadjusted mean and standard deviation (GetGroupSummaries);
+    each control variable's mean and standard deviation
+    (GetCovariateSummaries); and how many rows of the data were left out
+    for a missing value (GetLeftOut). Each row's GetPartialEtaSquaredLower
+    and GetPartialEtaSquaredUpper give the 95% confidence interval on its
+    effect size. Standard deviations use n - 1.
+
+    The model's significance: the whole-model F, every effect together
+    against the residual: the total sum of squares minus the residual sum
+    of squares, on the design matrix's columns minus one degrees of
+    freedom, as a regression's overall F (computed by GeneralLinearModel).
+
+    A TestResultListener receives it in VisitCompareMeansWithControl.
+
+    How a design leads here:
+        - the variables: categorical inputs, control variables and one
+          numerical output, so Choose picks an analysis of covariance
+          (ANCOVA);
+        - the models: fitted by the Models package's GeneralLinearModel (Type II);
+        - the sequence: the check of equal slopes runs before it (its
+          GetBefore), unless IncludeAssumptionChecks(false).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Models.CompareMeansWithControlResult
+
+    // an imaginary study's data: Group is categorical; Pretest and Score are numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalControl("Pretest")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareMeansWithControlResult ancova = cast(CompareMeansWithControlResult, result)
+    output "Group F = " + ancova:GetRow("Group"):GetF() + ", Reading's adjusted mean " + ancova:GetAdjustedMean("Group", "Reading"):GetMean()
+*/
+class CompareMeansWithControlResult is CompareMeansTableResult
+    Array<AdjustedMean> adjustedMeans
+    Array<AdjustedMeanDifference> differences
+    Array<text> summaryFactors
+    Array<Descriptives> groupSummaries
+    Array<Descriptives> covariateSummaries
+    CheckEqualSlopesResult slopesCheck = undefined
+
+    // the level at which the formal summary calls an effect significant
+    constant number SIGNIFICANCE_LEVEL = 0.05
+
+    /*
+        Sets the check of equal slopes that ran before this ANCOVA, so the
+        formal summary can report it. TestRunner calls this when it
+        runs the check in the ANCOVA's sequence.
+    */
+    action SetSlopesCheck(CheckEqualSlopesResult value)
+        slopesCheck = value
+    end
+
+    /* Returns the check of equal slopes that ran before this ANCOVA, or undefined. */
+    action GetSlopesCheck returns CheckEqualSlopesResult
+        return slopesCheck
+    end
+
+    /* Adds the descriptive statistics of one group of a categorical input. GeneralLinearModel calls this. */
+    action AddGroupSummary(text factor, Descriptives summary)
+        summaryFactors:Add(factor)
+        groupSummaries:Add(summary)
+    end
+
+    /*
+        Returns the groups of a categorical input, in its level order, each
+        with its size and the output's unadjusted mean and standard
+        deviation.
+
+        Attribute: Parameter factor The categorical input, such as "group".
+    */
+    action GetGroupSummaries(text factor) returns Array<Descriptives>
+        Array<Descriptives> found
+        integer i = 0
+        repeat while i < groupSummaries:GetSize()
+            if summaryFactors:Get(i) = factor
+                found:Add(groupSummaries:Get(i))
+            end
+            i = i + 1
+        end
+        return found
+    end
+
+    /* Returns one group's descriptive statistics, or undefined. */
+    action GetGroupSummary(text factor, text level) returns Descriptives
+        integer i = 0
+        repeat while i < groupSummaries:GetSize()
+            if summaryFactors:Get(i) = factor and groupSummaries:Get(i):GetName() = level
+                return groupSummaries:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /* Adds a control variable's descriptive statistics, named by its column. GeneralLinearModel calls this. */
+    action AddCovariateSummary(Descriptives summary)
+        covariateSummaries:Add(summary)
+    end
+
+    /* Returns each control variable's size, mean and standard deviation over the rows used, named by its column. */
+    action GetCovariateSummaries returns Array<Descriptives>
+        return covariateSummaries
+    end
+
+    /* Adds an adjusted mean. GeneralLinearModel calls this. */
+    action AddAdjustedMean(AdjustedMean mean)
+        adjustedMeans:Add(mean)
+    end
+
+    /* Adds a comparison of two adjusted means. GeneralLinearModel calls this. */
+    action AddDifference(AdjustedMeanDifference difference)
+        differences:Add(difference)
+    end
+
+    /* Returns the adjusted means, group by group. */
+    action GetAdjustedMeans returns Array<AdjustedMean>
+        return adjustedMeans
+    end
+
+    /* Returns one group's adjusted mean, or undefined. */
+    action GetAdjustedMean(text factor, text level) returns AdjustedMean
+        integer i = 0
+        repeat while i < adjustedMeans:GetSize()
+            AdjustedMean mean = adjustedMeans:Get(i)
+            if mean:GetFactor() = factor and mean:GetLevel() = level
+                return mean
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /* Returns the comparisons of each pair of groups. */
+    action GetDifferences returns Array<AdjustedMeanDifference>
+        return differences
+    end
+
+    /* Returns the comparison of two groups, the first minus the second, or undefined. */
+    action GetDifference(text factor, text first, text second) returns AdjustedMeanDifference
+        integer i = 0
+        repeat while i < differences:GetSize()
+            AdjustedMeanDifference difference = differences:Get(i)
+            if difference:GetFactor() = factor and difference:GetFirst() = first and difference:GetSecond() = second
+                return difference
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /* Returns the result in words: each effect's F test, the residual, then the adjusted means and their comparisons. */
+    action GetSummary returns text
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        PsychologyFormatting apa
+        Array<EffectTest> rows = GetRows()
+        text result = "Analysis of covariance of " + GetOutputHeader() + " (Type II sums of squares, " + GetObservations() + " rows)" + lineFeed
+        integer i = 0
+        repeat while i < rows:GetSize()
+            result = result + rows:Get(i):ToText() + lineFeed
+            i = i + 1
+        end
+        result = result + "Residual: sum of squares " + apa:Fixed(GetResidualSumOfSquares(), 3) + " on " + GetResidualDegreesOfFreedom() + " degrees of freedom" + lineFeed
+        if not adjustedMeans:IsEmpty()
+            result = result + "Adjusted means:" + lineFeed
+            i = 0
+            repeat while i < adjustedMeans:GetSize()
+                result = result + adjustedMeans:Get(i):ToText() + lineFeed
+                i = i + 1
+            end
+        end
+        if not differences:IsEmpty()
+            result = result + "Pairwise comparisons of adjusted means (Bonferroni):" + lineFeed
+            i = 0
+            repeat while i < differences:GetSize()
+                result = result + differences:Get(i):ToText() + lineFeed
+                i = i + 1
+            end
+        end
+        return result
+    end
+
+    /*
+        Returns the result as a short Results section in APA style, ready
+        to use in a paper: three paragraphs, separated by blank lines.
+            - The design and the data: the sample size, the output, the
+              categorical inputs and the control variables, any rows left
+              out for a missing value, each group's unadjusted mean,
+              standard deviation and size, and each control variable's mean
+              and standard deviation; then, when the check of equal slopes
+              ran before it (GetSlopesCheck), that check's formal summary.
+            - The ANCOVA's tests: each control variable's and effect's F,
+              with its degrees of freedom, the mean square error, p, partial
+              eta squared and its 95% confidence interval.
+            - The adjusted means with their 95% confidence intervals, and
+              their Bonferroni-corrected pairwise comparisons.
+        It reports what the Journal Article Reporting Standards ask for in
+        a Results section (JARS-Quant: Appelbaum et al., 2018, American
+        Psychologist, 73(1), 3-25, Table 1), with numbers written as APA
+        Style's Numbers and Statistics Guide (7th ed., 2024) says
+        (PsychologyFormatting). Effects are called significant at p < .05.
+
+        Attribute: Returns The summary.
+    */
+    action GetFormalSummary returns text
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        PsychologyFormatting apa
+        text outcome = GetOutputHeader()
+        Array<text> factors
+        integer i = 0
+        repeat while i < adjustedMeans:GetSize()
+            if not Contains(factors, adjustedMeans:Get(i):GetFactor())
+                factors:Add(adjustedMeans:Get(i):GetFactor())
+            end
+            i = i + 1
+        end
+        Array<text> covariates
+        i = 0
+        repeat while i < covariateSummaries:GetSize()
+            covariates:Add(covariateSummaries:Get(i):GetName())
+            i = i + 1
+        end
+        text covariateList = apa:JoinWords(covariates)
+        boolean slopesDiffer = false
+        if slopesCheck not= undefined
+            slopesDiffer = slopesCheck:GetModelSignificance() < SIGNIFICANCE_LEVEL
+        end
+
+        // the design, the data and the assumption
+        text paragraph = "We conducted an analysis of covariance (ANCOVA) with Type II sums of squares using the Quorum programming " +
+            "language (N = " + GetObservations() + "). Our model had one numerical output (" + outcome + "), " +
+            apa:Count(factors:GetSize(), "categorical input", "categorical inputs") + " (" + apa:JoinWords(factors) + ") and " +
+            apa:Count(covariates:GetSize(), "control variable", "control variables") + " (" + covariateList + "). Thus, our " +
+            "analysis looked at how the adjusted means of " + outcome + " compared across the groups with " + covariateList +
+            " held constant. "
+        integer leftOut = GetLeftOut()
+        if leftOut = 0
+            paragraph = paragraph + "No data were missing. "
+        else
+            paragraph = paragraph + apa:Capitalized(apa:NumberWords(leftOut)) + " " + apa:Plural(leftOut, "row was", "rows were") +
+                " left out because of a missing value. "
+        end
+        Array<text> descriptives
+        i = 0
+        repeat while i < groupSummaries:GetSize()
+            Descriptives group = groupSummaries:Get(i)
+            descriptives:Add("M = " + apa:Fixed(group:GetMean(), 2) + " (SD = " + apa:Fixed(group:GetStandardDeviation(), 2) + ", n = " +
+                apa:Whole(group:GetSize()) + ") for " + group:GetName())
+            i = i + 1
+        end
+        if not descriptives:IsEmpty()
+            paragraph = paragraph + "Before adjustment, " + outcome + " had " + apa:JoinClauses(descriptives) + ". "
+        end
+        Array<text> covariateTexts
+        i = 0
+        repeat while i < covariateSummaries:GetSize()
+            Descriptives covariate = covariateSummaries:Get(i)
+            covariateTexts:Add("the covariate " + covariate:GetName() + " had M = " + apa:Fixed(covariate:GetMean(), 2) + " (SD = " +
+                apa:Fixed(covariate:GetStandardDeviation(), 2) + ")")
+            i = i + 1
+        end
+        if not covariateTexts:IsEmpty()
+            paragraph = paragraph + apa:Capitalized(apa:JoinWords(covariateTexts)) + ". "
+        end
+        if slopesCheck not= undefined
+            paragraph = paragraph + slopesCheck:GetFormalSummary()
+        end
+        text result = paragraph:Trim() + lineFeed + lineFeed
+
+        // the tests of the control variables and effects
+        number meanSquareError = GetResidualSumOfSquares() / GetResidualDegreesOfFreedom()
+        paragraph = "For the ANCOVA itself, "
+        Array<EffectTest> rows = GetRows()
+        i = 0
+        repeat while i < rows:GetSize()
+            EffectTest row = rows:Get(i)
+            text test = "F(" + row:GetDegreesOfFreedom() + ", " + row:GetErrorDegreesOfFreedom() + ") = " + apa:Fixed(row:GetF(), 2) +
+                ", MSE = " + apa:Fixed(meanSquareError, 2) + ", " + apa:Probability(row:GetProbability()) + ", ηp² = " +
+                apa:NoLeadingZero(apa:Fixed(row:GetPartialEtaSquared(), 2)) + ", 95% CI [" +
+                apa:NoLeadingZero(apa:Fixed(row:GetPartialEtaSquaredLower(), 2)) + ", " +
+                apa:NoLeadingZero(apa:Fixed(row:GetPartialEtaSquaredUpper(), 2)) + "]"
+            boolean significant = row:GetProbability() < SIGNIFICANCE_LEVEL
+            text sentence = ""
+            if Contains(factors, row:GetName())
+                text differed = " did not differ significantly across "
+                if significant
+                    differed = " differed significantly across "
+                end
+                sentence = "after adjustment for " + covariateList + ", " + outcome + differed + row:GetName() + ", " + test + ". "
+            elseif row:GetName():Contains(":")
+                text verdict = " interaction was not significant, "
+                if significant
+                    verdict = " interaction was significant, "
+                end
+                sentence = "the " + apa:Interaction(row:GetName()) + verdict + test + ". "
+            else
+                text related = " was not significantly related to "
+                if significant
+                    related = " was significantly related to "
+                end
+                sentence = "the covariate, " + row:GetName() + "," + related + outcome + ", " + test + ". "
+            end
+            if i > 0
+                sentence = apa:Capitalized(sentence)
+            end
+            paragraph = paragraph + sentence
+            i = i + 1
+        end
+        result = result + paragraph:Trim()
+
+        // the adjusted means and their pairwise comparisons
+        if adjustedMeans:IsEmpty()
+            return result + lineFeed
+        end
+        paragraph = "The adjusted means, with " + covariateList + " held at the mean, were "
+        Array<text> meanTexts
+        i = 0
+        repeat while i < adjustedMeans:GetSize()
+            AdjustedMean mean = adjustedMeans:Get(i)
+            meanTexts:Add("M = " + apa:Fixed(mean:GetMean(), 2) + ", 95% CI [" + apa:Fixed(mean:GetLower(), 2) + ", " +
+                apa:Fixed(mean:GetUpper(), 2) + "], for " + mean:GetLevel())
+            i = i + 1
+        end
+        paragraph = paragraph + apa:JoinClauses(meanTexts) + ". "
+        if slopesDiffer
+            paragraph = paragraph + "Because the regression slopes differed, these means describe the groups only at the mean of " +
+                covariateList + ". "
+        end
+        if not differences:IsEmpty()
+            Array<text> comparisonTexts
+            i = 0
+            repeat while i < differences:GetSize()
+                AdjustedMeanDifference difference = differences:Get(i)
+                text statistics = "difference = " + apa:Fixed(difference:GetDifference(), 2) + ", SE = " +
+                    apa:Fixed(difference:GetStandardError(), 2) + ", t(" + difference:GetDegreesOfFreedom() + ") = " +
+                    apa:Fixed(difference:GetT(), 2) + ", " + apa:Probability(difference:GetAdjustedProbability())
+                text relation = " did not differ significantly from "
+                if difference:GetAdjustedProbability() < SIGNIFICANCE_LEVEL
+                    if difference:GetDifference() > 0
+                        relation = " was significantly higher than "
+                    else
+                        relation = " was significantly lower than "
+                    end
+                end
+                comparisonTexts:Add(difference:GetFirst() + relation + difference:GetSecond() + " (" + statistics + ")")
+                i = i + 1
+            end
+            paragraph = paragraph + "Pairwise comparisons of the adjusted means with a Bonferroni correction showed that " +
+                apa:JoinClauses(comparisonTexts) + "."
+        end
+        return result + lineFeed + lineFeed + paragraph:Trim() + lineFeed
+    end
+
+    /* True if the values hold the value. */
+    private action Contains(Array<text> values, text value) returns boolean
+        integer i = 0
+        repeat while i < values:GetSize()
+            if values:Get(i) = value
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /* Calls the listener's VisitCompareMeansWithControl. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareMeansWithControl(me)
+    end
+end

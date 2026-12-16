@@ -1,0 +1,549 @@
+package Libraries.Data.Compression
+
+use Libraries.Containers.Integer32BitArray
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Containers.ByteArray
+use Libraries.Compute.BitwiseOperations
+
+/*
+    ZipEntryDecompressor turns raw "deflate" data (RFC 1951) back into the
+    bytes it came from. Zip files store most of their entries this way, and
+    PNG pictures store their pixels this way. It reads stored, fixed and
+    dynamic blocks, and is written entirely in Quorum.
+
+    ByteArray:Decompress expects data with a zlib header, which entries in a
+    zip file do not have, so this class is used for them instead.
+
+    If the data is damaged, Decompress returns undefined, and HasProblem and
+    GetProblem say what went wrong.
+
+    In the example, compressed holds deflate data read from somewhere,
+    such as a zip file.
+
+    Attribute: Example
+    use Libraries.Data.Compression.ZipEntryDecompressor
+    use Libraries.Containers.ByteArray
+
+    ByteArray compressed
+    ZipEntryDecompressor decompressor
+    ByteArray original = decompressor:Decompress(compressed, 0, compressed:GetSize(), 0)
+*/
+class ZipEntryDecompressor
+    BinaryConstants binaryConstants
+    /*
+        The compressed data, the next byte to read and where the data ends.
+    */
+    ByteArray source = undefined
+    integer position = 0
+    integer finish = 0
+    /*
+        Bits read but not yet used, lowest first, and how many there are.
+    */
+    integer bitBuffer = 0
+    integer bitCount = 0
+
+    /*
+        The original bytes found so far; resultSize says how many of the
+        array's bytes they fill, since it grows ahead of them.
+    */
+    ByteArray result = undefined
+    integer resultSize = 0
+
+    /*
+        Why the data could not be decompressed, or an empty text.
+    */
+    text problem = ""
+
+    /*
+        Powers of two, to place a byte's bits above those already in the
+        bit buffer and to take a number of bits off it.
+    */
+    Integer32BitArray powers
+    /*
+        The length and distance codes' bases and extra bits.
+    */
+    DeflateTables tables
+    boolean tablesBuilt = false
+
+    /*
+        The fixed codes of RFC 1951, section 3.2.6, built once.
+    */
+
+    BitCodeTable fixedLiterals = undefined
+    BitCodeTable fixedDistances = undefined
+
+    BitwiseOperations bits
+
+    /*
+        Powers of two up to 2 to the 30th, the most the bit buffer holds.
+    */
+    constant integer POWER_COUNT = 31
+
+    /*
+        A block starts with 1 bit that marks the last block and 2 bits for
+        its type (section 3.2.3).
+    */
+    constant integer TYPE_BITS = 2
+    constant integer STORED_BLOCK = 0
+    constant integer FIXED_BLOCK = 1
+    constant integer DYNAMIC_BLOCK = 2
+
+    /*
+        A stored block's header is its length and the length's complement,
+        2 bytes each (section 3.2.4).
+    */
+    constant integer STORED_HEADER_SIZE = 4
+
+    /*
+        Literal and length symbols (section 3.2.5): 0 to 255 are bytes, 256
+        ends the block, and 257 to 285 are the 29 lengths.
+    */
+    constant integer END_OF_BLOCK = 256
+    constant integer FIRST_LENGTH_SYMBOL = 257
+    constant integer LENGTH_SYMBOLS = 29
+    constant integer DISTANCE_SYMBOLS = 30
+
+    /*
+        The fixed code (section 3.2.6): 288 literal and length symbols, with
+        lengths of 8, 9, 7 and 8 bits in four ranges, and 30 distances of 5
+        bits each.
+    */
+    constant integer FIXED_LITERAL_SYMBOLS = 288
+    constant integer FIXED_SECOND_RANGE = 144
+    constant integer FIXED_THIRD_RANGE = 256
+    constant integer FIXED_FOURTH_RANGE = 280
+    constant integer FIXED_FIRST_BITS = 8
+    constant integer FIXED_SECOND_BITS = 9
+    constant integer FIXED_THIRD_BITS = 7
+    constant integer FIXED_FOURTH_BITS = 8
+    constant integer FIXED_DISTANCE_BITS = 5
+
+    /*
+        A dynamic block's header (section 3.2.7): the number of literal and
+        length codes less 257 in 5 bits, of distance codes less 1 in 5 bits,
+        and of code length codes less 4 in 4 bits. Each code length code's
+        length takes 3 bits.
+    */
+    constant integer LITERAL_COUNT_BITS = 5
+    constant integer DISTANCE_COUNT_BITS = 5
+    constant integer CODE_LENGTH_COUNT_BITS = 4
+    constant integer CODE_LENGTH_COUNT_BASE = 4
+    constant integer CODE_LENGTH_BITS = 3
+    constant integer CODE_LENGTH_SYMBOLS = 19
+
+    /*
+        Code length symbols 0 to 15 are lengths. 16 repeats the last length
+        3 to 6 times; 17 repeats a zero 3 to 10 times; 18 repeats a zero 11
+        to 138 times.
+    */
+    constant integer REPEAT_PREVIOUS = 16
+    constant integer REPEAT_ZERO = 17
+    constant integer REPEAT_PREVIOUS_BITS = 2
+    constant integer REPEAT_ZERO_BITS = 3
+    constant integer REPEAT_LONG_ZERO_BITS = 7
+    constant integer SHORT_REPEAT_BASE = 3
+    constant integer LONG_REPEAT_BASE = 11
+
+    /*
+        Without a known size, the result starts at four times the compressed
+        size, plus some room, and doubles when it fills.
+    */
+    constant integer EXPECTED_RATIO = 4
+    constant integer EXTRA_ROOM = 64
+
+    /*
+        Builds the powers of two and the fixed codes of RFC 1951, section
+        3.2.6, the first time it is called. Later calls do nothing.
+    */
+    private action BuildTables
+        if tablesBuilt
+            return now
+        end
+        powers:SetSize(POWER_COUNT)
+        integer value = 1
+        integer i = 0
+        repeat while i < POWER_COUNT
+            powers:Set(i, value)
+            value = value * 2
+            i = i + 1
+        end
+
+        Integer32BitArray lengths
+        lengths:SetSize(FIXED_LITERAL_SYMBOLS)
+        i = 0
+        repeat while i < FIXED_LITERAL_SYMBOLS
+            if i < FIXED_SECOND_RANGE
+                lengths:Set(i, FIXED_FIRST_BITS)
+            elseif i < FIXED_THIRD_RANGE
+                lengths:Set(i, FIXED_SECOND_BITS)
+            elseif i < FIXED_FOURTH_RANGE
+                lengths:Set(i, FIXED_THIRD_BITS)
+            else
+                lengths:Set(i, FIXED_FOURTH_BITS)
+            end
+            i = i + 1
+        end
+        BitCodeTable literals
+        literals:Build(lengths, 0, FIXED_LITERAL_SYMBOLS)
+        fixedLiterals = literals
+
+        Integer32BitArray distances
+        distances:SetSize(DISTANCE_SYMBOLS)
+        distances:Fill(FIXED_DISTANCE_BITS)
+        BitCodeTable distanceCode
+        distanceCode:Build(distances, 0, DISTANCE_SYMBOLS)
+        fixedDistances = distanceCode
+        tablesBuilt = true
+    end
+
+    /*
+        Decompresses deflate data.
+
+        Attribute: Parameter data The bytes that hold the compressed data.
+        Attribute: Parameter start Where the compressed data begins in data.
+        Attribute: Parameter length How many bytes of compressed data there are.
+        Attribute: Parameter expectedSize The size of the original bytes, if known (zip files record it), or 0 if not. A correct size avoids copying as the result grows.
+        Attribute: Returns The original bytes, or undefined if the data is damaged.
+    */
+    action Decompress(ByteArray data, integer start, integer length, integer expectedSize) returns ByteArray
+        BuildTables()
+        source = data
+        position = start
+        finish = start + length
+        bitBuffer = 0
+        bitCount = 0
+        problem = ""
+        resultSize = 0
+        ByteArray decoded
+        if expectedSize > 0
+            decoded:SetSize(expectedSize)
+        else
+            decoded:SetSize(length * EXPECTED_RATIO + EXTRA_ROOM)
+        end
+        result = decoded
+
+        boolean last = false
+        repeat while not last and not HasProblem()
+            last = (GetBits(1) = 1)
+            integer kind = GetBits(TYPE_BITS)
+            if kind = STORED_BLOCK
+                CopyStoredBlock()
+            elseif kind = FIXED_BLOCK
+                DecodeBlock(fixedLiterals, fixedDistances)
+            elseif kind = DYNAMIC_BLOCK
+                DecodeDynamicBlock()
+            else
+                Fail("The data uses an unknown block type.")
+            end
+        end
+
+        if HasProblem()
+            return undefined
+        end
+        if resultSize = result:GetSize()
+            return result
+        end
+        return result:GetSubArray(0, resultSize)
+    end
+
+    /*
+        Returns true if the last call to Decompress found damaged data.
+
+        Attribute: Returns Whether decompressing failed.
+    */
+    action HasProblem returns boolean
+        return not problem:IsEmpty()
+    end
+
+    /*
+        Returns what went wrong in the last call to Decompress, or an empty
+        text if nothing did.
+
+        Attribute: Returns The reason decompressing failed.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Records why the data could not be decompressed. Only the first
+        reason is kept.
+
+        Attribute: Parameter reason What went wrong.
+    */
+    private action Fail(text reason)
+        if not HasProblem()
+            problem = reason
+        end
+    end
+
+    /*
+        Returns the next byte of compressed data, from 0 to 255, and moves
+        past it.
+
+        Attribute: Returns The byte.
+    */
+    private action NextByte returns integer
+        integer value = bits:And(source:Get(position), binaryConstants:BYTE_MASK)
+        position = position + 1
+        return value
+    end
+
+    /*
+        Reads a number of bits, lowest first, as a number. It reads more
+        bytes into the bit buffer as needed, and fails if the data ends too
+        soon.
+
+        Attribute: Parameter count How many bits to read, at most 30.
+        Attribute: Returns The value of the bits, or 0 if the data ended.
+    */
+    private action GetBits(integer count) returns integer
+        repeat while bitCount < count
+            if position >= finish
+                Fail("The data ended too soon.")
+                return 0
+            end
+            bitBuffer = bitBuffer + NextByte() * powers:Get(bitCount)
+            bitCount = bitCount + binaryConstants:BITS_PER_BYTE
+        end
+        integer divisor = powers:Get(count)
+        integer value = bitBuffer mod divisor
+        bitBuffer = bitBuffer / divisor
+        bitCount = bitCount - count
+        return value
+    end
+
+    /*
+        Reads one bit, reading the next byte when the bit buffer is empty.
+
+        Attribute: Returns The bit, 0 or 1, or 0 if the data ended.
+    */
+    private action GetBit returns integer
+        if bitCount = 0
+            if position >= finish
+                Fail("The data ended too soon.")
+                return 0
+            end
+            bitBuffer = NextByte()
+            bitCount = binaryConstants:BITS_PER_BYTE
+        end
+        integer value = bitBuffer mod 2
+        bitBuffer = bitBuffer / 2
+        bitCount = bitCount - 1
+        return value
+    end
+
+    /*
+        Adds one byte to the result, making the result larger if it is full.
+
+        Attribute: Parameter value The byte to add.
+    */
+    private action AddByte(integer value)
+        if resultSize >= result:GetSize()
+            Grow()
+        end
+        result:Set(resultSize, value)
+        resultSize = resultSize + 1
+    end
+
+    /*
+        Copies the result into an array twice as large, plus some room.
+    */
+    private action Grow
+        ByteArray larger
+        larger:SetSize(result:GetSize() * 2 + EXTRA_ROOM)
+        integer i = 0
+        repeat while i < resultSize
+            larger:Set(i, result:Get(i))
+            i = i + 1
+        end
+        result = larger
+    end
+
+    /*
+        Copies a stored block, whose bytes are not compressed. The block
+        starts at the next whole byte with its length, 2 bytes lowest first,
+        and the length's complement, which is not checked.
+    */
+    private action CopyStoredBlock
+        bitBuffer = 0
+        bitCount = 0
+        if position + STORED_HEADER_SIZE > finish
+            Fail("A stored block's header is cut off.")
+            return now
+        end
+        integer low = bits:And(source:Get(position), binaryConstants:BYTE_MASK)
+        integer high = bits:And(source:Get(position + 1), binaryConstants:BYTE_MASK)
+        integer length = low + high * (binaryConstants:BYTE_MASK + 1)
+        position = position + STORED_HEADER_SIZE
+        if position + length > finish
+            Fail("A stored block is cut off.")
+            return now
+        end
+        integer i = 0
+        repeat while i < length
+            AddByte(source:Get(position + i))
+            i = i + 1
+        end
+        position = position + length
+    end
+
+    /*
+        Reads one code a bit at a time, from the shortest length up, until
+        it matches a code of that length in the table.
+
+        Attribute: Parameter code The table of codes to match.
+        Attribute: Returns The symbol the code stands for, or -1 if no code
+        matches.
+    */
+    private action Decode(BitCodeTable code) returns integer
+        integer value = 0
+        integer first = 0
+        integer index = 0
+        integer length = 1
+        repeat while length <= code:MAXIMUM_BITS
+            value = value + GetBit()
+            integer count = code:GetCount(length)
+            if value - count < first
+                return code:GetSymbol(index + (value - first))
+            end
+            index = index + count
+            first = (first + count) * 2
+            value = value * 2
+            length = length + 1
+            if HasProblem()
+                return -1
+            end
+        end
+        Fail("The data holds a code that does not exist.")
+        return -1
+    end
+
+    /*
+        Decodes a compressed block until its end symbol. Bytes are added to
+        the result as they are, and a length and distance pair copies a run
+        of earlier bytes. Any problem stops the block.
+
+        Attribute: Parameter literals The codes for literal and length
+        symbols.
+        Attribute: Parameter distances The codes for distances.
+    */
+    private action DecodeBlock(BitCodeTable literals, BitCodeTable distances)
+        repeat while not HasProblem()
+            integer symbol = Decode(literals)
+            if HasProblem()
+                return now
+            end
+            if symbol < END_OF_BLOCK
+                AddByte(symbol)
+            elseif symbol = END_OF_BLOCK
+                return now
+            else
+                symbol = symbol - FIRST_LENGTH_SYMBOL
+                if symbol >= LENGTH_SYMBOLS
+                    Fail("The data holds a length that does not exist.")
+                    return now
+                end
+                integer length = tables:GetLengthBase(symbol) + GetBits(tables:GetLengthExtraBits(symbol))
+                integer distanceSymbol = Decode(distances)
+                if HasProblem()
+                    return now
+                end
+                if distanceSymbol < 0 or distanceSymbol >= DISTANCE_SYMBOLS
+                    Fail("The data holds a distance that does not exist.")
+                    return now
+                end
+                integer distance = tables:GetDistanceBase(distanceSymbol) + GetBits(tables:GetDistanceExtraBits(distanceSymbol))
+                if distance > resultSize
+                    Fail("The data refers back past its beginning.")
+                    return now
+                end
+                integer from = resultSize - distance
+                integer i = 0
+                repeat while i < length
+                    AddByte(result:Get(from + i))
+                    i = i + 1
+                end
+            end
+        end
+    end
+
+    /*
+        Decodes a block with dynamic codes (RFC 1951, section 3.2.7). The
+        header gives the lengths of the codes, which are themselves coded
+        with a short table of code length codes. It builds the literal and
+        distance tables from them, then decodes the block.
+    */
+    private action DecodeDynamicBlock
+        integer literalCount = GetBits(LITERAL_COUNT_BITS) + FIRST_LENGTH_SYMBOL
+        integer distanceCount = GetBits(DISTANCE_COUNT_BITS) + 1
+        integer codeLengthCount = GetBits(CODE_LENGTH_COUNT_BITS) + CODE_LENGTH_COUNT_BASE
+        if HasProblem()
+            return now
+        end
+
+        Integer32BitArray codeLengths
+        codeLengths:SetSize(CODE_LENGTH_SYMBOLS)
+        codeLengths:Fill(0)
+        integer i = 0
+        repeat while i < codeLengthCount
+            codeLengths:Set(tables:GetCodeLengthOrder(i), GetBits(CODE_LENGTH_BITS))
+            i = i + 1
+        end
+        BitCodeTable lengthCode
+        lengthCode:Build(codeLengths, 0, CODE_LENGTH_SYMBOLS)
+
+        /*
+            The literal and length codes' lengths, then the distance codes'.
+        */
+        integer total = literalCount + distanceCount
+        Integer32BitArray lengths
+        lengths:SetSize(total)
+        integer filled = 0
+        repeat while filled < total and not HasProblem()
+            integer symbol = Decode(lengthCode)
+            if symbol < 0
+                Fail("The data holds a code length that does not exist.")
+                return now
+            end
+            if symbol < REPEAT_PREVIOUS
+                lengths:Set(filled, symbol)
+                filled = filled + 1
+            else
+                integer repeatValue = 0
+                integer repeatCount = 0
+                if symbol = REPEAT_PREVIOUS
+                    if filled = 0
+                        Fail("The data repeats a length before giving one.")
+                        return now
+                    end
+                    repeatValue = lengths:Get(filled - 1)
+                    repeatCount = SHORT_REPEAT_BASE + GetBits(REPEAT_PREVIOUS_BITS)
+                elseif symbol = REPEAT_ZERO
+                    repeatCount = SHORT_REPEAT_BASE + GetBits(REPEAT_ZERO_BITS)
+                else
+                    repeatCount = LONG_REPEAT_BASE + GetBits(REPEAT_LONG_ZERO_BITS)
+                end
+                if filled + repeatCount > total
+                    Fail("The data gives too many code lengths.")
+                    return now
+                end
+                integer k = 0
+                repeat while k < repeatCount
+                    lengths:Set(filled, repeatValue)
+                    filled = filled + 1
+                    k = k + 1
+                end
+            end
+        end
+        if HasProblem()
+            return now
+        end
+
+        BitCodeTable literals
+        literals:Build(lengths, 0, literalCount)
+        BitCodeTable distances
+        distances:Build(lengths, literalCount, distanceCount)
+        DecodeBlock(literals, distances)
+    end
+end

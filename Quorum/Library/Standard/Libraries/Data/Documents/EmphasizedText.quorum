@@ -1,0 +1,59 @@
+package Libraries.Data.Documents
+
+/*
+    EmphasizedText stresses its children, usually shown in italics. Markdown's
+    *single stars* and Word's and Pages' italics become EmphasizedText.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    EmphasizedText stress
+    PlainText words
+    words:SetValue("never")
+    stress:Add(words)
+*/
+class EmphasizedText is DocumentNode
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterEmphasizedText(me)
+            WalkChildren(listener)
+        end
+        listener:ExitEmphasizedText(me)
+    end
+
+    /*
+        Returns EMPHASIZED_TEXT from RichTextConstants, the kind of every EmphasizedText.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:EMPHASIZED_TEXT
+    end
+
+    /*
+        Returns "EmphasizedText", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "EmphasizedText"
+    end
+
+    /*
+        Returns a copy of this EmphasizedText and everything inside it: a new EmphasizedText
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        EmphasizedText copy
+        CopyContentsInto(copy)
+        return copy
+    end
+end

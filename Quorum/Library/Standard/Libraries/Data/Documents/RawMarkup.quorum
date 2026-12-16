@@ -1,0 +1,74 @@
+package Libraries.Data.Documents
+
+/*
+    RawMarkup is markup written inside a line of text, such as <kbd>Ctrl</kbd>
+    in a Markdown file, kept exactly as it was written. The markup is never
+    read or run: it is stored so it can be written back unchanged.
+
+    RawMarkup is a kind of PlainText. Writers that don't know about raw
+    markup, such as the Word, PDF and web page writers and RichTextBox, show
+    it as ordinary text, escaped. The Markdown writer writes it back as it
+    was.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    RawMarkup markup
+    markup:SetValue("<kbd>")
+*/
+class RawMarkup is PlainText
+    /*
+        Walks this node with a listener, calling its EnterRawMarkup and
+        ExitRawMarkup actions.
+
+        Attribute: Parameter listener The listener to call.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterRawMarkup(me)
+            WalkChildren(listener)
+        end
+        listener:ExitRawMarkup(me)
+    end
+
+    /*
+        Returns RAW_MARKUP from RichTextConstants, the kind of every RawMarkup.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:RAW_MARKUP
+    end
+
+    /*
+        Returns "RawMarkup", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "RawMarkup"
+    end
+
+    /*
+        Returns RawMarkup followed by the markup, escaped.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        return "RawMarkup " + EscapeText(GetValue())
+    end
+
+    /*
+        Returns a copy of this RawMarkup and everything inside it: a new RawMarkup
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        RawMarkup copy
+        copy:SetValue(GetValue())
+        CopyContentsInto(copy)
+        return copy
+    end
+end

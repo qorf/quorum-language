@@ -14,6 +14,7 @@ use Libraries.Game.GameStateManager
 use Libraries.Game.Layer
 use Libraries.Game.Layer2D
 use Libraries.Game.Layer3D
+use Libraries.Game.Graphics.Models.Vulkan.EnvironmentVulkan
 use Libraries.Game.Graphics.Drawable
 use Libraries.Game.Graphics.Model
 use Libraries.Game.Graphics.AmbientLight
@@ -33,6 +34,8 @@ use Libraries.System.File
 use Libraries.Containers.HashTable
 use Libraries.Game.Audio3D
 use Libraries.Game.Graphics.Worlds.TerrainItem
+use Libraries.Game.Graphics.Worlds.TerrainPrintMesh
+use Libraries.Game.Graphics.Worlds.FoliageList
 use Libraries.Game.Graphics.Worlds.TerrainMaterial
 use Libraries.Game.Graphics.Models.Data.Material
 use Libraries.Game.Graphics.Vulkan.VulkanGraphics
@@ -43,11 +46,11 @@ class DefaultSceneManager is SceneManager
     HashTable<text, Texture> loadedTextures
 
     // The terrain materials loaded for the scene being loaded, by full
-    // path, so terrains that share one share it (step 9).
+    // path, so terrains that share one share it.
     HashTable<text, TerrainMaterial> loadedTerrainMaterials
 
     // The layer materials loaded for the scene being loaded, by full path,
-    // so layers naming the same material file share it (step 14).
+    // so layers naming the same material file share it.
     HashTable<text, Material> loadedMaterials
 
     // The terrain.json files of the terrains loaded for the scene being
@@ -59,12 +62,24 @@ class DefaultSceneManager is SceneManager
     // rotations and 2D cameras converted to the left-handed world.
     boolean convertFromRightHanded = false
 
+    // The items with a controller in the layer being loaded, and their
+    // Controller blocks, built once the layer is loaded (BuildControllers);
+    // the layer's terrains, which a vehicle's body may need to stream
+    // around; and every controller built.
+    Array<Item3D> controllerItems
+    Array<JavaScriptObjectNotation> controllerBlocks
+    Array<TerrainItem> layerTerrains
+    Array<SceneController> controllers
+
     action Load(Scene scene)
         Game game = gameState:GetGame()
         SceneProperties properties
         loadedTerrainMaterials:Empty()
         loadedMaterials:Empty()
         loadedTerrainFiles:Empty()
+        controllerItems:Empty()
+        controllerBlocks:Empty()
+        controllers:Empty()
 
         number version = 1.0
         JavaScriptObjectNotation data = scene:GetData()
@@ -176,6 +191,9 @@ class DefaultSceneManager is SceneManager
                     integer i = 0
                     repeat while i < items:GetSize()
                         layer3D:Add(items:Get(i))
+                        if items:Get(i) is TerrainItem
+                            layerTerrains:Add(cast(TerrainItem, items:Get(i)))
+                        end
                         i = i + 1
                     end
                 end
@@ -194,11 +212,134 @@ class DefaultSceneManager is SceneManager
                 LoadLights(cast(Layer3D, layer), json:GetObject(key))
             elseif key = properties:SKYBOX
                 LoadSkybox(cast(Layer3D, layer), json:GetObject(key))
+            elseif key = properties:SKYBOX_TURN
+                // Saved after the skybox (QuincyWorld demo D3).
+                Layer3D skyLayer = cast(Layer3D, layer)
+                if skyLayer:GetSkybox() not= undefined
+                    skyLayer:GetSkybox():SetTurn(json:GetNumber(key))
+                end
+            elseif key = properties:LINEAR_LIGHTING
+                // Whether the layer lights in linear light; on unless the scene says otherwise.
+                Layer3D lightingLayer = cast(Layer3D, layer)
+                if lightingLayer:GetEnvironment() is EnvironmentVulkan
+                    EnvironmentVulkan lightingEnvironment = cast(EnvironmentVulkan, lightingLayer:GetEnvironment())
+                    lightingEnvironment:SetLinearLighting(json:GetBoolean(key))
+                end
             end
 
             counter = counter + 1
         end
 
+        // Controllers are built once the whole layer is loaded, since a
+        // vehicle needs the layer's physics, camera and terrains.
+        if layer is Layer3D
+            BuildControllers(cast(Layer3D, layer))
+        end
+        layerTerrains:Empty()
+    end
+
+    /*
+    This action builds the controllers of the items loaded into a layer,
+    such as a car from a model's Vehicle controller
+    (VehicleControllerSettings). If the layer has no physics yet, it is
+    turned on with Earth's gravity, since a vehicle needs it. A terrain that
+    streams, or collides only near moving bodies, follows the first
+    vehicle's body.
+    */
+    private action BuildControllers(Layer3D layer)
+        if controllerItems:IsEmpty()
+            return now
+        end
+        SharedLogger logger
+        if not layer:PhysicsEnabled()
+            layer:EnablePhysics(true)
+            layer:SetGravity(0, -9.8, 0)
+            logger:Log("The layer " + layer:GetName() + " has a vehicle, so its physics was turned on, with gravity of 9.8 down.")
+        end
+        Item3D followed = undefined
+        integer i = 0
+        repeat while i < controllerItems:GetSize()
+            Item3D item = controllerItems:Get(i)
+            JavaScriptObjectNotation block = controllerBlocks:Get(i)
+            text type = ""
+            if block:HasValue("Type")
+                type = block:GetValue("Type")
+            end
+            VehicleControllerSettings settings
+            if type = settings:VEHICLE
+                settings:FromJson(block)
+                SceneController controller = settings:Build(item, layer)
+                controllers:Add(controller)
+                if followed = undefined
+                    followed = controller:GetBody()
+                end
+            else
+                logger:Log("The item " + item:GetName() + " has a controller of a kind this program doesn't know, " + type + ", so it is left out.")
+            end
+            i = i + 1
+        end
+        controllerItems:Empty()
+        controllerBlocks:Empty()
+
+        if followed not= undefined
+            i = 0
+            repeat while i < layerTerrains:GetSize()
+                TerrainItem terrain = layerTerrains:Get(i)
+                // Collision mode 1 is only near moving bodies.
+                if terrain:IsStreaming() or terrain:GetCollisionMode() = 1
+                    terrain:SetFollowItem(followed)
+                    terrain:Update(0)
+                end
+                i = i + 1
+            end
+        end
+    end
+
+    /*
+    This action returns a new copy of a Controller block, made from its
+    settings, so it can be kept or saved without changing the block it came
+    from. A block of a kind this program doesn't know gives undefined.
+
+    Attribute: Parameter block The block.
+    Attribute: Returns The copy, or undefined.
+    */
+    action CopyControllerBlock(JavaScriptObjectNotation block) returns JavaScriptObjectNotation
+        if block = undefined or not block:HasValue("Type")
+            return undefined
+        end
+        VehicleControllerSettings settings
+        if block:GetValue("Type") = settings:VEHICLE
+            settings:FromJson(block)
+            return settings:ToJson()
+        end
+        return undefined
+    end
+
+    /*
+    This action returns the controller built for the item with a name, such
+    as a car built from a model's Vehicle controller.
+
+    Attribute: Parameter name The item's name.
+    Attribute: Returns The controller, or undefined if no item of that name has one.
+    */
+    action GetController(text name) returns SceneController
+        integer i = 0
+        repeat while i < controllers:GetSize()
+            if controllers:Get(i):GetName() = name
+                return controllers:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action returns every controller built for the scenes loaded.
+
+    Attribute: Returns The controllers.
+    */
+    action GetControllers returns Array<SceneController>
+        return controllers
     end
 
     private action LoadCamera(Layer layer, JavaScriptObjectNotation json)
@@ -584,6 +725,8 @@ class DefaultSceneManager is SceneManager
 
         // These variables are used if the Item is a Model.
         Model model = undefined
+        // The names of the model's hidden parts, hidden once it is loaded.
+        Array<text> hiddenPartNames
         text file = ""
         integer type = properties:NONE
 
@@ -636,7 +779,20 @@ number restitution = 0
             audio = cast(Audio3D, item)
 
             // Audio needs to be loaded before we can set any of its other properties.
-            audio:Load(json:GetValue(properties:FILE))
+            // A sound placed in the scene editor but not given a file yet has
+            // nothing to load, so it is left out and the rest of the scene
+            // loads. The scene editor loads sounds itself and keeps it.
+            // From qorf/quorum-language PR 138 (sudjae1, Clay-Ivie).
+            text audioFile = ""
+            if json:HasValue(properties:FILE)
+                audioFile = json:GetValue(properties:FILE)
+            end
+            if audioFile = undefined or audioFile = ""
+                SharedLogger logger
+                logger:Log("The sound " + json:GetValue(properties:NAME) + " has no file, so it is left out of the scene.")
+                return undefined
+            end
+            audio:Load(audioFile)
         end
 
         Array<text> keys = json:GetKeys()
@@ -705,6 +861,27 @@ number restitution = 0
                 doppler = json:GetBoolean(key)
             elseif key = properties:PLAY_ON_LOAD
                 playOnLoad = json:GetBoolean(key)
+            elseif key = properties:HIDDEN_PARTS
+                JavaScriptObjectNotation holder = json:GetObject(key)
+                if holder not= undefined
+                    JavaScriptObjectNotation names = holder
+                    if holder:IsArrayObject()
+                        names = holder:GetArray()
+                    end
+                    integer nameIndex = 0
+                    repeat while nameIndex < names:GetSize()
+                        hiddenPartNames:Add(names:Get(nameIndex):GetText())
+                        nameIndex = nameIndex + 1
+                    end
+                end
+            elseif key = properties:CONTROLLER
+                // Kept with the item, and built once its layer is loaded.
+                JavaScriptObjectNotation block = json:GetObject(key)
+                if block not= undefined
+                    item:SetProperty(properties:CONTROLLER, CopyControllerBlock(block))
+                    controllerItems:Add(item)
+                    controllerBlocks:Add(block)
+                end
             end
 
             counter = counter + 1
@@ -750,8 +927,25 @@ number restitution = 0
             elseif type = properties:CUSTOM
                 model:Load(ConvertToProjectFile(file))
                 model:SetDimensions(size:Get(0), size:Get(1), size:Get(2))
+                // Parts hidden in the scene editor, such as a blanket.
+                integer hiddenIndex = 0
+                repeat while hiddenIndex < hiddenPartNames:GetSize()
+                    model:SetPartShown(hiddenPartNames:Get(hiddenIndex), false)
+                    hiddenIndex = hiddenIndex + 1
+                end
+                // A model file's saved color goes on every part, as it was
+                // shown: Model:SetColor(color) colors only the first part on
+                // Vulkan. Each part gets its own copy.
                 if color not= undefined
-                    model:SetColor(color)
+                    integer part = 0
+                    integer parts = model:GetMeshCount()
+                    if parts < 1
+                        parts = 1
+                    end
+                    repeat while part < parts
+                        model:SetColor(part, color:Copy())
+                        part = part + 1
+                    end
                 end
             end
         elseif audio not= undefined
@@ -803,6 +997,11 @@ number restitution = 0
 
         if physicsEnabled = true
             item:EnablePhysics(true)
+            // A scene saved without a responsiveness, or with one that isn't
+            // a kind, gets an unmovable item.
+            if responsiveness < 0 or responsiveness > 2
+                responsiveness = 0
+            end
             item:SetResponsiveness(responsiveness)
             item:SetMass(mass)
             item:SetFriction(friction)
@@ -825,7 +1024,7 @@ number restitution = 0
                 transform:Set(9, -transform:Get(9))
             end
 
-            Matrix4 matrix = item:GetRotationTransform()
+            Matrix4 matrix
             matrix:row0column0 = transform:Get(0)
             matrix:row0column1 = transform:Get(1)
             matrix:row0column2 = transform:Get(2)
@@ -842,6 +1041,10 @@ number restitution = 0
             matrix:row3column1 = transform:Get(13)
             matrix:row3column2 = transform:Get(14)
             matrix:row3column3 = transform:Get(15)
+            // Through SetRotationTransform, so an item with physics gets the
+            // rotation too: written into the item's own matrix, the first
+            // physics step put the item back as it was.
+            item:SetRotationTransform(matrix)
         end
 
         if children not= undefined
@@ -881,6 +1084,12 @@ number restitution = 0
         return false
     end
 
+    /*
+    This action can be used to add to what a 3D layer's physics saves.
+    */
+    action CustomSavePhysics3D(Layer3D layer, JavaScriptObjectNotation json)
+    end
+
     private action LoadLights(Layer3D layer, JavaScriptObjectNotation json)
         SceneProperties properties
 
@@ -913,18 +1122,34 @@ number restitution = 0
         File up
         File back
         File front
-        JavaScriptObjectNotation current = json:Get(0)
-        right:SetPath(current:GetValue())
-        current = json:Get(1)
-        left:SetPath(current:GetValue())
-        current = json:Get(2)
-        up:SetPath(current:GetValue())
-        current = json:Get(3)
-        down:SetPath(current:GetValue())
-        current = json:Get(4)
-        front:SetPath(current:GetValue())
-        current = json:Get(5)
-        back:SetPath(current:GetValue())
+        // GetObject gives an array as an object holding the array, as
+        // ConvertToNumber32BitArray reads it, so the six paths are inside
+        // its first element. A sky that isn't six paths
+        // is left out, so the rest of the scene still loads.
+        JavaScriptObjectNotation sides = json
+        if json:GetSize() = 1
+            sides = json:Get(0)
+        end
+        if sides = undefined or sides:GetSize() < 6
+            SharedLogger logger
+            logger:Log("This scene's sky doesn't name six pictures, so it is left out.")
+            return now
+        end
+
+        // The paths are relative to the project, as models' are, so the
+        // scene editor finds them too (QuincyWorld demo D3).
+        JavaScriptObjectNotation current = sides:Get(0)
+        right = ConvertToProjectFile(current:GetValue())
+        current = sides:Get(1)
+        left = ConvertToProjectFile(current:GetValue())
+        current = sides:Get(2)
+        up = ConvertToProjectFile(current:GetValue())
+        current = sides:Get(3)
+        down = ConvertToProjectFile(current:GetValue())
+        current = sides:Get(4)
+        front = ConvertToProjectFile(current:GetValue())
+        current = sides:Get(5)
+        back = ConvertToProjectFile(current:GetValue())
 
         skybox:Load(right, left, up, down, front, back)
         layer:SetSkybox(skybox)
@@ -942,7 +1167,9 @@ number restitution = 0
     private action LoadTerrain(JavaScriptObjectNotation json) returns Item3D
         SceneProperties properties
         if not (gameState:GetGameGraphics() is VulkanGraphics)
-            alert("This scene has a terrain, and a terrain needs Vulkan for now.")
+            // Vulkan is the desktop default, so this game either turned it
+            // off or couldn't start it.
+            alert("This scene has a terrain, and a terrain needs Vulkan, but this game is drawing with OpenGL. Either Main calls UseVulkan(false), or this computer couldn't start Vulkan; the lines printed before this say which.")
         end
         if not json:HasValue(properties:FILE)
             alert("A terrain in this scene doesn't say where its terrain.json file is.")
@@ -958,7 +1185,7 @@ number restitution = 0
             terrain:SetCollision(json:GetBoolean(properties:PHYSICS_ENABLED))
         end
         // The collision mode, when the scene has it, is more exact than
-        // "Physics Enabled" (step 13).
+        // "Physics Enabled".
         if json:HasValue(properties:COLLISION)
             text collisionValue = json:GetValue(properties:COLLISION)
             if collisionValue = properties:COLLISION_DYNAMIC_VALUE
@@ -982,6 +1209,9 @@ number restitution = 0
             end
             terrain:SetStreaming(true, radius)
         end
+        if json:HasValue(properties:PRINT)
+            LoadTerrainPrint(json:GetObject(properties:PRINT), terrain:GetPrintChoices())
+        end
         text path = json:GetValue(properties:FILE)
         File terrainFile = ConvertToProjectFile(path)
         // Terrains made before they went under the Scenes folder were at the
@@ -1004,7 +1234,7 @@ number restitution = 0
         end
         loadedTerrainFiles:Add(terrainKey, path)
 
-        // The ground's look, if it has one (step 9). It is given before the
+        // The ground's look, if it has one. It is given before the
         // terrain loads, so the region models are made once, with it. A
         // missing file leaves the ground plain, and the scene keeps naming
         // it.
@@ -1025,6 +1255,22 @@ number restitution = 0
             else
                 SharedLogger logger
                 logger:Log("The terrain material " + materialFile:GetAbsolutePath() + " wasn't found, so the ground is plain.")
+            end
+        end
+        // The foliage list, if it has one. The copies load
+        // with the terrain, from its folder. A missing list file is logged,
+        // and the scene keeps naming it.
+        if json:HasValue(properties:FOLIAGE)
+            text foliagePath = json:GetValue(properties:FOLIAGE)
+            terrain:SetFoliageFile(foliagePath)
+            File foliageListFile = ConvertToProjectFile(foliagePath)
+            if foliageListFile:Exists()
+                FoliageList foliageList
+                foliageList:Load(foliageListFile)
+                terrain:SetFoliageList(foliageList)
+            else
+                SharedLogger foliageLogger
+                foliageLogger:Log("The foliage list " + foliageListFile:GetAbsolutePath() + " wasn't found, so the terrain has no foliage assets.")
             end
         end
         terrain:Load(terrainFile)
@@ -1051,11 +1297,51 @@ number restitution = 0
         return defaultValue
     end
 
+    // Reads a terrain's print choices from its "Print" object. A value
+    // left out, or out of range, keeps its default.
+    private action LoadTerrainPrint(JavaScriptObjectNotation json, TerrainPrintMesh choices)
+        SceneProperties properties
+        number longest = GetTerrainNumber(json, properties:PRINT_LONGEST_SIDE, choices:GetLongestSide())
+        if json:HasValue(properties:PRINT_SIZE) and json:GetValue(properties:PRINT_SIZE) = properties:PRINT_LONGEST_SIDE_VALUE and longest > 0
+            choices:SetLongestSide(longest)
+        end
+        number hills = GetTerrainNumber(json, properties:PRINT_HILLS, choices:GetHillScale())
+        if hills > 0
+            choices:SetHillScale(hills)
+        end
+        number base = GetTerrainNumber(json, properties:PRINT_BASE, choices:GetBaseHeight())
+        if base > 0
+            choices:SetBaseHeight(base)
+        end
+    end
+
+    // A terrain's print choices as a "Print" object, or undefined when every
+    // choice is the default, so scenes that never print are unchanged.
+    private action SaveTerrainPrint(TerrainPrintMesh choices) returns JavaScriptObjectNotation
+        TerrainPrintMesh defaults
+        if choices:GetSizeMode() = defaults:GetSizeMode() and choices:GetLongestSide() = defaults:GetLongestSide()
+                and choices:GetHillScale() = defaults:GetHillScale() and choices:GetBaseHeight() = defaults:GetBaseHeight()
+            return undefined
+        end
+        SceneProperties properties
+        JavaScriptObjectNotation json
+        if choices:GetSizeMode() = choices:LONGEST_SIDE
+            json:Add(properties:PRINT_SIZE, properties:PRINT_LONGEST_SIDE_VALUE)
+        else
+            json:Add(properties:PRINT_SIZE, properties:PRINT_FIT_TO_BED_VALUE)
+        end
+        json:Add(properties:PRINT_LONGEST_SIDE, choices:GetLongestSide())
+        json:Add(properties:PRINT_HILLS, choices:GetHillScale())
+        json:Add(properties:PRINT_BASE, choices:GetBaseHeight())
+        return json
+    end
+
     /*
     This action saves a terrain into a scene: its name, its description,
     its terrain.json file, its terrain material file if it has one, its
-    collision (as "Physics Enabled" and "Collision"), its friction, and its
-    streaming if it streams.
+    collision (as "Physics Enabled" and "Collision"), its friction, its
+    streaming if it streams, and its print choices if any differ from the
+    defaults.
 
     Attribute: Parameter terrain The terrain.
     Attribute: Returns The terrain's entry for the scene.
@@ -1069,6 +1355,9 @@ number restitution = 0
         json:Add(properties:FILE, terrain:GetTerrainFile())
         if terrain:GetMaterialFile() not= ""
             json:Add(properties:MATERIAL, terrain:GetMaterialFile())
+        end
+        if terrain:GetFoliageFile() not= ""
+            json:Add(properties:FOLIAGE, terrain:GetFoliageFile())
         end
         json:Add(properties:PHYSICS_ENABLED, terrain:HasCollision())
         integer mode = terrain:GetCollisionMode()
@@ -1084,13 +1373,17 @@ number restitution = 0
             json:Add(properties:STREAMING, true)
             json:Add(properties:DRAW_RADIUS, terrain:GetDrawRadius())
         end
+        JavaScriptObjectNotation print = SaveTerrainPrint(terrain:GetPrintChoices())
+        if print not= undefined
+            json:Add(properties:PRINT, print)
+        end
         return json
     end
 
     /*
     This action returns the layer materials loaded for the scene, by their
     files' full paths, so a scene editor can share them when it adds a
-    layer from the same file (step 14).
+    layer from the same file.
 
     Attribute: Returns The materials.
     */
@@ -1130,6 +1423,33 @@ number restitution = 0
         end
 
         return json
+    end
+
+    /*
+    This action returns true if a layer is saved with physics on. Here, it
+    is whether the layer's physics is on; the scene editor, which never
+    runs physics itself, also turns it on for a layer whose items use it.
+    */
+    private action LayerUsesPhysics(Layer layer) returns boolean
+        return layer:PhysicsEnabled()
+    end
+
+    /*
+    This action returns the gravity a 3D layer is saved with: here, the
+    layer's own; the scene editor saves the gravity set in its layer's
+    Physics card.
+    */
+    private action LayerGravity3D(Layer3D layer) returns Vector3
+        return layer:GetGravity()
+    end
+
+    /*
+    This action returns the gravity a 2D layer is saved with: here, the
+    layer's own; the scene editor saves the gravity set in its layer's
+    Physics card.
+    */
+    private action LayerGravity2D(Layer2D layer) returns Vector2
+        return layer:GetGravity()
     end
 
     private action SaveLayer(Layer layer) returns JavaScriptObjectNotation
@@ -1203,13 +1523,14 @@ number restitution = 0
 
         JavaScriptObjectNotation physicsJson
 
-        physicsJson:Add(properties:ENABLED, layer:PhysicsEnabled())
+        boolean physicsOn = LayerUsesPhysics(layer)
+        physicsJson:Add(properties:ENABLED, physicsOn)
 
+        // The gravity is saved even with physics off, so it is kept for
+        // when physics is turned on.
         if layer2D not= undefined
-            if layer:PhysicsEnabled()
-                Vector2 gravity = layer2D:GetGravity()
-                physicsJson:Add(properties:GRAVITY, NewJsonArray(gravity:GetX(), gravity:GetY()))
-            end
+            Vector2 gravity = LayerGravity2D(layer2D)
+            physicsJson:Add(properties:GRAVITY, NewJsonArray(gravity:GetX(), gravity:GetY()))
 
             json:Add(properties:PHYSICS, physicsJson)
 
@@ -1217,10 +1538,9 @@ number restitution = 0
                 json:Add(properties:ITEMS, SaveItem2Ds(layer2D))
             end
         elseif layer3D not= undefined
-            if layer:PhysicsEnabled()
-                Vector3 gravity = layer3D:GetGravity()
-                physicsJson:Add(properties:GRAVITY, NewJsonArray(gravity:GetX(), gravity:GetY(), gravity:GetZ()))
-            end
+            Vector3 gravity = LayerGravity3D(layer3D)
+            physicsJson:Add(properties:GRAVITY, NewJsonArray(gravity:GetX(), gravity:GetY(), gravity:GetZ()))
+            CustomSavePhysics3D(layer3D, physicsJson)
 
             json:Add(properties:PHYSICS, physicsJson)
 
@@ -1230,6 +1550,24 @@ number restitution = 0
 
             if layer3D:GetAmbientLight() not= undefined or layer3D:GetDirectionalLights():HasNext()
                 json:Add(properties:LIGHTS, SaveLights(layer3D))
+            end
+
+            // The sky (QuincyWorld demo D3), and its turn after it, so the
+            // turn is read once the sky is loaded.
+            Skybox skybox = layer3D:GetSkybox()
+            if skybox not= undefined and skybox:GetRightFile() not= undefined
+                json:Add(properties:SKYBOX, SaveSkybox(skybox))
+                if skybox:GetTurn() not= 0
+                    json:Add(properties:SKYBOX_TURN, skybox:GetTurn())
+                end
+            end
+
+            // Linear lighting, saved only when off.
+            if layer3D:GetEnvironment() is EnvironmentVulkan
+                EnvironmentVulkan savedEnvironment = cast(EnvironmentVulkan, layer3D:GetEnvironment())
+                if not savedEnvironment:IsLinearLighting()
+                    json:Add(properties:LINEAR_LIGHTING, false)
+                end
             end
         end
 
@@ -1253,11 +1591,12 @@ number restitution = 0
             Item2D item = iterator:Next()
             JavaScriptObjectNotation itemJson = SaveItem2D(item)
 
+            // Only saved items are counted, so items left out, such as a
+            // scene editor's cursor and grid, don't change the numbers.
             if itemJson not= undefined
                 json:Add("" + i, itemJson)
+                i = i + 1
             end
-
-            i = i + 1
         end
 
         return json
@@ -1360,17 +1699,40 @@ number restitution = 0
     private action SaveItem3Ds(Layer3D layer) returns JavaScriptObjectNotation
         JavaScriptObjectNotation json
 
+        // A 3D layer keeps its items in a render tree, whose order changes
+        // whenever something in it moves, even the scene editor's cursor.
+        // So the items are saved sorted by their own text: an unchanged
+        // scene always saves the same way. Only saved items are counted,
+        // so items left out, such as the editor's cursor and grid, don't
+        // change the numbers.
+        HashTable<text, Array<JavaScriptObjectNotation>> byText
+        Array<text> texts
         Iterator<Item3D> iterator = layer:GetIterator()
-        integer i = 0
         repeat while iterator:HasNext()
             Item3D item = iterator:Next()
             JavaScriptObjectNotation itemJson = SaveItem3D(item)
-
             if itemJson not= undefined
-                json:Add("" + i, itemJson)
+                text itemText = itemJson:ToText()
+                if not byText:HasKey(itemText)
+                    Array<JavaScriptObjectNotation> sameText
+                    byText:Add(itemText, sameText)
+                    texts:Add(itemText)
+                end
+                byText:GetValue(itemText):Add(itemJson)
             end
-
-            i = i + 1
+        end
+        texts:Sort()
+        integer i = 0
+        integer place = 0
+        repeat while place < texts:GetSize()
+            Array<JavaScriptObjectNotation> same = byText:GetValue(texts:Get(place))
+            integer copy = 0
+            repeat while copy < same:GetSize()
+                json:Add("" + i, same:Get(copy))
+                i = i + 1
+                copy = copy + 1
+            end
+            place = place + 1
         end
 
         return json
@@ -1477,6 +1839,26 @@ number restitution = 0
                     json:Add(properties:FILE, file:GetPath())
                 end
             end
+            if model:HasHiddenParts() and not CustomSaveProperty3D(item, properties:HIDDEN_PARTS, json)
+                // By name, once each, so every piece with a name is hidden.
+                Array<text> hiddenNames
+                integer part = 0
+                repeat while part < model:GetPartCount()
+                    text partName = model:GetPartName(part)
+                    if not model:IsPartShown(part) and not hiddenNames:Has(partName)
+                        hiddenNames:Add(partName)
+                    end
+                    part = part + 1
+                end
+                JavaScriptObjectNotation hiddenJson
+                hiddenJson:SetArray()
+                integer hiddenIndex = 0
+                repeat while hiddenIndex < hiddenNames:GetSize()
+                    hiddenJson:Add(hiddenNames:Get(hiddenIndex))
+                    hiddenIndex = hiddenIndex + 1
+                end
+                json:Add(properties:HIDDEN_PARTS, hiddenJson)
+            end
         elseif light not= undefined
             if not CustomSaveProperty3D(item, properties:COLOR, json)
                 Color color = light:GetColor()
@@ -1542,6 +1924,16 @@ number restitution = 0
         if (not CustomSaveProperty3D(item, properties:RESTITUTION, json)) and physicsEnabled
             json:Add(properties:RESTITUTION, item:GetRestitution())
         end
+        if (not CustomSaveProperty3D(item, properties:CONTROLLER, json)) and item:HasProperty(properties:CONTROLLER)
+            // A copy, so the item keeps its own.
+            JavaScriptObjectNotation block = item:GetProperty(properties:CONTROLLER)
+            if block not= undefined
+                JavaScriptObjectNotation copy = CopyControllerBlock(block)
+                if copy not= undefined
+                    json:Add(properties:CONTROLLER, copy)
+                end
+            end
+        end
 
         return json
     end
@@ -1603,6 +1995,8 @@ number restitution = 0
     action SaveSkybox(Skybox skybox) returns JavaScriptObjectNotation
         JavaScriptObjectNotation json
         json:SetArray()
+        // Each path as the side was loaded: relative to the project when
+        // it was loaded from a scene or chosen in the scene editor.
         json:Add(skybox:GetRightFile():GetPath())
         json:Add(skybox:GetLeftFile():GetPath())
         json:Add(skybox:GetTopFile():GetPath())

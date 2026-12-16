@@ -1,0 +1,70 @@
+package Libraries.Compute.Statistics.Decisions.Results.Pairwise
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareRankedMeansPairwiseBuiltOnSignificantTestResult class is the result of the
+    Conover-Iman test (after a Kruskal-Wallis test).
+
+    The Conover-Iman test after a Kruskal-Wallis test: each pair's mean
+    ranks compared with the t distribution, with Bonferroni's correction
+    (CorrectForChosenPairs with BuildOnSignificantTest). From CompareMeansPairwise
+    with Ranked.
+
+    The model's significance: none: pairwise comparisons are many tests with
+    no overall one, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareRankedMeansPairwiseBuiltOnSignificantTest.
+
+    How a design leads here:
+        - the design: a ranked output (or a numerical output with
+          Nonparametric), and a categorical input with three or more
+          groups;
+        - the kind: GetPairwiseTest (PreparedTest's COMPARE_PAIRWISE),
+          or the comparison's own sequence, where the pairwise comparisons
+          run after it (its GetAfter) unless IncludePairwise(false);
+        - the options: CorrectForChosenPairs(true) and
+          BuildOnSignificantTest(true): the Conover-Iman test, with
+          Bonferroni's correction.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.PreparedTest
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRankedMeansPairwiseBuiltOnSignificantTestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+
+    // an imaginary study's data: Group has three groups; Rating is ranked
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddRankedOutput("Rating")
+    PreparedTest test = design:GetPairwiseTest(frame)
+    test:CorrectForChosenPairs(true)
+    test:BuildOnSignificantTest(true)
+    TestResult result = test:Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareRankedMeansPairwiseBuiltOnSignificantTestResult pairs = cast(CompareRankedMeansPairwiseBuiltOnSignificantTestResult, result)
+    PairwiseComparison pair = pairs:GetPairs():Get(0)
+    output pair:GetFirst() + " and " + pair:GetSecond() + ": " + pair:GetStatistic()
+*/
+class CompareRankedMeansPairwiseBuiltOnSignificantTestResult is ComparePairwiseResult
+
+    /* Returns "t", the symbol of each pair's statistic. */
+    action GetStatisticSymbol returns text
+        return "t"
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "the Conover-Iman test"
+    end
+
+    /* Calls the listener's VisitCompareRankedMeansPairwiseBuiltOnSignificantTest. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareRankedMeansPairwiseBuiltOnSignificantTest(me)
+    end
+end

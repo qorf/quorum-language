@@ -1,0 +1,162 @@
+package Libraries.Data.Formats.Images
+
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.BinaryConstants
+
+/*
+    PortableNetworkGraphicsRowFilter undoes the row filters of PNG
+    pictures (ISO/IEC 15948, section 9), which PDF files also use for
+    compressed data with a /Predictor of 10 or more. Each row of filtered
+    data starts with a filter byte, and each byte after it is stored as a
+    difference from bytes before it: none (0), the byte to the left (1),
+    the byte above (2), their average (3), or the closest neighbor (4).
+
+    A row with an unknown filter byte stops Unfilter, which then returns
+    undefined, unless SetUnknownFiltersKept(true) was called: then the row
+    is kept as it is, as PDF readers do.
+
+    The example unfilters one row of 3 bytes that used the "left" filter:
+    10, then 1 more, then 1 more.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Images.PortableNetworkGraphicsRowFilter
+    use Libraries.Containers.ByteArray
+
+    ByteArray filtered
+    filtered:SetSize(4)
+    filtered:Set(0, 1)
+    filtered:Set(1, 10)
+    filtered:Set(2, 1)
+    filtered:Set(3, 1)
+    PortableNetworkGraphicsRowFilter rowFilter
+    ByteArray bytes = rowFilter:Unfilter(filtered, 1, 3, 1)
+    output bytes:Get(2)
+*/
+class PortableNetworkGraphicsRowFilter
+    BinaryConstants binaryConstants
+    boolean unknownFiltersKept = false
+    text problem = ""
+
+    constant integer FILTER_NONE = 0
+    constant integer FILTER_LEFT = 1
+    constant integer FILTER_UP = 2
+    constant integer FILTER_AVERAGE = 3
+    constant integer FILTER_NEIGHBOR = 4
+
+    /*
+        Sets whether a row with an unknown filter byte is kept as it is,
+        instead of stopping Unfilter. It is false by default.
+
+        Attribute: Parameter value True to keep such rows.
+    */
+    action SetUnknownFiltersKept(boolean value)
+        unknownFiltersKept = value
+    end
+
+    /*
+        Returns why the last Unfilter returned undefined, or an empty text.
+
+        Attribute: Returns The problem.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Undoes the filters of the first rows of filtered data. Each row is
+        a filter byte and then rowBytes bytes.
+
+        Attribute: Parameter filtered The filtered data.
+        Attribute: Parameter rows How many rows to read.
+        Attribute: Parameter rowBytes The bytes in each row, without its filter byte.
+        Attribute: Parameter pixelBytes The bytes in one pixel, at least 1: how far back "left" is.
+        Attribute: Returns The rows without their filter bytes, or undefined if a row has an unknown filter.
+    */
+    action Unfilter(ByteArray filtered, integer rows, integer rowBytes, integer pixelBytes) returns ByteArray
+        problem = ""
+        ByteArray result
+        result:SetSize(rows * rowBytes)
+        integer y = 0
+        repeat while y < rows
+            integer source = y * (rowBytes + 1)
+            integer filter = filtered:GetUnsigned(source)
+            if filter < FILTER_NONE or filter > FILTER_NEIGHBOR
+                if not unknownFiltersKept
+                    problem = "Row " + y + " has an unknown filter, " + filter + "."
+                    return undefined
+                end
+                filter = FILTER_NONE
+            end
+            integer row = y * rowBytes
+            integer previous = row - rowBytes
+            integer i = 0
+            repeat while i < rowBytes
+                integer raw = filtered:GetUnsigned(source + 1 + i)
+                integer left = 0
+                integer up = 0
+                integer upLeft = 0
+                if i >= pixelBytes
+                    left = result:GetUnsigned(row + i - pixelBytes)
+                end
+                if y > 0
+                    up = result:GetUnsigned(previous + i)
+                    if i >= pixelBytes
+                        upLeft = result:GetUnsigned(previous + i - pixelBytes)
+                    end
+                end
+                integer value = raw
+                if filter = FILTER_LEFT
+                    value = raw + left
+                elseif filter = FILTER_UP
+                    value = raw + up
+                elseif filter = FILTER_AVERAGE
+                    value = raw + (left + up) / 2
+                elseif filter = FILTER_NEIGHBOR
+                    value = raw + ClosestNeighbor(left, up, upLeft)
+                end
+                result:Set(row + i, value mod binaryConstants:BYTE_VALUES)
+                i = i + 1
+            end
+            y = y + 1
+        end
+        return result
+    end
+
+    /*
+        Of the bytes to the left, above, and above and to the left, returns
+        the one closest to left + up - upLeft. The specification calls this
+        the Paeth filter, after Alan W. Paeth, who described it in "Image
+        File Compression Made Easy" (Graphics Gems II, 1991).
+
+        Attribute: Parameter left The byte to the left.
+        Attribute: Parameter up The byte above.
+        Attribute: Parameter upLeft The byte above and to the left.
+        Attribute: Returns The closest of the three.
+    */
+    action ClosestNeighbor(integer left, integer up, integer upLeft) returns integer
+        integer estimate = left + up - upLeft
+        integer toLeft = Distance(estimate, left)
+        integer toUp = Distance(estimate, up)
+        integer toUpLeft = Distance(estimate, upLeft)
+        if toLeft <= toUp and toLeft <= toUpLeft
+            return left
+        elseif toUp <= toUpLeft
+            return up
+        end
+        return upLeft
+    end
+
+    /*
+        Returns how far apart two numbers are, which is never less than 0.
+
+        Attribute: Parameter a The first number.
+        Attribute: Parameter b The second number.
+        Attribute: Returns The distance between them.
+    */
+    private action Distance(integer a, integer b) returns integer
+        if a > b
+            return a - b
+        end
+        return b - a
+    end
+end

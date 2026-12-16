@@ -20,6 +20,11 @@ use Libraries.Interface.Controls.Charts.Graphics.PieSlice
         2. Two or more columns without a factor: Each column will have its own wedge using its sum as the value. 
         3. One or more columns with a factor: Sum of all values associated with each factor will be in one wedge.
            Note: When a factor is included, SeparateByFactor or SeparateBySeries can be used on the chart.
+        4. One column with two factors: The first factor gives the wedges and the second factor 
+           gives one pie for each of its levels.
+        5. One column with three factors: The first factor gives the wedges. There is one pie 
+           for each pair of levels from the second and third factors, laid out as a grid with 
+           a column for each level of the second factor and a row for each level of the third.
     
     Attribute: Author Hannah Williams
     Attribute: Example
@@ -56,6 +61,17 @@ class PieChartCreator is DataFrameChartCreator, ColumnInput, FactorInput
             else
                 return CreateChart(frame) 
             end
+        elseif columns = 1 and factors = 2
+            DataFrameColumn column = frame:GetColumn(GetColumn(0))
+            DataFrameColumn factor1 = frame:GetColumn(GetFactor(0))
+            DataFrameColumn factor2 = frame:GetColumn(GetFactor(1))
+            return CreateChartWithPanels(factor1, factor2, undefined, column)
+        elseif columns = 1 and factors = 3
+            DataFrameColumn column = frame:GetColumn(GetColumn(0))
+            DataFrameColumn factor1 = frame:GetColumn(GetFactor(0))
+            DataFrameColumn factor2 = frame:GetColumn(GetFactor(1))
+            DataFrameColumn factor3 = frame:GetColumn(GetFactor(2))
+            return CreateChartWithPanels(factor1, factor2, factor3, column)
         else
             alert("PieChartCreator does not support the number of column/factors that were selected")
         end
@@ -351,6 +367,141 @@ class PieChartCreator is DataFrameChartCreator, ColumnInput, FactorInput
         SetScale(chart, 0, 1, 0, 1)
         return chart
     end    
+
+    /*
+        This action is used by Create to make a grid of pies. The first factor gives the wedges, 
+        and each pie sums the column for one level of the second factor, or for one pair of 
+        levels from the second and third factors. Every pie is its own panel, named by its 
+        levels, such as "Grade 3, North". A pie whose levels never appear together is kept, 
+        without wedges, so the grid stays in line.
+
+        Attribute: Parameter factor1 the factor that gives the wedges.
+        Attribute: Parameter factor2 the factor that gives the columns of pies.
+        Attribute: Parameter factor3 the factor that gives the rows of pies, or undefined for one row.
+        Attribute: Parameter column the numbers to sum.
+    */
+    private action CreateChartWithPanels(DataFrameColumn factor1, DataFrameColumn factor2, DataFrameColumn factor3, DataFrameColumn column) returns PieChart
+        if not column:IsNumberColumn()
+            alert("PieChartCreator does not support text columns when using a factor.")
+        end
+
+        PieChart chart
+        chart:SetTitle(column:GetHeader())
+
+        Array<text> seriesNames = GetFactorLevels(factor1)
+        Array<text> columnLevels = GetFactorLevels(factor2)
+        Array<text> rowLevels
+        if factor3 not= undefined
+            rowLevels = GetFactorLevels(factor3)
+        else
+            rowLevels:Add("")
+        end
+
+        text separator = ""
+        separator = separator:GetTab()
+        HashTable<text, Series> seriesFactor
+        Array<Series> seriesList
+        integer i = 0
+        repeat while i < seriesNames:GetSize()
+            Series series
+            series:SetName(seriesNames:Get(i))
+            seriesFactor:Add(seriesNames:Get(i), series)
+            seriesList:Add(series)
+            i = i + 1
+        end
+
+        // Sum the column for each wedge in each pie.
+        HashTable<text, number> sums
+        i = 0
+        repeat while i < column:GetSize()
+            boolean skip = column:IsUndefined(i) or factor1:IsUndefined(i) or factor2:IsUndefined(i)
+            if factor3 not= undefined
+                if factor3:IsUndefined(i)
+                    skip = true
+                end
+            end
+            if not skip
+                text rowLevel = ""
+                if factor3 not= undefined
+                    rowLevel = factor3:GetAsText(i)
+                end
+                text key = rowLevel + separator + factor2:GetAsText(i) + separator + factor1:GetAsText(i)
+                number value = column:GetAsNumber(i)
+                if sums:HasKey(key)
+                    sums:Set(key, sums:GetValue(key) + value)
+                else
+                    sums:Add(key, value)
+                end
+            end
+            i = i + 1
+        end
+
+        // One pie per panel, rows first so the grid fills across.
+        Array<text> panelNames
+        i = 0
+        repeat while i < rowLevels:GetSize()
+            text rowLevel = rowLevels:Get(i)
+            integer j = 0
+            repeat while j < columnLevels:GetSize()
+                text columnLevel = columnLevels:Get(j)
+                text panelName = columnLevel
+                if factor3 not= undefined
+                    panelName = columnLevel + ", " + rowLevel
+                end
+                panelNames:Add(panelName)
+
+                PieBox box
+                box:SetName(panelName)
+                box:SetPanel(panelName)
+
+                integer k = 0
+                repeat while k < seriesNames:GetSize()
+                    text key = rowLevel + separator + columnLevel + separator + seriesNames:Get(k)
+                    if sums:HasKey(key)
+                        PieSlice slice
+                        slice:SetName(seriesNames:Get(k))
+                        slice:SetValue(sums:GetValue(key))
+                        slice:SetPanel(panelName)
+                        Series sliceSeries = seriesFactor:GetValue(seriesNames:Get(k))
+                        sliceSeries:AddItem(slice)
+                        box:AddSlice(slice)
+                    end
+                    k = k + 1
+                end
+                chart:AddPieBox(box)
+                j = j + 1
+            end
+            i = i + 1
+        end
+
+        chart:OverrideXLabelsWithText(panelNames)
+        chart:SetSeriesList(seriesList)
+        SetScale(chart, 0, 1, 0, 1)
+        chart:SeparateByPanel(panelNames, columnLevels:GetSize())
+        return chart
+    end
+
+    /*
+        This action returns the levels of a factor, once each, in the order the 
+        column sorts them, leaving out undefined values.
+    */
+    private action GetFactorLevels(DataFrameColumn factor) returns Array<text>
+        Array<text> levels
+        HashTable<text, boolean> seen
+        DataFrameColumn labels = factor:Copy(true, true)
+        integer i = 0
+        repeat while i < labels:GetSize()
+            if not labels:IsUndefined(i)
+                text level = labels:GetAsText(i)
+                if not seen:HasKey(level)
+                    seen:Add(level, true)
+                    levels:Add(level)
+                end
+            end
+            i = i + 1
+        end
+        return levels
+    end
 
     /*
         This sets the initial scale for the x and y axis.

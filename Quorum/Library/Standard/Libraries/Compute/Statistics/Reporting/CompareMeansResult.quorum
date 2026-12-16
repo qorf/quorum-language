@@ -98,6 +98,43 @@ class CompareMeansResult is StatisticalTestResult
     Array<text> factors     // List of factor headers from original frame
     Array<text> columns     // List of column headers from original frame
     Array<text> sources     // List of factors/effects from test
+    text firstOfDifference = ""   // In a paired test, the level the differences start from
+    text secondOfDifference = ""  // In a paired test, the level subtracted
+
+    /*
+        This action sets the two levels of a paired test: the differences
+        are the first level's values minus the second's. The paired tests
+        call this.
+
+        Attribute: Parameter first The level the differences start from.
+        Attribute: Parameter second The level subtracted.
+    */
+    action SetDifferenceLevels(text first, text second)
+        firstOfDifference = first
+        secondOfDifference = second
+    end
+
+    /*
+        This action returns, for a paired test, the level the differences
+        start from: each difference is this level's value minus the value of
+        GetSecondOfDifference's level. It is empty for other tests.
+
+        Attribute: Returns The first level, or an empty text.
+    */
+    action GetFirstOfDifference returns text
+        return firstOfDifference
+    end
+
+    /*
+        This action returns, for a paired test, the level subtracted from
+        GetFirstOfDifference's level in each difference. It is empty for
+        other tests.
+
+        Attribute: Returns The second level, or an empty text.
+    */
+    action GetSecondOfDifference returns text
+        return secondOfDifference
+    end
                               
     action GetFactors returns Array<text>
         return factors

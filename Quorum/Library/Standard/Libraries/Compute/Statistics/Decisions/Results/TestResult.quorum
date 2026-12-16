@@ -1,0 +1,609 @@
+package Libraries.Compute.Statistics.Decisions.Results
+
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestChoice
+use Libraries.Compute.Statistics.Decisions.ModelDesign
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Parts.CategoryFrequency
+use Libraries.Compute.Statistics.Decisions.Results.Parts.Descriptives
+
+/*
+    A TestResult is what running a design gives back: one statistical test,
+    with what every test has (its name, summaries, the model's significance
+    and an effect size) and the tests that ran before and after it. Each
+    test has its own subclass (a CompareTwoMeansResult for Welch's t-test, a
+    CompareSeveralMeansResult for the one-way ANOVA, ...) with getters for
+    that test's details; each subclass's description names its test.
+
+    The basics need nothing more than this class:
+
+        TestResult result = design:Run(frame)
+        output result:GetFormalSummary()
+        if result:HasModelSignificance()
+            output "p = " + result:GetModelSignificance()
+        end
+
+    The details come through a TestResultListener. Visit calls the
+    listener's action for this result's own test (a CompareTwoMeansResult,
+    Welch's t-test, calls VisitCompareTwoMeans), so a program overrides the
+    actions for the tests it needs and gets each result as its own class,
+    with no casts.
+    VisitSequence visits the whole sequence in the order it ran: the
+    assumption checks before the test, the test, then the tests after it
+    (pairwise comparisons; for principal components, the rotation).
+
+    The model's significance is the p-value of the test's overall test (a
+    regression's F, an ANOVA's F for its one factor, a factorial ANOVA's
+    whole-model F), or, for a test that is a single test with no separate
+    overall test (a t-test), that test's p-value. Results made of several
+    tests with no overall test (a mixed ANOVA, pairwise comparisons,
+    normality by group) have none: HasModelSignificance is false and the
+    statistic, degrees of freedom and p-value are NaN. Each subclass's
+    description says which test its significance is.
+
+    TestResult is abstract: every test's subclass implements Visit. A design
+    no test fits gives a NoTestResult.
+
+    To trace a result back to the decisions that led to it, GetChoice gives
+    the design's choice (its test and the reason for it), GetNotes the
+    options that didn't apply, and each subclass's description has a "How
+    a design leads here" section: the variables, the data, the options and
+    the sequence step that give that test, with an example.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    output result:GetFormalSummary()
+*/
+class TestResult
+    TestChoice choice = undefined
+    ModelDesign design = undefined
+    text testName = ""
+    text summary = ""
+    text formalSummary = ""
+    // a sentence naming a one-sided hypothesis, set by TestRunner for the rank tests and McNemar's test
+    text hypothesisText = ""
+    text notes = ""
+
+    boolean modelSignificance = false
+    text statisticName = ""
+    number statistic = 0
+    number degreesOfFreedom = 0
+    number denominatorDegreesOfFreedom = 0
+    number significance = 0
+    text effectSizeName = ""
+    number effectSize = 0
+
+    Array<TestResult> before
+    Array<TestResult> after
+
+    // what the formal summary reports about the data (TestRunner sets these on a design's main result)
+    integer sampleSize = -1
+    text sampleUnit = ""
+    integer leftOut = -1
+    text designText = ""
+    text decisionText = ""
+    text descriptiveName = ""
+    text outcome = ""
+    boolean rankedDescriptives = false
+    Array<Descriptives> descriptives
+    Array<CategoryFrequency> categoryCounts
+
+    on create
+        statistic = statistic:GetNotANumberValue()
+        degreesOfFreedom = statistic
+        denominatorDegreesOfFreedom = statistic
+        significance = statistic
+        effectSize = statistic
+    end
+
+    /*
+        Calls the listener's action for this result's own test. Each test's
+        subclass implements it, such as listener:VisitCompareTwoMeans(me).
+
+        Attribute: Parameter listener The listener.
+    */
+    blueprint action Visit(TestResultListener listener)
+
+    /*
+        Visits every result in the sequence, in the order they ran: the
+        tests before this one (each with its own sequence), this one, then
+        the tests after it.
+
+        Attribute: Parameter listener The listener.
+    */
+    action VisitSequence(TestResultListener listener)
+        integer i = 0
+        repeat while i < before:GetSize()
+            before:Get(i):VisitSequence(listener)
+            i = i + 1
+        end
+        Visit(listener)
+        i = 0
+        repeat while i < after:GetSize()
+            after:Get(i):VisitSequence(listener)
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns every result in the sequence, in the order they ran, this
+        one in its place.
+
+        Attribute: Returns The sequence.
+    */
+    action GetSequence returns Array<TestResult>
+        Array<TestResult> sequence
+        AddSequenceTo(sequence)
+        return sequence
+    end
+
+    /* Adds this result's sequence, in order, to an array. */
+    action AddSequenceTo(Array<TestResult> sequence)
+        integer i = 0
+        repeat while i < before:GetSize()
+            before:Get(i):AddSequenceTo(sequence)
+            i = i + 1
+        end
+        sequence:Add(me)
+        i = 0
+        repeat while i < after:GetSize()
+            after:Get(i):AddSequenceTo(sequence)
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns the results that ran before and after this one (its
+        children), in order, without this one.
+
+        Attribute: Returns The children.
+    */
+    action GetChildren returns Array<TestResult>
+        Array<TestResult> children
+        integer i = 0
+        repeat while i < before:GetSize()
+            children:Add(before:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < after:GetSize()
+            children:Add(after:Get(i))
+            i = i + 1
+        end
+        return children
+    end
+
+    /* Returns the results that ran before this one, such as its assumption checks. */
+    action GetBefore returns Array<TestResult>
+        return before
+    end
+
+    /* Returns the results that ran after this one, such as its pairwise comparisons. */
+    action GetAfter returns Array<TestResult>
+        return after
+    end
+
+    /* Adds a result that ran before this one. TestRunner calls this. */
+    action AddBefore(TestResult result)
+        before:Add(result)
+    end
+
+    /* Adds a result that ran after this one. TestRunner calls this. */
+    action AddAfter(TestResult result)
+        after:Add(result)
+    end
+
+    /*
+        Sets the description. TestRunner and the engines call this.
+
+        Attribute: Parameter choiceValue The choice that led to this test.
+        Attribute: Parameter name The test's name, such as "Welch's t-test".
+        Attribute: Parameter summaryText The summary.
+        Attribute: Parameter formalText The formal summary.
+    */
+    action SetDescription(TestChoice choiceValue, text name, text summaryText, text formalText)
+        choice = choiceValue
+        testName = name
+        summary = summaryText
+        formalSummary = formalText
+    end
+
+    /*
+        Sets the model's significance: the statistic of the test it comes
+        from, its degrees of freedom and its p-value.
+
+        Attribute: Parameter name The statistic's name, such as "F".
+        Attribute: Parameter value The statistic.
+        Attribute: Parameter df The degrees of freedom (an F test's numerator).
+        Attribute: Parameter denominatorDf An F test's denominator degrees of freedom; NaN for other tests.
+        Attribute: Parameter p The p-value.
+    */
+    action SetModelSignificance(text name, number value, number df, number denominatorDf, number p)
+        modelSignificance = true
+        statisticName = name
+        statistic = value
+        degreesOfFreedom = df
+        denominatorDegreesOfFreedom = denominatorDf
+        significance = p
+    end
+
+    /* Sets the effect size reported with the test, by name. */
+    action SetEffectSize(text name, number value)
+        effectSizeName = name
+        effectSize = value
+    end
+
+    /* Sets the notes: options that didn't apply to the test that ran, and steps of the sequence that couldn't run. */
+    action SetNotes(text value)
+        notes = value
+    end
+
+    /*
+        Sets a sentence that names the hypothesis tested when it isn't the
+        default, such as a one-sided rank test's direction. The formal
+        summary adds it after the test's own sentences. TestRunner calls
+        this.
+    */
+    action SetHypothesisText(text value)
+        hypothesisText = value
+    end
+
+    /* Returns the sentence naming the hypothesis tested, or an empty text. */
+    action GetHypothesisText returns text
+        return hypothesisText
+    end
+
+    /* Returns the choice that led to this test. */
+    action GetChoice returns TestChoice
+        return choice
+    end
+
+    /*
+        Sets the design this result came from: the copy its test was made
+        with. ModelDesign's RunWith calls this for every step of the
+        sequence.
+    */
+    action SetDesign(ModelDesign value)
+        design = value
+    end
+
+    /*
+        Returns the design this result came from, as it was when its test
+        was made (GetPreparedTest and the other Get actions copy the design), or
+        undefined. Changing the design afterward doesn't change it.
+
+        Attribute: Returns The design.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        ModelDesign design
+        design:AddCategoricalInput("Group")
+        design:AddNumericalOutput("Score")
+        TestResult result = design:Run(frame)
+        output result:GetDesign():Describe()
+    */
+    action GetDesign returns ModelDesign
+        return design
+    end
+
+    /* Returns the test's name, such as "Welch's t-test". */
+    action GetTestName returns text
+        return testName
+    end
+
+    /* Returns the result in words. */
+    action GetSummary returns text
+        return summary
+    end
+
+    /*
+        Returns the result as a Results section in APA style, ready for a
+        paper, following the Journal Article Reporting Standards (JARS-Quant:
+        Appelbaum et al., 2018, American Psychologist, 73(1), 3-25, Table 1)
+        and APA Style's Numbers and Statistics Guide (7th ed., 2024), in up
+        to three paragraphs separated by blank lines:
+            1. the method and the data: the test, the software and N; the
+               design in words; what the data decided (such as two groups,
+               so a t-test); missing data; the descriptive statistics; then
+               the formal summary of each check that ran before it;
+            2. the test: its statistic, degrees of freedom, exact p value,
+               effect size and the effect size's 95% confidence interval
+               where one can be computed (ReportTest);
+            3. what ran after it: each pairwise comparison or other step's
+               formal summary.
+        A check or pairwise test that is part of a sequence, or that ran on
+        its own, gives only its own sentences. A result whose class doesn't
+        write a report gives the summary it was described with. Effects are
+        called significant at p < .05.
+
+        Attribute: Returns The summary.
+    */
+    action GetFormalSummary returns text
+        text test = ReportTest()
+        if test = ""
+            return formalSummary
+        end
+        if hypothesisText not= ""
+            test = test + " " + hypothesisText
+        end
+        PsychologyFormatting apa
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        text followUp = ReportFollowUp()
+        integer i = 0
+        repeat while i < after:GetSize()
+            followUp = Joined(followUp, after:Get(i):GetFormalSummary())
+            i = i + 1
+        end
+        if designText = ""
+            return Joined(test, followUp)
+        end
+
+        text name = GetReportName()
+        text method = "We conducted " + Article(name) + " " + name + " using the Quorum programming language"
+        if sampleSize >= 0
+            method = method + " (N = " + sampleSize
+            if sampleUnit not= ""
+                method = method + " " + sampleUnit
+            end
+            method = method + ")"
+        end
+        method = method + ". " + designText
+        method = Joined(method, decisionText)
+        method = Joined(method, ReportData())
+        i = 0
+        repeat while i < before:GetSize()
+            method = Joined(method, before:Get(i):GetFormalSummary())
+            i = i + 1
+        end
+        text result = method + lineFeed + lineFeed + test
+        if followUp not= ""
+            result = result + lineFeed + lineFeed + followUp
+        end
+        return result + lineFeed
+    end
+
+    /*
+        Returns the test's own sentences for the formal summary: its
+        statistic, degrees of freedom, p value and effect size. Each test's
+        class writes its own; "" means the class doesn't, and the formal
+        summary is the one the result was described with.
+    */
+    action ReportTest returns text
+        return ""
+    end
+
+    /* Returns sentences for the formal summary's last paragraph, before the steps that ran after it; "" by default. */
+    action ReportFollowUp returns text
+        return ""
+    end
+
+    /* Returns the test's name as the formal summary writes it, such as "Welch's t-test"; the test's name by default. */
+    action GetReportName returns text
+        return testName
+    end
+
+    /*
+        Returns the descriptive statistics and missing data as sentences:
+        how many rows were left out; then each group's M, SD and n (or, for
+        ranks, its median and interquartile range), or each variable's; or,
+        for categories, each group's counts and percentages.
+    */
+    action ReportData returns text
+        PsychologyFormatting apa
+        text result = ""
+        if leftOut = 0
+            result = "No data were missing."
+        elseif leftOut > 0
+            result = apa:Capitalized(apa:NumberWords(leftOut)) + " " + apa:Plural(leftOut, "row was", "rows were") +
+                " left out because of a missing value."
+        end
+        Array<text> parts
+        integer i = 0
+        repeat while i < descriptives:GetSize()
+            Descriptives group = descriptives:Get(i)
+            text statistics = ""
+            if rankedDescriptives
+                statistics = "Mdn = " + apa:Fixed(group:GetMedian(), 2) + " (IQR = " + apa:Fixed(group:GetInterquartileRange(), 2)
+            else
+                statistics = "M = " + apa:Fixed(group:GetMean(), 2) + " (SD = " + apa:Fixed(group:GetStandardDeviation(), 2)
+            end
+            statistics = statistics + ", n = " + apa:Whole(group:GetSize()) + ")"
+            if descriptiveName = ""
+                parts:Add(group:GetName() + " had " + statistics)
+            else
+                parts:Add(statistics + " for " + group:GetName())
+            end
+            i = i + 1
+        end
+        if not parts:IsEmpty()
+            if descriptiveName = ""
+                result = Joined(result, apa:Capitalized(apa:JoinClauses(parts)) + ".")
+            else
+                result = Joined(result, "Before the test, " + descriptiveName + " had " + apa:JoinClauses(parts) + ".")
+            end
+        end
+        if not categoryCounts:IsEmpty()
+            Array<text> cells
+            i = 0
+            repeat while i < categoryCounts:GetSize()
+                CategoryFrequency cell = categoryCounts:Get(i)
+                text cellText = cell:GetCategory() + ", n = " + cell:GetCount() + " (" + apa:Fixed(cell:GetPercent(), 1) + "%)"
+                if cell:GetGroup() not= ""
+                    cellText = cellText + " in " + cell:GetGroup()
+                end
+                cells:Add(cellText)
+                i = i + 1
+            end
+            result = Joined(result, "The counts of " + descriptiveName + " were " + apa:JoinClauses(cells) + ".")
+        end
+        return result
+    end
+
+    // "a" or "an" before a name: "an analysis", "a one-way ANOVA", "a Welch's t-test".
+    private action Article(text name) returns text
+        text lower = name:ToLowerCase()
+        if lower:StartsWith("one") or lower:StartsWith("uni")
+            return "a"
+        end
+        if lower:StartsWith("a") or lower:StartsWith("e") or lower:StartsWith("i") or lower:StartsWith("o") or lower:StartsWith("u")
+            return "an"
+        end
+        return "a"
+    end
+
+    // Two pieces of text joined by a space, either possibly empty.
+    private action Joined(text first, text second) returns text
+        if first = ""
+            return second:Trim()
+        elseif second = ""
+            return first:Trim()
+        end
+        return first:Trim() + " " + second:Trim()
+    end
+
+    /* Sets the sample size the test used and its unit, such as "subjects" ("" for rows). TestRunner calls this. */
+    action SetSample(integer size, text unit)
+        sampleSize = size
+        sampleUnit = unit
+    end
+
+    /* Returns the sample size the test used, or -1 if not known. */
+    action GetSampleSize returns integer
+        return sampleSize
+    end
+
+    /* Sets how many rows of the data were left out for a missing value. TestRunner and GeneralLinearModel call this. */
+    action SetLeftOut(integer value)
+        leftOut = value
+    end
+
+    /* Returns how many rows were left out for a missing value, or -1 if not known. */
+    action GetLeftOut returns integer
+        return leftOut
+    end
+
+    /* Sets the name of the output the test is about, such as "posttest" ("Score and Hours" for several). TestRunner calls this. */
+    action SetOutcome(text value)
+        outcome = value
+    end
+
+    /* Returns the name of the output the test is about, or "the output" when it isn't known. */
+    action GetOutcome returns text
+        if outcome = ""
+            return "the output"
+        end
+        return outcome
+    end
+
+    /* Sets the design in words, such as "Our model had one numerical output (Score) and one categorical input (Group)." TestRunner calls this. */
+    action SetDesignText(text value)
+        designText = value
+    end
+
+    /* Sets what the data decided, such as "Because Group had two groups, we compared two means." TestRunner calls this. */
+    action SetDecision(text value)
+        decisionText = value
+    end
+
+    /* Returns what the data decided, in words, or "". */
+    action GetDecision returns text
+        return decisionText
+    end
+
+    /*
+        Sets what the descriptive statistics describe: the output's name for
+        groups ("" when each summary is its own variable), and whether they
+        are ranks (medians and interquartile ranges). TestRunner
+        calls this.
+    */
+    action SetDescriptives(text name, boolean ranked)
+        descriptiveName = name
+        rankedDescriptives = ranked
+    end
+
+    /* Adds one group's or variable's descriptive statistics. TestRunner calls this. */
+    action AddDescriptive(Descriptives summary)
+        descriptives:Add(summary)
+    end
+
+    /* Returns the descriptive statistics, one for each group or variable. */
+    action GetDescriptives returns Array<Descriptives>
+        return descriptives
+    end
+
+    /* Returns the name of what the descriptive statistics describe, or "" when each is its own variable. */
+    action GetDescriptiveName returns text
+        return descriptiveName
+    end
+
+    /* Adds one cell of a categorical output's counts. TestRunner calls this. */
+    action AddCategoryCount(CategoryFrequency cell)
+        categoryCounts:Add(cell)
+    end
+
+    /* Returns a categorical output's counts, one for each category in each group. */
+    action GetCategoryCounts returns Array<CategoryFrequency>
+        return categoryCounts
+    end
+
+    /* Returns the notes, or an empty text. */
+    action GetNotes returns text
+        return notes
+    end
+
+    /* Returns true if the test has a model significance (see the class description). */
+    action HasModelSignificance returns boolean
+        return modelSignificance
+    end
+
+    /* Returns the model significance's p-value, or NaN without one. */
+    action GetModelSignificance returns number
+        return significance
+    end
+
+    /* Returns the name of the model significance's statistic, such as "t" or "F". */
+    action GetStatisticName returns text
+        return statisticName
+    end
+
+    /* Returns the model significance's statistic, or NaN without one. */
+    action GetStatistic returns number
+        return statistic
+    end
+
+    /* Returns the model significance's degrees of freedom (an F test's numerator), or NaN without one. */
+    action GetDegreesOfFreedom returns number
+        return degreesOfFreedom
+    end
+
+    /* Returns an F test's denominator degrees of freedom, or NaN. */
+    action GetDenominatorDegreesOfFreedom returns number
+        return denominatorDegreesOfFreedom
+    end
+
+    /* Returns the effect size's name, such as "Cohen's d", or an empty text. */
+    action GetEffectSizeName returns text
+        return effectSizeName
+    end
+
+    /* Returns the effect size, or NaN. */
+    action GetEffectSize returns number
+        return effectSize
+    end
+end

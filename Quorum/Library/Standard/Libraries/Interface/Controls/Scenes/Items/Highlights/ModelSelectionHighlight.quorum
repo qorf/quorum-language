@@ -14,6 +14,11 @@ use Libraries.Interface.Controls.Scenes.Items.EditorModel
 */
 class ModelSelectionHighlight is SelectionHighlight3D
 
+    on create
+        // What screen readers call it, instead of a generic item.
+        SetAccessibilityRoleDescription("model")
+    end
+
     /*
         This action retuns the item being selected as an EditorModel
     */
@@ -44,6 +49,46 @@ class ModelSelectionHighlight is SelectionHighlight3D
     end
 
     /*
+        Returns true if the selected model shows a color chosen in the
+        editor over its own colors (Override color in the Properties panel).
+        Without this, the highlight answered for itself, and was never
+        overridden.
+
+        Attribute: Returns True if the model's color is overridden
+    */
+    action IsColorOverridden returns boolean
+        EditorModel item = GetEditorModel()
+        if item not= undefined
+            return item:IsColorOverridden()
+        end
+        return false
+    end
+
+    /*
+        Shows a color over the selected model's own colors, which it keeps
+        so they can be put back. Without this, the color went on the
+        highlight's box, and the model didn't change.
+
+        Attribute: Parameter color The color to show
+    */
+    action OverrideColor(Color color)
+        EditorModel item = GetEditorModel()
+        if item not= undefined
+            item:OverrideColor(color)
+        end
+    end
+
+    /*
+        Puts the selected model's own colors back, after OverrideColor.
+    */
+    action RestoreColor
+        EditorModel item = GetEditorModel()
+        if item not= undefined
+            item:RestoreColor()
+        end
+    end
+
+    /*
         Scale adjusts the dimensions of the model on each axis. This action
         scales the model on all 3 axis based on each value in the Vector3.
         The highlight is adjusted accordingly to contain the model.
@@ -53,6 +98,13 @@ class ModelSelectionHighlight is SelectionHighlight3D
         parent:Model:Scale(vector)
         if item not= undefined
             item:Scale(vector)
+        end
+        // The box is made again at the new scale, so its edges stay thin,
+        // and put back over the model, which scaled around its origin.
+        if item not= undefined
+            Load(item, GetSceneEditor())
+        else
+            PlaceOverItem()
         end
     end
 
@@ -71,6 +123,13 @@ class ModelSelectionHighlight is SelectionHighlight3D
         if item not= undefined
             item:Scale(x, y, z)
         end
+        // The box is made again at the new scale, so its edges stay thin,
+        // and put back over the model, which scaled around its origin.
+        if item not= undefined
+            Load(item, GetSceneEditor())
+        else
+            PlaceOverItem()
+        end
     end
 
     /*
@@ -82,6 +141,13 @@ class ModelSelectionHighlight is SelectionHighlight3D
         parent:EditorItem3D:SetScaleX(scale)
         if item not= undefined
             item:SetScaleX(scale)
+        end
+        // The box is made again at the new scale, so its edges stay thin,
+        // and put back over the model, which scaled around its origin.
+        if item not= undefined
+            Load(item, GetSceneEditor())
+        else
+            PlaceOverItem()
         end
     end
 
@@ -95,6 +161,13 @@ class ModelSelectionHighlight is SelectionHighlight3D
         if item not= undefined
             item:SetScaleY(scale)
         end
+        // The box is made again at the new scale, so its edges stay thin,
+        // and put back over the model, which scaled around its origin.
+        if item not= undefined
+            Load(item, GetSceneEditor())
+        else
+            PlaceOverItem()
+        end
     end
 
     /*
@@ -106,6 +179,13 @@ class ModelSelectionHighlight is SelectionHighlight3D
         parent:EditorItem3D:SetScaleZ(scale)
         if item not= undefined
             item:SetScaleZ(scale)
+        end
+        // The box is made again at the new scale, so its edges stay thin,
+        // and put back over the model, which scaled around its origin.
+        if item not= undefined
+            Load(item, GetSceneEditor())
+        else
+            PlaceOverItem()
         end
     end
 
@@ -165,6 +245,9 @@ class ModelSelectionHighlight is SelectionHighlight3D
         end
 
         parent:EditorItem3D:SetRotation(newYaw, newPitch, newRoll)
+        // The model turned around its origin and the box around its own
+        // middle, so the box is put back over the model.
+        PlaceOverItem()
     end
 
 end

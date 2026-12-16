@@ -1,0 +1,162 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.Array
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+
+/*
+    PagesTextRanges holds one attribute table of an iWork text storage,
+    such as its paragraph styles or its links. Each entry starts at a
+    character index (counted in UTF-16 code units) and lasts until the next
+    entry. For object tables an entry's value is the identifier of the
+    object it points at, or -1 when it points at none; for paragraph data
+    tables, such as list levels, it is the entry's first number.
+*/
+class PagesTextRanges
+    /*
+        The attribute table message: its repeated entries.
+    */
+    constant integer TABLE_ENTRIES = 1
+
+    /*
+        One table entry: the character index it starts at, and its value,
+        which is a reference to an object for object tables and a number
+        for paragraph data tables.
+    */
+    constant integer ENTRY_START_INDEX = 1
+    constant integer ENTRY_OBJECT_REFERENCE = 2
+    constant integer ENTRY_PARAGRAPH_VALUE = 2
+
+    /*
+        A reference message: the identifier of the object it points at.
+    */
+    constant integer REFERENCE_IDENTIFIER = 1
+
+    Array<integer> indexes
+    Array<integer> values
+
+    /*
+        Reads a table from a storage message.
+
+        Attribute: Parameter storage The TSWP.StorageArchive message.
+        Attribute: Parameter fieldNumber The table's field number.
+        Attribute: Parameter paragraphData True for paragraph data tables, which hold numbers rather than objects.
+    */
+    action Read(ProtocolBufferMessage storage, integer fieldNumber, boolean paragraphData)
+        indexes:Empty()
+        values:Empty()
+        ProtocolBufferMessage table = storage:GetMessage(fieldNumber)
+        if table = undefined
+            return now
+        end
+        Array<ProtocolBufferMessage> entries = table:GetMessages(TABLE_ENTRIES)
+        integer i = 0
+        repeat while i < entries:GetSize()
+            ProtocolBufferMessage entry = entries:Get(i)
+            indexes:Add(entry:GetInteger(ENTRY_START_INDEX))
+            if paragraphData
+                values:Add(entry:GetInteger(ENTRY_PARAGRAPH_VALUE))
+            else
+                ProtocolBufferMessage reference = entry:GetMessage(ENTRY_OBJECT_REFERENCE)
+                if reference = undefined or not reference:Has(REFERENCE_IDENTIFIER)
+                    values:Add(-1)
+                else
+                    values:Add(reference:GetInteger(REFERENCE_IDENTIFIER))
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns how many entries the table has.
+
+        Attribute: Returns The number of entries.
+    */
+    action GetSize returns integer
+        return indexes:GetSize()
+    end
+
+    /*
+        The position of the last entry at or before a character, or -1.
+
+        Attribute: Parameter position The character index.
+        Attribute: Returns The entry's position in the table.
+    */
+    private action EntryAt(integer position) returns integer
+        integer low = 0
+        integer high = indexes:GetSize() - 1
+        integer found = -1
+        repeat while low <= high
+            integer middle = (low + high) / 2
+            if indexes:Get(middle) <= position
+                found = middle
+                low = middle + 1
+            else
+                high = middle - 1
+            end
+        end
+        return found
+    end
+
+    /*
+        Returns the value of the entry covering a character, or -1.
+
+        Attribute: Parameter position The character index.
+        Attribute: Returns The value.
+    */
+    action ValueAt(integer position) returns integer
+        integer entry = EntryAt(position)
+        if entry < 0
+            return -1
+        end
+        return values:Get(entry)
+    end
+
+    /*
+        Returns the value covering a character, where an entry with no
+        object keeps the value before it, as paragraph styles do.
+
+        Attribute: Parameter position The character index.
+        Attribute: Returns The value, or -1.
+    */
+    action CarriedValueAt(integer position) returns integer
+        integer entry = EntryAt(position)
+        repeat while entry >= 0
+            if values:Get(entry) >= 0
+                return values:Get(entry)
+            end
+            entry = entry - 1
+        end
+        return -1
+    end
+
+    /*
+        Returns the value of an entry placed exactly at a character, or -1.
+
+        Attribute: Parameter position The character index.
+        Attribute: Returns The value.
+    */
+    action ValueExactlyAt(integer position) returns integer
+        integer entry = EntryAt(position)
+        if entry < 0 or indexes:Get(entry) not= position
+            return -1
+        end
+        return values:Get(entry)
+    end
+
+    /*
+        Returns true if any entry points at an object.
+
+        Attribute: Returns True if the table is used.
+    */
+    action HasObjects returns boolean
+        integer i = 0
+        repeat while i < values:GetSize()
+            if values:Get(i) >= 0
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+end

@@ -1,0 +1,70 @@
+package Libraries.Interface.Controls.Support
+
+/*
+    TextMeasurer is how TextLayout learns the size of text. The rich text
+    box measures with the fonts it draws with, and a PDF writer can measure
+    with a TrueType font's own tables, so both break lines the same way.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Support.TextMeasurer
+    use Libraries.Interface.Controls.Support.TextLayoutFont
+
+    class FixedMeasurer is TextMeasurer
+        action GetAdvance(text character, TextLayoutFont font) returns number
+            return font:GetSize() / 2
+        end
+
+        action GetAscent(TextLayoutFont font) returns number
+            return font:GetSize() * 0.8
+        end
+
+        action GetDescent(TextLayoutFont font) returns number
+            return font:GetSize() * 0.2
+        end
+    end
+*/
+class TextMeasurer
+    /*
+        Returns how far the pen moves after drawing one character.
+
+        Attribute: Parameter character One character.
+        Attribute: Parameter font The font.
+        Attribute: Returns The width, in the same units as the font's size.
+    */
+    blueprint action GetAdvance(text character, TextLayoutFont font) returns number
+
+    /*
+        Returns how far the font's tallest letters reach above the baseline.
+
+        Attribute: Parameter font The font.
+        Attribute: Returns The height above the baseline.
+    */
+    blueprint action GetAscent(TextLayoutFont font) returns number
+
+    /*
+        Returns how far the font's letters reach below the baseline, as a
+        positive number.
+
+        Attribute: Parameter font The font.
+        Attribute: Returns The depth below the baseline.
+    */
+    blueprint action GetDescent(TextLayoutFont font) returns number
+
+    /*
+        Returns the width of some text. Measurers may override this to
+        include kerning.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter font The font.
+        Attribute: Returns The width.
+    */
+    action GetWidth(text value, TextLayoutFont font) returns number
+        number width = 0
+        integer i = 0
+        repeat while i < value:GetSize()
+            width = width + GetAdvance(value:GetCharacter(i), font)
+            i = i + 1
+        end
+        return width
+    end
+end

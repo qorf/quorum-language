@@ -1,0 +1,106 @@
+package Libraries.Compute.Statistics.Decisions.Results.Means
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Parts.Descriptives
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareSeveralMeansUnequalVariancesResult class is the result of
+    Welch's one-way analysis of variance (Welch's ANOVA).
+
+    Welch's one-way analysis of variance: whether three or more independent
+    groups' means differ, without assuming equal variances
+    (AssumeEqualVariances(false)). From CompareMeans:CompareSeveralMeans.
+
+    The model's significance: Welch's F, with its numerator and (fractional)
+    denominator degrees of freedom.
+
+    A TestResultListener receives it in VisitCompareSeveralMeansUnequalVariances.
+
+    How a design leads here:
+        - the variables: categorical or repeated inputs and one numerical
+          output, so Choose picks a comparison of means (TestChoice
+          COMPARE_MEANS);
+        - the data: one input with three or more groups;
+        - the options: AssumeEqualVariances(false) gives Welch's ANOVA.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.PreparedTest
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralMeansUnequalVariancesResult
+
+    // an imaginary study's data: Group has three groups (Reading, Video and Tutor), Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    PreparedTest test = design:GetPreparedTest(frame)
+    test:AssumeEqualVariances(false)
+    TestResult result = test:Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareSeveralMeansUnequalVariancesResult anova = cast(CompareSeveralMeansUnequalVariancesResult, result)
+    output "Welch's F = " + anova:GetStatistic() + ", omega squared " + anova:GetOmegaSquared()
+*/
+class CompareSeveralMeansUnequalVariancesResult is TestResult
+    number omegaSquared = 0
+    Array<Descriptives> groups
+
+    on create
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        omegaSquared = notANumber
+    end
+
+    action SetOmegaSquared(number value)
+        omegaSquared = value
+    end
+
+    /* Returns omega squared, as the standard library computes it, or NaN. */
+    action GetOmegaSquared returns number
+        return omegaSquared
+    end
+
+    action AddGroup(Descriptives group)
+        groups:Add(group)
+    end
+
+    /* Returns the groups compared, with what the standard library gave for each (sizes, means, medians). */
+    action GetGroups returns Array<Descriptives>
+        return groups
+    end
+
+    /* Returns Welch's F with its (fractional) degrees of freedom, p and omega squared (no standard interval). */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if not HasModelSignificance()
+            return ""
+        end
+        text verdict = " did not differ significantly"
+        if apa:IsSignificant(GetModelSignificance())
+            verdict = " differed significantly"
+        end
+        text result = "The mean of " + GetOutcome() + verdict + " across the groups, F(" + apa:Whole(GetDegreesOfFreedom()) + ", " +
+            apa:Whole(GetDenominatorDegreesOfFreedom()) + ") = " + apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance())
+        number omega = GetOmegaSquared()
+        if omega = omega
+            result = result + ", ω² = " + apa:Proportion(omega)
+        end
+        return result + "."
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Welch's analysis of variance (ANOVA)"
+    end
+
+    /* Calls the listener's VisitCompareSeveralMeansUnequalVariances. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareSeveralMeansUnequalVariances(me)
+    end
+end

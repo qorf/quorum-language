@@ -9,12 +9,17 @@ use Libraries.Game.Graphics.Models.Data.MeshData
 use Libraries.Containers.Number32BitArray
 use Libraries.Game.Graphics.Models.Data.Animation
 use Libraries.Game.Graphics.Models.Data.Animations
+use Libraries.Game.Graphics.Models.Data.ModelLightData
 
 class ModelBlueprintVulkan is ModelBlueprint
     text key = undefined
     ModelData data = undefined
     Array<MeshVulkan> meshes = undefined
     Array<MaterialVulkan> materials = undefined
+
+    // Whether a material is two-sided, found once the materials are set.
+    boolean twoSided = false
+    boolean twoSidedChecked = false
     Array<Array<AnimationFrameVulkan>> animationFrames = undefined
     
     // An additional animation frame that represents the bind pose -- i.e., no animation is performed. Used to allow the animation layer to apply base model transforms without animation.
@@ -22,18 +27,21 @@ class ModelBlueprintVulkan is ModelBlueprint
     
     BoundingBox boundingBox
 
-    // How many models have this blueprint loaded (Item 33).
+    // How many models have this blueprint loaded.
     integer userCount = 0
 
-    // True once the blueprint's GPU memory has been freed (Item 33).
+    // True once the blueprint's GPU memory has been freed.
     boolean released = false
+
+    // The lights read from the model file, kept after the data is released.
+    Array<ModelLightData> lights = undefined
     
     on create
         boundingBox:Invalidate()
     end
     
 action HasAnimations returns boolean
-        // A released blueprint has let go of its data (Item 33).
+        // A released blueprint has let go of its data.
         if data = undefined
             return false
         end
@@ -76,6 +84,27 @@ Animations animations = data:GetAnimations()
     action SetData(ModelData data)
         me:data = data
     end
+
+    /*
+    This action returns the lights read from the model file the blueprint
+    was made from, or undefined if it has none. Model:Load
+    turns each into a light on the model.
+
+    Attribute: Returns The file's lights, or undefined.
+    */
+    action GetLights returns Array<ModelLightData>
+        return lights
+    end
+
+    /*
+    This action sets the lights read from the model file.
+    The model manager calls it when it makes the blueprint.
+
+    Attribute: Parameter lights The file's lights, or undefined.
+    */
+    action SetLights(Array<ModelLightData> lights)
+        me:lights = lights
+    end
     
     action GetDimensions returns Vector3
         if boundingBox:IsValid() = false
@@ -98,52 +127,90 @@ Animations animations = data:GetAnimations()
     encapsulate the bounds of this Model.
     */
     action ExtendBoundingBox(BoundingBox box) returns BoundingBox
+        integer i = 0
+        repeat while i < data:GetMeshes():GetSize()
+            ExtendBoundingBox(box, i)
+            i = i + 1
+        end
+        return box
+    end
+
+    /*
+    This action expands a BoundingBox to take in one part (mesh) of the
+    model, such as to leave out a hidden part (Model's SetPartShown).
+
+    Attribute: Parameter box The BoundingBox to extend.
+    Attribute: Parameter part The part, from 0.
+    Attribute: Returns The given BoundingBox.
+    */
+    action ExtendBoundingBox(BoundingBox box, integer part) returns BoundingBox
+        if part < 0 or part >= data:GetMeshes():GetSize()
+            return box
+        end
         number minX = box:GetMinimum():GetX()
         number minY = box:GetMinimum():GetY()
         number minZ = box:GetMinimum():GetZ()
         number maxX = box:GetMaximum():GetX()
         number maxY = box:GetMaximum():GetY()
         number maxZ = box:GetMaximum():GetZ()
-        
-        integer i = 0
-        repeat while i < data:GetMeshes():GetSize()
-            MeshData mesh = data:GetMeshes():Get(i)
-            Number32BitArray positions = mesh:GetVertices()
-            integer j = 0
-            repeat while j < positions:GetSize()
-                number x = positions:Get(j)
-                number y = positions:Get(j + 1)
-                number z = positions:Get(j + 2)
-                
-                if x < minX
-                    minX = x
-                elseif x > maxX
-                    maxX = x
-                end
-                if y < minY
-                    minY = y
-                elseif y > maxY
-                    maxY = y
-                end
-                if z < minZ
-                    minZ = z
-                elseif z > maxZ
-                    maxZ = z
-                end
-                
-                j = j + 3
+
+        MeshData mesh = data:GetMeshes():Get(part)
+        Number32BitArray positions = mesh:GetVertices()
+        integer j = 0
+        repeat while j < positions:GetSize()
+            number x = positions:Get(j)
+            number y = positions:Get(j + 1)
+            number z = positions:Get(j + 2)
+
+            // A point can be both the smallest and the largest so far,
+            // such as the first, so each is checked on its own.
+            if x < minX
+                minX = x
             end
-            
-            i = i + 1
+            if x > maxX
+                maxX = x
+            end
+            if y < minY
+                minY = y
+            end
+            if y > maxY
+                maxY = y
+            end
+            if z < minZ
+                minZ = z
+            end
+            if z > maxZ
+                maxZ = z
+            end
+
+            j = j + 3
         end
-        
+
         Vector3 min
         min:Set(minX, minY, minZ)
         Vector3 max
         max:Set(maxX, maxY, maxZ)
-        
+
         box:Set(min, max)
         return box
+    end
+
+    /*
+    This action returns the name a part (mesh) of the model has in its
+    file, such as "Fabric", or "" if it has none.
+
+    Attribute: Parameter part The part, from 0.
+    Attribute: Returns The name.
+    */
+    action GetPartName(integer part) returns text
+        if data = undefined or part < 0 or part >= data:GetMeshes():GetSize()
+            return ""
+        end
+        text name = data:GetMeshes():Get(part):GetName()
+        if name = undefined
+            return ""
+        end
+        return name
     end
 
     action GetMeshes returns Array<MeshVulkan>
@@ -160,6 +227,89 @@ Animations animations = data:GetAnimations()
 
     action SetMaterials(Array<MaterialVulkan> materials)
         me:materials = materials
+        twoSidedChecked = false
+    end
+
+    /*
+    This action returns true if any of the blueprint's materials lets light
+    through, so the painter copies what is behind
+    before drawing its see-through meshes.
+
+    Attribute: Returns True if a material has transmission.
+    */
+    action HasTransmissiveMaterial returns boolean
+        if materials = undefined
+            return false
+        end
+        integer i = 0
+        repeat while i < materials:GetSize()
+            MaterialVulkan material = materials:Get(i)
+            if material not= undefined and material:IsTransmissive()
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+    This action returns true if some of the blueprint's meshes have a
+    see-through material and others an opaque one, as a lamp with a glass
+    or paper shade. The painter then
+    draws the opaque meshes in the scene pass, where they hide one another,
+    and only the see-through ones after the lighting. It is worked out each
+    time, as the materials only know once they are loaded; the painter only
+    asks for see-through models.
+
+    Attribute: Returns True if the meshes are partly see-through.
+    */
+    action IsPartlySeeThrough returns boolean
+        if meshes = undefined or meshes:IsEmpty()
+            return false
+        end
+        boolean anySeeThrough = false
+        boolean anyOpaque = false
+        integer i = 0
+        repeat while i < meshes:GetSize()
+            MeshVulkan mesh = meshes:Get(i)
+            if mesh not= undefined
+                MaterialVulkan material = mesh:GetMaterial()
+                if material not= undefined and material:IsSeeThrough()
+                    anySeeThrough = true
+                else
+                    anyOpaque = true
+                end
+            end
+            i = i + 1
+        end
+        return anySeeThrough and anyOpaque
+    end
+
+    /*
+    This action returns true if any of the blueprint's materials is
+    two-sided, so the painter draws its models without hiding the backs of
+    faces.
+
+    Attribute: Returns True if a material is two-sided.
+    */
+    action HasTwoSidedMaterial returns boolean
+        if twoSidedChecked
+            return twoSided
+        end
+        if materials = undefined or materials:IsEmpty()
+            return false
+        end
+        twoSided = false
+        integer i = 0
+        repeat while i < materials:GetSize()
+            MaterialVulkan material = materials:Get(i)
+            if material not= undefined and material:IsTwoSided()
+                twoSided = true
+            end
+            i = i + 1
+        end
+        twoSidedChecked = true
+        return twoSided
     end
     
     action GetMeshCount returns integer
@@ -257,7 +407,7 @@ Animations animations = data:GetAnimations()
             bindPoseAnimationFrame:Release()
         end
         // Each blueprint makes its own materials, so nothing else holds
-        // them (Item 34).
+        // them.
         if materials not= undefined
             i = 0
             repeat while i < materials:GetSize()

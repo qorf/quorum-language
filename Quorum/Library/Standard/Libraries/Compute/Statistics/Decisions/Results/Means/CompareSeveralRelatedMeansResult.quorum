@@ -1,0 +1,62 @@
+package Libraries.Compute.Statistics.Decisions.Results.Means
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareSeveralRelatedMeansResult class is the result of the one-way
+    repeated measures analysis of variance (one-way repeated measures
+    ANOVA).
+
+    The one-way repeated measures analysis of variance: whether the means of
+    three or more measurements of the same subjects differ. From
+    CompareMeans:CompareSeveralRelatedMeans; its row has Mauchly's test and
+    the sphericity corrections.
+
+    The model's significance: the within-subjects factor's F test
+    (uncorrected; its row has the corrected p-values).
+
+    A TestResultListener receives it in
+    VisitCompareSeveralRelatedMeans.
+
+    How a design leads here:
+        - the variables: categorical or repeated inputs and one numerical
+          output, so Choose picks a comparison of means (TestChoice
+          COMPARE_MEANS);
+        - the design: one repeated input (with SetSubjectIdentifier) and
+          no categorical input;
+        - the data: the repeated input has three or more levels, so the
+          one-way repeated measures ANOVA, with Mauchly's test in its row.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralRelatedMeansResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+
+    // an imaginary study's data: each Person measured in three Sessions, Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareSeveralRelatedMeansResult anova = cast(CompareSeveralRelatedMeansResult, result)
+    EffectTest row = anova:GetRow("Session")
+    output "F = " + row:GetF() + ", Greenhouse-Geisser p = " + row:GetGreenhouseGeisserProbability()
+*/
+class CompareSeveralRelatedMeansResult is CompareMeansTableResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "one-way repeated measures analysis of variance (ANOVA)"
+    end
+
+    /* Calls the listener's VisitCompareSeveralRelatedMeans. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareSeveralRelatedMeans(me)
+    end
+end

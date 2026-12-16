@@ -3,6 +3,7 @@ package Libraries.Compute.Statistics.Calculations
 use Libraries.Compute.Statistics.DataFrameColumn
 use Libraries.Compute.Statistics.DataFrameColumnCalculation
 use Libraries.Compute.Vector
+use Libraries.Containers.Array
 
 /*
     This class calculates the median of a particular DataFrameColumn. 
@@ -34,21 +35,29 @@ class Median is DataFrameColumnCalculation
     end
     
     action Calculate(DataFrameColumn column)
-        if column:CanConvertToVector()
-            Vector v = column:ConvertToVector()
-            v:Sort()
-            size = v:GetSize()
-            if size = 1 or size = 2
-                median = v:Get(0)
-                return now
-            end
-            if size mod 2 = 1
-                median = v:Get(size / 2)
-            else
-                median = 0.5 * (v:Get((size / 2) + 1) + v:Get(size / 2))
-            end
-        else
+        if not column:CanConvertToVector()
             return now
+        end
+        // Only the defined values: a missing cell is left out, as R's
+        // median(x, na.rm = TRUE) and pandas leave it out.
+        Array<number> values
+        integer i = 0
+        repeat while i < column:GetSize()
+            if not column:IsUndefined(i)
+                values:Add(column:GetAsNumber(i))
+            end
+            i = i + 1
+        end
+        values:Sort()
+        size = values:GetSize()
+        if size = 0
+            median = median:GetNotANumberValue()
+        elseif size mod 2 = 1
+            // the middle value, counting from 0
+            median = values:Get(size / 2)
+        else
+            // the average of the middle two, counting from 0
+            median = 0.5 * (values:Get((size / 2) - 1) + values:Get(size / 2))
         end
     end
 

@@ -1,0 +1,66 @@
+package Libraries.Compute.Statistics.Decisions.Results.Checks
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareSeveralVariancesResult class is the result of the Brown-
+    Forsythe test of equal variances (Levene's test around the median).
+
+    The Brown-Forsythe test: Levene's test with each group's median as the
+    center (the standard library's default), more robust to skewed data.
+    From CompareVariances.
+
+    The model's significance: F, with (groups - 1) and (n - groups) degrees
+    of freedom, and its p-value.
+
+    A TestResultListener receives it in VisitCompareSeveralVariances.
+
+    How a design leads here:
+        - the kind: GetVarianceCheck (PreparedTest's CHECK_VARIANCES),
+          or the step before a t-test or ANOVA of independent groups (its
+          GetBefore), unless IncludeAssumptionChecks(false);
+        - the design: categorical inputs and one numerical output;
+        - the options: UseMeanAsCenter not set: each group's median is the
+          center (with it, Levene's test).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareSeveralVariancesResult
+
+    // an imaginary study's data: Group has three groups (Reading, Video and Tutor), Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:GetVarianceCheck(frame):Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareSeveralVariancesResult variances = cast(CompareSeveralVariancesResult, result)
+    output "F = " + variances:GetStatistic() + ", p = " + variances:GetModelSignificance()
+*/
+class CompareSeveralVariancesResult is TestResult
+
+    /* Returns the check of equal variances in APA style. */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if not HasModelSignificance()
+            return ""
+        end
+        text verdict = " found that the variances did not differ significantly across the groups"
+        if apa:IsSignificant(GetModelSignificance())
+            verdict = " found that the variances differed significantly across the groups"
+        end
+        return "The Brown-Forsythe test" + verdict + ", F(" + apa:Whole(GetDegreesOfFreedom()) + ", " + apa:Whole(GetDenominatorDegreesOfFreedom()) + ") = " +
+            apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance()) + "."
+    end
+
+    /* Calls the listener's VisitCompareSeveralVariances. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareSeveralVariances(me)
+    end
+end

@@ -47,16 +47,41 @@ public class FreeTypeStrategy
     */
     private final long[] bitmapData = new long[6];
     
-    public void LoadFontNative(String fontFile)
+    /*
+        Loads a face of a font file. faceIndex picks the face of a TrueType
+        collection (.ttc), counting from 0. If style isn't empty, the face
+        whose style name matches it (ignoring case), such as "Bold", is used
+        instead, and faceIndex is the fallback when none matches.
+    */
+    public void LoadFontNative(String fontFile, int faceIndex, String style)
     {   
         if (libHandle == 0)
             libHandle = InitFreeType();
         
-        // We can now use our fontFile string to load the face.
-        faceHandle = LoadFontC(libHandle, fontFile);
+        faceHandle = LoadFontC(libHandle, fontFile, faceIndex);
         
         if (faceHandle == 0)
             throw new RuntimeException("Could not load font!");
+
+        if (style != null && !style.isEmpty() && !style.equalsIgnoreCase(GetStyleName(faceHandle)))
+        {
+            int count = GetFaceCountC(faceHandle);
+            for (int i = 0; i < count; i++)
+            {
+                if (i == faceIndex)
+                    continue;
+                long candidate = LoadFontC(libHandle, fontFile, i);
+                if (candidate == 0)
+                    continue;
+                if (style.equalsIgnoreCase(GetStyleName(candidate)))
+                {
+                    DisposeC(faceHandle);
+                    faceHandle = candidate;
+                    break;
+                }
+                DisposeC(candidate);
+            }
+        }
         
         // After loading our font, we should set its initial color and size.
         quorum.Libraries.Game.Graphics.Fonts.FontStrategy_ quorumFont = (quorum.Libraries.Game.Graphics.Fonts.FontStrategy_)me_;
@@ -95,7 +120,13 @@ public class FreeTypeStrategy
        necessary. */
     private native long InitFreeType();
     
-    private native long LoadFontC(long library, String pathName);
+    private native long LoadFontC(long library, String pathName, int faceIndex);
+
+    /* The number of faces in the opened font's file: more than 1 for a .ttc. */
+    private native int GetFaceCountC(long face);
+
+    /* The face's style name, such as "Bold Italic", or "" if unknown. */
+    private native String GetStyleName(long face);
     
     private native void SetSizeC(long face, int size);
     
@@ -111,7 +142,7 @@ public class FreeTypeStrategy
     
         LoadBitmap will also return a bitmap as a ByteBuffer so it can be drawn.
     */
-    private native ByteBuffer LoadBitmap(long[] data, char glyph, long handle);
+    private native ByteBuffer LoadBitmap(long[] data, int codePoint, long handle);
 
     /* The data parameter will contain the following information after a call to LoadBitmap:
         [0] : The distance from the cursor to the left side of the bitmap.
@@ -128,11 +159,12 @@ public class FreeTypeStrategy
         positive if the pixel is outside the bounds of the glyph and negative if the
         pixel is inside the glyph.
     */
-    private native ByteBuffer LoadSDFBitmap(long[] data, char glyph, long handle);
+    private native ByteBuffer LoadSDFBitmap(long[] data, int codePoint, long handle);
 
     public quorum.Libraries.Game.Graphics.Glyph_ GetGlyphNative(String character)
     {
-        char target = character.charAt(0);
+        /* The whole code point, so characters above U+FFFF (two Java chars) load too. */
+        int target = character.codePointAt(0);
         quorum.Libraries.Game.Graphics.Glyph glyph = new quorum.Libraries.Game.Graphics.Glyph();
         
         ByteBuffer rawBitmap = LoadBitmap(bitmapData, target, faceHandle);
@@ -181,7 +213,8 @@ public class FreeTypeStrategy
 
     public quorum.Libraries.Game.Graphics.Glyph_ GetBorderedGlyphNative(String character)
     {
-        char target = character.charAt(0);
+        /* The whole code point, so characters above U+FFFF (two Java chars) load too. */
+        int target = character.codePointAt(0);
         quorum.Libraries.Game.Graphics.Glyph glyph = new quorum.Libraries.Game.Graphics.Glyph();
 
         ByteBuffer rawBitmap = LoadSDFBitmap(bitmapData, target, faceHandle);

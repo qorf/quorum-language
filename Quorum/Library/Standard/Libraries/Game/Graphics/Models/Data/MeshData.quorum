@@ -4,6 +4,8 @@ use Libraries.Containers.Number32BitArray
 use Libraries.Containers.Integer32BitArray
 
 class MeshData
+    // The mesh's name in the model file, or "" if it has none.
+    text name = ""
     integer materialIndex = -1
     Number32BitArray vertices = undefined
     Number32BitArray normals = undefined
@@ -11,12 +13,55 @@ class MeshData
     Number32BitArray bitangents = undefined
     Number32BitArray textureCoordinates = undefined
     Integer32BitArray indices = undefined
+
+    // Each vertex's color, four numbers (red, green, blue, alpha) per vertex,
+    // when the model file has them; undefined otherwise.
+    Number32BitArray colors = undefined
+
+    /*
+    This action returns each vertex's color, four numbers per vertex, or
+    undefined if the mesh has none.
+
+    Attribute: Returns The colors.
+    */
+    action GetColors returns Number32BitArray
+        return colors
+    end
+
+    /*
+    This action sets each vertex's color, four numbers (red, green, blue,
+    alpha) per vertex.
+
+    Attribute: Parameter vertexColors The colors, or undefined for none.
+    */
+    action SetColors(Number32BitArray vertexColors)
+        colors = vertexColors
+    end
     action GetMaterialIndex returns integer
         return materialIndex
     end
 
     action SetMaterialIndex(integer materialIndex)
         me:materialIndex = materialIndex
+    end
+
+    /*
+    This action returns the mesh's name in the model file, or an empty
+    text if the file gives none.
+
+    Attribute: Returns The name.
+    */
+    action GetName returns text
+        return name
+    end
+
+    /*
+    This action sets the mesh's name.
+
+    Attribute: Parameter value The name.
+    */
+    action SetName(text value)
+        name = value
     end
 
     action GetVertices returns Number32BitArray

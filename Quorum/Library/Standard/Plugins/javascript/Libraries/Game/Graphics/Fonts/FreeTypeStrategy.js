@@ -17,13 +17,15 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
 		// NYI
 	};
 
-	this.LoadFontNative$quorum_text = function (fontName) {
+	// faceIndex picks the face of a font collection, from 0. The style is
+	// not used in the browser.
+	this.LoadFontNative$quorum_text$quorum_integer$quorum_text = function (fontName, faceIndex, style) {
 
-		var loadFontNativeC = Module.cwrap('LoadFontC', 'number', ['string']);
-		var loadFontNativeResult = loadFontNativeC("fonts/" + fontName + ".otf");
+		var loadFontNativeC = Module.cwrap('LoadFontC', 'number', ['string', 'number']);
+		var loadFontNativeResult = loadFontNativeC("fonts/" + fontName + ".otf", faceIndex);
 		if (loadFontNativeResult == 1) {
 			// error loading font as ttf try otf
-		    loadFontNativeResult = loadFontNativeC("fonts/" + fontName + ".ttf");
+		    loadFontNativeResult = loadFontNativeC("fonts/" + fontName + ".ttf", faceIndex);
 			// no ttf or otf loading failed
 			if (loadFontNativeResult == 1) {
 				console.log('Error loading font:' + fontName);
@@ -68,8 +70,9 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
 		var glyph = new quorum_Libraries_Game_Graphics_Glyph_();
 		this.SetSizeNative$quorum_integer(this.me_.GetSize());
 		// Load character into FreeType
-		var loadChar = Module.cwrap('loadCharC', 'number', ['string']);
-		var loadCharResult = loadChar(character);
+		// The whole code point, so characters above U+FFFF load too.
+		var loadChar = Module.cwrap('loadCharC', 'number', ['number']);
+		var loadCharResult = loadChar(character.codePointAt(0));
 		if (loadCharResult == 1) {
 			// error loading glyph
 			console.log('Error loading glyph.');
@@ -133,13 +136,9 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
 			format.SetValue$quorum_integer(format.Get_Libraries_Game_Graphics_Format__RGBA8888_());
 			map.LoadFromByteBuffer(rgbaBuffer, bitmapData[3], bitmapData[2], format);
 
-			// Create File texture data
-			var texData = new quorum_Libraries_Game_Graphics_FileTextureData_();
-			texData.InitializeFileTextureData$quorum_Libraries_System_File$quorum_Libraries_Game_Graphics_PixelMap$quorum_Libraries_Game_Graphics_Format$quorum_boolean(null, pixmap, null, false);
-
 			// Create texture
 			var texture = new quorum_Libraries_Game_Graphics_Texture_();
-			texture.LoadFromTextureData$quorum_Libraries_Game_Graphics_TextureData(texData);
+			texture.LoadFromPixelMap$quorum_Libraries_Game_Graphics_PixelMap(pixmap);
 
 			// Create color
 			var c = new quorum_Libraries_Game_Graphics_Color_();
@@ -172,8 +171,9 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
     		var glyph = new quorum_Libraries_Game_Graphics_Glyph_();
     		this.SetSizeNative$quorum_integer(this.me_.GetSize());
     		// Load character into FreeType
-    		var loadChar = Module.cwrap('loadSDFCharC', 'number', ['string']);
-    		var loadCharResult = loadChar(character);
+    		// The whole code point, so characters above U+FFFF load too.
+    		var loadChar = Module.cwrap('loadSDFCharC', 'number', ['number']);
+    		var loadCharResult = loadChar(character.codePointAt(0));
     		if (loadCharResult == 1) {
     			// error loading glyph
     			console.log('Error loading glyph.');
@@ -235,15 +235,11 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
     			var map = pixmap.plugin_;
     			var format = new quorum_Libraries_Game_Graphics_Format_();
     			format.SetValue$quorum_integer(format.Get_Libraries_Game_Graphics_Format__RGBA8888_());
-    			map.LoadFromFontBitmap(rgbaBuffer, bitmapData[3], bitmapData[2], format);
-
-    			// Create File texture data
-    			var texData = new quorum_Libraries_Game_Graphics_FileTextureData_();
-    			texData.InitializeFileTextureData$quorum_Libraries_System_File$quorum_Libraries_Game_Graphics_PixelMap$quorum_Libraries_Game_Graphics_Format$quorum_boolean(null, pixmap, null, false);
+    			map.LoadFromByteBuffer(rgbaBuffer, bitmapData[3], bitmapData[2], format);
 
     			// Create texture
     			var texture = new quorum_Libraries_Game_Graphics_Texture_();
-    			texture.LoadFromTextureData$quorum_Libraries_Game_Graphics_TextureData(texData);
+    			texture.LoadFromPixelMap$quorum_Libraries_Game_Graphics_PixelMap(pixmap);
 
     			// Create color
     			var c = new quorum_Libraries_Game_Graphics_Color_();
@@ -272,8 +268,8 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
     	};
 
 	this.GetKerning$quorum_text$quorum_text = function (currentCharacter, nextCharacter) {
-		var GetKerningC = Module.cwrap('GetKerningC', 'number', ['string', 'string']);
-		return GetKerningC(currentCharacter, nextCharacter);
+		var GetKerningC = Module.cwrap('GetKerningC', 'number', ['number', 'number']);
+		return GetKerningC(currentCharacter.codePointAt(0), nextCharacter.codePointAt(0));
 	};
 
 	this.FinishedLoading = function () {
@@ -531,13 +527,9 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
 		format.SetValue$quorum_integer(format.Get_Libraries_Game_Graphics_Format__RGBA8888_());
 		map.LoadFromByteBuffer(destination, totalWidth, totalHeight, format);
 
-		// Create File texture data
-		var texData = new quorum_Libraries_Game_Graphics_FileTextureData_();
-		texData.InitializeFileTextureData$quorum_Libraries_System_File$quorum_Libraries_Game_Graphics_PixelMap$quorum_Libraries_Game_Graphics_Format$quorum_boolean(null, pixmap, null, false);
-
 		// Create texture
 		var texture = new quorum_Libraries_Game_Graphics_Texture_();
-		texture.LoadFromTextureData$quorum_Libraries_Game_Graphics_TextureData(texData);
+		texture.LoadFromPixelMap$quorum_Libraries_Game_Graphics_PixelMap(pixmap);
 
 		// Create color
 		var c = new quorum_Libraries_Game_Graphics_Color_();
@@ -570,13 +562,13 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
 	};
 
 	this.SystemGetUnderlinePosition = function () {
-		var GetMaximumAscentC = Module.cwrap('GetMaximumAscentC', 'number', null);
-		return (GetMaximumAscentC() >> 6);
+		var GetUnderlinePositionC = Module.cwrap('GetUnderlinePositionC', 'number', null);
+		return (GetUnderlinePositionC() >> 6);
 	};
 
 	this.SystemGetUnderlineThickness = function () {
-		var GetUnderlinePositionC = Module.cwrap('GetUnderlinePositionC', 'number', null);
-		return (GetUnderlinePositionC() >> 6);
+		var GetUnderlineThicknessC = Module.cwrap('GetUnderlineThicknessC', 'number', null);
+		return (GetUnderlineThicknessC() >> 6);
 	};
 
 	this.GetLineHeight = function () {

@@ -1,0 +1,83 @@
+package Libraries.Compute.Statistics.Decisions.Results.Models
+
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareMultivariateMeansResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateEffectTest
+use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateStatistic
+
+/*
+    The CompareMeansOfSeveralOutputsWithControlResult class is the result of
+    the multivariate analysis of covariance (MANCOVA).
+
+    The multivariate analysis of covariance (MANCOVA): several numerical
+    outputs, categorical inputs and control variables, each effect tested
+    with the others held constant (Type II), with Wilks' lambda, Pillai's
+    trace, the Hotelling-Lawley trace and Roy's greatest root and their F
+    approximations, as statsmodels gives them. From the Models package's
+    GeneralLinearModel.
+
+    The model's significance: none: a MANCOVA has one test for each effect
+    and no single overall test, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareMeansOfSeveralOutputsWithControl.
+
+    How a design leads here:
+        - the variables: categorical inputs, control variables and two or
+          more numerical outputs, so Choose picks a multivariate analysis
+          of covariance (MANCOVA);
+        - the models: fitted by the Models package's GeneralLinearModel (Type II).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Models.CompareMeansOfSeveralOutputsWithControlResult
+
+    // an imaginary study's data: Group is categorical; Pretest, Score and Hours are numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalControl("Pretest")
+    design:AddNumericalOutput("Score")
+    design:AddNumericalOutput("Hours")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareMeansOfSeveralOutputsWithControlResult mancova = cast(CompareMeansOfSeveralOutputsWithControlResult, result)
+    output mancova:GetRows():GetSize() + " effects tested"
+*/
+class CompareMeansOfSeveralOutputsWithControlResult is CompareMultivariateMeansResult
+    /* Returns the result in words: for each effect, the four statistics. */
+    action GetSummary returns text
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        Array<MultivariateEffectTest> rows = GetRows()
+        text result = "Multivariate analysis of covariance of " + GetOutputCount() + " outputs (Type II, " + GetObservations() + " rows, " +
+            GetResidualDegreesOfFreedom() + " residual degrees of freedom)" + lineFeed
+        integer i = 0
+        repeat while i < rows:GetSize()
+            MultivariateEffectTest row = rows:Get(i)
+            result = result + row:GetName() + " (" + row:GetDegreesOfFreedom() + " degrees of freedom):" + lineFeed
+            Array<MultivariateStatistic> statistics = row:GetStatistics()
+            integer k = 0
+            repeat while k < statistics:GetSize()
+                result = result + "    " + statistics:Get(k):ToText() + lineFeed
+                k = k + 1
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "multivariate analysis of covariance (MANCOVA)"
+    end
+
+    /* Calls the listener's VisitCompareMeansOfSeveralOutputsWithControl. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareMeansOfSeveralOutputsWithControl(me)
+    end
+end

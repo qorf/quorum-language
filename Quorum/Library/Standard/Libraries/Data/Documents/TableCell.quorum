@@ -1,0 +1,202 @@
+package Libraries.Data.Documents
+
+/*
+    TableCell is one cell of a TableRow. It holds blocks, usually one
+    Paragraph. A cell can span more than one column or row, and can be a
+    header cell, which names its column or row.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    TableCell cell
+    Paragraph paragraph
+    cell:Add(paragraph)
+*/
+class TableCell is DocumentNode
+    boolean header = false
+    integer alignment = 0
+    integer columnSpan = 1
+    integer rowSpan = 1
+
+    /*
+        Returns whether the cell names its column or row.
+
+        Attribute: Returns The value.
+    */
+    action IsHeader returns boolean
+        return header
+    end
+
+    /*
+        Sets whether the cell names its column or row.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetHeader(boolean newValue)
+        header = newValue
+    end
+
+    /*
+        Returns true if the cell is a header cell: it is marked as one, or
+        it is in a header row. Writers use this rather than IsHeader, so
+        both ways of marking headers give the same result.
+
+        Attribute: Returns Whether the cell is a header cell.
+    */
+    action IsHeaderCell returns boolean
+        if header
+            return true
+        end
+        DocumentNode row = GetParentNode()
+        if row not= undefined and row is TableRow
+            TableRow tableRow = cast(TableRow, row)
+            return tableRow:IsHeader()
+        end
+        return false
+    end
+
+    /*
+        Returns how the cell's text lines up: a value from RichTextConstants, ALIGN_NONE, ALIGN_LEFT, ALIGN_CENTER or ALIGN_RIGHT.
+
+        Attribute: Returns The value.
+    */
+    action GetAlignment returns integer
+        return alignment
+    end
+
+    /*
+        Sets how the cell's text lines up: a value from RichTextConstants, ALIGN_NONE, ALIGN_LEFT, ALIGN_CENTER or ALIGN_RIGHT.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetAlignment(integer newValue)
+        alignment = newValue
+    end
+
+    /*
+        Returns how many columns the cell covers.
+
+        Attribute: Returns The value.
+    */
+    action GetColumnSpan returns integer
+        return columnSpan
+    end
+
+    /*
+        Sets how many columns the cell covers.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetColumnSpan(integer newValue)
+        columnSpan = newValue
+    end
+
+    /*
+        Returns how many rows the cell covers.
+
+        Attribute: Returns The value.
+    */
+    action GetRowSpan returns integer
+        return rowSpan
+    end
+
+    /*
+        Sets how many rows the cell covers.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetRowSpan(integer newValue)
+        rowSpan = newValue
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterTableCell(me)
+            WalkChildren(listener)
+        end
+        listener:ExitTableCell(me)
+    end
+
+    /*
+        Returns true if the cell holds one paragraph and nothing else, as
+        most cells do. Formats can then write the paragraph's text as the
+        cell's own.
+
+        Attribute: Returns Whether the cell holds exactly one paragraph.
+    */
+    action HoldsOneParagraph returns boolean
+        return GetChildCount() = 1 and GetChild(0) is Paragraph
+    end
+
+    /*
+        Returns TABLE_CELL from RichTextConstants, the kind of every TableCell.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:TABLE_CELL
+    end
+
+    /*
+        Returns "TableCell", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "TableCell"
+    end
+
+    /*
+        Returns true, since a table cell is a block.
+
+        Attribute: Returns True.
+    */
+    action IsBlock returns boolean
+        return true
+    end
+
+    /*
+        Returns TableCell, followed by each setting that differs from the
+        usual: header, alignment, column span and row span.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "TableCell"
+        if header not= false
+            result = result + " header=" + header
+        end
+        if alignment not= 0
+            result = result + " alignment=" + alignment
+        end
+        if columnSpan not= 1
+            result = result + " columnSpan=" + columnSpan
+        end
+        if rowSpan not= 1
+            result = result + " rowSpan=" + rowSpan
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this TableCell and everything inside it: a new TableCell
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        TableCell copy
+        copy:SetHeader(header)
+        copy:SetAlignment(alignment)
+        copy:SetColumnSpan(columnSpan)
+        copy:SetRowSpan(rowSpan)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

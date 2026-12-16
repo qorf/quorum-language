@@ -1,0 +1,36 @@
+package Libraries.Data.Formats.PortableDocument
+
+/*
+    PortableDocumentFigure is one figure in a tagged PDF file: a structure
+    element of type Figure, or of a custom type the file maps to Figure. Its
+    alternate description (/Alt) is what a screen reader reads for the
+    picture. PortableDocumentFigureEditor lists the figures and saves new
+    descriptions.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentFigureEditor
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentFigure
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentFigureEditor editor
+    if editor:Read(file)
+        PortableDocumentFigure figure = editor:GetFigure(0)
+        output "Page " + figure:GetPageNumber() + ": " + figure:GetAlternateDescription()
+    end
+*/
+class PortableDocumentFigure is PortableDocumentStructureElement
+    /*
+        Tells a listener about this figure: calls EnterFigure, walks the
+        children if it returns true, then calls ExitFigure.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(PortableDocumentStructureListener listener)
+        if listener:EnterFigure(me)
+            WalkChildren(listener)
+        end
+        listener:ExitFigure(me)
+    end
+end

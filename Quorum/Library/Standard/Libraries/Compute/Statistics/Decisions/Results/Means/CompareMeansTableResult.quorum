@@ -1,0 +1,192 @@
+package Libraries.Compute.Statistics.Decisions.Results.Means
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareMeansTableResult class is what the analyses of variance and
+    covariance with a table of effects share: an EffectTest for each effect,
+    the residual, how many rows (or subjects) were used and, where the test
+    has one, the whole model's sum of squares and degrees of freedom (the
+    test of every effect together against the residual, as a regression's
+    overall F). Its subclasses are the one-way, factorial, repeated
+    measures and mixed ANOVAs, the ANCOVA, its check of equal slopes and the
+    repeated measures ANCOVA.
+*/
+class CompareMeansTableResult is TestResult
+    Array<EffectTest> rows
+    number residualSumOfSquares = 0
+    integer residualDegreesOfFreedom = 0
+    integer observations = 0
+    text outputHeader = ""
+    number modelSumOfSquares = 0
+    number modelDegreesOfFreedom = 0
+
+    on create
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        residualSumOfSquares = notANumber
+        modelSumOfSquares = notANumber
+        modelDegreesOfFreedom = notANumber
+    end
+
+    /* Adds a row to the table. */
+    action AddRow(EffectTest row)
+        rows:Add(row)
+    end
+
+    /* Returns the rows, in the order of the model's effects. */
+    action GetRows returns Array<EffectTest>
+        return rows
+    end
+
+    /*
+        Returns an effect's row, or undefined. Effects are named by their
+        variables joined by colons, such as group, age or treatment:phase.
+    */
+    action GetRow(text name) returns EffectTest
+        integer i = 0
+        repeat while i < rows:GetSize()
+            if rows:Get(i):GetName() = name
+                return rows:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /* The same as AddRow. */
+    action AddTest(EffectTest row)
+        AddRow(row)
+    end
+
+    /* The same as GetRows. */
+    action GetTests returns Array<EffectTest>
+        return rows
+    end
+
+    /* The same as GetRow. */
+    action GetTest(text name) returns EffectTest
+        return GetRow(name)
+    end
+
+    /*
+        Sets the residual: the output's header, its sum of squares and
+        degrees of freedom (NaN where the test doesn't have one), and how
+        many rows were used.
+    */
+    action SetResiduals(text header, number ss, integer df, integer count)
+        outputHeader = header
+        residualSumOfSquares = ss
+        residualDegreesOfFreedom = df
+        observations = count
+    end
+
+    /* Returns the output's header. */
+    action GetOutputHeader returns text
+        return outputHeader
+    end
+
+    /* Returns the residual sum of squares, or NaN. */
+    action GetResidualSumOfSquares returns number
+        return residualSumOfSquares
+    end
+
+    /* Returns the residual degrees of freedom. */
+    action GetResidualDegreesOfFreedom returns integer
+        return residualDegreesOfFreedom
+    end
+
+    /* Returns how many rows (or, for repeated measures, subjects) were used. */
+    action GetObservations returns integer
+        return observations
+    end
+
+    /* Sets the whole model's sum of squares and degrees of freedom. */
+    action SetWholeModel(number ss, number df)
+        modelSumOfSquares = ss
+        modelDegreesOfFreedom = df
+    end
+
+    /* Returns the whole model's sum of squares (the total minus the residual), or NaN if the test has no whole-model test. */
+    action GetModelSumOfSquares returns number
+        return modelSumOfSquares
+    end
+
+    /* Returns the whole model's degrees of freedom, or NaN. */
+    action GetModelDegreesOfFreedom returns number
+        return modelDegreesOfFreedom
+    end
+    /*
+        Returns the table's effects in APA style, one sentence each: F with
+        its degrees of freedom, the mean square error, p, and the effect
+        size: generalized eta squared where the analysis gives it (repeated
+        measures and mixed designs; no standard interval), otherwise partial
+        eta squared (eta squared for a single effect) with its 95%
+        confidence interval (Steiger, 2004). A within-subjects effect whose
+        sphericity Mauchly's test rejects is reported with the
+        Greenhouse-Geisser corrected degrees of freedom and p.
+    */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        Array<EffectTest> rows = GetRows()
+        if rows:IsEmpty()
+            return ""
+        end
+        text outcome = GetOutcome()
+        if outcome = ""
+            outcome = GetOutputHeader()
+        end
+        text result = ""
+        integer i = 0
+        repeat while i < rows:GetSize()
+            EffectTest row = rows:Get(i)
+            text name = row:GetName()
+            number df1 = row:GetDegreesOfFreedom()
+            number df2 = row:GetErrorDegreesOfFreedom()
+            number p = row:GetProbability()
+            if row:HasSphericity() and apa:IsSignificant(row:GetSphericityProbability())
+                number epsilon = row:GetGreenhouseGeisser()
+                result = result + "Mauchly's test indicated that sphericity was violated for " + apa:Interaction(name) + ", W = " +
+                    apa:Proportion(row:GetMauchlyW()) + ", " + apa:Probability(row:GetSphericityProbability()) +
+                    ", so its degrees of freedom were corrected with the Greenhouse-Geisser estimate (ε = " + apa:Proportion(epsilon) + "). "
+                df1 = df1 * epsilon
+                df2 = df2 * epsilon
+                p = row:GetGreenhouseGeisserProbability()
+            end
+            text statistics = ", F(" + apa:Whole(df1) + ", " + apa:Whole(df2) + ") = " + apa:Fixed(row:GetF(), 2)
+            number errorSS = row:GetErrorSumOfSquares()
+            if errorSS = errorSS and row:GetErrorDegreesOfFreedom() > 0
+                statistics = statistics + ", MSE = " + apa:Fixed(errorSS / row:GetErrorDegreesOfFreedom(), 2)
+            end
+            statistics = statistics + ", " + apa:Probability(p)
+            number generalized = row:GetGeneralizedEtaSquared()
+            if generalized = generalized
+                statistics = statistics + ", ηG² = " + apa:Proportion(generalized)
+            else
+                text symbol = "ηp²"
+                if rows:GetSize() = 1
+                    symbol = "η²"
+                end
+                Array<number> bounds
+                bounds:Add(row:GetPartialEtaSquaredLower())
+                bounds:Add(row:GetPartialEtaSquaredUpper())
+                statistics = statistics + ", " + symbol + " = " + apa:Proportion(row:GetPartialEtaSquared()) + apa:Interval(bounds, true)
+            end
+            text verdict = " was not significant"
+            if apa:IsSignificant(p)
+                verdict = " was significant"
+            end
+            if name:Contains(":")
+                result = result + "The " + apa:Interaction(name) + " interaction" + verdict + statistics + ". "
+            else
+                result = result + "The effect of " + name + " on " + outcome + verdict + statistics + ". "
+            end
+            i = i + 1
+        end
+        return result:Trim()
+    end
+
+end

@@ -1,5 +1,7 @@
 package Libraries.Containers
 use Libraries.Containers.Support.ByteReader
+use Libraries.Containers.Integer32BitArray
+use Libraries.Compute.BitwiseOperations
 
 /*
     The ByteArray class is a specialized kind of array specifically designed
@@ -25,8 +27,7 @@ use Libraries.Containers.Support.ByteReader
     class Main is FileLoadListener
         action Main
             File file
-            file = file:GetParentDirectory():GetParentDirectory()
-            file:SetPath("Library/Tests/ByteArray/HourOfCode.png")
+            file:SetPath("HourOfCode.png")
             BinaryFileReader reader
             reader:OpenForRead(file, me)
         end
@@ -81,14 +82,15 @@ class ByteArray
 
     /*
     This action creates a new ByteArray that is a sub-array of an existing ByteArray,
-    starting at begin and ending at finish.
+    from begin up to, but not including, finish. A finish equal to the size of the
+    array takes the bytes to the end.
 
     Attribute: Parameter begin The index location to begin creating the new ByteArray.
 
     Attribute: Parameter finish The index location to finish creating the new ByteArray.
 
-    Attribute: Returns Returns a ByteArray containing all elements from the original ByteArray
-    between begin and finish, inclusive.
+    Attribute: Returns Returns a ByteArray containing the finish - begin elements from the
+    original ByteArray, starting at begin.
 
     Attribute: Example
     use Libraries.Containers.ByteArray
@@ -540,5 +542,469 @@ class ByteArray
     */
     system action TextFromFourBytes(integer byte1, integer byte2, integer byte3, integer byte4) returns text
 
+    /*
+        The number of values one byte holds, 2 to the 8th, used to join
+        bytes into larger numbers.
+    */
+    private constant integer BYTE_VALUES = 256
+    /*
+        The values two bytes hold, 2 to the 16th.
+    */
+    private constant integer TWO_BYTE_VALUES = 65536
+    /*
+        The values three bytes hold, 2 to the 24th.
+    */
+    private constant integer THREE_BYTE_VALUES = 16777216
+    /*
+        A 2-byte unsigned value at or above this, 2 to the 15th, is
+        negative when read as signed.
+    */
+    private constant integer SIGNED_TWO_BYTE_LIMIT = 32768
+    /*
+        A byte has 8 bits; shifting a number right by 8 bits moves its next
+        byte into the lowest 8 bits.
+    */
+    private constant integer BITS_PER_BYTE = 8
+    /*
+        The lowest 8 bits of a number, 255 (FF in hexadecimal): a bitwise
+        and with it keeps one byte.
+    */
+    private constant integer BYTE_MASK = 255
+    /*
+        Decimal numbers are written in base 10.
+    */
+    private constant integer DECIMAL_BASE = 10
+    /*
+        The layout of a decimal128 number (IEEE 754-2008, section 3.5), in
+        its 16 little-endian bytes. The top byte holds the sign bit and the
+        exponent's high 7 bits. The next byte holds the exponent's low 7
+        bits, then the coefficient's top bit. The 14 bytes below hold the
+        rest of the coefficient.
+    */
+    private constant integer DECIMAL_TOP_BYTE = 15
+    private constant integer DECIMAL_NEXT_BYTE = 14
+    private constant integer DECIMAL_LAST_COEFFICIENT_BYTE = 13
+    /*
+        The top byte's sign bit. The bits below it, which are the byte mod
+        this, are the exponent's high 7 bits.
+    */
+    private constant integer SIGN_BIT = 128
+    /*
+        The exponent's high 7 bits are multiplied by this, 2 to the 7th, to
+        make room for its low 7 bits.
+    */
+    private constant integer DECIMAL_EXPONENT_HIGH_SCALE = 128
+    /*
+        Dividing a byte by 2 drops its last bit, and the byte mod 2 is that
+        bit.
+    */
+    private constant integer LAST_BIT_RANGE = 2
+    /*
+        decimal128 stores its exponent plus 6176, so that it is never
+        negative (IEEE 754-2008, table 3.6, the bias of decimal128).
+    */
+    private constant integer DECIMAL_EXPONENT_BIAS = 6176
 
+    /*
+    This action returns the byte at a location as file formats mean it,
+    from 0 to 255, instead of from -128 to 127 as Get does.
+
+    Attribute: Parameter location The byte's location.
+
+    Attribute: Returns The byte's value, from 0 to 255.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(1)
+    value:Set(0, -1)
+    output value:GetUnsigned(0)
+    */
+    action GetUnsigned(integer location) returns integer
+        integer value = Get(location)
+        if value < 0
+            return value + BYTE_VALUES
+        end
+        return value
+    end
+
+    /*
+    This action returns a 2-byte number stored most significant byte first,
+    as PNG, JPEG and TrueType files store numbers. Unlike the conversion
+    actions above, it reads the bytes in this order whatever SetBigEndian
+    was given.
+
+    Attribute: Parameter location The first byte's location.
+
+    Attribute: Returns The value, from 0 to 65,535.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(2)
+    value:Set(0, 1)
+    value:Set(1, 2)
+    output value:GetBigEndian16(0)
+    */
+    action GetBigEndian16(integer location) returns integer
+        return GetUnsigned(location) * BYTE_VALUES + GetUnsigned(location + 1)
+    end
+
+    /*
+    This action returns a 2-byte number stored most significant byte first,
+    read as a signed value.
+
+    Attribute: Parameter location The first byte's location.
+
+    Attribute: Returns The value, from -32,768 to 32,767.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(2)
+    value:Set(0, -1)
+    value:Set(1, -2)
+    output value:GetSignedBigEndian16(0)
+    */
+    action GetSignedBigEndian16(integer location) returns integer
+        integer value = GetBigEndian16(location)
+        if value >= SIGNED_TWO_BYTE_LIMIT
+            return value - TWO_BYTE_VALUES
+        end
+        return value
+    end
+
+    /*
+    This action returns a 4-byte number stored most significant byte first.
+    Values above 2,147,483,647 don't fit an integer, so it is only right for
+    values below that.
+
+    Attribute: Parameter location The first byte's location.
+
+    Attribute: Returns The value.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(4)
+    value:Set(3, 7)
+    output value:GetBigEndian32(0)
+    */
+    action GetBigEndian32(integer location) returns integer
+        return GetUnsigned(location) * THREE_BYTE_VALUES + GetUnsigned(location + 1) * TWO_BYTE_VALUES + GetUnsigned(location + 2) * BYTE_VALUES + GetUnsigned(location + 3)
+    end
+
+    /*
+    This action returns a number of any width up to 4 bytes, stored most
+    significant byte first, as the fields of a PDF cross-reference stream
+    are.
+
+    Attribute: Parameter location The first byte's location.
+
+    Attribute: Parameter width How many bytes the number takes; 0 gives 0.
+
+    Attribute: Returns The value.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(3)
+    value:Set(0, 1)
+    value:Set(2, 2)
+    output value:GetBigEndian(0, 3)
+    */
+    action GetBigEndian(integer location, integer width) returns integer
+        integer result = 0
+        integer i = 0
+        repeat while i < width
+            result = result * BYTE_VALUES + GetUnsigned(location + i)
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action stores a 2-byte number most significant byte first, as
+    GetBigEndian16 reads it. Only the number's low 16 bits are stored, so a
+    negative number is stored as its two's complement, as -1 becomes 255
+    and 255.
+
+    Attribute: Parameter location Where the first byte goes.
+
+    Attribute: Parameter value The number, from -32,768 to 65,535.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(2)
+    value:SetBigEndian16(0, 258)
+    output value:GetBigEndian16(0)
+    */
+    action SetBigEndian16(integer location, integer value)
+        BitwiseOperations bitwise
+        Set(location, bitwise:And(bitwise:ShiftRight(value, BITS_PER_BYTE), BYTE_MASK))
+        Set(location + 1, bitwise:And(value, BYTE_MASK))
+    end
+
+    /*
+    This action stores a 4-byte number most significant byte first, as
+    GetBigEndian32 reads it. All 32 bits of the integer are stored, so a
+    negative number is stored as its two's complement, as the sums in a
+    TrueType font's table checksums can be.
+
+    Attribute: Parameter location Where the first byte goes.
+
+    Attribute: Parameter value The number.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(4)
+    value:SetBigEndian32(0, 65536)
+    output value:GetBigEndian32(0)
+    */
+    action SetBigEndian32(integer location, integer value)
+        BitwiseOperations bitwise
+        Set(location, bitwise:And(bitwise:ShiftRight(value, BITS_PER_BYTE * 3), BYTE_MASK))
+        Set(location + 1, bitwise:And(bitwise:ShiftRight(value, BITS_PER_BYTE * 2), BYTE_MASK))
+        Set(location + 2, bitwise:And(bitwise:ShiftRight(value, BITS_PER_BYTE), BYTE_MASK))
+        Set(location + 3, bitwise:And(value, BYTE_MASK))
+    end
+
+    /*
+    This action returns a 2-byte number stored least significant byte first,
+    as zip files store numbers. It reads the bytes in this order whatever
+    SetBigEndian was given.
+
+    Attribute: Parameter location The first byte's location.
+
+    Attribute: Returns The value, from 0 to 65,535.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(2)
+    value:Set(0, 2)
+    value:Set(1, 1)
+    output value:GetLittleEndian16(0)
+    */
+    action GetLittleEndian16(integer location) returns integer
+        return GetUnsigned(location) + GetUnsigned(location + 1) * BYTE_VALUES
+    end
+
+    /*
+    This action returns a 3-byte number stored least significant byte first,
+    as Snappy compressed blocks store lengths.
+
+    Attribute: Parameter location The first byte's location.
+
+    Attribute: Returns The value.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(3)
+    value:Set(2, 1)
+    output value:GetLittleEndian24(0)
+    */
+    action GetLittleEndian24(integer location) returns integer
+        return GetLittleEndian16(location) + GetUnsigned(location + 2) * TWO_BYTE_VALUES
+    end
+
+    /*
+    This action returns a 4-byte number stored least significant byte first.
+    Values above 2,147,483,647 don't fit an integer, so it is only right for
+    values below that.
+
+    Attribute: Parameter location The first byte's location.
+
+    Attribute: Returns The value.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(4)
+    value:Set(0, 7)
+    output value:GetLittleEndian32(0)
+    */
+    action GetLittleEndian32(integer location) returns integer
+        return GetLittleEndian24(location) + GetUnsigned(location + 3) * THREE_BYTE_VALUES
+    end
+
+    /*
+    This action returns a 4-byte floating point number stored least
+    significant byte first, as protocol buffers store them.
+
+    Attribute: Parameter location The first byte's location.
+
+    Attribute: Returns The value.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(4)
+    value:Set(2, -128)
+    value:Set(3, 63)
+    output value:GetLittleEndianFloat(0)
+    */
+    action GetLittleEndianFloat(integer location) returns number
+        return NumberFromFourBytes(Get(location + 3), Get(location + 2), Get(location + 1), Get(location))
+    end
+
+    /*
+    This action returns an 8-byte floating point number stored least
+    significant byte first, as protocol buffers and Pages table cells store
+    them.
+
+    Attribute: Parameter location The first byte's location.
+
+    Attribute: Returns The value.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(8)
+    value:Set(6, -16)
+    value:Set(7, 63)
+    output value:GetLittleEndianDouble(0)
+    */
+    action GetLittleEndianDouble(integer location) returns number
+        return NumberFromEightBytes(Get(location + 7), Get(location + 6), Get(location + 5), Get(location + 4), Get(location + 3), Get(location + 2), Get(location + 1), Get(location))
+    end
+
+    /*
+    This action returns a decimal128 number (IEEE 754-2008) stored least
+    significant byte first, in its binary integer decimal form, as Pages
+    table cells store numbers. The number is written exactly, as decimal
+    digits, since it can hold 34 digits, more than a number keeps. The
+    coefficient is read as 113 bits, so a value using the format's special
+    forms for larger coefficients, infinity or NaN isn't read. The example
+    reads 700, which is 7 times 10 to the 2nd, with the exponent 2 stored
+    as 6178.
+
+    Attribute: Parameter location The first byte's location.
+
+    Attribute: Returns The number as text, such as "123.45" or "-0.005".
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(16)
+    value:Set(0, 7)
+    value:Set(14, 68)
+    value:Set(15, 48)
+    output value:GetLittleEndianDecimal(0)
+    */
+    action GetLittleEndianDecimal(integer location) returns text
+        integer high = GetUnsigned(location + DECIMAL_TOP_BYTE)
+        integer next = GetUnsigned(location + DECIMAL_NEXT_BYTE)
+        integer exponent = (high mod SIGN_BIT) * DECIMAL_EXPONENT_HIGH_SCALE + next / LAST_BIT_RANGE - DECIMAL_EXPONENT_BIAS
+        boolean negative = high >= SIGN_BIT
+
+        /*
+            The coefficient as base 256 digits, most significant first: its
+            top bit, then the 14 bytes below it. It is divided by 10 again
+            and again, and each remainder is the next decimal digit.
+        */
+        Integer32BitArray digits256
+        digits256:SetSize(DECIMAL_LAST_COEFFICIENT_BYTE + 2)
+        digits256:Set(0, next mod LAST_BIT_RANGE)
+        integer i = 0
+        repeat while i <= DECIMAL_LAST_COEFFICIENT_BYTE
+            digits256:Set(i + 1, GetUnsigned(location + DECIMAL_LAST_COEFFICIENT_BYTE - i))
+            i = i + 1
+        end
+        text digits = ""
+        boolean zero = false
+        repeat while not zero
+            integer remainder = 0
+            zero = true
+            integer k = 0
+            repeat while k < digits256:GetSize()
+                integer current = remainder * BYTE_VALUES + digits256:Get(k)
+                digits256:Set(k, current / DECIMAL_BASE)
+                remainder = current mod DECIMAL_BASE
+                if digits256:Get(k) not= 0
+                    zero = false
+                end
+                k = k + 1
+            end
+            digits = remainder + digits
+        end
+
+        text result = ""
+        if exponent >= 0
+            if digits = "0"
+                result = "0"
+            else
+                result = digits
+                integer z = 0
+                repeat while z < exponent
+                    result = result + "0"
+                    z = z + 1
+                end
+            end
+        else
+            integer point = -exponent
+            repeat while digits:GetSize() < point + 1
+                digits = "0" + digits
+            end
+            text whole = digits:GetSubtext(0, digits:GetSize() - point)
+            text fraction = digits:GetSubtext(digits:GetSize() - point)
+            repeat while not fraction:IsEmpty() and fraction:GetCharacter(fraction:GetSize() - 1) = "0"
+                fraction = fraction:GetSubtext(0, fraction:GetSize() - 1)
+            end
+            if fraction:IsEmpty()
+                result = whole
+            else
+                result = whole + "." + fraction
+            end
+        end
+        if negative and result not= "0"
+            result = "-" + result
+        end
+        return result
+    end
+
+    /*
+    This action returns bytes read as ASCII characters, one character a
+    byte, such as a PNG chunk's type or a TrueType table's tag.
+
+    Attribute: Parameter location The first byte's location.
+
+    Attribute: Parameter count How many bytes to read.
+
+    Attribute: Returns The text.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+
+    ByteArray value
+    value:SetSize(2)
+    value:Set(0, 72)
+    value:Set(1, 105)
+    output value:GetAsciiText(0, 2)
+    */
+    action GetAsciiText(integer location, integer count) returns text
+        text result = ""
+        integer i = 0
+        repeat while i < count
+            result = result + result:GetUnicodeValue(GetUnsigned(location + i))
+            i = i + 1
+        end
+        return result
+    end
 end

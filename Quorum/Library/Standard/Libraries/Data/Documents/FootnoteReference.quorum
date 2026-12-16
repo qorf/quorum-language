@@ -1,0 +1,92 @@
+package Libraries.Data.Documents
+
+/*
+    FootnoteReference points to a FootnoteDefinition by its label, where a
+    footnote's number goes in the text.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    FootnoteReference reference
+    reference:SetLabel("1")
+*/
+class FootnoteReference is DocumentNode
+    text label = ""
+
+    /*
+        Returns the label of the footnote it points to.
+
+        Attribute: Returns The value.
+    */
+    action GetLabel returns text
+        return label
+    end
+
+    /*
+        Sets the label of the footnote it points to.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetLabel(text newValue)
+        label = newValue
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterFootnoteReference(me)
+            WalkChildren(listener)
+        end
+        listener:ExitFootnoteReference(me)
+    end
+
+    /*
+        Returns FOOTNOTE_REFERENCE from RichTextConstants, the kind of every FootnoteReference.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:FOOTNOTE_REFERENCE
+    end
+
+    /*
+        Returns "FootnoteReference", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "FootnoteReference"
+    end
+
+    /*
+        Returns FootnoteReference, followed by its label when it is not
+        empty, escaped.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "FootnoteReference"
+        if not label:IsEmpty()
+            result = result + " label=" + EscapeText(label)
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this FootnoteReference and everything inside it: a new FootnoteReference
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        FootnoteReference copy
+        copy:SetLabel(label)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

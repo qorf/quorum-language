@@ -1,0 +1,298 @@
+package Libraries.Compute.Statistics.Decisions.Models
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Compute.Math
+use Libraries.Compute.Matrix
+use Libraries.Compute.Statistics.DataFrame
+use Libraries.Compute.Statistics.DataFrameColumn
+use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareCategoriesPairwiseResult
+use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareSeveralCategoriesResult
+use Libraries.Compute.Statistics.Distributions.ClassificationDistribution
+
+/*
+    The CountTable class is a contingency table (a cross-tabulation): it
+    crosses two categorical variables and tests whether they're independent:
+    Pearson's chi-squared test, with Cramér's V, as R's
+    chisq.test(table(rows, columns), correct = FALSE) gives, and Yates'
+    continuity correction for a 2 x 2 table, as chisq.test gives by default.
+    AnalyzePairs also tests each pair of row levels against every column,
+    with each p-value and its Bonferroni correction (the p-value times the
+    number of pairs, at most 1).
+
+    A row of data with either value missing (undefined or empty) is left
+    out, as R's table leaves out NA. The levels are each variable's level
+    order if it has one, otherwise the values found, sorted. A level with
+    no rows (one in a level order that the data doesn't have, or a column
+    of a pair that neither row level has) is left out of that table, so it
+    doesn't add an empty row or column of expected counts.
+
+    ModelDesign uses this for a chi-squared test of independence, Cramér's
+    V and pairwise counts between groups. Goodness of fit, McNemar's test
+    and Cochran's Q use the standard library.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.Variables.CategoricalVariable
+    use Libraries.Compute.Statistics.Decisions.Models.CountTable
+    use Libraries.Compute.Statistics.Decisions.Results.Categories.CompareSeveralCategoriesResult
+    use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareCategoriesPairwiseResult
+
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    CategoricalVariable group
+    group:SetHeader("Group")
+    CategoricalVariable passed
+    passed:SetHeader("Passed")
+    CountTable table
+    table:SetDataFrame(frame)
+    table:SetRowVariable(group)
+    table:SetColumnVariable(passed)
+    CompareSeveralCategoriesResult result = table:Analyze()
+    output result:GetSummary()
+    CompareCategoriesPairwiseResult pairs = table:AnalyzePairs()
+*/
+class CountTable
+    DataFrame frame = undefined
+    ModelVariable rowVariable = undefined
+    ModelVariable columnVariable = undefined
+    Math math
+
+    /* This action sets the data. */
+    action SetDataFrame(DataFrame data)
+        frame = data
+    end
+
+    /* This action sets the variable whose levels are the table's rows (and, for AnalyzePairs, the pairs). */
+    action SetRowVariable(ModelVariable variable)
+        rowVariable = variable
+    end
+
+    /* This action sets the variable whose levels are the table's columns. */
+    action SetColumnVariable(ModelVariable variable)
+        columnVariable = variable
+    end
+
+    /*
+        This action tests the whole table.
+
+        Attribute: Returns The result.
+    */
+    action Analyze returns CompareSeveralCategoriesResult
+        if frame = undefined or rowVariable = undefined or columnVariable = undefined
+            alert("A contingency table needs a data frame and two categorical variables.")
+        end
+        DataFrameColumn rows = frame:GetColumn(rowVariable:GetHeader())
+        DataFrameColumn columns = frame:GetColumn(columnVariable:GetHeader())
+        Array<text> rowLevels = Levels(rowVariable, rows, columns)
+        Array<text> columnLevels = Levels(columnVariable, columns, rows)
+        HashTable<text, integer> rowPositions = Positions(rowLevels)
+        HashTable<text, integer> columnPositions = Positions(columnLevels)
+        Matrix counts
+        counts:Fill(rowLevels:GetSize(), columnLevels:GetSize(), 0)
+        integer omitted = 0
+        integer row = 0
+        repeat while row < rows:GetSize()
+            if IsMissing(rows, row) or IsMissing(columns, row)
+                omitted = omitted + 1
+            else
+                integer r = rowPositions:GetValue(rows:GetAsText(row))
+                integer c = columnPositions:GetValue(columns:GetAsText(row))
+                counts:Set(r, c, counts:Get(r, c) + 1)
+            end
+            row = row + 1
+        end
+        return Test(counts, rowLevels, columnLevels, omitted)
+    end
+
+    /*
+        This action tests each pair of row levels against every column: a
+        PairwiseComparison for each, with its chi-squared and degrees of freedom, its
+        p-value, and its p-value times the number of pairs (at most 1,
+        Bonferroni's correction).
+
+        Attribute: Returns The pairs.
+    */
+    action AnalyzePairs returns CompareCategoriesPairwiseResult
+        CompareSeveralCategoriesResult whole = Analyze()
+        CompareCategoriesPairwiseResult pairs
+        pairs:SetCorrection("Bonferroni")
+        Array<text> levels = whole:GetRowLevels()
+        Matrix counts = whole:GetObserved()
+        integer pairCount = levels:GetSize() * (levels:GetSize() - 1) / 2
+        integer i = 0
+        repeat while i < levels:GetSize()
+            integer j = i + 1
+            repeat while j < levels:GetSize()
+                Matrix pairCounts
+                pairCounts:Fill(2, counts:GetColumns(), 0)
+                pairCounts:SetRow(0, counts:GetRow(i))
+                pairCounts:SetRow(1, counts:GetRow(j))
+                Array<text> pairLevels
+                pairLevels:Add(levels:Get(i))
+                pairLevels:Add(levels:Get(j))
+                CompareSeveralCategoriesResult tested = Test(pairCounts, pairLevels, whole:GetColumnLevels(), 0)
+                PairwiseComparison pair
+                pair:SetGroups(levels:Get(i), levels:Get(j))
+                pair:SetStatistic(tested:GetChiSquared(), tested:GetDegreesOfFreedom())
+                pair:SetProbability(tested:GetProbability())
+                pair:SetAdjustedProbability(math:MinimumOf(1.0, tested:GetProbability() * pairCount))
+                pairs:AddPair(pair)
+                j = j + 1
+            end
+            i = i + 1
+        end
+        return pairs
+    end
+
+    // The test of a table of counts, with its empty rows and columns left out.
+    private action Test(Matrix allCounts, Array<text> allRows, Array<text> allColumns, integer omitted) returns CompareSeveralCategoriesResult
+        // the rows and columns with at least one count; leaving out empty ones doesn't change the others' totals
+        Matrix allRowTotals = allCounts:SumByRow()
+        Matrix allColumnTotals = allCounts:SumByColumn()
+        Array<integer> keptRows
+        integer r = 0
+        repeat while r < allRows:GetSize()
+            if allRowTotals:Get(r, 0) > 0
+                keptRows:Add(r)
+            end
+            r = r + 1
+        end
+        Array<integer> keptColumns
+        integer c = 0
+        repeat while c < allColumns:GetSize()
+            if allColumnTotals:Get(0, c) > 0
+                keptColumns:Add(c)
+            end
+            c = c + 1
+        end
+        integer rowCount = keptRows:GetSize()
+        integer columnCount = keptColumns:GetSize()
+        Array<text> rowLevels
+        Array<text> columnLevels
+        Matrix counts
+        counts:Fill(rowCount, columnCount, 0)
+        Matrix rowTotals
+        rowTotals:Fill(rowCount, 1, 0)
+        Matrix columnTotals
+        columnTotals:Fill(1, columnCount, 0)
+        integer i = 0
+        repeat while i < rowCount
+            rowLevels:Add(allRows:Get(keptRows:Get(i)))
+            rowTotals:Set(i, 0, allRowTotals:Get(keptRows:Get(i), 0))
+            integer k = 0
+            repeat while k < columnCount
+                counts:Set(i, k, allCounts:Get(keptRows:Get(i), keptColumns:Get(k)))
+                k = k + 1
+            end
+            i = i + 1
+        end
+        integer kept = 0
+        repeat while kept < columnCount
+            columnLevels:Add(allColumns:Get(keptColumns:Get(kept)))
+            columnTotals:Set(0, kept, allColumnTotals:Get(0, keptColumns:Get(kept)))
+            kept = kept + 1
+        end
+        CompareSeveralCategoriesResult result
+        result:SetTable(rowVariable:GetHeader(), columnVariable:GetHeader(), rowLevels, columnLevels, omitted)
+        if rowCount < 2 or columnCount < 2
+            alert("A test of independence needs two or more levels of " + rowVariable:GetHeader() + " and of " + columnVariable:GetHeader() +
+                " with counts: found " + rowCount + " and " + columnCount + ".")
+        end
+
+        // the expected counts under independence: row total times column total, over n
+        number n = rowTotals:GetTotal()
+        Matrix expected = rowTotals:Multiply(columnTotals):Divide(n)
+        number chiSquared = 0
+        number yates = 0
+        i = 0
+        repeat while i < rowCount
+            integer j = 0
+            repeat while j < columnCount
+                number e = expected:Get(i, j)
+                number difference = math:AbsoluteValue(counts:Get(i, j) - e)
+                chiSquared = chiSquared + difference * difference / e
+                // Yates, as R's chisq.test: subtract half, but never more than the difference itself
+                number corrected = difference - math:MinimumOf(0.5, difference)
+                yates = yates + corrected * corrected / e
+                j = j + 1
+            end
+            i = i + 1
+        end
+        number df = (rowCount - 1) * (columnCount - 1)
+        number smaller = rowCount
+        if columnCount < rowCount
+            smaller = columnCount
+        end
+        number v = math:SquareRoot(chiSquared / (n * (smaller - 1)))
+        result:SetTest(counts, expected, n, chiSquared, df, UpperChiSquared(chiSquared, df), v)
+        if rowCount = 2 and columnCount = 2
+            result:SetYates(yates, UpperChiSquared(yates, df))
+        end
+        return result
+    end
+
+    // A variable's levels: its level order, or the values found (where the other variable isn't missing), sorted.
+    private action Levels(ModelVariable variable, DataFrameColumn column, DataFrameColumn other) returns Array<text>
+        Array<text> levels
+        if variable:HasLevelOrder()
+            Array<text> order = variable:GetLevelOrder()
+            integer i = 0
+            repeat while i < order:GetSize()
+                levels:Add(order:Get(i))
+                i = i + 1
+            end
+            return levels
+        end
+        HashTable<text, integer> seen
+        integer row = 0
+        repeat while row < column:GetSize()
+            if not IsMissing(column, row) and not IsMissing(other, row)
+                text value = column:GetAsText(row)
+                if not seen:HasKey(value)
+                    seen:Add(value, 0)
+                    levels:Add(value)
+                end
+            end
+            row = row + 1
+        end
+        levels:Sort()
+        return levels
+    end
+
+    private action IsMissing(DataFrameColumn column, integer row) returns boolean
+        if column:IsUndefined(row)
+            return true
+        end
+        return column:GetAsText(row):Trim() = ""
+    end
+
+    private action Positions(Array<text> levels) returns HashTable<text, integer>
+        HashTable<text, integer> positions
+        integer i = 0
+        repeat while i < levels:GetSize()
+            positions:Add(levels:Get(i), i)
+            i = i + 1
+        end
+        return positions
+    end
+
+    /*
+        The probability that a chi-squared value with these degrees of
+        freedom is at least x: 1 for x at most 0, and not a number without
+        degrees of freedom.
+    */
+    private action UpperChiSquared(number x, number degreesOfFreedom) returns number
+        if x <= 0
+            return 1
+        end
+        if not (degreesOfFreedom > 0)
+            return x:GetNotANumberValue()
+        end
+        ClassificationDistribution distribution
+        distribution:Setup(degreesOfFreedom)
+        return distribution:Survival(x)
+    end
+end

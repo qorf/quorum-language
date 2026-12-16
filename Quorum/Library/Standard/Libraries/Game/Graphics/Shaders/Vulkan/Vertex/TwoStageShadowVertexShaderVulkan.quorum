@@ -1,5 +1,6 @@
 package Libraries.Game.Graphics.Shaders.Vulkan.Vertex
 
+use Libraries.Game.Graphics.Shaders.Vulkan.Vertex.SwayVertexShaderPartVulkan
 use Libraries.Game.Graphics.Shaders.Shader
 use Libraries.Game.GameStateManager
 use Libraries.Game.Graphics.Shaders.ShaderManager
@@ -12,6 +13,9 @@ class TwoStageShadowVertexShaderVulkan is Shader
         GameStateManager gameState
         ShaderManager manager = gameState:GetShaderManager()
         SetName(manager:TWO_STAGE_SHADOW_VERTEX_SHADER)
+        // The material and the wind's sway, shared with the 3D vertex
+        // shader.
+        SwayVertexShaderPartVulkan sway
 		
 		VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
 		VulkanLightingProperties lights = graphics:GetLightingProperties()
@@ -31,6 +35,8 @@ class TwoStageShadowVertexShaderVulkan is Shader
 layout(location = 0) out vec2 v_textureCoords;
 layout(location = 1) flat out uint v_entityID;
 layout(location = 2) flat out uint v_cascadeIndex;
+// Where the point is in the world, for a point light's distance.
+layout(location = 3) out vec3 v_worldPosition;
 
 struct CascadeShadow
 {
@@ -60,11 +66,11 @@ layout(std430, buffer_reference, buffer_reference_align=4) buffer IndexBuffer {
 	uint[] indices;
 };
 
+" + sway:GetMaterialCode() + sway:GetSwayFunction() + "
 struct InstanceData {
    VertexBuffer vertexBuffer;
    IndexBuffer indexBuffer;
-   uint padding1;
-   uint padding2;
+   Materials materials;
    uint textureOverride;
    uint textureIndex;
    uint diffuseColorOverride;
@@ -82,6 +88,8 @@ layout(push_constant) uniform PushConstants {
    uint lightIndex;
    uint targetCascade;
    uint targetFace;
+   // The shader time, for swaying materials.
+   float time;
 } pushConstants;
 		
 void main()
@@ -89,7 +97,10 @@ void main()
 	uint entityID = gl_InstanceIndex;
 	
 	Instances instances = pushConstants.instances;
-	InstanceData instanceData = instances.data[entityID];
+	// Read the instance's fields straight from the buffer: some drivers (AMD's
+	// Windows driver, 2.0.279) drop the upper 32 bits of buffer references when
+	// a struct holding them is copied into a local, so its reads go nowhere.
+#define instanceData (instances.data[entityID])
 	
 	mat4 modelTransform = instanceData.modelTransform;
 	
@@ -101,8 +112,11 @@ void main()
 	
 	vec3 inPos = vertex.position;
 	vec4 worldPosition = modelTransform * vec4(inPos, 1.0);
+	// Shadows sway as their models do.
+	worldPosition.xyz += swayOffset(instanceData.materials, modelTransform[3].xyz, worldPosition.xyz, pushConstants.time);
 	
 	v_textureCoords = vertex.textureCoordinates;
+	v_worldPosition = worldPosition.xyz;
 	v_entityID = entityID;
 	
 	uint lightIndex = pushConstants.lightIndex;
@@ -110,7 +124,7 @@ void main()
 	uint targetFace = pushConstants.targetFace;
 	
 	// Six layers per cascade for a point light, one for a directional
-	// light (Item 35).
+	// light.
 	gl_Layer = int(targetCascade * (1 + pushConstants.isPointLight * 5) + targetFace);
 	v_cascadeIndex = targetCascade;
 	

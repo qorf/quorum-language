@@ -1,4 +1,4 @@
-package Libraries.Interface.Controls.Charts
+package Libraries.Interface.Controls.Charts.Writers
 
 use Libraries.System.File
 use Libraries.System.FileWriter
@@ -11,10 +11,11 @@ use Libraries.Web.Page.Division
 use Libraries.Web.Page.Script
 use Libraries.Containers.Support.Pair
 use Libraries.Containers.Array
+use Libraries.Containers.HashTable
 use Libraries.Interface.Item
 use Libraries.Interface.Controls.Charts.ViolinPlot
 use Libraries.Interface.Controls.Charts.Chart
-use Libraries.Interface.Controls.Charts.ChartPoint
+use Libraries.Interface.Controls.Charts.Graphics.ChartPoint
 use Libraries.Interface.Controls.Charts.Graphics.Plot
 use Libraries.Interface.Controls.Charts.Graphics.PlotGroup
 use Libraries.Interface.Controls.Charts.Graphics.ChartDrawable
@@ -26,6 +27,11 @@ use Libraries.Data.Formats.ScalableVectorGraphics.Circle
 use Libraries.Data.Formats.ScalableVectorGraphics.Line
 use Libraries.Data.Formats.ScalableVectorGraphics.Polygon
 use Libraries.Interface.Controls.Charts.Graphics.PlotItem
+use Libraries.Interface.Controls.Charts.Comparisons.PlotComparison
+use Libraries.Interface.Controls.Charts.Comparisons.PlotGroupComparison
+use Libraries.Interface.Controls.Charts.ChartAreaPanel
+use Libraries.Interface.Controls.Charts.ChartLabel
+use Libraries.Interface.Controls.Charts.ChartItem
 
 /*
     The ViolinPlotWriter class is part of the set of writers that allow for Charts
@@ -38,7 +44,7 @@ use Libraries.Interface.Controls.Charts.Graphics.PlotItem
 
     use Libraries.Compute.Statistics.DataFrame
     use Libraries.Interface.Controls.Charts.ViolinPlot
-    use Libraries.Interface.Controls.Charts.ViolinPlotWriter
+    use Libraries.Interface.Controls.Charts.Writers.ViolinPlotWriter
 
     DataFrame frame
     frame:Load("Data.csv")
@@ -147,15 +153,46 @@ class ViolinPlotWriter is ChartWriter
 
         text description = GetChartArea():GetAriaLabel() + "."
 
-        if not chart:IsSeparated()
+        // Separated by panel: each panel is a group holding its plot groups,
+        // which hold their plots.
+        boolean byPanel = chart:IsSeparatedByPanel()
+        boolean writeGroups = chart:HasGroups() or byPanel
+        HashTable<text, Group> panelContents
+        if byPanel
+            integer panelIndex = 0
+            repeat while panelIndex < chart:GetSubChartAreas():GetSize() and panelIndex < GetSubChartAreas():GetSize()
+                ChartAreaPanel panelArea = chart:GetSubChartAreas():Get(panelIndex)
+                Group panelContent
+                panelContent:SetSize(GetSubChartAreas():Get(panelIndex):GetWidth(), GetSubChartAreas():Get(panelIndex):GetHeight())
+                panelContent:SetPosition(GetSubChartAreas():Get(panelIndex):GetPositionX(), GetSubChartAreas():Get(panelIndex):GetPositionY())
+                AddSubChartTitle(canvas, panelArea)
+                if HasAccessibility()
+                    panelContent:SetID(canvas:GetID() + "_" + panelArea:GetHashCode())
+                    panelContent:SetStyleClass("quorum-chart-category-list " + GetSelectionBoxStyle())
+                    panelContent:SetTabIndex(-1)
+                    panelContent:SetAriaLabel(panelArea:GetName() + panelArea:GetDescription())
+                    panelContent:SetRole("graphics-object")
+                    panelContent:SetAriaHidden("false")
+                end
+                chartContent:Add(panelContent)
+                panelContents:Add(panelArea:GetName(), panelContent)
+                panelIndex = panelIndex + 1
+            end
+        end
+
+        if not chart:IsSeparated() or byPanel
             Array <PlotGroup> plotGroups = chart:GetPlotGroups()
 
             integer i = 0
             repeat while i < plotGroups:GetSize()
                 PlotGroup group = plotGroups:Get(i)
+                Group groupParent = chartContent
+                if byPanel and panelContents:HasKey(group:GetPanel())
+                    groupParent = panelContents:GetValue(group:GetPanel())
+                end
 
                 Group plotGroupSVG
-                if chart:HasGroups()                
+                if writeGroups
                     plotGroupSVG:SetFill(cast(Color, chart:GetSelectionColor()))
                     plotGroupSVG:SetFillOpacity(cast(Color, chart:GetSelectionColor()))
                     if HasAccessibility()
@@ -166,7 +203,7 @@ class ViolinPlotWriter is ChartWriter
                         plotGroupSVG:SetAriaLabel(group:GetName() + group:GetDescription())
                         plotGroupSVG:SetAriaHidden("false")
                     end
-                    chartContent:Add(plotGroupSVG)
+                    groupParent:Add(plotGroupSVG)
 
                     text plotGroupFocus = ""
                     text plotGroupBlur = ""
@@ -202,10 +239,10 @@ class ViolinPlotWriter is ChartWriter
                         plotSVG:SetAriaLabel(plot:GetName() + plot:GetDescription())
                         plotSVG:SetAriaHidden("false")
                     end
-                    if chart:HasGroups()
+                    if writeGroups
                         plotGroupSVG:Add(plotSVG)
                     else
-                        chartContent:Add(plotSVG)
+                        groupParent:Add(plotSVG)
                     end
 
                     text plotFocus = ""
@@ -669,7 +706,7 @@ class ViolinPlotWriter is ChartWriter
         scriptText = scriptText  + tab + "var quorum_chart_value_order = {};" + newLine + newLine
         scriptText = scriptText + "quorum_chart_value_order." + canvas:GetID() + " = {" + newLine
 
-        if chart:IsSeparated()
+        if chart:IsSeparated() and not chart:IsSeparatedByPanel()
             Array<ChartAreaPanel> subChartAreas = currentChart:GetSubChartAreas()
             PlotComparison comparison
             comparison:SetAscending(true)
@@ -720,7 +757,7 @@ class ViolinPlotWriter is ChartWriter
                 end
             end
 
-        elseif chart:HasGroups()
+        elseif chart:HasGroups() or chart:IsSeparatedByPanel()
             Array<PlotGroup> plotGroups = currentChart:GetPlotGroups()
             PlotComparison comparison
             comparison:SetAscending(true)

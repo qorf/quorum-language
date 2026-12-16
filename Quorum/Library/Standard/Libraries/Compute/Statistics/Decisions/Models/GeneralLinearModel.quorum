@@ -1,0 +1,1654 @@
+package Libraries.Compute.Statistics.Decisions.Models
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Integer32BitArray
+use Libraries.Compute.Matrix
+use Libraries.Compute.Math
+use Libraries.Compute.Vector
+use Libraries.Compute.MatrixTransform.EigenDecomposition
+use Libraries.Compute.MatrixTransform.OrthonormalTriangularDecomposition
+use Libraries.Compute.Statistics.DataFrame
+use Libraries.Compute.Statistics.DataFrameColumn
+use Libraries.Compute.Statistics.Decisions.ModelDesign
+use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+use Libraries.Compute.Statistics.Decisions.Results.Parts.AdjustedMeanDifference
+use Libraries.Compute.Statistics.Decisions.Results.Parts.AdjustedMean
+use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateStatistic
+use Libraries.Compute.Statistics.Decisions.Results.Parts.MultivariateEffectTest
+use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+use Libraries.Compute.Statistics.Decisions.Results.Models.CompareMeansWithControlResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.Descriptives
+use Libraries.Compute.Statistics.Decisions.Results.Correlation.RegressionResult
+use Libraries.Compute.Statistics.Decisions.Results.Parts.RegressionCoefficient
+use Libraries.Compute.Statistics.Decisions.Results.Means.CompareMeansTableResult
+use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareMultivariateMeansResult
+use Libraries.Compute.Statistics.Distributions.VarianceRatioDistribution
+use Libraries.Compute.Statistics.Distributions.HeavyTailNormalDistribution
+
+/*
+    The GeneralLinearModel class fits a general linear model by least squares and
+    tests its terms with Type II sums of squares, as the standard library's
+    ANOVA does (CompareMeans:CompareSeveralMeans) and as car's Anova does in
+    R: each term is tested by fitting the model with the terms that don't
+    contain it, with and without the term, and comparing the two fits'
+    residuals. With one output this gives an ANCOVA table of F tests; with
+    several, a MANCOVA, with Wilks' lambda, Pillai's trace, the
+    Hotelling-Lawley trace and Roy's greatest root.
+
+    Categorical variables are coded by indicator columns, one for each level
+    but the reference (treatment, or dummy, coding). The reference is the
+    variable's reference level (ModelVariable:SetReferenceLevel) if one was
+    set; otherwise the first level: the first in the variable's level order
+    (ModelVariable:SetLevelOrder), or, without one, the first in sorted
+    order, as R orders a factor's levels. The tests don't depend on the
+    coding; coefficients, such as a mixed model's fixed effects, do. Rows with a missing value in any column the
+    model uses are left out.
+
+    For an ANCOVA, the model also gives each group's adjusted mean (the
+    predicted output with every covariate at its average, averaged equally
+    over the levels of the other categorical variables, as emmeans does in
+    R), with a standard error and 95% confidence interval, and compares each
+    pair of groups' adjusted means with a t test and Bonferroni's
+    correction.
+
+    Most programs don't use this class directly: ModelDesign's Run
+    chooses the test, and TestRunner fits ANOVAs, ANCOVAs, MANCOVAs and
+    checks of equal slopes here. SetDesign turns a design into the
+    model's variables and terms: the numerical control variables, then
+    the categorical controls (each a main effect), then every combination
+    of the categorical inputs (the full factorial), as R orders a
+    factorial model's terms; a check of equal slopes adds each numerical
+    control's interaction with every combination of the inputs. The
+    lower-level actions (AddFactor, AddCovariate, AddOutput, AddTerm and
+    the required columns) build a model term by term, as MixedModel does
+    for its fixed effects with the same rows and design matrices.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Models.GeneralLinearModel
+    use Libraries.Compute.Statistics.Decisions.Results.Models.CompareMeansWithControlResult
+
+    DataFrame frame
+    frame:Load("Data.csv")
+    ModelDesign design
+    design:AddCategoricalInput("group")
+    design:AddNumericalControl("pretest")
+    design:AddNumericalOutput("posttest")
+
+    GeneralLinearModel model
+    model:SetDataFrame(frame)
+    model:SetDesign(design)
+    model:AddAdjustedMeansForInputs()
+    CompareMeansWithControlResult result
+    model:AnalyzeUnivariate(result)
+    output result:GetSummary()
+*/
+class GeneralLinearModel
+    // a column this small a fraction of its length, after removing the earlier columns, depends on them
+    constant number RANK_TOLERANCE = 0.000000001
+    // Eigenvalues of (E + H)^-1 H smaller than this count as 0, as in statsmodels.
+    private constant number EIGENVALUE_TOLERANCE = 0.00000001
+    // The confidence level of the adjusted means' intervals.
+    private constant number CONFIDENCE = 0.95
+    // The reference level's place when none is chosen: the first level, which gets no column.
+    private constant integer REFERENCE_LEVEL = 0
+
+    DataFrame frame = undefined
+    Array<ModelVariable> factorVariables
+    Array<text> covariateHeaders
+    Array<text> outputHeaders
+    Array<text> extraTextHeaders
+    Array<text> extraNumberHeaders
+    Array<ModelTerm> terms
+    Array<ModelVariable> meanFactors
+    // the categorical inputs SetDesign added
+    Array<ModelVariable> inputFactors
+    // the terms SetDesign added before the slope terms, and the slope terms
+    Array<ModelTerm> baseTerms
+    Array<ModelTerm> slopeTerms
+    boolean checkSlopes = false
+
+    HashTable<text, Array<text>> levels
+    // builds every design matrix and keeps the map from each term to its columns
+    DesignMatrixBuilder builder
+    // where each categorical variable's reference level is in its levels
+    HashTable<text, integer> referencePlaces
+    // the rows used, as columns: each text column's values, and the numerical columns in one matrix
+    HashTable<text, Array<text>> rowTexts
+    HashTable<text, integer> numberPlaces
+    Matrix rowNumbers
+    // the design matrix of every term, built once, and the columns each term has in it
+    Matrix fullMatrix = undefined
+    HashTable<text, Array<integer>> fullColumns
+    /*
+        Made once from the full matrix's QR decomposition, X = QR, and the
+        outputs Y: R's top rows (one for each column), the same top rows of
+        Q'Y, and the cross-products of Q'Y's remaining rows (the full
+        model's residual matrix). Every fit, the full model's or a smaller
+        one's, starts from these, so the n rows are passed over only here.
+    */
+    Matrix triangular = undefined
+    Matrix rotatedTop = undefined
+    Matrix remainderSquares = undefined
+    HashTable<text, number> covariateMeans
+    integer rowCount = 0
+    integer leftOutCount = 0
+    Matrix responses = undefined
+    boolean prepared = false
+    // true once the builder knows how to code the terms, and which columns repeat others (Code)
+    boolean coded = false
+    Math math
+
+    /*
+        This action sets the data the model is fitted to.
+
+        Attribute: Parameter data The data frame.
+    */
+    action SetDataFrame(DataFrame data)
+        frame = data
+        prepared = false
+    end
+
+    /*
+        This action adds a categorical variable the model's terms can use.
+        Its level order, if it has one, sets the order of its levels.
+
+        Attribute: Parameter variable The variable.
+    */
+    action AddFactor(ModelVariable variable)
+        factorVariables:Add(variable)
+        prepared = false
+    end
+
+    /*
+        This action adds a numerical covariate the model's terms can use.
+
+        Attribute: Parameter header The covariate's column.
+    */
+    action AddCovariate(text header)
+        covariateHeaders:Add(header)
+        prepared = false
+    end
+
+    /*
+        This action adds an output: one for an ANCOVA, several for a MANCOVA.
+
+        Attribute: Parameter header The output's column.
+    */
+    action AddOutput(text header)
+        outputHeaders:Add(header)
+        prepared = false
+    end
+
+    /*
+        This action adds a text column that must have a value in every row
+        used, such as the column that names each subject in a mixed model.
+
+        Attribute: Parameter header The column.
+    */
+    action AddRequiredTextColumn(text header)
+        extraTextHeaders:Add(header)
+        prepared = false
+    end
+
+    /*
+        This action adds a numerical column that must have a value in every
+        row used, such as a mixed model's random slope.
+
+        Attribute: Parameter header The column.
+    */
+    action AddRequiredNumberColumn(text header)
+        extraNumberHeaders:Add(header)
+        prepared = false
+    end
+
+    /*
+        This action adds a term to the model, after the intercept.
+
+        Attribute: Parameter term The term.
+    */
+    action AddTerm(ModelTerm term)
+        terms:Add(term)
+        fullMatrix = undefined
+        coded = false
+    end
+
+    /*
+        This action asks for the adjusted means of a categorical variable's
+        groups, and the comparisons of each pair, in AnalyzeUnivariate.
+
+        Attribute: Parameter variable One of the model's categorical variables.
+    */
+    action AddAdjustedMeansFor(ModelVariable variable)
+        meanFactors:Add(variable)
+    end
+
+    /*
+        This action sets the model's variables and terms from a design, for
+        an ANOVA, ANCOVA or MANCOVA: its outputs, its control variables
+        (numerical ones as covariates, categorical ones as factors) and its
+        inputs (as factors). The terms are the numerical controls, then the
+        categorical controls, then every combination of the inputs. Any
+        variables and terms added before are replaced; variables with other
+        roles, such as random effects, aren't used.
+
+        Attribute: Parameter design The design.
+    */
+    action SetDesign(ModelDesign design)
+        SetDesign(design, false)
+    end
+
+    /*
+        This action sets the model's variables and terms from a design, as
+        SetDesign(design) does, and, if asked, for a check of equal slopes:
+        each numerical control's interaction with every combination of the
+        inputs is added after the other terms. With one output,
+        AnalyzeUnivariate then gives the model's significance as the F test
+        of those added terms together.
+
+        Attribute: Parameter design The design.
+
+        Attribute: Parameter slopes True to check equal slopes.
+    */
+    action SetDesign(ModelDesign design, boolean slopes)
+        factorVariables:Empty()
+        covariateHeaders:Empty()
+        outputHeaders:Empty()
+        terms:Empty()
+        meanFactors:Empty()
+        inputFactors:Empty()
+        fullMatrix = undefined
+        checkSlopes = slopes
+        prepared = false
+
+        DesignTermBuilder termBuilder
+        termBuilder:Build(design, slopes)
+        AddAll(outputHeaders, termBuilder:GetOutputs())
+        AddAll(covariateHeaders, termBuilder:GetCovariates())
+        AddVariables(factorVariables, termBuilder:GetControlFactors())
+        AddVariables(factorVariables, termBuilder:GetInputFactors())
+        AddVariables(inputFactors, termBuilder:GetInputFactors())
+        baseTerms = termBuilder:GetBaseTerms()
+        slopeTerms = termBuilder:GetSlopeTerms()
+        AddTerms(terms, baseTerms)
+        AddTerms(terms, slopeTerms)
+    end
+
+    /*
+        This action asks for the adjusted means of each categorical input
+        SetDesign added, as AddAdjustedMeansFor does for one variable.
+    */
+    action AddAdjustedMeansForInputs
+        integer i = 0
+        repeat while i < inputFactors:GetSize()
+            AddAdjustedMeansFor(inputFactors:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        This action returns the model's terms, in the order they were added.
+
+        Attribute: Returns The terms.
+    */
+    action GetTerms returns Array<ModelTerm>
+        return terms
+    end
+
+    /*
+        This action reads the rows the model uses: every row with a value in
+        each column the model needs. It also finds each categorical
+        variable's levels and each covariate's average. The other actions
+        call it when they need it.
+    */
+    action Prepare
+        if prepared
+            return now
+        end
+        rowTexts:Empty()
+        numberPlaces:Empty()
+        levels:Empty()
+        referencePlaces:Empty()
+        covariateMeans:Empty()
+        fullMatrix = undefined
+        fullColumns:Empty()
+        Array<text> textHeaders
+        integer i = 0
+        repeat while i < factorVariables:GetSize()
+            textHeaders:Add(factorVariables:Get(i):GetHeader())
+            i = i + 1
+        end
+        AddAll(textHeaders, extraTextHeaders)
+        Array<text> numberHeaders
+        AddAll(numberHeaders, covariateHeaders)
+        AddAll(numberHeaders, outputHeaders)
+        AddAll(numberHeaders, extraNumberHeaders)
+
+        Array<DataFrameColumn> textSources
+        i = 0
+        repeat while i < textHeaders:GetSize()
+            textSources:Add(frame:GetColumn(textHeaders:Get(i)))
+            i = i + 1
+        end
+        Array<DataFrameColumn> numberSources
+        i = 0
+        repeat while i < numberHeaders:GetSize()
+            numberSources:Add(frame:GetColumn(numberHeaders:Get(i)))
+            numberPlaces:Add(numberHeaders:Get(i), i)
+            i = i + 1
+        end
+
+        integer size = 0
+        if textSources:GetSize() > 0
+            size = textSources:Get(0):GetSize()
+        elseif numberSources:GetSize() > 0
+            size = numberSources:Get(0):GetSize()
+        end
+
+        // the rows with a value in every column the model uses
+        Integer32BitArray kept
+        kept:SetSize(size)
+        integer keptCount = 0
+        integer row = 0
+        repeat while row < size
+            boolean usable = true
+            i = 0
+            repeat while i < textSources:GetSize() and usable
+                if textSources:Get(i):IsUndefined(row)
+                    usable = false
+                end
+                i = i + 1
+            end
+            i = 0
+            repeat while i < numberSources:GetSize() and usable
+                if numberSources:Get(i):IsUndefined(row)
+                    usable = false
+                end
+                i = i + 1
+            end
+            if usable
+                kept:Set(keptCount, row)
+                keptCount = keptCount + 1
+            end
+            row = row + 1
+        end
+        rowCount = keptCount
+        leftOutCount = size - rowCount
+
+        // the kept rows, a column at a time
+        Array<Array<text>> textValues
+        i = 0
+        repeat while i < textSources:GetSize()
+            DataFrameColumn source = textSources:Get(i)
+            Array<text> values
+            integer r = 0
+            repeat while r < rowCount
+                values:Add(source:GetAsText(kept:Get(r)))
+                r = r + 1
+            end
+            textValues:Add(values)
+            rowTexts:Add(textHeaders:Get(i), values)
+            i = i + 1
+        end
+        Matrix numbers
+        numbers:Fill(rowCount, numberSources:GetSize(), 0)
+        i = 0
+        repeat while i < numberSources:GetSize()
+            DataFrameColumn numberSource = numberSources:Get(i)
+            integer r = 0
+            repeat while r < rowCount
+                numbers:Set(r, i, numberSource:GetAsNumber(kept:Get(r)))
+                r = r + 1
+            end
+            i = i + 1
+        end
+        rowNumbers = numbers
+        builder:Empty()
+        coded = false
+        builder:SetRows(textHeaders, textValues, numberHeaders, rowNumbers)
+
+        // each categorical variable's levels
+        i = 0
+        repeat while i < factorVariables:GetSize()
+            ModelVariable variable = factorVariables:Get(i)
+            Array<text> found
+            if variable:HasLevelOrder()
+                AddAll(found, variable:GetLevelOrder())
+            else
+                HashTable<text, boolean> seen
+                Array<text> levelValues = rowTexts:GetValue(variable:GetHeader())
+                integer r = 0
+                repeat while r < rowCount
+                    text value = levelValues:Get(r)
+                    if not seen:HasKey(value)
+                        seen:Add(value, true)
+                        found:Add(value)
+                    end
+                    r = r + 1
+                end
+                found:Sort()
+            end
+            levels:Add(variable:GetHeader(), found)
+            integer reference = REFERENCE_LEVEL
+            if variable:HasReferenceLevel()
+                reference = IndexOfText(found, variable:GetReferenceLevel())
+                if reference < 0
+                    alert("The reference level " + variable:GetReferenceLevel() + " isn't one of the levels of " + variable:GetHeader() + ".")
+                end
+            end
+            referencePlaces:Add(variable:GetHeader(), reference)
+            builder:SetLevels(variable:GetHeader(), found, reference)
+            i = i + 1
+        end
+
+        // each covariate's average, where adjusted means are taken
+        i = 0
+        repeat while i < covariateHeaders:GetSize()
+            integer place = numberPlaces:GetValue(covariateHeaders:Get(i))
+            number total = 0
+            integer r = 0
+            repeat while r < rowCount
+                total = total + rowNumbers:Get(r, place)
+                r = r + 1
+            end
+            covariateMeans:Add(covariateHeaders:Get(i), total / rowCount)
+            i = i + 1
+        end
+
+        // the outputs, one column each
+        Matrix y
+        y:Fill(rowCount, outputHeaders:GetSize(), 0)
+        integer k = 0
+        repeat while k < outputHeaders:GetSize()
+            integer outputPlace = numberPlaces:GetValue(outputHeaders:Get(k))
+            integer outputRow = 0
+            repeat while outputRow < rowCount
+                y:Set(outputRow, k, rowNumbers:Get(outputRow, outputPlace))
+                outputRow = outputRow + 1
+            end
+            k = k + 1
+        end
+        responses = y
+        prepared = true
+    end
+
+    /*
+        This action returns how many rows the model uses.
+
+        Attribute: Returns The number of rows.
+    */
+    action GetRowCount returns integer
+        Prepare()
+        return rowCount
+    end
+
+    /*
+        This action returns a text column's value in one of the rows the
+        model uses.
+
+        Attribute: Parameter row The row, from 0, among the rows used.
+
+        Attribute: Parameter header The column.
+
+        Attribute: Returns The value, as text.
+    */
+    action GetRowText(integer row, text header) returns text
+        Prepare()
+        return rowTexts:GetValue(header):Get(row)
+    end
+
+    /*
+        This action returns a numerical column's value in one of the rows
+        the model uses.
+
+        Attribute: Parameter row The row, from 0, among the rows used.
+
+        Attribute: Parameter header The column.
+
+        Attribute: Returns The value.
+    */
+    action GetRowNumber(integer row, text header) returns number
+        Prepare()
+        return rowNumbers:Get(row, numberPlaces:GetValue(header))
+    end
+
+    /*
+        This action returns the outputs as a matrix, one row for each row
+        used and one column for each output.
+
+        Attribute: Returns The outputs.
+    */
+    action GetResponses returns Matrix
+        Prepare()
+        return responses
+    end
+
+    /*
+        This action returns a categorical variable's levels, in order. The
+        first is the reference level unless SetReferenceLevel chose another.
+
+        Attribute: Parameter header The variable's column.
+
+        Attribute: Returns The levels.
+    */
+    action GetLevels(text header) returns Array<text>
+        Prepare()
+        return levels:GetValue(header)
+    end
+
+    /*
+        This action builds the design matrix for some terms: a column of 1s
+        for the intercept, then each term's columns. The matrix of every
+        term is built once; a matrix of some of them (such as a Type II
+        test's model with and without a term) takes their columns from it,
+        since each term is coded the same way in any matrix. A term that
+        isn't one of the model's is built from the rows.
+
+        Attribute: Parameter termList The terms.
+
+        Attribute: Returns The design matrix, one row for each row used.
+    */
+    action BuildMatrix(Array<ModelTerm> termList) returns Matrix
+        Code()
+        Integer32BitArray places = ColumnPlaces(termList)
+        if places = undefined
+            return builder:Build(termList)
+        end
+        integer count = places:GetSize()
+        Matrix x
+        x:Fill(rowCount, count, 0)
+        integer c = 0
+        repeat while c < count
+            integer source = places:Get(c)
+            integer r = 0
+            repeat while r < rowCount
+                x:Set(r, c, fullMatrix:Get(r, source))
+                r = r + 1
+            end
+            c = c + 1
+        end
+        return x
+    end
+
+    /*
+        This action builds, once, the design matrix of every term and the
+        columns each term has in it, then decomposes it, X = QR (Householder
+        reflections, without making the n by n Q), and keeps what every fit
+        needs: R's top rows, the top rows of Q'Y, and the cross-products of
+        Q'Y's other rows. Fitting from R, as R's lm does, keeps the digits
+        that forming X'X would lose.
+    */
+    private action BuildFull
+        Code()
+        if fullMatrix not= undefined
+            return now
+        end
+        fullMatrix = builder:Build(terms)
+        fullColumns:Empty()
+        integer t = 0
+        repeat while t < terms:GetSize()
+            text name = terms:Get(t):GetName()
+            if not fullColumns:HasKey(name)
+                fullColumns:Add(name, builder:GetColumnsForTerm(name))
+            end
+            t = t + 1
+        end
+        OrthonormalTriangularDecomposition decomposition
+        decomposition:Calculate(fullMatrix)
+        Matrix rotated = decomposition:ApplyOrthonormalTransposed(responses)
+        integer top = fullMatrix:GetColumns()
+        if rowCount < top
+            top = rowCount
+        end
+        triangular = decomposition:GetReducedUpperTriangularMatrix()
+        rotatedTop = TopRows(rotated, top)
+        remainderSquares = CrossProductFrom(rotated, top)
+    end
+
+    /*
+        This action finds the columns of the full design matrix that some
+        terms have: the intercept's (0), then each term's, in order.
+
+        Attribute: Parameter termList The terms.
+
+        Attribute: Returns The columns, or undefined if a term isn't one of
+        the model's.
+    */
+    private action ColumnPlaces(Array<ModelTerm> termList) returns Integer32BitArray
+        BuildFull()
+        integer count = 1
+        integer i = 0
+        repeat while i < termList:GetSize()
+            text termName = termList:Get(i):GetName()
+            if not fullColumns:HasKey(termName)
+                return undefined
+            end
+            count = count + fullColumns:GetValue(termName):GetSize()
+            i = i + 1
+        end
+        if count > fullMatrix:GetColumns()
+            return undefined
+        end
+        Integer32BitArray places
+        places:SetSize(count)
+        places:Set(0, 0)
+        integer place = 1
+        i = 0
+        repeat while i < termList:GetSize()
+            Array<integer> owned = fullColumns:GetValue(termList:Get(i):GetName())
+            integer k = 0
+            repeat while k < owned:GetSize()
+                places:Set(place, owned:Get(k))
+                place = place + 1
+                k = k + 1
+            end
+            i = i + 1
+        end
+        return places
+    end
+
+    /*
+        This action copies some columns of a matrix, with every row.
+
+        Attribute: Parameter matrix The matrix.
+
+        Attribute: Parameter columnPlaces The columns to copy, in order.
+
+        Attribute: Returns The copy.
+    */
+    private action PickColumns(Matrix matrix, Integer32BitArray columnPlaces) returns Matrix
+        Matrix result
+        result:Fill(matrix:GetRows(), columnPlaces:GetSize(), 0)
+        integer c = 0
+        repeat while c < columnPlaces:GetSize()
+            integer column = columnPlaces:Get(c)
+            integer r = 0
+            repeat while r < matrix:GetRows()
+                result:Set(r, c, matrix:Get(r, column))
+                r = r + 1
+            end
+            c = c + 1
+        end
+        return result
+    end
+
+    /*
+        This action copies a matrix's first rows, with every column.
+
+        Attribute: Parameter matrix The matrix.
+
+        Attribute: Parameter count How many rows to copy.
+
+        Attribute: Returns The copy.
+    */
+    private action TopRows(Matrix matrix, integer count) returns Matrix
+        Matrix result
+        result:Fill(count, matrix:GetColumns(), 0)
+        integer c = 0
+        repeat while c < matrix:GetColumns()
+            integer r = 0
+            repeat while r < count
+                result:Set(r, c, matrix:Get(r, c))
+                r = r + 1
+            end
+            c = c + 1
+        end
+        return result
+    end
+
+    /*
+        This action returns the cross-products of a matrix's rows from one
+        row on: B'B, where B is those rows. For rotated outputs Q'Y, the
+        rows past a model's columns give its residual matrix.
+
+        Attribute: Parameter matrix The matrix.
+
+        Attribute: Parameter start The first row to use; past the last row, the result is 0.
+
+        Attribute: Returns The cross-products, one row and column for each of the matrix's columns.
+    */
+    private action CrossProductFrom(Matrix matrix, integer start) returns Matrix
+        integer columns = matrix:GetColumns()
+        Matrix result
+        result:Fill(columns, columns, 0)
+        integer a = 0
+        repeat while a < columns
+            integer b = a
+            repeat while b < columns
+                number sum = 0
+                integer r = start
+                repeat while r < matrix:GetRows()
+                    sum = sum + matrix:Get(r, a) * matrix:Get(r, b)
+                    r = r + 1
+                end
+                result:Set(a, b, sum)
+                result:Set(b, a, sum)
+                b = b + 1
+            end
+            a = a + 1
+        end
+        return result
+    end
+
+    /*
+        This action inverts an upper triangular matrix by back substitution,
+        one column at a time. For a model's R, the inverse U gives
+        (X'X)^-1 = U U' and the coefficients U (Q'Y's top rows).
+
+        Attribute: Parameter upper The upper triangular matrix, with no 0 on its diagonal.
+
+        Attribute: Returns The inverse, also upper triangular.
+    */
+    private action UpperInverse(Matrix upper) returns Matrix
+        integer size = upper:GetRows()
+        Matrix result
+        result:Fill(size, size, 0)
+        integer j = 0
+        repeat while j < size
+            result:Set(j, j, 1.0 / upper:Get(j, j))
+            integer i = j - 1
+            repeat while i >= 0
+                number sum = 0
+                integer k = i + 1
+                repeat while k <= j
+                    sum = sum + upper:Get(i, k) * result:Get(k, j)
+                    k = k + 1
+                end
+                result:Set(i, j, -sum / upper:Get(i, i))
+                i = i - 1
+            end
+            j = j + 1
+        end
+        return result
+    end
+
+    /*
+        This action returns the builder that makes the design matrices
+        (DesignMatrixBuilder), whose map gives the columns of each term in
+        the last matrix it built, and the term of each column. BuildMatrix
+        takes a smaller model's columns from the full model's matrix
+        without building, so the map may describe the full model's matrix
+        instead of the last one BuildMatrix returned.
+
+        Attribute: Returns The builder.
+    */
+    action GetDesignMatrixBuilder returns DesignMatrixBuilder
+        Prepare()
+        return builder
+    end
+
+    /*
+        This action names the design matrix's columns for some terms, in the
+        style of R: Intercept, a covariate's header, a categorical
+        variable's header followed by the level (such as treatmentBtheB),
+        and interactions joined by colons.
+
+        Attribute: Parameter termList The terms.
+
+        Attribute: Returns The column names.
+    */
+    action ColumnNames(Array<ModelTerm> termList) returns Array<text>
+        Code()
+        return builder:ColumnNames(termList)
+    end
+
+    /*
+        This action stops if a design matrix's columns aren't independent:
+        a column that is a linear combination of the columns before it,
+        such as a control variable that is twice another, or a constant
+        one (a multiple of the intercept). Their effects can't be told
+        apart, and inverting X'X would give a pseudo-inverse and
+        meaningless sums of squares (a negative F). R drops such columns
+        instead (lm gives them NA coefficients).
+
+        Each column, in order, has its projections on the columns kept so
+        far removed (modified Gram-Schmidt); one whose length is then at
+        most RANK_TOLERANCE of its original length depends on the others.
+
+        Attribute: Parameter x The design matrix, from BuildMatrix.
+        Attribute: Parameter termList The terms it was built from, to name its columns.
+    */
+    action CheckRank(Matrix x, Array<ModelTerm> termList)
+        Array<text> names = ColumnNames(termList)
+        Array<text> dependent
+        Array<integer> columns = DependentColumns(x)
+        integer d = 0
+        repeat while d < columns:GetSize()
+            integer c = columns:Get(d)
+            text name = "column " + (c + 1)
+            if c < names:GetSize()
+                name = names:Get(c)
+            end
+            dependent:Add(name)
+            d = d + 1
+        end
+        if not dependent:IsEmpty()
+            text list = ""
+            integer i = 0
+            repeat while i < dependent:GetSize()
+                if i > 0
+                    list = list + ", "
+                end
+                list = list + dependent:Get(i)
+                i = i + 1
+            end
+            alert("The model's terms aren't independent: " + list + " can be made from the terms before it, so its effect can't be told apart from theirs. " +
+                "Remove it, or a variable it depends on (a control that is constant, or that is a fixed multiple or sum of others, is one).")
+        end
+    end
+
+    /*
+        This action finds the columns of a matrix that can be made from the
+        columns before them: each column, in order, has its projections on
+        the columns kept so far removed (modified Gram-Schmidt); one whose
+        length is then at most RANK_TOLERANCE of its original length (or
+        that is all 0) depends on them, and isn't kept.
+
+        Attribute: Parameter x The matrix.
+
+        Attribute: Returns The dependent columns, from 0, in order.
+    */
+    private action DependentColumns(Matrix x) returns Array<integer>
+        Array<integer> dependent
+        integer columns = x:GetColumns()
+        integer rows = x:GetRows()
+        // the orthonormal columns kept so far, one matrix column each
+        Matrix basis
+        basis:Fill(rows, columns, 0)
+        integer kept = 0
+        Vector v
+        v:SetSize(rows)
+        integer c = 0
+        repeat while c < columns
+            number original = 0
+            integer r = 0
+            repeat while r < rows
+                number value = x:Get(r, c)
+                v:Set(r, value)
+                original = original + value * value
+                r = r + 1
+            end
+            original = math:SquareRoot(original)
+            integer b = 0
+            repeat while b < kept
+                number dot = 0
+                r = 0
+                repeat while r < rows
+                    dot = dot + basis:Get(r, b) * v:Get(r)
+                    r = r + 1
+                end
+                r = 0
+                repeat while r < rows
+                    v:Set(r, v:Get(r) - dot * basis:Get(r, b))
+                    r = r + 1
+                end
+                b = b + 1
+            end
+            number remaining = 0
+            r = 0
+            repeat while r < rows
+                remaining = remaining + v:Get(r) * v:Get(r)
+                r = r + 1
+            end
+            remaining = math:SquareRoot(remaining)
+            if original = 0 or remaining <= RANK_TOLERANCE * original
+                dependent:Add(c)
+            else
+                r = 0
+                repeat while r < rows
+                    basis:Set(r, kept, v:Get(r) / remaining)
+                    r = r + 1
+                end
+                kept = kept + 1
+            end
+            c = c + 1
+        end
+        return dependent
+    end
+
+    /*
+        This action tells the builder how to code the model's terms, by R's
+        rule (DesignMatrixBuilder:SetModelTerms): a categorical variable in
+        a term whose lower terms aren't in the model, such as an interaction
+        asked for without its main effects, gets a column for every level.
+        Such columns can repeat others (A:B alone has one for every cell,
+        whose sum is the intercept's column); each one that can be made
+        from the columns before it is left out, as R's lm leaves it out
+        (with an NA coefficient), so the term's degrees of freedom are its
+        columns that remain. Other dependent columns are left for
+        CheckRank, which stops with a message. The other actions call this
+        when they need it.
+    */
+    private action Code
+        Prepare()
+        if coded
+            return now
+        end
+        builder:SetModelTerms(terms)
+        if builder:HasEveryLevelCoding()
+            Matrix x = builder:Build(terms)
+            Array<text> names = builder:GetColumnNames()
+            Array<integer> dependent = DependentColumns(x)
+            Array<text> repeated
+            integer i = 0
+            repeat while i < dependent:GetSize()
+                integer column = dependent:Get(i)
+                if builder:HasEveryLevelCoding(builder:GetTermForColumn(column))
+                    repeated:Add(names:Get(column))
+                end
+                i = i + 1
+            end
+            builder:LeaveOutColumns(repeated)
+        end
+        coded = true
+    end
+
+    /*
+        This action fits the outputs to a design matrix by least squares and
+        returns the residual sums of squares and cross-products matrix: the
+        residual sum of squares, for one output.
+
+        Attribute: Parameter x The design matrix.
+
+        Attribute: Returns The residual matrix, one row and column for each output.
+    */
+    action ResidualMatrix(Matrix x) returns Matrix
+        Prepare()
+        OrthonormalTriangularDecomposition decomposition
+        decomposition:Calculate(x)
+        Matrix rotated = decomposition:ApplyOrthonormalTransposed(responses)
+        return CrossProductFrom(rotated, x:GetColumns())
+    end
+
+    /*
+        This action fits the outputs to the model with some terms by least
+        squares and returns the residual sums of squares and cross-products
+        matrix, as ResidualMatrix does, without passing over the rows. With
+        X = QR for the full model, the model with only some of the columns
+        (S) has X_S = Q R_S, so its fit is the small problem of R_S, the
+        p by |S| columns of R, against the top rows of Q'Y. A second QR
+        decomposition, R_S = Q2 R2, solves it: the model's residual matrix
+        is the full model's, plus the cross-products of Q2'(Q'Y)'s rows past
+        |S|. Terms that aren't the model's are fit from a matrix built for
+        them.
+
+        Attribute: Parameter termList The terms, besides the intercept.
+
+        Attribute: Returns The residual matrix, one row and column for each output.
+    */
+    action ResidualMatrixFor(Array<ModelTerm> termList) returns Matrix
+        Integer32BitArray places = ColumnPlaces(termList)
+        if places = undefined
+            return ResidualMatrix(builder:Build(termList))
+        end
+        OrthonormalTriangularDecomposition decomposition
+        decomposition:Calculate(PickColumns(triangular, places))
+        Matrix rotated = decomposition:ApplyOrthonormalTransposed(rotatedTop)
+        return remainderSquares:AddElements(CrossProductFrom(rotated, places:GetSize()))
+    end
+
+    /*
+        This action returns a term's Type II hypothesis matrix: the residual
+        matrix of the model with every term that doesn't contain it, minus
+        the residual matrix of that model with the term added. For one
+        output, its single value is the term's Type II sum of squares.
+
+        Attribute: Parameter term One of the model's terms.
+
+        Attribute: Returns The hypothesis matrix.
+    */
+    action TypeIIHypothesis(ModelTerm term) returns Matrix
+        Array<ModelTerm> base
+        integer i = 0
+        repeat while i < terms:GetSize()
+            ModelTerm other = terms:Get(i)
+            if other:GetName() not= term:GetName() and not other:Contains(term)
+                base:Add(other)
+            end
+            i = i + 1
+        end
+        Matrix without = ResidualMatrixFor(base)
+        base:Add(term)
+        Matrix with = ResidualMatrixFor(base)
+        return without:SubtractElements(with)
+    end
+
+    /*
+        This action returns a term's degrees of freedom: the number of its
+        columns in the design matrix, without the columns that repeat
+        others (see Code).
+
+        Attribute: Parameter term The term.
+
+        Attribute: Returns The degrees of freedom.
+    */
+    action GetDegreesOfFreedom(ModelTerm term) returns integer
+        Code()
+        return builder:GetColumnCount(term)
+    end
+
+    /*
+        This action analyzes a model with one output: an ANCOVA. Each term
+        gets a Type II F test against the residual mean square of the whole
+        model, with partial eta squared; each categorical variable asked for
+        with AddAdjustedMeansFor gets its groups' adjusted means and their
+        Bonferroni-corrected pairwise comparisons. For a check of equal
+        slopes (SetDesign with slopes), the model's significance is the F
+        test of the added slope terms together, with partial eta squared.
+
+        Attribute: Returns The result.
+    */
+    action AnalyzeUnivariate(CompareMeansWithControlResult result)
+        Prepare()
+        Matrix x = BuildMatrix(terms)
+        CheckRank(x, terms)
+        // the full model's fit from R: (X'X)^-1 = R^-1 R^-1', and the coefficients R^-1 (Q'Y's top rows)
+        Integer32BitArray places = ColumnPlaces(terms)
+        integer columnCount = places:GetSize()
+        OrthonormalTriangularDecomposition decomposition
+        decomposition:Calculate(PickColumns(triangular, places))
+        Matrix rotated = decomposition:ApplyOrthonormalTransposed(rotatedTop)
+        Matrix upperInverse = UpperInverse(decomposition:GetReducedUpperTriangularMatrix())
+        Matrix inverse = upperInverse:Multiply(upperInverse:Transpose())
+        Matrix coefficients = upperInverse:Multiply(TopRows(rotated, columnCount))
+        number residualSS = remainderSquares:Get(0, 0) + CrossProductFrom(rotated, columnCount):Get(0, 0)
+        integer residualDf = rowCount - x:GetColumns()
+        number meanSquare = residualSS / residualDf
+        result:SetResiduals(outputHeaders:Get(0), residualSS, residualDf, rowCount)
+
+        integer i = 0
+        repeat while i < terms:GetSize()
+            ModelTerm term = terms:Get(i)
+            number ss = TypeIIHypothesis(term):Get(0, 0)
+            integer df = GetDegreesOfFreedom(term)
+            number f = (ss / df) / meanSquare
+            EffectTest test
+            test:Set(term:GetName(), ss, df, residualDf, f, UpperF(f, df, residualDf), ss / (ss + residualSS))
+            result:AddRow(test)
+            i = i + 1
+        end
+
+        i = 0
+        repeat while i < meanFactors:GetSize()
+            AddAdjustedMeans(meanFactors:Get(i), coefficients, inverse, meanSquare, residualDf, result)
+            i = i + 1
+        end
+        AddDescriptives(result)
+
+        // the whole-model F: every term together against the residual, as a regression's overall F;
+        // its sum of squares is the total minus the residual, on the columns past the intercept
+        number totalSS = responses:GetColumn(0):CenterByColumn():GetSumOfSquares()
+        number modelSS = totalSS - residualSS
+        integer modelDf = x:GetColumns() - 1
+        result:SetWholeModel(modelSS, modelDf)
+        if modelDf > 0
+            number modelF = (modelSS / modelDf) / meanSquare
+            result:SetModelSignificance("F", modelF, modelDf, residualDf, UpperF(modelF, modelDf, residualDf))
+        end
+        if checkSlopes
+            AddedTermsSignificance(result)
+        end
+    end
+
+    /*
+        This action fits a model with one output and fills an analysis of
+        variance table: each term's Type II F test against the residual mean
+        square of the whole model, with partial eta squared and eta squared
+        (the term's sum of squares over the total), the residual, and the
+        whole-model F, with R squared. TestRunner uses it for a factorial
+        ANOVA whose terms aren't every combination of its inputs, such as an
+        interaction asked for without its main effects. AnalyzeUnivariate
+        gives the same tests, with an ANCOVA's adjusted means.
+
+        Attribute: Parameter result The table to fill.
+    */
+    action AnalyzeTable(CompareMeansTableResult result)
+        Prepare()
+        Matrix x = BuildMatrix(terms)
+        CheckRank(x, terms)
+        number residualSS = ResidualMatrixFor(terms):Get(0, 0)
+        integer residualDf = rowCount - x:GetColumns()
+        number meanSquare = residualSS / residualDf
+        result:SetResiduals(outputHeaders:Get(0), residualSS, residualDf, rowCount)
+        number totalSS = responses:GetColumn(0):CenterByColumn():GetSumOfSquares()
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        integer i = 0
+        repeat while i < terms:GetSize()
+            ModelTerm term = terms:Get(i)
+            number ss = TypeIIHypothesis(term):Get(0, 0)
+            integer df = GetDegreesOfFreedom(term)
+            number f = (ss / df) / meanSquare
+            EffectTest test
+            test:Set(term:GetName(), ss, df, residualDf, f, UpperF(f, df, residualDf), ss / (ss + residualSS))
+            test:SetEffectSizes(ss / totalSS, notANumber)
+            result:AddRow(test)
+            i = i + 1
+        end
+        number modelSS = totalSS - residualSS
+        integer modelDf = x:GetColumns() - 1
+        result:SetWholeModel(modelSS, modelDf)
+        if modelDf > 0
+            number modelF = (modelSS / modelDf) / meanSquare
+            result:SetModelSignificance("F", modelF, modelDf, residualDf, UpperF(modelF, modelDf, residualDf))
+            result:SetEffectSize("R squared", modelSS / totalSS)
+        end
+    end
+
+    /*
+        This action fits a multiple linear regression, as R's summary(lm(...))
+        reports it: one output, and terms that are numerical inputs, each
+        added with AddCovariate and AddTerm. It fills the result with each
+        coefficient (Intercept first, then each term's, named as ColumnNames
+        names them) with its standard error, t and two-sided p-value on the
+        residual degrees of freedom; the overall F of every term together
+        against the intercept-only model; R squared, adjusted R squared and
+        the residual standard error. The fit is AnalyzeUnivariate's, from
+        the QR decomposition.
+
+        Attribute: Parameter result The result to fill.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.DataFrame
+        use Libraries.Compute.Statistics.Decisions.Models.GeneralLinearModel
+        use Libraries.Compute.Statistics.Decisions.Models.ModelTerm
+        use Libraries.Compute.Statistics.Decisions.Results.Correlation.RegressionResult
+
+        DataFrame frame
+        frame:Load("Data.csv")
+        GeneralLinearModel model
+        model:SetDataFrame(frame)
+        model:AddOutput("exam")
+        model:AddCovariate("hours")
+        ModelTerm hours
+        hours:AddCovariate("hours")
+        model:AddTerm(hours)
+        RegressionResult result
+        model:AnalyzeRegression(result)
+        output result:GetCoefficient("hours"):GetEstimate()
+    */
+    action AnalyzeRegression(RegressionResult result)
+        Prepare()
+        Matrix x = BuildMatrix(terms)
+        CheckRank(x, terms)
+        Integer32BitArray places = ColumnPlaces(terms)
+        integer columnCount = places:GetSize()
+        OrthonormalTriangularDecomposition decomposition
+        decomposition:Calculate(PickColumns(triangular, places))
+        Matrix rotated = decomposition:ApplyOrthonormalTransposed(rotatedTop)
+        Matrix upperInverse = UpperInverse(decomposition:GetReducedUpperTriangularMatrix())
+        Matrix coefficients = upperInverse:Multiply(TopRows(rotated, columnCount))
+        number residualSS = remainderSquares:Get(0, 0) + CrossProductFrom(rotated, columnCount):Get(0, 0)
+        integer residualDf = rowCount - columnCount
+        number meanSquare = residualSS / residualDf
+
+        // each coefficient's variance is the mean square times its diagonal value of (X'X)^-1 = U U'
+        Array<text> names = ColumnNames(terms)
+        integer i = 0
+        repeat while i < columnCount
+            number diagonal = 0
+            integer k = i
+            repeat while k < columnCount
+                diagonal = diagonal + upperInverse:Get(i, k) * upperInverse:Get(i, k)
+                k = k + 1
+            end
+            number estimate = coefficients:Get(i, 0)
+            number error = math:SquareRoot(meanSquare * diagonal)
+            number t = estimate / error
+            RegressionCoefficient coefficient
+            coefficient:Set(names:Get(i), estimate, error, t, TwoSidedT(t, residualDf))
+            result:AddCoefficient(coefficient)
+            i = i + 1
+        end
+
+        number totalSS = responses:GetColumn(0):CenterByColumn():GetSumOfSquares()
+        number modelSS = totalSS - residualSS
+        integer modelDf = columnCount - 1
+        if modelDf > 0
+            number modelF = (modelSS / modelDf) / meanSquare
+            result:SetModelSignificance("F", modelF, modelDf, residualDf, UpperF(modelF, modelDf, residualDf))
+        end
+        number rSquared = 1 - residualSS / totalSS
+        result:SetRSquared(rSquared)
+        result:SetAdjustedRSquared(1 - meanSquare / (totalSS / (rowCount - 1)))
+        result:SetEffectSize("R squared", rSquared)
+        result:SetResidualStandardError(math:SquareRoot(meanSquare))
+    end
+
+    /*
+        This action analyzes a model with several outputs: a MANCOVA, or a
+        factorial MANOVA whose terms aren't every combination of its inputs
+        (TestRunner). For
+        each term, the eigenvalues of (E + H)^-1 H, where H is the term's
+        Type II hypothesis matrix and E the whole model's residual matrix,
+        give Wilks' lambda, Pillai's trace, the Hotelling-Lawley trace and
+        Roy's greatest root, each with the F approximation statsmodels uses.
+
+        Attribute: Returns The result.
+    */
+    action AnalyzeMultivariate(CompareMultivariateMeansResult result)
+        Prepare()
+        Matrix x = BuildMatrix(terms)
+        CheckRank(x, terms)
+        Matrix error = ResidualMatrixFor(terms)
+        integer residualDf = rowCount - x:GetColumns()
+        result:SetResiduals(residualDf, rowCount, outputHeaders:GetSize())
+        integer i = 0
+        repeat while i < terms:GetSize()
+            ModelTerm term = terms:Get(i)
+            Matrix hypothesis = TypeIIHypothesis(term)
+            integer df = GetDegreesOfFreedom(term)
+            MultivariateEffectTest test = MultivariateTest(term:GetName(), hypothesis, error, outputHeaders:GetSize(), df, residualDf)
+            result:AddRow(test)
+            i = i + 1
+        end
+    end
+
+    /*
+        This action computes the four multivariate statistics for a
+        hypothesis matrix, following statsmodels' multivariate_stats.
+
+        Attribute: Parameter name The term's name.
+
+        Attribute: Parameter hypothesis The term's hypothesis matrix H.
+
+        Attribute: Parameter error The residual matrix E.
+
+        Attribute: Parameter outputs How many outputs (p).
+
+        Attribute: Parameter df The term's degrees of freedom (q).
+
+        Attribute: Parameter residualDf The residual degrees of freedom (v).
+
+        Attribute: Returns The term's row.
+    */
+    action MultivariateTest(text name, Matrix hypothesis, Matrix error, integer outputs, integer df, integer residualDf) returns MultivariateEffectTest
+        MultivariateStatistic names
+        /*
+            The eigenvalues of (E + H)^-1 H are those of the symmetric matrix
+            S H S, where S is the inverse square root of E + H, so only the
+            symmetric eigendecomposition is needed.
+        */
+        Matrix symmetricHypothesis = Symmetrize(hypothesis)
+        Matrix combined = Symmetrize(error:AddElements(symmetricHypothesis))
+        EigenDecomposition outer
+        outer:Symmetric(true)
+        outer:Calculate(combined)
+        Vector outerValues = outer:GetEigenvalues()
+        Matrix vectors = outer:GetEigenvectorMatrix()
+        integer size = outerValues:GetSize()
+        Matrix scaling
+        scaling:Fill(size, size, 0)
+        integer d = 0
+        repeat while d < size
+            scaling:Set(d, d, 1 / math:SquareRoot(outerValues:Get(d)))
+            d = d + 1
+        end
+        Matrix inverseRoot = vectors:Multiply(scaling):Multiply(vectors:Transpose())
+        Matrix product = Symmetrize(inverseRoot:Multiply(symmetricHypothesis):Multiply(inverseRoot))
+        EigenDecomposition eigen
+        eigen:Symmetric(true)
+        eigen:Calculate(product)
+        Vector eigenvalues = eigen:GetEigenvalues()
+
+        number p = outputs
+        number q = df
+        number v = residualDf
+        number s = p
+        if q < s
+            s = q
+        end
+        number m = (math:AbsoluteValue(p - q) - 1) / 2
+        number n = (v - p - 1) / 2
+
+        number wilks = 1
+        number pillai = 0
+        number hotelling = 0
+        number roy = 0
+        integer i = 0
+        repeat while i < eigenvalues:GetSize()
+            number value = eigenvalues:Get(i)
+            if value > EIGENVALUE_TOLERANCE
+                wilks = wilks * (1 - value)
+                pillai = pillai + value
+                number ratio = value / (1 - value)
+                hotelling = hotelling + ratio
+                if ratio > roy
+                    roy = ratio
+                end
+            end
+            i = i + 1
+        end
+
+        MultivariateEffectTest test
+        test:SetName(name, df)
+
+        // Wilks' lambda: Rao's F
+        number r = v - (p - q + 1) / 2
+        number u = (p * q - 2) / 4
+        number wilksDf1 = p * q
+        number t = 1
+        if p * p + q * q - 5 > 0
+            t = math:SquareRoot((p * p * q * q - 4) / (p * p + q * q - 5))
+        end
+        number wilksDf2 = r * t - 2 * u
+        number root = math:RaiseToPower(wilks, 1 / t)
+        number wilksF = (1 - root) / root * wilksDf2 / wilksDf1
+        MultivariateStatistic wilksStatistic
+        wilksStatistic:Set(names:WILKS, wilks, wilksDf1, wilksDf2, wilksF, UpperF(wilksF, wilksDf1, wilksDf2))
+        test:Add(wilksStatistic)
+
+        // Pillai's trace
+        number pillaiDf1 = s * (2 * m + s + 1)
+        number pillaiDf2 = s * (2 * n + s + 1)
+        number pillaiF = pillaiDf2 / pillaiDf1 * pillai / (s - pillai)
+        MultivariateStatistic pillaiStatistic
+        pillaiStatistic:Set(names:PILLAI, pillai, pillaiDf1, pillaiDf2, pillaiF, UpperF(pillaiF, pillaiDf1, pillaiDf2))
+        test:Add(pillaiStatistic)
+
+        // Hotelling-Lawley trace: McKeon's F when n > 0
+        number hotellingDf1 = 0
+        number hotellingDf2 = 0
+        number hotellingF = 0
+        if n > 0
+            number b = (p + 2 * n) * (q + 2 * n) / 2 / (2 * n + 1) / (n - 1)
+            hotellingDf1 = p * q
+            hotellingDf2 = 4 + (p * q + 2) / (b - 1)
+            number c = (hotellingDf2 - 2) / 2 / n
+            hotellingF = hotellingDf2 / hotellingDf1 * hotelling / c
+        else
+            hotellingDf1 = s * (2 * m + s + 1)
+            hotellingDf2 = s * (s * n + 1)
+            hotellingF = hotellingDf2 / hotellingDf1 / s * hotelling
+        end
+        MultivariateStatistic hotellingStatistic
+        hotellingStatistic:Set(names:HOTELLING_LAWLEY, hotelling, hotellingDf1, hotellingDf2, hotellingF, UpperF(hotellingF, hotellingDf1, hotellingDf2))
+        test:Add(hotellingStatistic)
+
+        // Roy's greatest root
+        number largest = p
+        if q > largest
+            largest = q
+        end
+        number royDf1 = largest
+        number royDf2 = v - largest + q
+        number royF = royDf2 / royDf1 * roy
+        MultivariateStatistic royStatistic
+        royStatistic:Set(names:ROY, roy, royDf1, royDf2, royF, UpperF(royF, royDf1, royDf2))
+        test:Add(royStatistic)
+        return test
+    end
+
+    /*
+        This action adds a categorical variable's adjusted means and the
+        comparisons of each pair of them to the result.
+
+        Attribute: Parameter variable The categorical variable.
+
+        Attribute: Parameter coefficients The fitted coefficients.
+
+        Attribute: Parameter inverse The inverse of X'X.
+
+        Attribute: Parameter meanSquare The residual mean square.
+
+        Attribute: Parameter residualDf The residual degrees of freedom.
+
+        Attribute: Parameter result The result to add them to.
+    */
+    private action AddAdjustedMeans(ModelVariable variable, Matrix coefficients, Matrix inverse, number meanSquare, integer residualDf, CompareMeansWithControlResult result)
+
+        text header = variable:GetHeader()
+        Array<text> groups = levels:GetValue(header)
+
+        // the other categorical variables, whose levels are averaged over equally
+        Array<text> others
+        integer i = 0
+        repeat while i < factorVariables:GetSize()
+            if factorVariables:Get(i):GetHeader() not= header
+                others:Add(factorVariables:Get(i):GetHeader())
+            end
+            i = i + 1
+        end
+        Array<Array<text>> grid = builder:Grid(others)
+        integer columns = builder:ColumnNames(terms):GetSize()
+
+        Array<Vector> weights
+        Vector coefficientColumn = coefficients:GetColumnVector(0)
+        number critical = CriticalT(CONFIDENCE, residualDf)
+        integer g = 0
+        repeat while g < groups:GetSize()
+            Vector weight
+            weight:SetSize(columns)
+            integer c = 0
+            repeat while c < columns
+                weight:Set(c, 0)
+                c = c + 1
+            end
+            integer k = 0
+            repeat while k < grid:GetSize()
+                HashTable<text, text> texts
+                texts:Add(header, groups:Get(g))
+                i = 0
+                repeat while i < others:GetSize()
+                    texts:Add(others:Get(i), grid:Get(k):Get(i))
+                    i = i + 1
+                end
+                Vector row = builder:RowValues(terms, texts, covariateMeans)
+                c = 0
+                repeat while c < columns
+                    weight:Set(c, weight:Get(c) + row:Get(c) / grid:GetSize())
+                    c = c + 1
+                end
+                k = k + 1
+            end
+            weights:Add(weight)
+            number estimate = weight:DotProduct(coefficientColumn)
+            number se = math:SquareRoot(weight:DotProduct(inverse:Multiply(weight)) * meanSquare)
+            AdjustedMean mean
+            mean:Set(header, groups:Get(g), estimate, se, residualDf, estimate - critical * se, estimate + critical * se)
+            result:AddAdjustedMean(mean)
+            g = g + 1
+        end
+
+        number pairs = groups:GetSize() * (groups:GetSize() - 1) / 2.0
+        integer a = 0
+        repeat while a < groups:GetSize()
+            integer b = a + 1
+            repeat while b < groups:GetSize()
+                Vector contrast
+                contrast:SetSize(columns)
+                integer c = 0
+                repeat while c < columns
+                    contrast:Set(c, weights:Get(a):Get(c) - weights:Get(b):Get(c))
+                    c = c + 1
+                end
+                number difference = contrast:DotProduct(coefficientColumn)
+                number se = math:SquareRoot(contrast:DotProduct(inverse:Multiply(contrast)) * meanSquare)
+                number t = difference / se
+                number p = UpperF(t * t, 1, residualDf)
+                number adjusted = p * pairs
+                if adjusted > 1
+                    adjusted = 1
+                end
+                AdjustedMeanDifference comparison
+                comparison:Set(header, groups:Get(a), groups:Get(b), difference, se, t, residualDf, p, adjusted)
+                result:AddDifference(comparison)
+                b = b + 1
+            end
+            a = a + 1
+        end
+    end
+
+    // (matrix + matrix') / 2, which removes rounding differences across the diagonal.
+    private action Symmetrize(Matrix matrix) returns Matrix
+        return matrix:AddElements(matrix:Transpose()):Multiply(0.5)
+    end
+
+    /*
+        This action adds the descriptive statistics of the rows used, for
+        reporting (JARS-Quant): each group's size and the output's
+        unadjusted mean and standard deviation, for each categorical
+        variable asked for with AddAdjustedMeansFor; each covariate's mean
+        and standard deviation; and how many rows were left out for a
+        missing value. Standard deviations use n - 1.
+
+        Attribute: Parameter result The result to add them to.
+    */
+    private action AddDescriptives(CompareMeansWithControlResult result)
+        result:SetLeftOut(leftOutCount)
+        integer outputPlace = numberPlaces:GetValue(outputHeaders:Get(0))
+        integer i = 0
+        repeat while i < meanFactors:GetSize()
+            text header = meanFactors:Get(i):GetHeader()
+            Array<text> groups = levels:GetValue(header)
+            Integer32BitArray codes = builder:GetLevelCodes(header)
+            integer g = 0
+            repeat while g < groups:GetSize()
+                integer count = 0
+                integer r = 0
+                repeat while r < rowCount
+                    if codes:Get(r) = g
+                        count = count + 1
+                    end
+                    r = r + 1
+                end
+                Vector values
+                values:SetSize(count)
+                integer place = 0
+                r = 0
+                repeat while r < rowCount
+                    if codes:Get(r) = g
+                        values:Set(place, rowNumbers:Get(r, outputPlace))
+                        place = place + 1
+                    end
+                    r = r + 1
+                end
+                result:AddGroupSummary(header, DescribeValues(groups:Get(g), values))
+                g = g + 1
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < covariateHeaders:GetSize()
+            result:AddCovariateSummary(DescribeValues(covariateHeaders:Get(i), rowNumbers:GetColumnVector(numberPlaces:GetValue(covariateHeaders:Get(i)))))
+            i = i + 1
+        end
+    end
+
+    private action AddAll(Array<text> target, Array<text> source)
+        integer i = 0
+        repeat while i < source:GetSize()
+            target:Add(source:Get(i))
+            i = i + 1
+        end
+    end
+
+    // A name with the values' size, mean, variance and standard deviation (n - 1).
+    private action DescribeValues(text label, Vector values) returns Descriptives
+        Descriptives summary
+        summary:Calculate(label, values)
+        return summary
+    end
+
+    // Where a value is in some texts, or -1.
+    private action IndexOfText(Array<text> values, text value) returns integer
+        integer i = 0
+        repeat while i < values:GetSize()
+            if values:Get(i) = value
+                return i
+            end
+            i = i + 1
+        end
+        return -1
+    end
+
+    /*
+        This action sets a check of equal slopes' significance: the F test
+        of the added slope terms together. Its numerator is the residual
+        sum of squares of the model without them minus the full model's, on
+        the sum of their degrees of freedom; its denominator is the full
+        model's residual mean square.
+    */
+    private action AddedTermsSignificance(CompareMeansWithControlResult result)
+        if slopeTerms:IsEmpty()
+            return now
+        end
+        number reducedSS = ResidualMatrixFor(baseTerms):Get(0, 0)
+        number fullSS = result:GetResidualSumOfSquares()
+        integer fullDf = result:GetResidualDegreesOfFreedom()
+        integer addedDf = 0
+        integer i = 0
+        repeat while i < slopeTerms:GetSize()
+            addedDf = addedDf + GetDegreesOfFreedom(slopeTerms:Get(i))
+            i = i + 1
+        end
+        if addedDf <= 0 or fullDf <= 0
+            return now
+        end
+        number f = ((reducedSS - fullSS) / addedDf) / (fullSS / fullDf)
+        result:SetModelSignificance("F", f, addedDf, fullDf, UpperF(f, addedDf, fullDf))
+        result:SetEffectSize("partial eta squared", (reducedSS - fullSS) / reducedSS)
+    end
+
+    private action AddVariables(Array<ModelVariable> target, Array<ModelVariable> source)
+        integer i = 0
+        repeat while i < source:GetSize()
+            target:Add(source:Get(i))
+            i = i + 1
+        end
+    end
+
+    private action AddTerms(Array<ModelTerm> target, Array<ModelTerm> source)
+        integer i = 0
+        repeat while i < source:GetSize()
+            target:Add(source:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        The probability that an F value with these degrees of freedom is at
+        least f: 1 for f at most 0, and not a number without degrees of
+        freedom on both sides.
+    */
+    private action UpperF(number f, number numerator, number denominator) returns number
+        if f <= 0
+            return 1
+        end
+        if not (numerator > 0 and denominator > 0)
+            return f:GetNotANumberValue()
+        end
+        VarianceRatioDistribution distribution
+        distribution:Setup(numerator, denominator)
+        return distribution:Survival(f)
+    end
+
+    /*
+        The two-sided p-value of a t statistic: the probability that a t
+        value with these degrees of freedom is at least as far from 0, or
+        not a number without degrees of freedom.
+    */
+    private action TwoSidedT(number t, number degreesOfFreedom) returns number
+        if not (degreesOfFreedom > 0) or t not= t
+            return t:GetNotANumberValue()
+        end
+        HeavyTailNormalDistribution distribution
+        distribution:Setup(degreesOfFreedom)
+        return 2 * distribution:Survival(math:AbsoluteValue(t))
+    end
+
+    /*
+        The critical t value for a two-sided interval at a confidence level,
+        or not a number without degrees of freedom.
+    */
+    private action CriticalT(number confidence, number degreesOfFreedom) returns number
+        if not (degreesOfFreedom > 0)
+            return confidence:GetNotANumberValue()
+        end
+        HeavyTailNormalDistribution distribution
+        distribution:Setup(degreesOfFreedom)
+        return distribution:InverseCumulativeDistribution((1 + confidence) / 2)
+    end
+end

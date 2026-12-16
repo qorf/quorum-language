@@ -1,10 +1,11 @@
-package Libraries.Interface.Controls.Charts
+package Libraries.Interface.Controls.Charts.Writers
 
 use Libraries.System.File
 use Libraries.Interface.Controls.Charts.BarChart
 use Libraries.Data.Formats.ScalableVectorGraphics.ScalableVectorGraphics
 use Libraries.Data.Formats.ScalableVectorGraphics.Line
 use Libraries.Containers.Array
+use Libraries.Containers.HashTable
 use Libraries.Data.Formats.ScalableVectorGraphics.Group
 use Libraries.Data.Formats.ScalableVectorGraphics.Polygon
 use Libraries.Data.Formats.ScalableVectorGraphics.Rectangle
@@ -23,6 +24,11 @@ use Libraries.Interface.Controls.Charts.Graphics.BarGroup
 use Libraries.Interface.Controls.Charts.Graphics.Bar
 use Libraries.Web.Page.Division
 use Libraries.Data.Formats.ScalableVectorGraphics.ScalableVectorGraphicsObject
+use Libraries.Interface.Controls.Charts.Comparisons.BarComparison
+use Libraries.Interface.Controls.Charts.Comparisons.BarGroupComparison
+use Libraries.Interface.Controls.Charts.ChartAreaPanel
+use Libraries.Interface.Controls.Charts.ChartLabel
+use Libraries.Interface.Controls.Charts.ChartItem
 
 /*
     The BarChartWriter class is part of the set of writers that allow for Charts
@@ -35,7 +41,7 @@ use Libraries.Data.Formats.ScalableVectorGraphics.ScalableVectorGraphicsObject
 
     use Libraries.Compute.Statistics.DataFrame
     use Libraries.Interface.Controls.Charts.BarChart
-    use Libraries.Interface.Controls.Charts.BarChartWriter
+    use Libraries.Interface.Controls.Charts.Writers.BarChartWriter
     
     DataFrame frame
     frame:Load("Data.csv")
@@ -144,14 +150,46 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
             AddRegressionLines(canvas, chart)
         end
 
-        if not chart:IsSeparated()
+        // Separated by panel: each panel is a group holding its bar groups,
+        // which hold their bars, so the page's keyboard script can move from a
+        // panel into its groups and from a group into its bars.
+        boolean byPanel = chart:IsSeparatedByPanel()
+        boolean writeGroups = chart:HasGroups() or byPanel
+        HashTable<text, Group> panelContents
+        if byPanel
+            i = 0
+            repeat while i < chart:GetSubChartAreas():GetSize() and i < GetSubChartAreas():GetSize()
+                ChartAreaPanel panelArea = chart:GetSubChartAreas():Get(i)
+                Group panelContent
+                panelContent:SetSize(GetSubChartAreas():Get(i):GetWidth(), GetSubChartAreas():Get(i):GetHeight())
+                panelContent:SetPosition(GetSubChartAreas():Get(i):GetPositionX(), GetSubChartAreas():Get(i):GetPositionY())
+                AddSubChartTitle(canvas, panelArea)
+                if HasAccessibility()
+                    panelContent:SetID(canvas:GetID() + "_" + panelArea:GetHashCode())
+                    panelContent:SetStyleClass("quorum-chart-category-list " + GetSelectionBoxStyle())
+                    panelContent:SetTabIndex(-1)
+                    panelContent:SetAriaLabel(panelArea:GetName() + panelArea:GetDescription())
+                    panelContent:SetRole("graphics-object")
+                    panelContent:SetAriaHidden("false")
+                end
+                chartContent:Add(panelContent)
+                panelContents:Add(panelArea:GetName(), panelContent)
+                i = i + 1
+            end
+        end
+
+        if not chart:IsSeparated() or byPanel
             
             i = 0
             repeat while i < chart:GetBarGroups():GetSize()
                 BarGroup currentBarGroup = chart:GetBarGroups():Get(i)
+                Group groupParent = chartContent
+                if byPanel and panelContents:HasKey(currentBarGroup:GetPanel())
+                    groupParent = panelContents:GetValue(currentBarGroup:GetPanel())
+                end
     
                 Group barGroupSVG
-                if chart:HasGroups()
+                if writeGroups
                     barGroupSVG:SetFill(cast(Color, chart:GetSelectionColor()))
                     barGroupSVG:SetFillOpacity(cast(Color, chart:GetSelectionColor()))
                     if HasAccessibility()
@@ -163,7 +201,7 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
                         barGroupSVG:SetAriaHidden("false")
                     end
 
-                    chartContent:Add(barGroupSVG)
+                    groupParent:Add(barGroupSVG)
                     
                     text barGroupFocus = ""
                     text barGroupBlur = ""
@@ -210,17 +248,17 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
                         barSVG:AddDataAttribute("label-value",NumberToText(currentBar:GetValue()))
                         barSVG:AddDataAttribute("label-position","center-left")
                     end
-                    if chart:HasGroups()
+                    if writeGroups
                         barGroupSVG:Add(barSVG)
                     else
-                        chartContent:Add(barSVG)
+                        groupParent:Add(barSVG)
                     end
 
                     text barFocus = ""
                     text barBlur = ""
 
                     
-                        Path bar = MakeRoundedBar(currentBar:GetWidth(), currentBar:GetHeight(), currentBar:GetBorderThickness(), cast(integer,chart:GetCornerRadius()), chart:GetVerticalFlag())
+                        Path bar = MakeRoundedBar(currentBar:GetWidth(), currentBar:GetHeight(), currentBar:GetBorderThickness(), cast(integer,chart:GetCornerRadius()), chart:GetVerticalFlag(), currentBar:GoesBackward())
                     //bar:SetPosition(currentBar:GetGlobalX(), TranslatePositionY(currentBar) - currentBar:GetHeight()) 
                     bar:SetTranslateTransform(currentBar:GetGlobalX() - currentBar:GetBorderThickness()/2, TranslatePositionY(currentBar) - currentBar:GetHeight() + currentBar:GetBorderThickness() * 2.5)
                     bar:SetFill(currentBar:GetColor())
@@ -402,7 +440,7 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
                         text barFocus = ""
                         text barBlur = ""
     
-                        Path bar = MakeRoundedBar(currentBar:GetWidth(), currentBar:GetHeight(), currentBar:GetBorderThickness(), cast(integer,chart:GetCornerRadius()), chart:GetVerticalFlag())
+                        Path bar = MakeRoundedBar(currentBar:GetWidth(), currentBar:GetHeight(), currentBar:GetBorderThickness(), cast(integer,chart:GetCornerRadius()), chart:GetVerticalFlag(), currentBar:GoesBackward())
                     //bar:SetPosition(currentBar:GetGlobalX(), TranslatePositionY(currentBar) - currentBar:GetHeight()) 
                     bar:SetTranslateTransform(currentBar:GetGlobalX() + currentBar:GetBorderThickness(), TranslatePositionY(currentBar) - currentBar:GetHeight() + currentBar:GetBorderThickness() * 1.5)
                         bar:SetFill(currentBar:GetColor())
@@ -517,7 +555,7 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
         scriptText = scriptText  + tab + "var quorum_chart_value_order = {};" + newLine + newLine
         scriptText = scriptText + "quorum_chart_value_order." + canvas:GetID() + " = {" + newLine
 
-        if chart:IsSeparated()
+        if chart:IsSeparated() and not chart:IsSeparatedByPanel()
             Array<ChartAreaPanel> subChartAreas = barChart:GetSubChartAreas()
             BarComparison comparison
             comparison:SetAscending(true)
@@ -568,7 +606,7 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
                 end
             end
 
-        elseif chart:HasGroups()
+        elseif chart:HasGroups() or chart:IsSeparatedByPanel()
             Array<BarGroup> barGroups = barChart:GetBarGroups()
             BarComparison comparison
             comparison:SetAscending(true)
@@ -648,6 +686,15 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
     end
     
     action MakeRoundedBar(number width, number height, number borderOffset, integer radius, boolean vertical) returns Path
+        return MakeRoundedBar(width, height, borderOffset, radius, vertical, false)
+    end
+
+    /*
+        Makes the outline of a bar with its far end rounded: the top, or the right
+        end of a horizontal bar. A bar that goes back along its axis has its far
+        end at the bottom, or at the left.
+    */
+    action MakeRoundedBar(number width, number height, number borderOffset, integer radius, boolean vertical, boolean backward) returns Path
         number roundingThreshold = math:MinimumOf(height,width)*0.66
     if radius * 2 >=  roundingThreshold
             radius = cast(integer, radius * 0.2) 
@@ -673,6 +720,16 @@ chartContentBoundingBox:SetStyleClass("quorum-chart-area "+GetSelectionBoxStyle(
                 path:AddHorizontalLine(width)
                 return path
             end
+            if backward
+                path:AddMoveTo(0,0)
+                path:AddHorizontalLine(width)
+                path:AddVerticalLine(height-radius)
+                path:AddArc(radius, radius, 0, false, true, -radius, radius)
+                path:AddHorizontalLine(-width + 2*radius)
+                path:AddArc(radius, radius, 0, false, true, -radius, -radius)
+                path:ClosePath()
+                return path
+            end
 path:AddMoveTo(0,radius)
         path:AddArc(radius, radius, 0, false, true, radius, -radius)
         path:AddHorizontalLine(width - 2*radius)
@@ -684,6 +741,17 @@ path:AddMoveTo(0,radius)
             if width = 0
                 path:AddMoveTo(0,0)
                 path:AddVerticalLine(height)
+                return path
+            end
+            if backward
+                path:AddMoveTo(radius,0)
+                path:AddHorizontalLine(width - radius)
+                path:AddVerticalLine(height)
+                path:AddHorizontalLine(-width + radius)
+                path:AddArc(radius, radius, 0, false, true, -radius, -radius)
+                path:AddVerticalLine(-height + 2*radius)
+                path:AddArc(radius, radius, 0, false, true, radius, -radius)
+                path:ClosePath()
                 return path
             end
 path:AddMoveTo(0,0)

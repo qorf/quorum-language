@@ -1,0 +1,108 @@
+package Libraries.Data.Documents
+
+/*
+    NumberedList is a list whose items are numbered, for steps and other
+    items in order. Its children are ListItem nodes. It can start at a
+    number other than 1.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    NumberedList list
+    list:SetStart(3)
+    ListItem item
+    list:Add(item)
+*/
+class NumberedList is ItemList
+    integer start = 1
+
+    /*
+        Returns the number of the first item.
+
+        Attribute: Returns The value.
+    */
+    action GetStart returns integer
+        return start
+    end
+
+    /*
+        Sets the number of the first item.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetStart(integer newValue)
+        start = newValue
+    end
+
+    /*
+        Returns true, since the items of a numbered list are numbered.
+
+        Attribute: Returns True.
+    */
+    action IsNumbered returns boolean
+        return true
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterNumberedList(me)
+            WalkChildren(listener)
+        end
+        listener:ExitNumberedList(me)
+    end
+
+    /*
+        Returns NUMBERED_LIST from RichTextConstants, the kind of every NumberedList.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:NUMBERED_LIST
+    end
+
+    /*
+        Returns "NumberedList", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "NumberedList"
+    end
+
+    /*
+        Returns NumberedList, followed by its start when it isn't 1 and
+        tight=false if the list has space between its items.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "NumberedList"
+        if start not= 1
+            result = result + " start=" + start
+        end
+        if not IsTight()
+            result = result + " tight=false"
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this NumberedList and everything inside it: a new NumberedList
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        NumberedList copy
+        copy:SetStart(start)
+        copy:SetTight(IsTight())
+        CopyContentsInto(copy)
+        return copy
+    end
+end

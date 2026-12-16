@@ -1,0 +1,73 @@
+package Libraries.Data.Documents
+
+/*
+    ItemList is the parent of BulletList and NumberedList: a block whose
+    children are ListItem nodes. It holds what the two kinds share, so code
+    that treats every list the same way can work with an ItemList. A tight
+    list has no blank lines between its items, which matters only when it is
+    written as Markdown.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    BulletList list
+    ItemList anyList = list
+    anyList:SetTight(false)
+*/
+class ItemList is DocumentNode
+    boolean tight = true
+
+    /*
+        Returns whether the list has no space between its items.
+
+        Attribute: Returns The value.
+    */
+    action IsTight returns boolean
+        return tight
+    end
+
+    /*
+        Sets whether the list has no space between its items.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetTight(boolean newValue)
+        tight = newValue
+    end
+
+    /*
+        Returns true for a NumberedList and false for a BulletList.
+
+        Attribute: Returns Whether the items are numbered.
+    */
+    action IsNumbered returns boolean
+        return false
+    end
+
+    /*
+        Returns the number of the first item. A bullet list counts from 1.
+
+        Attribute: Returns The number.
+    */
+    action GetStart returns integer
+        return 1
+    end
+
+    /*
+        Returns true, since a list is a block.
+
+        Attribute: Returns True.
+    */
+    action IsBlock returns boolean
+        return true
+    end
+
+    /*
+        Returns true, since a list with nothing in it means nothing.
+
+        Attribute: Returns True.
+    */
+    action IsRemovedWhenEmpty returns boolean
+        return true
+    end
+end

@@ -1,0 +1,1082 @@
+package Libraries.Fabrication.Slicing
+
+use Libraries.Containers.Array
+use Libraries.Compute.Math
+use Libraries.Data.Containers.IntegerBuffer
+use Libraries.Data.Containers.NumberBuffer
+use Libraries.Fabrication.Geometry.Contour
+use Libraries.Fabrication.Geometry.GeometryUtilities
+use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+use Libraries.Fabrication.Geometry.Adaptive.CenterMarking
+use Libraries.Fabrication.Geometry.Adaptive.BeadTransitions
+use Libraries.Fabrication.Geometry.Adaptive.BeadPlacement
+use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+use Libraries.Fabrication.Geometry.Adaptive.ShellScheme
+use Libraries.Fabrication.Geometry.Adaptive.WideningScheme
+use Libraries.Fabrication.Geometry.Adaptive.ToolpathExtraction
+
+/*
+The AdaptivePath class makes adaptive (variable-width) walls for one island
+of a layer: walls whose width changes along the path so that they fill
+thin features exactly, rather than leaving a gap or printing two lines on
+top of each other. It follows Kuipers et al., "A Framework for Adaptive
+Width Control of Dense Contour-Parallel Toolpaths in Fused Deposition
+Modeling" (Computer-Aided Design, 2020), and runs its stages, all in
+Libraries.Fabrication.Geometry.Adaptive: OutlineEdges, VoronoiDiagram,
+SkeletalTrapezoidation, CenterMarking, BeadTransitions, BeadPlacement and
+ToolpathExtraction.
+
+Generate returns the walls as Contours with one width per point. If the
+island can't be given good adaptive walls (a bead would have to be much
+wider than the nozzle allows, a wall would lie outside the outline, or a
+stage fails), IsValid is false and Reason says why, so the caller can give
+that island uniform walls instead. PathGenerator does this when
+SetAdaptive is on.
+
+Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Fabrication.Geometry.Contour
+    use Libraries.Fabrication.Slicing.AdaptivePath
+
+    class Main
+        action Main
+            Contour bar
+            bar:AddPoint(0, 0)
+            bar:AddPoint(10, 0)
+            bar:AddPoint(10, 1.1)
+            bar:AddPoint(0, 1.1)
+            bar:closed = true
+            Array<Contour> island
+            island:Add(bar)
+
+            AdaptivePath walls
+            walls:SetWidth(0.4)
+            walls:SetWallCount(2)
+            Array<Contour> beads = walls:Generate(island)
+            if walls:IsValid()
+                output beads:GetSize() + " walls"
+            else
+                output "uniform walls instead: " + walls:Reason()
+            end
+        end
+    end
+*/
+class AdaptivePath
+    boolean valid = false
+
+    integer WallCount = 2
+    number Width = 0.4
+
+
+    number lowShare = 0.75              // the share of a width the narrowest bead has
+    number highShare = 1.5              // share of a a widthe the widest bead has
+    number retreatShare = 0.75          // the amount an end is pulled back
+    number minFeatureShare = 0.25
+    number sampleShare = 0.25           // outline sample spacing for the voronoi diagram, as a share of a width
+    integer clampedPoints = 0           // bead points printed at HighWidth because they asked for more
+    number widestRequested = 0.0        // the widest any bead point asked to be in the last Generate (mm)
+    number overShare = 0.35             // an island whose beads ask for more than this share over HighWidth
+                                        // (about 2 widths at the defaults) is rejected: capping that much
+                                        // would leave a real gap, so it gets uniform walls instead
+
+    number outsideShare = 0.05          // a wall point may lie this share of a width outside the outline (0.02 mm
+                                        // at 0.4 mm): the sampled skeleton puts points near sharp tips a few
+                                        // micrometres off
+    number snapDistance = 0.02          // how close two line ends have to be to become a point/join
+    integer endMeetings = 0             // open bead ends that met another bead's end and were left as they are
+    number deviationShare = 0.025       // simplifying: a bead point is dropped when it lies within this share of a
+                                        // width (0.01 mm at 0.4 mm) of the line between the points kept around it
+    number widthDeviationShare = 0.025  // ... and its width is within this share of a width of the width there
+                                        // along that line; 0 for either keeps every point
+    integer simplifiedPoints = 0        // bead points dropped by Simplify in the last Generate
+    text reason = ""                    // reports issue if generation fails for a contour
+
+    // TrimTouchingEnds: each bead's bounding box, grown by twice snapDistance (EndContact skips a bead whose box
+    // an end is outside: no segment of it can be within snapDistance)
+    NumberBuffer boxMinX
+    NumberBuffer boxMinY
+    NumberBuffer boxMaxX
+    NumberBuffer boxMaxY
+
+    Math math
+    GeometryUtilities util
+    InwardDistributed IDscheme
+    ShellScheme shell
+    WideningScheme widen
+
+    /*
+    Makes the adaptive walls of one island: its outline and the outlines of its
+    holes. Each wall is a Contour with one width per point (Contour:IsAdaptive),
+    on plane 0, with wallIndex 0 for the outer wall. Check IsValid before using
+    them; if it is false, Reason says why.
+
+    Attribute: Parameter outline The island's outline loops (outer loop counter-clockwise, holes clockwise).
+
+    Attribute: Returns The walls.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        Array<Contour> island      // one island of a layer
+        AdaptivePath walls
+        Array<Contour> beads = walls:Generate(island)
+    */
+    action Generate(Array<Contour> outline) returns Array<Contour>
+        valid = false
+        reason = ""
+        clampedPoints = 0
+        widestRequested = 0.0
+        endMeetings = 0
+        simplifiedPoints = 0
+        Array<Contour> walls
+
+        if outline:GetSize() = 0
+            reason = "no outline"
+            return walls
+        end
+
+        // build the outline's segments (cells of the voronoi diagram)
+        OutlineEdges edges
+        edges:BuildEdges(outline)
+        if edges:x0:GetSize() < 3
+            reason = "outline has fewer than 3 segments"
+            return walls
+        end
+
+        // generating voronoi diagram (JTS plugin, from the outline sampled every sampleShare widths)
+        // + building skeletal trapezoidation
+        VoronoiDiagram voronoi
+        voronoi:SetSpacing(sampleShare * Width)
+        voronoi:Generate(edges)
+        if voronoi:Failed()
+            reason = "voronoi diagram failed: " + voronoi:GetError()
+            return walls
+        end
+        if voronoi:cell0:GetSize() = 0
+            reason = "voronoi diagram has no edges inside the outline"
+            return walls
+        end
+        SkeletalTrapezoidation st
+        st:Build(edges, voronoi)
+
+        // marking centeral edges
+        CenterMarking cm
+        cm:nozzleWidth = Width
+        cm:filterDistance = Width
+        cm:Build(st)
+
+        // setting up inward distributed beading scheme
+        // using shell meta-scheme and widening meta-scheme
+        shell:SetBase(IDscheme)
+        shell:maxBeads = 2 * WallCount                      // each side has 2 walls max
+        widen:SetBase(shell)
+        widen:minFeatureSize = minFeatureShare * Width      // widening thin features
+        widen:minBeadWidth = LowWidth()
+
+        // building transitions between bead counts
+        BeadTransitions bt
+        bt:SetScheme(widen)
+        bt:Build(st, cm)
+        bt:SplitRampEnds(st, cm)
+        st:RepairTwins()
+        bt:SetFractionalCounts(st)
+
+        // assigning beads to nodes
+        BeadPlacement bp
+        bp:Build(st, bt, widen)
+
+        // turning bead chains into polylines
+        ToolpathExtraction tx
+        tx:Build(st, bp, bt:edgeMarked)
+        if not tx:valid
+            reason = "bead placement refused"
+            return walls
+        end
+
+        // turning polylines into Contour objects
+        Array<Contour> runs
+        integer p = 0
+        repeat while p < tx:polyStart:GetSize()
+            integer from = tx:polyStart:Get(p)
+            integer to = tx:polySites:GetSize()
+
+            if p + 1 < tx:polyStart:GetSize()
+                to = tx:polyStart:Get(p + 1)
+            end
+
+            // keep polyline if has 2 sites and bead index is less than wallcount (isn't infill)
+            if to - from >= 2 and tx:polyIndex:Get(p) < WallCount
+                Contour run
+                run:Reserve(to - from, true)
+                integer k = from
+                repeat while k < to
+                    integer s = tx:polySites:Get(k)
+                    run:AddPoint(tx:siteX:Get(s), tx:siteY:Get(s), Capped(tx:siteWidth:Get(s)))
+                    k = k + 1
+                end
+
+                // ends on site started from and has 4+ points (is a loop/closed)
+                run:closed = tx:polySites:Get(from) = tx:polySites:Get(to - 1) and to - from >= 4
+                if run:closed
+                    run:DropClosingDuplicate()  // end and start are same, leave one
+                end
+                run:wallIndex = tx:polyIndex:Get(p)
+                run:planeIndex = 0
+                run:keepShort = true
+
+                // run has atleast 2 points left
+                if run:GetSize() >= 2
+                    runs:Add(run)
+                end
+            end
+            p = p + 1
+        end
+
+        // check lines if they need to close (line whose ends meet) or join (seperate lines whose ends meet)
+        IntegerBuffer gone                 // indicates removed line (no tracked w/ another not on its own)
+        integer i = 0
+        repeat while i < runs:GetSize()
+            gone:Add(0)
+            i = i + 1
+        end
+
+        // join + repeat if prev round had a join
+        boolean changed = true
+        repeat while changed
+            changed = false
+
+            // check lines that are NOT gone and NOT closed/loops
+            integer a = 0
+            repeat while a < runs:GetSize()
+                Contour wa = runs:Get(a)
+                if gone:Get(a) = 0 and not wa:closed
+
+                    // last point is first, is closed
+                    if wa:GetSize() >= 4 and EndsMeet(wa, 0, wa, wa:GetSize() - 1)
+                        Contour closedLoop
+                        closedLoop:Reserve(wa:GetSize() - 1, true)
+                        integer q = 0
+                        repeat while q < wa:GetSize() - 1
+                            closedLoop:AddPoint(wa:xs:Get(q), wa:ys:Get(q), wa:ws:Get(q))
+                            q = q + 1
+                        end
+                        CopyFlags(wa, closedLoop)
+                        closedLoop:closed = true
+                        runs:Set(a, closedLoop)
+                        changed = true
+
+                    // checking if lines can join
+                    else
+                        integer b = 0
+                        repeat while b < runs:GetSize()
+                            Contour wb = runs:Get(b)
+                            if b not= a and gone:Get(b) = 0 and not wb:closed and wb:wallIndex = wa:wallIndex
+                                Contour joined = Join(wa, wb)
+                                if joined:GetSize() > 0
+                                    runs:Set(a, joined)
+                                    gone:Set(b, 1)
+                                    wa = joined
+                                    changed = true
+                                end
+                            end
+                            b = b + 1
+                        end
+                    end
+                end
+                a = a + 1
+            end
+        end
+
+        // the runs still in use, with the ends that run into another bead's side pulled back,
+        // then with the points dropped that change neither the path nor the width by much
+        Array<Contour> live
+        i = 0
+        repeat while i < runs:GetSize()
+            if gone:Get(i) = 0
+                live:Add(runs:Get(i))
+            end
+            i = i + 1
+        end
+        Array<Contour> trimmed = TrimTouchingEnds(live)
+        i = 0
+        repeat while i < trimmed:GetSize()
+            walls:Add(Simplify(trimmed:Get(i)))
+            i = i + 1
+        end
+
+        // get the 'dots' (where a bead is single point)
+        // 6.3: an odd centre bead at a local maximum is a dot
+        integer d = 0
+        repeat while d < tx:dotX:GetSize()
+            // keep dots of wall beads, rest are up to infill
+            if tx:dotIndex:Get(d) < WallCount
+
+                // get half of line that can hold dot's area (pi w^2 / 4)
+                number dotWidth = Capped(tx:dotWidth:Get(d))
+                number half = 3.141592653589793 * dotWidth / 8.0    // half of line
+                number clearance = OutsideBy(outline, tx:dotX:Get(d), tx:dotY:Get(d))
+                number limit = 0.95 * util:Min2(tx:dotRadius:Get(d), clearance)
+                if half > limit
+                    half = limit
+                end
+
+                // line goes through dot at bead width -> indicate to PathOrderer to keep it
+                Contour dot
+                dot:AddPoint(tx:dotX:Get(d) - half, tx:dotY:Get(d), dotWidth)
+                dot:AddPoint(tx:dotX:Get(d) + half, tx:dotY:Get(d), dotWidth)
+                dot:closed = false
+                dot:wallIndex = tx:dotIndex:Get(d)
+                dot:planeIndex = 0
+                dot:keepShort = true
+                walls:Add(dot)
+            end
+            d = d + 1
+        end
+
+        // check that there are walls
+        if walls:GetSize() = 0
+            reason = "no walls"
+            return walls
+        end
+
+        // check that each wall is usable; reason says why when one isn't
+        boolean hasOuter = false
+        integer v = 0
+        repeat while v < walls:GetSize()
+            Contour wall = walls:Get(v)
+            if wall:wallIndex = 0
+                hasOuter = true
+            end
+            if wall:closed and wall:GetSize() < 3       // not a loop, can't be closed
+                reason = "closed wall with fewer than 3 points"
+                return walls
+            end
+            if not wall:closed and wall:GetSize() < 2   // not a line, can't be open
+                reason = "open wall with fewer than 2 points"
+                return walls
+            end
+            if not wall:IsAdaptive()                    // every point doesn't have a width
+                reason = "wall without one width per point"
+                return walls
+            end
+            if wall:closed and wall:Area() <= 0.0       // a loop with no area
+                reason = "closed wall with no area"
+                return walls
+            end
+
+
+            // check every point for each wall (widths are already capped at HighWidth by Capped)
+            integer pt = 0
+            repeat while pt < wall:GetSize()
+                // check if every wall point is inside the polygon outline; flips between in/out per outline loop
+                // (every point against every outline loop)
+                boolean inside = false
+                integer c = 0
+                repeat while c < outline:GetSize()
+                    Contour shape = outline:Get(c)
+                    if shape:ContainsPoint(wall:xs:Get(pt), wall:ys:Get(pt))
+                        inside = not inside
+                    end
+                    c = c + 1
+                end
+                if not inside and OutsideBy(outline, wall:xs:Get(pt), wall:ys:Get(pt)) > outsideShare * Width
+                    reason = "wall point outside the shape at (" + wall:xs:Get(pt) + ", " + wall:ys:Get(pt) + "), bead "
+                        + wall:wallIndex + ", " + OutsideBy(outline, wall:xs:Get(pt), wall:ys:Get(pt)) + " mm out"
+                    return walls
+                end
+                pt = pt + 1
+            end
+            v = v + 1
+        end
+
+        if not hasOuter
+            reason = "no outer wall"
+            return walls
+        end
+
+        // a bead that asked for far more than the widest printable width
+        if widestRequested > HighWidth() * (1.0 + overShare)
+            reason = "a bead asked for " + widestRequested + " mm, more than " + (HighWidth() * (1.0 + overShare))
+                + " mm (capping it at " + HighWidth() + " mm would leave a gap)"
+            return walls
+        end
+
+        // checks if each island that is the min feature size wide has an outer wall
+        integer isl = 0
+        repeat while isl < outline:GetSize()
+            Contour island = outline:Get(isl)
+
+            // is not a hole, has 3+ pts, and is large enough to have a wall
+            if not island:isHole and island:GetSize() >= 3 and IslandWidth(island) >= minFeatureShare * Width
+                boolean walled = false
+                integer ow = 0
+
+                // check if any outer wall starts in the island
+                repeat while ow < walls:GetSize() and not walled
+                    Contour outerWall = walls:Get(ow)
+                    if outerWall:wallIndex = 0 and outerWall:GetSize() > 0
+                        if island:ContainsPoint(outerWall:xs:Get(0), outerWall:ys:Get(0))
+                            walled = true
+                        end
+                    end
+                    ow = ow + 1
+                end
+
+                // reject layer, use uniform walls
+                if not walled
+                    reason = "an island " + IslandWidth(island) + " mm wide has no outer wall"
+                    return walls
+                end
+            end
+            isl = isl + 1
+        end
+
+        valid = true    // walls passed
+        return walls
+    end
+
+    /*
+    The width a bead is printed at: never wider than HighWidth, whichever bead it is. BeadTransitions
+    dissolves a short stretch where the bead count would go up and straight back down (as on a sculpted model's
+    bumps), so there the beads share a wider feature. Printed at HighWidth the bead leaves at most a few
+    hundredths of a millimetre unfilled in that stretch. Every bead is capped this way, inner and outer.
+    Generate rejects the island if any bead asked for more than overShare past HighWidth (widestRequested).
+    */
+    private action Capped(number width) returns number
+        if width > widestRequested
+            widestRequested = width
+        end
+        if width > HighWidth()
+            clampedPoints = clampedPoints + 1
+            return HighWidth()
+        end
+        return width
+    end
+
+    /*
+    How many bead points the last Generate printed at HighWidth because they
+    asked to be wider.
+
+    Attribute: Returns The number of points.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        AdaptivePath walls
+        // ... walls:Generate(island) ...
+        output walls:GetClampedCount()
+    */
+    action GetClampedCount returns integer
+        return clampedPoints
+    end
+
+    /*
+    The widest any bead point asked to be in the last Generate, before it was
+    capped at HighWidth.
+
+    Attribute: Returns The width (mm).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        AdaptivePath walls
+        // ... walls:Generate(island) ...
+        output walls:GetWidestRequested()
+    */
+    action GetWidestRequested returns number
+        return widestRequested
+    end
+
+    // calculates width of a strip
+    private action IslandWidth(Contour island) returns number
+        number perimeter = util:PathLength(island)
+        if perimeter <= 0.0
+            return 0.0
+        end
+        return 2.0 * island:Area() / perimeter  // thin strips use: 2 * area / perimeter
+    end
+
+    // ends of contours a and b meet
+    private action EndsMeet(Contour a, integer i, Contour b, integer j) returns boolean
+        number dx = a:xs:Get(i) - b:xs:Get(j)
+        number dy = a:ys:Get(i) - b:ys:Get(j)
+        return dx * dx + dy * dy < snapDistance * snapDistance
+    end
+
+    // a and b joined where an end of one meets an end of the other
+    // empty contour when no ends meet
+    private action Join(Contour a, Contour b) returns Contour
+        Contour out
+        integer na = a:GetSize()
+        integer nb = b:GetSize()
+        if EndsMeet(a, na - 1, b, 0)
+            out:Reserve(na + nb, true)
+            Append(out, a, false, false)
+            Append(out, b, false, true)
+        elseif EndsMeet(a, na - 1, b, nb - 1)
+            out:Reserve(na + nb, true)
+            Append(out, a, false, false)
+            Append(out, b, true, true)
+        elseif EndsMeet(a, 0, b, nb - 1)
+            out:Reserve(na + nb, true)
+            Append(out, b, false, false)
+            Append(out, a, false, true)
+        elseif EndsMeet(a, 0, b, 0)
+            out:Reserve(na + nb, true)
+            Append(out, b, true, false)
+            Append(out, a, false, true)
+        else
+            return out
+        end
+        CopyFlags(a, out)
+        return out
+    end
+
+    // appends contour's points, can be reversed
+    private action Append(Contour out, Contour c, boolean reversed, boolean skipFirst)
+        integer n = c:GetSize()
+        integer k = 0
+        if skipFirst
+            k = 1
+        end
+        repeat while k < n
+            integer i = k
+            if reversed
+                i = n - 1 - k
+            end
+            out:AddPoint(c:xs:Get(i), c:ys:Get(i), c:ws:Get(i))
+            k = k + 1
+        end
+    end
+
+    private action CopyFlags(Contour from, Contour to)
+        to:closed = false
+        to:wallIndex = from:wallIndex
+        to:planeIndex = from:planeIndex
+        to:keepShort = from:keepShort
+    end
+
+    /*
+    Pulls back each open bead's ends that run into the side of another bead, by retreatShare of the end's width,
+    so the two don't put plastic on the same spot (a T-junction). An end that meets only the end of another open
+    bead is left alone: the two carry on from each other (a bead whose index changes there), and pulling both back
+    would leave a gap of about one and a half widths between them. Closed beads are kept as they are. Beads left
+    with fewer than 2 points are dropped. GetEndMeetingCount counts the ends that were left alone.
+
+    Attribute: Parameter beads The beads, each with one width per point.
+
+    Attribute: Returns The beads, trimmed.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        Array<Contour> beads       // adaptive beads
+        AdaptivePath walls
+        Array<Contour> trimmed = walls:TrimTouchingEnds(beads)
+    */
+    action TrimTouchingEnds(Array<Contour> beads) returns Array<Contour>
+        Array<Contour> result
+        BuildBoxes(beads)
+        integer i = 0
+        repeat while i < beads:GetSize()
+            Contour path = beads:Get(i)
+            if not path:closed and path:GetSize() >= 2
+                integer last = path:GetSize() - 1
+                // both ends are judged against the beads as they were, before any trimming
+                integer front = EndContact(beads, i, path:xs:Get(0), path:ys:Get(0))
+                integer back = EndContact(beads, i, path:xs:Get(last), path:ys:Get(last))
+                if front = 1
+                    path = Retreat(path, true)
+                elseif front = 2
+                    endMeetings = endMeetings + 1
+                end
+                if back = 1 and path:GetSize() >= 2
+                    path = Retreat(path, false)
+                elseif back = 2
+                    endMeetings = endMeetings + 1
+                end
+            end
+            if path:GetSize() >= 2
+                result:Add(path)
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    How many open bead ends met the end of another bead and kept their full
+    length, in the last Generate (see TrimTouchingEnds).
+
+    Attribute: Returns The number of ends.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        AdaptivePath walls
+        // ... walls:Generate(island) ...
+        output walls:GetEndMeetingCount()
+    */
+    action GetEndMeetingCount returns integer
+        return endMeetings
+    end
+
+    // How (x, y), an end of beads[self], touches the other beads: 0 not at all, 1 on the side of one (anywhere
+    // but within snapDistance of an open bead's end), 2 only at the ends of other open beads.
+    private action EndContact(Array<Contour> beads, integer self, number x, number y) returns integer
+        number snap2 = snapDistance * snapDistance
+        integer contact = 0
+        integer o = 0
+        repeat while o < beads:GetSize()
+            boolean skip = false
+            if o = self
+                skip = true
+            elseif x < boxMinX:Get(o) or x > boxMaxX:Get(o) or y < boxMinY:Get(o) or y > boxMaxY:Get(o)
+                skip = true
+            end
+            if not skip
+                Contour other = beads:Get(o)
+                integer n = other:GetSize()
+                integer segments = n - 1
+                if other:closed
+                    segments = n
+                end
+                boolean near = false
+                integer s = 0
+                repeat while s < segments and not near
+                    integer t = (s + 1) mod n
+                    if util:SegmentDistance2(x, y, other:xs:Get(s), other:ys:Get(s), other:xs:Get(t), other:ys:Get(t)) < snap2
+                        near = true
+                    end
+                    s = s + 1
+                end
+                if near
+                    boolean atEnd = false
+                    if not other:closed and n >= 2
+                        number hx = x - other:xs:Get(0)
+                        number hy = y - other:ys:Get(0)
+                        number tx = x - other:xs:Get(n - 1)
+                        number ty = y - other:ys:Get(n - 1)
+                        if hx * hx + hy * hy < snap2 or tx * tx + ty * ty < snap2
+                            atEnd = true
+                        end
+                    end
+                    if not atEnd
+                        return 1
+                    end
+                    contact = 2
+                end
+            end
+            o = o + 1
+        end
+        return contact
+    end
+
+    // boxMinX ... boxMaxY for each bead: its points' bounding box grown by twice snapDistance (an empty bead's box
+    // is inverted, so nothing is inside it)
+    private action BuildBoxes(Array<Contour> beads)
+        number grow = 2.0 * snapDistance
+        integer count = beads:GetSize()
+        boxMinX:Empty()
+        boxMinY:Empty()
+        boxMaxX:Empty()
+        boxMaxY:Empty()
+        integer b = 0
+        repeat while b < count
+            Contour bead = beads:Get(b)
+            integer n = bead:GetSize()
+            number lowX = 1.0
+            number lowY = 1.0
+            number highX = -1.0
+            number highY = -1.0
+            if n > 0
+                lowX = bead:xs:Get(0)
+                highX = lowX
+                lowY = bead:ys:Get(0)
+                highY = lowY
+                integer k = 1
+                repeat while k < n
+                    number px = bead:xs:Get(k)
+                    number py = bead:ys:Get(k)
+                    if px < lowX
+                        lowX = px
+                    elseif px > highX
+                        highX = px
+                    end
+                    if py < lowY
+                        lowY = py
+                    elseif py > highY
+                        highY = py
+                    end
+                    k = k + 1
+                end
+                lowX = lowX - grow
+                lowY = lowY - grow
+                highX = highX + grow
+                highY = highY + grow
+            end
+            boxMinX:Add(lowX)
+            boxMinY:Add(lowY)
+            boxMaxX:Add(highX)
+            boxMaxY:Add(highY)
+            b = b + 1
+        end
+    end
+
+    /*
+    A copy of the bead without the points that change neither its path nor its width by much. A point is
+    dropped when it lies within deviationShare of a width (0.01 mm at 0.4 mm) of the line between the points
+    kept either side of it, and its width is within widthDeviationShare of a width of the width interpolated
+    along that line. The ends of an open bead are kept, and so is the first point of a closed one. The sampled
+    skeleton leaves most bead points under 0.1 mm apart, many more points than the path needs; this keeps the
+    bead's shape and the plastic it lays down (the writer prints each segment at the mean width of its ends).
+    A bead with fewer than 3 points, a loop that would be left with fewer than 3 or with no area, or a bead
+    without widths comes back as it is. GetSimplifiedCount counts the points dropped.
+
+    Attribute: Parameter bead An adaptive bead (one width per point).
+
+    Attribute: Returns The simplified bead, or bead itself when nothing could be dropped.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        Contour bead               // an adaptive bead
+        AdaptivePath walls
+        Contour fewer = walls:Simplify(bead)
+    */
+    action Simplify(Contour bead) returns Contour
+        integer n = bead:GetSize()
+        number tolerance = deviationShare * Width
+        number widthTolerance = widthDeviationShare * Width
+        if n < 3 or not bead:IsAdaptive() or tolerance <= 0.0 or widthTolerance <= 0.0
+            return bead
+        end
+
+        // a closed bead is simplified as a chain that comes back to its first point (index n stands for 0)
+        integer lastIndex = n - 1
+        if bead:closed
+            lastIndex = n
+        end
+        IntegerBuffer keep
+        keep:SetSize(lastIndex + 1)
+        keep:Fill(0)
+        keep:Set(0, 1)
+        keep:Set(lastIndex, 1)
+
+        // Douglas-Peucker: between two kept points, keep the point that strays furthest past the tolerances,
+        // then look at each side of it; stop when none strays
+        IntegerBuffer spans
+        spans:Add(0)
+        spans:Add(lastIndex)
+        repeat while spans:GetSize() > 0
+            integer spanEnd = spans:RemoveAt(spans:GetSize() - 1)
+            integer spanStart = spans:RemoveAt(spans:GetSize() - 1)
+            integer a = spanStart mod n
+            integer b = spanEnd mod n
+            number ax = bead:xs:Get(a)
+            number ay = bead:ys:Get(a)
+            number aw = bead:ws:Get(a)
+            number bx = bead:xs:Get(b)
+            number by = bead:ys:Get(b)
+            number bw = bead:ws:Get(b)
+
+            integer worst = -1
+            number worstStray = 1.0          // strays are measured in tolerances: over 1 keeps the point
+            integer k = spanStart + 1
+            repeat while k < spanEnd
+                number px = bead:xs:Get(k)
+                number py = bead:ys:Get(k)
+                number t = util:SegmentFraction(px, py, ax, ay, bx, by)
+                number stray = math:SquareRoot(util:SegmentDistance2(px, py, ax, ay, bx, by)) / tolerance
+                number widthStray = util:AbsNum(bead:ws:Get(k) - (aw + (bw - aw) * t)) / widthTolerance
+                if widthStray > stray
+                    stray = widthStray
+                end
+                if stray > worstStray
+                    worst = k
+                    worstStray = stray
+                end
+                k = k + 1
+            end
+
+            if worst >= 0
+                keep:Set(worst, 1)
+                spans:Add(spanStart)
+                spans:Add(worst)
+                spans:Add(worst)
+                spans:Add(spanEnd)
+            end
+        end
+
+        Contour result
+        integer i = 0
+        repeat while i < n
+            if keep:Get(i) = 1
+                result:AddPoint(bead:xs:Get(i), bead:ys:Get(i), bead:ws:Get(i))
+            end
+            i = i + 1
+        end
+        integer kept = result:GetSize()
+        if kept = n
+            return bead
+        end
+        result:closed = bead:closed
+        // a loop keeps its direction (outline or hole) and some area
+        if bead:closed and (kept < 3 or result:SignedArea2() * bead:SignedArea2() <= 0.0)
+            return bead
+        end
+        result:planeIndex = bead:planeIndex
+        result:depth = bead:depth
+        result:isHole = bead:isHole
+        result:wallIndex = bead:wallIndex
+        result:role = bead:role
+        result:keepShort = bead:keepShort
+        simplifiedPoints = simplifiedPoints + n - kept
+        return result
+    end
+
+    /*
+    How many bead points Simplify dropped in the last Generate.
+
+    Attribute: Returns The number of points.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        AdaptivePath walls
+        // ... walls:Generate(island) ...
+        output walls:GetSimplifiedCount()
+    */
+    action GetSimplifiedCount returns integer
+        return simplifiedPoints
+    end
+
+    /*
+    Sets how far Simplify may move a bead, as shares of the width: pathShare
+    for the path and widthShare for the width (both 0.025 by default, 0.01 mm
+    at 0.4 mm). 0 for either keeps every point.
+
+    Attribute: Parameter pathShare How far a dropped point may lie off the simplified path, as a share of the width.
+
+    Attribute: Parameter widthShare How far a dropped point's width may be from the simplified width, as a share of the width.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        AdaptivePath walls
+        walls:SetSimplifyShares(0, 0)      // keep every point
+    */
+    action SetSimplifyShares(number pathShare, number widthShare)
+        deviationShare = pathShare
+        widthDeviationShare = widthShare
+    end
+
+    // w shortened at one end by retreatShare of that end's width; empty when w is shorter than that
+    private action Retreat(Contour w, boolean atFront) returns Contour
+        Contour path = w:Copy()
+        if not atFront
+            path:Reverse()
+        end
+        number left = retreatShare * path:ws:Get(0)
+        Contour cut
+        integer n = path:GetSize()
+        integer i = 0
+        boolean done = false
+        repeat while i < n - 1 and not done
+            number dx = path:xs:Get(i + 1) - path:xs:Get(i)
+            number dy = path:ys:Get(i + 1) - path:ys:Get(i)
+            number len = math:SquareRoot(dx * dx + dy * dy)
+            if len >= left
+                // the cut point on this segment, then the rest of the path
+                number t = 0.0
+                if len > 0.0
+                    t = left / len
+                end
+                cut:Reserve(n - i, true)
+                cut:AddPoint(path:xs:Get(i) + dx * t, path:ys:Get(i) + dy * t,
+                             path:ws:Get(i) + (path:ws:Get(i + 1) - path:ws:Get(i)) * t)
+                integer k = i + 1
+                repeat while k < n
+                    cut:AddPoint(path:xs:Get(k), path:ys:Get(k), path:ws:Get(k))
+                    k = k + 1
+                end
+                CopyFlags(path, cut)
+                done = true
+            else
+                left = left - len
+                i = i + 1
+            end
+        end
+        if not atFront and cut:GetSize() > 0
+            cut:Reverse()
+        end
+        cut:keepShort = w:keepShort
+        return cut
+    end
+
+        // distance from (x, y) to the nearest outline edge (mm)
+    private action OutsideBy(Array<Contour> outline, number x, number y) returns number
+        number best = -1.0
+        integer c = 0
+        repeat while c < outline:GetSize()
+            Contour loop = outline:Get(c)
+            integer n = loop:GetSize()
+            integer j = n - 1
+            integer k = 0
+            repeat while k < n
+                number d2 = util:SegmentDistance2(x, y, loop:xs:Get(j), loop:ys:Get(j), loop:xs:Get(k), loop:ys:Get(k))
+                if best < 0.0 or d2 < best
+                    best = d2
+                end
+                j = k
+                k = k + 1
+            end
+            c = c + 1
+        end
+        return math:SquareRoot(best)
+    end
+
+    /*
+    Sets the preferred bead width (mm), normally the line width (0.4 by
+    default). The narrowest and widest beads are shares of it (see LowWidth
+    and HighWidth).
+
+    Attribute: Parameter w The width (mm).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        AdaptivePath walls
+        walls:SetWidth(0.45)
+    */
+    action SetWidth(number w)
+        Width = w
+        IDscheme:SetWidth(w)
+        shell:SetWidth(w)
+        widen:SetWidth(w)
+    end
+
+    /*
+    The narrowest a bead is printed: 0.75 of the width.
+
+    Attribute: Returns The width (mm).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        AdaptivePath walls
+        walls:SetWidth(0.4)
+        output walls:LowWidth()      // 0.3
+    */
+    action LowWidth returns number
+        return lowShare * Width
+    end
+
+    /*
+    The widest a bead is printed: 1.5 of the width. A bead that asks to be
+    wider is printed at this width (see GetClampedCount).
+
+    Attribute: Returns The width (mm).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        AdaptivePath walls
+        walls:SetWidth(0.4)
+        output walls:HighWidth()     // 0.6
+    */
+    action HighWidth returns number
+        return highShare * Width
+    end
+
+    /*
+    Sets how many walls go on each side of a feature (2 by default). Features
+    too thin for that many get fewer, narrower or wider beads.
+
+    Attribute: Parameter wc The number of walls.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        AdaptivePath walls
+        walls:SetWallCount(3)
+    */
+    action SetWallCount(integer wc)
+        WallCount = wc
+    end
+
+    /*
+    Sets how far apart the outline is sampled for the Voronoi diagram, as a
+    share of the width (0.25 by default). A smaller share is closer to the
+    exact skeleton and takes longer.
+
+    Attribute: Parameter share The sample spacing, as a share of the width.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        AdaptivePath walls
+        walls:SetSampleShare(0.1)
+    */
+    action SetSampleShare(number share)
+        sampleShare = share
+    end
+
+    /*
+    Whether the last Generate made usable walls. When it didn't, Reason says
+    why.
+
+    Attribute: Returns True if the walls can be used.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        AdaptivePath walls
+        // ... walls:Generate(island) ...
+        if not walls:IsValid()
+            output walls:Reason()
+        end
+    */
+    action IsValid returns boolean
+        return valid
+    end
+
+    /*
+    Why the last Generate didn't make usable walls.
+
+    Attribute: Returns The reason, or an empty text if the walls are usable.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Slicing.AdaptivePath
+
+        AdaptivePath walls
+        // ... walls:Generate(island) ...
+        output walls:Reason()
+    */
+    action Reason returns text
+        return reason
+    end
+end

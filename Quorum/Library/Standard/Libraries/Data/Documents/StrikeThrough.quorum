@@ -1,0 +1,59 @@
+package Libraries.Data.Documents
+
+/*
+    StrikeThrough draws a line through its children, for text that no longer
+    applies.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    StrikeThrough struck
+    PlainText words
+    words:SetValue("old price")
+    struck:Add(words)
+*/
+class StrikeThrough is DocumentNode
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterStrikeThrough(me)
+            WalkChildren(listener)
+        end
+        listener:ExitStrikeThrough(me)
+    end
+
+    /*
+        Returns STRIKE_THROUGH from RichTextConstants, the kind of every StrikeThrough.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:STRIKE_THROUGH
+    end
+
+    /*
+        Returns "StrikeThrough", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "StrikeThrough"
+    end
+
+    /*
+        Returns a copy of this StrikeThrough and everything inside it: a new StrikeThrough
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        StrikeThrough copy
+        CopyContentsInto(copy)
+        return copy
+    end
+end

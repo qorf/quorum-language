@@ -1,0 +1,151 @@
+package Libraries.Interface.Controls.Support
+
+/*
+    TextLayoutFont describes the font of a run of text for TextLayout: its
+    family, size in points, and whether it is bold, italic or monospace. A
+    TextMeasurer turns it into real measurements.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Support.TextLayoutFont
+
+    TextLayoutFont font
+    font:SetSize(24)
+    font:SetBold(true)
+*/
+class TextLayoutFont
+    /*
+        The size, in pixels or points, until SetSize is called.
+    */
+    constant number DEFAULT_SIZE = 16
+    text family = ""
+    number size = DEFAULT_SIZE
+    boolean bold = false
+    boolean italic = false
+    boolean monospace = false
+
+    /*
+        Returns the font family; an empty text means the measurer's default.
+
+        Attribute: Returns The family.
+    */
+    action GetFamily returns text
+        return family
+    end
+
+    /*
+        Sets the font family; an empty text means the measurer's default.
+
+        Attribute: Parameter value The family.
+    */
+    action SetFamily(text value)
+        family = value
+    end
+
+    /*
+        Returns the font size. The default is 16.
+
+        Attribute: Returns The size.
+    */
+    action GetSize returns number
+        return size
+    end
+
+    /*
+        Sets the font size.
+
+        Attribute: Parameter value The size.
+    */
+    action SetSize(number value)
+        size = value
+    end
+
+    /*
+        Returns whether the font is bold.
+
+        Attribute: Returns True if the font is bold.
+    */
+    action IsBold returns boolean
+        return bold
+    end
+
+    /*
+        Sets whether the font is bold.
+
+        Attribute: Parameter value True for bold.
+    */
+    action SetBold(boolean value)
+        bold = value
+    end
+
+    /*
+        Returns whether the font is italic.
+
+        Attribute: Returns True if the font is italic.
+    */
+    action IsItalic returns boolean
+        return italic
+    end
+
+    /*
+        Sets whether the font is italic.
+
+        Attribute: Parameter value True for italic.
+    */
+    action SetItalic(boolean value)
+        italic = value
+    end
+
+    /*
+        Returns whether the font is monospace, as for code.
+
+        Attribute: Returns True if the font is monospace.
+    */
+    action IsMonospace returns boolean
+        return monospace
+    end
+
+    /*
+        Sets whether the font is monospace, as for code.
+
+        Attribute: Parameter value True for monospace.
+    */
+    action SetMonospace(boolean value)
+        monospace = value
+    end
+
+    /*
+        Returns text that is the same for two fonts exactly when they look
+        the same, for caching.
+
+        Attribute: Returns The key.
+    */
+    action GetKey returns text
+        text key = family + "/" + size
+        if bold
+            key = key + "/b"
+        end
+        if italic
+            key = key + "/i"
+        end
+        if monospace
+            key = key + "/m"
+        end
+        return key
+    end
+
+    /*
+        Returns a new font with the same family, size, bold, italic and
+        monospace settings.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns TextLayoutFont
+        TextLayoutFont result
+        result:SetFamily(family)
+        result:SetSize(size)
+        result:SetBold(bold)
+        result:SetItalic(italic)
+        result:SetMonospace(monospace)
+        return result
+    end
+end

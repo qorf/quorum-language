@@ -1,0 +1,236 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Compute.Math
+use Libraries.Data.Formats.Vector.VectorDrawing
+use Libraries.Data.Formats.Vector.VectorPainter
+use Libraries.Data.Formats.Vector.VectorPath
+use Libraries.Data.Formats.Vector.VectorText
+use Libraries.Data.Formats.IntegerArrayBuilder
+
+/*
+    PortableDocumentDrawingCopier copies the shapes and text a page draws
+    in one area into a VectorDrawing of the area's size, such as the chart
+    in a structure element's bounding box.
+    PortableDocumentContentReader:GetDrawing uses it.
+
+    Items are given in page coordinates, with y up from the page's bottom.
+    An item is copied if its middle is inside the area, moved so the
+    area's top left corner is the drawing's origin, with y down, as
+    VectorDrawing has it. Each copy keeps the marked-content identifier
+    set with SetIdentifier when it was painted (GetIdentifier).
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentDrawingCopier
+    use Libraries.Data.Formats.Vector.VectorDrawing
+    use Libraries.Data.Formats.Vector.VectorPath
+
+    VectorPath square
+    square:MoveTo(110, 110)
+    square:LineTo(120, 110)
+    square:LineTo(120, 120)
+    square:Close()
+    square:SetFill(1, 0, 0)
+    PortableDocumentDrawingCopier copier
+    copier:SetArea(100, 100, 200, 200)
+    square:Paint(copier)
+    VectorDrawing drawing = copier:GetDrawing()
+    output drawing:GetItemCount()
+*/
+class PortableDocumentDrawingCopier is VectorPainter
+    VectorDrawing drawing
+    Math math
+    number left = 0
+    number bottom = 0
+    number right = 0
+    number top = 0
+    /*
+        The identifier for an item drawn outside marked content with one.
+    */
+    public constant integer NO_IDENTIFIER = -1
+    /*
+        The marked-content identifier for the next items painted, and the
+        one each copied item has, in the drawing's order.
+    */
+    integer identifier = NO_IDENTIFIER
+    IntegerArrayBuilder identifiers
+
+    /*
+        A VectorPath keeps its points as one list of numbers, x then y for
+        each point: a move or line uses one point, a curve three (two
+        control points and its end).
+    */
+    constant integer NUMBERS_PER_POINT = 2
+    constant integer CURVE_POINT_NUMBERS = 6
+    /*
+        Where each number of a curve's three points is, from the curve's
+        first number.
+    */
+    constant integer FIRST_Y = 1
+    constant integer SECOND_X = 2
+    constant integer SECOND_Y = 3
+    constant integer THIRD_X = 4
+    constant integer THIRD_Y = 5
+
+    /*
+        Sets the area to copy, in page coordinates, and starts a new,
+        empty drawing of its size.
+
+        Attribute: Parameter areaLeft The left edge.
+        Attribute: Parameter areaBottom The bottom edge.
+        Attribute: Parameter areaRight The right edge.
+        Attribute: Parameter areaTop The top edge.
+    */
+    action SetArea(number areaLeft, number areaBottom, number areaRight, number areaTop)
+        left = areaLeft
+        bottom = areaBottom
+        right = areaRight
+        top = areaTop
+        VectorDrawing fresh
+        fresh:SetSize(right - left, top - bottom)
+        drawing = fresh
+        identifiers:Empty()
+    end
+
+    /*
+        Sets the marked-content identifier (/MCID) that the items painted
+        next were drawn in.
+
+        Attribute: Parameter value The identifier, or NO_IDENTIFIER.
+    */
+    action SetIdentifier(integer value)
+        identifier = value
+    end
+
+    /*
+        Returns the marked-content identifier a copied item was drawn in.
+
+        Attribute: Parameter index The item's place in the drawing, from 0.
+        Attribute: Returns The identifier, or NO_IDENTIFIER.
+    */
+    action GetIdentifier(integer index) returns integer
+        return identifiers:Get(index)
+    end
+
+    /*
+        Returns the drawing holding the items copied so far.
+
+        Attribute: Returns The drawing.
+    */
+    action GetDrawing returns VectorDrawing
+        return drawing
+    end
+
+    /*
+        Copies a path, with its fill, stroke and dashes, if its middle is
+        inside the area.
+
+        Attribute: Parameter item The path, in page coordinates.
+    */
+    action PaintPath(VectorPath item)
+        Array<number> points = item:GetPoints()
+        if points:IsEmpty()
+            return now
+        end
+        number lowX = points:Get(0)
+        number highX = lowX
+        number lowY = points:Get(FIRST_Y)
+        number highY = lowY
+        integer i = NUMBERS_PER_POINT
+        repeat while i < points:GetSize()
+            lowX = math:MinimumOf(lowX, points:Get(i))
+            highX = math:MaximumOf(highX, points:Get(i))
+            lowY = math:MinimumOf(lowY, points:Get(i + FIRST_Y))
+            highY = math:MaximumOf(highY, points:Get(i + FIRST_Y))
+            i = i + NUMBERS_PER_POINT
+        end
+        if not IsInside((lowX + highX) / 2, (lowY + highY) / 2)
+            return now
+        end
+        VectorPath copy
+        Array<integer> commands = item:GetCommands()
+        integer p = 0
+        i = 0
+        repeat while i < commands:GetSize()
+            integer command = commands:Get(i)
+            if command = item:MOVE
+                copy:MoveTo(X(points:Get(p)), Y(points:Get(p + FIRST_Y)))
+                p = p + NUMBERS_PER_POINT
+            elseif command = item:LINE
+                copy:LineTo(X(points:Get(p)), Y(points:Get(p + FIRST_Y)))
+                p = p + NUMBERS_PER_POINT
+            elseif command = item:CURVE
+                copy:CurveTo(X(points:Get(p)), Y(points:Get(p + FIRST_Y)), X(points:Get(p + SECOND_X)), Y(points:Get(p + SECOND_Y)), X(points:Get(p + THIRD_X)), Y(points:Get(p + THIRD_Y)))
+                p = p + CURVE_POINT_NUMBERS
+            else
+                copy:Close()
+            end
+            i = i + 1
+        end
+        if item:IsFilled()
+            copy:SetFill(item:GetFillRed(), item:GetFillGreen(), item:GetFillBlue())
+        end
+        if item:IsStroked()
+            copy:SetStroke(item:GetStrokeRed(), item:GetStrokeGreen(), item:GetStrokeBlue(), item:GetStrokeWidth())
+            copy:SetDashes(item:GetDashes())
+        end
+        drawing:Add(copy)
+        identifiers:Add(identifier)
+    end
+
+    /*
+        Copies a line of text if its starting point is inside the area.
+
+        Attribute: Parameter item The text, at its page position.
+    */
+    action PaintText(VectorText item)
+        if not IsInside(item:GetX(), item:GetY())
+            return now
+        end
+        VectorText copy
+        copy:SetValue(item:GetValue())
+        copy:SetPosition(X(item:GetX()), Y(item:GetY()))
+        copy:SetSize(item:GetSize())
+        copy:SetBold(item:IsBold())
+        copy:SetAngle(item:GetAngle())
+        copy:SetHidden(item:IsHidden())
+        if item:IsFilled()
+            copy:SetFill(item:GetFillRed(), item:GetFillGreen(), item:GetFillBlue())
+        end
+        drawing:Add(copy)
+        identifiers:Add(identifier)
+    end
+
+    /*
+        Whether a point on the page is inside the area, edges included.
+
+        Attribute: Parameter x The point's x, in page coordinates.
+        Attribute: Parameter y The point's y, up from the page's bottom.
+        Attribute: Returns True if the point is inside the area.
+    */
+    private action IsInside(number x, number y) returns boolean
+        return x >= left and x <= right and y >= bottom and y <= top
+    end
+
+    /*
+        Moves an x on the page into the drawing, measured from the area's left
+        edge.
+
+        Attribute: Parameter pageX The x, in page coordinates.
+        Attribute: Returns The x in the drawing.
+    */
+    private action X(number pageX) returns number
+        return pageX - left
+    end
+
+    /*
+        Moves a y on the page into the drawing, measured down from the area's
+        top edge, as VectorDrawing has it.
+
+        Attribute: Parameter pageY The y, up from the page's bottom.
+        Attribute: Returns The y in the drawing.
+    */
+    private action Y(number pageY) returns number
+        return top - pageY
+    end
+end

@@ -29,6 +29,7 @@ use Libraries.Game.FocusManager
 use Libraries.Game.Scenes.Scene
 use Libraries.Game.Scenes.SceneManager
 use Libraries.Game.Scenes.DefaultSceneManager
+use Libraries.Game.Scenes.SceneController
 use Libraries.Game.Graphics.OpenGL.WebOpenGL
 use Libraries.Game.Graphics.OpenGL.IOSOpenGL
 use Libraries.Game.Graphics.Painter2D
@@ -43,6 +44,7 @@ use Libraries.Game.Graphics.AmbientLight
 use Libraries.Game.Graphics.Camera
 use Libraries.Game.Graphics.Fonts.FontManager
 use Libraries.Interface.Accessibility
+use Libraries.Interface.TooltipManager
 use Libraries.Interface.Behaviors.Behavior
 use Libraries.Interface.Behaviors.FocusNextBehavior
 use Libraries.Interface.Behaviors.FocusPreviousBehavior
@@ -152,6 +154,7 @@ use Libraries.Game.Graphics.SharedTextureManager
 use Libraries.Game.Graphics.Shaders.ShaderManager
 use Libraries.Game.Graphics.OpenGL.OpenGLManager
 use Libraries.Game.Graphics.Vulkan.VulkanGraphics
+use Libraries.Game.Graphics.Timing.GraphicsTimer
 use Libraries.Game.Graphics.Shaders.OpenGL.OpenGLShaderManager
 use Libraries.Game.Graphics.Shaders.Vulkan.VulkanShaderManager
 use Libraries.Game.Graphics.Vulkan.VulkanTextureManager
@@ -189,16 +192,23 @@ class Game
     GraphicsManager gl20 = undefined
     GameStateManager manager
     FocusManager focusManager
+    // Shows, places and hides the tooltips of the game's controls.
+    TooltipManager tooltipManager
 
     // True while the focus outline is hidden until the next touch or key
     // press (HideFocusOutlineUntilTouch).
     boolean focusOutlineHidden = false
 
-    // MSAA for 3D under Vulkan (Item 27), passed to the graphics when they
+    // MSAA for 3D under Vulkan, passed to the graphics when they
     // start. 1 is off.
     integer multisampleCount = 1
-    // MSAA for 2D and the screen's final image under Vulkan (Item 29).
+    // MSAA for 2D and the screen's final image under Vulkan.
     integer multisampleCount2D = 1
+    // GPU timing: whether it was asked for, passed
+    // to the graphics when they start, and a timer that reports itself
+    // unsupported, for graphics without timing.
+    boolean graphicsTiming = false
+    GraphicsTimer unsupportedTimer
     Accessibility accessibility = undefined
     EditManager editManager
     InterfaceOptions interfaceOptions = undefined
@@ -351,6 +361,7 @@ class Game
             VulkanGraphics vulkan = cast(VulkanGraphics, graphics)
             vulkan:SetMultisampleCount(multisampleCount)
             vulkan:SetMultisampleCount2D(multisampleCount2D)
+            vulkan:GetGraphicsTimer():SetEnabled(graphicsTiming)
         end
 
         if application is DesktopApplication
@@ -643,9 +654,6 @@ class Game
         // Adding Tree Input
         sets:SetupTreeInput(gameInput)
 
-        // Adding Spreadsheet Input
-        sets:SetupSpreadsheetInput(gameInput)
-
         // Adding TreeTable Input
         sets:SetupTreeTableInput(gameInput)
 
@@ -675,6 +683,20 @@ class Game
 
         // Add the default input sets for ScrollPanes.
         sets:SetupScrollPaneInput(gameInput)
+
+        // Add the default input sets for Sliders.
+        sets:SetupSliderInput(gameInput)
+
+        // Add Shift+F1 and Escape for tooltips, and the "Tooltip" input group.
+        sets:SetupTooltipInput(gameInput)
+
+        // Add the input tables for combo boxes, the color picker and calendars.
+        sets:SetupComboBoxInput(gameInput)
+        sets:SetupColorPickerInput(gameInput)
+        sets:SetupCalendarInput(gameInput)
+        // Spreadsheets, after text fields: the field a cell is edited in
+        // starts from the "TextField" table.
+        sets:SetupSpreadsheetInput(gameInput)
     end
 
     /*
@@ -901,6 +923,12 @@ if gl20 is OpenGLManager
         end
         UpdateFollowingCameras(seconds)
         UpdateAfterPhysics(seconds)
+
+        // The tooltips' show delay and grace time, and hiding a tooltip
+        // when its control goes away or the focus leaves it.
+        if tooltipManager not= undefined
+            tooltipManager:Update(seconds)
+        end
 
         if accessibility not= undefined
             accessibility:Update()
@@ -4023,6 +4051,86 @@ if gl20 is OpenGLManager
     end
 
     /*
+    This action turns GPU timing on or off. On, the
+    GPU's time for each phase of each frame, such as shadows, the G-buffer
+    and lighting, is measured with Vulkan timestamps and can be read from
+    GetGraphicsTimer, kept with a GraphicsTimingLog, charted or written as
+    JSON. It needs Vulkan, and isn't supported on iOS and Android yet. Off,
+    the default, it costs nothing.
+
+    Attribute: Parameter value True to time the GPU's work
+
+    Attribute: Example
+    use Libraries.Game.Game
+
+    class Main is Game
+        action Main
+            UseVulkan(true)
+            StartGame()
+        end
+
+        action CreateGame
+            SetGraphicsTiming(true)
+        end
+    end
+    */
+    action SetGraphicsTiming(boolean value)
+        graphicsTiming = value
+        if manager:GetGameGraphics() is VulkanGraphics
+            VulkanGraphics vulkan = cast(VulkanGraphics, manager:GetGameGraphics())
+            vulkan:GetGraphicsTimer():SetEnabled(value)
+        end
+    end
+
+    /*
+    This action returns true if GPU timing was turned on with
+    SetGraphicsTiming.
+
+    Attribute: Returns True if on
+
+    Attribute: Example
+    use Libraries.Game.Game
+
+    class Main is Game
+        action CreateGame
+            SetGraphicsTiming(true)
+            output IsGraphicsTiming()
+        end
+    end
+    */
+    action IsGraphicsTiming returns boolean
+        return graphicsTiming
+    end
+
+    /*
+    This action returns the GPU timer, to read
+    each frame's GPU times, give it a GraphicsTimingLog, or time phases of
+    one's own. Without Vulkan it is a timer whose IsSupported is false.
+
+    Attribute: Returns The timer
+
+    Attribute: Example
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Timing.GraphicsTimingLog
+
+    class Main is Game
+        GraphicsTimingLog timings
+
+        action CreateGame
+            SetGraphicsTiming(true)
+            GetGraphicsTimer():SetLog(timings)
+        end
+    end
+    */
+    action GetGraphicsTimer returns GraphicsTimer
+        if manager:GetGameGraphics() is VulkanGraphics
+            VulkanGraphics vulkan = cast(VulkanGraphics, manager:GetGameGraphics())
+            return vulkan:GetGraphicsTimer()
+        end
+        return unsupportedTimer
+    end
+
+    /*
     This action turns multisample anti-aliasing (MSAA) for 3D on or off.
     MSAA smooths the stair-stepped edges of 3D models by testing several
     points in each pixel along their edges. 1 turns it off, which is the
@@ -4252,6 +4360,62 @@ if gl20 is OpenGLManager
     */
     action GetFocusManager returns FocusManager
         return focusManager
+    end
+
+    /*
+    This action sets the TooltipManager used for the Game. The TooltipManager
+    shows, places and hides the tooltips of the game's controls, at most one
+    at a time. The game starts with one of its own, so most programs never
+    need to set it.
+
+    Attribute: Parameter tooltips The TooltipManager to use.
+
+    Attribute: Example
+    use Libraries.Game.Game
+    use Libraries.Interface.TooltipManager
+
+    class Main is Game
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            TooltipManager tooltips
+            tooltips:SetShowDelay(0.25)
+            SetTooltipManager(tooltips)
+        end
+    end
+    */
+    action SetTooltipManager(TooltipManager tooltips)
+        if tooltipManager not= undefined
+            tooltipManager:HideTooltip()
+        end
+        tooltipManager = tooltips
+    end
+
+    /*
+    This action returns the TooltipManager used for the Game, which shows,
+    places and hides the tooltips of the game's controls.
+
+    Attribute: Returns The game's TooltipManager.
+
+    Attribute: Example
+    use Libraries.Game.Game
+    use Libraries.Interface.TooltipManager
+
+    class Main is Game
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            TooltipManager tooltips = GetTooltipManager()
+            tooltips:SetShowDelay(0.25)
+        end
+    end
+    */
+    action GetTooltipManager returns TooltipManager
+        return tooltipManager
     end
 
     /*
@@ -4715,6 +4879,38 @@ if gl20 is OpenGLManager
     */
     action GetSceneManager returns SceneManager
         return sceneManager
+    end
+
+    /*
+    This action returns the controller a loaded scene built for the item with
+    a name, such as a car made from a model given a Vehicle controller in
+    the scene editor. Use it to reset the car or change how it drives.
+
+    Attribute: Parameter name The item's name in the scene.
+    Attribute: Returns The controller, or undefined if no item of that name has one.
+
+    Attribute: Example
+    use Libraries.Game.Game
+    use Libraries.Game.Scenes.SceneController
+
+    class Main is Game
+        SceneController car = undefined
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            LoadScene("Scenes/Scene.qs")
+            car = GetSceneController("Car")
+        end
+    end
+    */
+    action GetSceneController(text name) returns SceneController
+        if sceneManager = undefined
+            return undefined
+        end
+        return sceneManager:GetController(name)
     end
 
     /*
@@ -5321,15 +5517,17 @@ if gl20 is OpenGLManager
     end
     
     /*This action determines if the Game engine should use Vulkan, if it is supported on this platform.
-If Vulkan is requested but not available, the system will fall back to OpenGL. This must be set
-before calling StartGame().
+On a desktop computer, Vulkan is used by default; UseVulkan(false) draws with OpenGL instead.
+If Vulkan is requested but not available, the system will fall back to OpenGL. Some features,
+such as terrain, need Vulkan. This must be set before calling StartGame().
 
 Attribute: Example
 use Libraries.Game.Game
 
 class Main is Game
     action Main
-        UseVulkan(true)
+        // Draw with OpenGL instead of Vulkan.
+        UseVulkan(false)
         StartGame()
     end
 end

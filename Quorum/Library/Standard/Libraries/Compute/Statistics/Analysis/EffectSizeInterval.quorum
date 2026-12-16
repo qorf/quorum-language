@@ -1,0 +1,323 @@
+package Libraries.Compute.Statistics.Analysis
+
+use Libraries.Containers.Array
+use Libraries.Compute.Math
+use Libraries.Compute.Statistics.Distributions.VarianceRatioDistribution
+use Libraries.Compute.Statistics.Distributions.HeavyTailNormalDistribution
+use Libraries.Compute.Statistics.Distributions.ClassificationDistribution
+use Libraries.Compute.Statistics.Distributions.Gamma
+
+/*
+    The EffectSizeInterval class gives confidence intervals on effect sizes
+    from a test's statistic. Most of them invert a noncentral distribution:
+    they find the noncentralities (the effect's size times the amount of
+    data) for which the observed statistic sits at the upper and lower
+    (1 - confidence) / 2 points, then turn each into the effect size. This
+    is the method R's MBESS and effectsize packages use (Steiger, 2004,
+    Psychological Methods, 9(2), 164-182).
+
+    Each search first doubles a bound until it brackets the noncentrality
+    (the probability falls as the noncentrality rises), then halves the
+    bracket at most BISECTION_STEPS times.
+
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Compute.Statistics.Analysis.EffectSizeInterval
+
+    EffectSizeInterval interval
+    Array<number> bounds = interval:PartialEtaSquared(8.73, 3, 76, 0.95)
+    output bounds:Get(0) + " to " + bounds:Get(1)
+*/
+class EffectSizeInterval
+    private constant integer MAXIMUM_DOUBLINGS = 100
+    private constant integer BISECTION_STEPS = 100
+    // the search stops when the bracket is this small, relative to its upper end (or absolute, for t)
+    private constant number BRACKET_TOLERANCE = 0.000000000001
+    // above this |t|, the noncentral t series underflows
+    private constant number LARGEST_T = 35
+    Math math
+
+    /*
+        This action returns a confidence interval on partial eta squared
+        from an F test: the noncentralities lambda for which the observed F
+        is at the upper and lower (1 - confidence) / 2 points, each turned
+        into partial eta squared as lambda / (lambda + d1 + d2 + 1). A bound
+        whose lambda would be below 0 is 0. Steiger (2004) recommends 90%
+        intervals for partial eta squared, so that the lower bound is above
+        0 exactly when the F test is significant at .05.
+
+        Attribute: Parameter f The F value.
+        Attribute: Parameter numerator The numerator degrees of freedom.
+        Attribute: Parameter denominator The denominator degrees of freedom.
+        Attribute: Parameter confidence The confidence level, such as 0.95.
+
+        Attribute: Returns The lower and upper bounds, in that order.
+
+        Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Compute.Statistics.Analysis.EffectSizeInterval
+
+        EffectSizeInterval interval
+        Array<number> bounds = interval:PartialEtaSquared(8.73, 3, 76, 0.90)
+        output bounds:Get(0) + " to " + bounds:Get(1)
+    */
+    action PartialEtaSquared(number f, number numerator, number denominator, number confidence) returns Array<number>
+        number lowerLambda = FNoncentrality(f, numerator, denominator, (1 + confidence) / 2)
+        number upperLambda = FNoncentrality(f, numerator, denominator, (1 - confidence) / 2)
+        Array<number> bounds
+        bounds:Add(lowerLambda / (lowerLambda + numerator + denominator + 1))
+        bounds:Add(upperLambda / (upperLambda + numerator + denominator + 1))
+        return bounds
+    end
+
+    /*
+        This action returns a confidence interval on Cohen's d from a t test
+        (Cumming and Finch, 2001, Educational and Psychological Measurement,
+        61(4), 532-574): the noncentralities delta for which the observed t
+        is at the upper and lower (1 - confidence) / 2 points, each times
+        the scale that turns t into d (1 / sqrt(n) for a one-sample or
+        paired t test, sqrt(1/n1 + 1/n2) for Student's). Above |t| = 35 the
+        noncentral t series underflows, and the result is empty: no
+        interval.
+
+        Attribute: Parameter t The t value.
+        Attribute: Parameter degreesOfFreedom The degrees of freedom.
+        Attribute: Parameter scale d / t.
+        Attribute: Parameter confidence The confidence level, such as 0.95.
+
+        Attribute: Returns The lower and upper bounds, or an empty array.
+
+        Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Compute.Statistics.Analysis.EffectSizeInterval
+
+        EffectSizeInterval interval
+        // a one-sample t test of 25 people: d = t / sqrt(25)
+        Array<number> bounds = interval:CohensD(2.4, 24, 0.2, 0.95)
+        output bounds:Get(0) + " to " + bounds:Get(1)
+    */
+    action CohensD(number t, number degreesOfFreedom, number scale, number confidence) returns Array<number>
+        Array<number> bounds
+        if math:AbsoluteValue(t) > LARGEST_T or degreesOfFreedom <= 0
+            return bounds
+        end
+        bounds:Add(TNoncentrality(t, degreesOfFreedom, (1 + confidence) / 2) * scale)
+        bounds:Add(TNoncentrality(t, degreesOfFreedom, (1 - confidence) / 2) * scale)
+        return bounds
+    end
+
+    /*
+        This action returns a confidence interval on a chi-squared test's
+        noncentrality lambda: the values for which the observed chi-squared
+        is at the upper and lower (1 - confidence) / 2 points, a bound below
+        0 being 0 (Smithson, 2003, Confidence Intervals). Since lambda is N
+        times the population's phi squared, Cramér's V's bounds are
+        sqrt(lambda / (N (k - 1))), for the smaller of the table's two
+        numbers of levels k, and Cohen's w's sqrt(lambda / N).
+
+        Attribute: Parameter x The chi-squared value.
+        Attribute: Parameter degreesOfFreedom The degrees of freedom.
+        Attribute: Parameter confidence The confidence level, such as 0.95.
+
+        Attribute: Returns The lower and upper bounds on lambda.
+
+        Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Compute.Statistics.Analysis.EffectSizeInterval
+
+        EffectSizeInterval interval
+        Array<number> bounds = interval:ChiSquaredNoncentrality(12.5, 3, 0.95)
+        output bounds:Get(0) + " to " + bounds:Get(1)
+    */
+    action ChiSquaredNoncentrality(number x, number degreesOfFreedom, number confidence) returns Array<number>
+        Array<number> bounds
+        bounds:Add(ChiSquaredLambda(x, degreesOfFreedom, (1 + confidence) / 2))
+        bounds:Add(ChiSquaredLambda(x, degreesOfFreedom, (1 - confidence) / 2))
+        return bounds
+    end
+
+    /*
+        This action returns a confidence interval on a correlation by
+        Fisher's z: tanh(atanh(r) +/- z se), where z is the standard normal
+        value for the confidence, with se = 1 / sqrt(n - 3) for Pearson's r,
+        and for Spearman's rho the Bonett and Wright (2000, Psychometrika,
+        65(1), 23-28) standard error sqrt((1 + rho^2 / 2) / (n - 3)). It is
+        empty for n below 4 or a correlation of -1 or 1.
+
+        Attribute: Parameter r The correlation.
+        Attribute: Parameter n The number of pairs.
+        Attribute: Parameter ranked True for Spearman's rho.
+        Attribute: Parameter confidence The confidence level, such as 0.95.
+
+        Attribute: Returns The lower and upper bounds, or an empty array.
+
+        Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Compute.Statistics.Analysis.EffectSizeInterval
+
+        EffectSizeInterval interval
+        Array<number> bounds = interval:Correlation(0.45, 40, false, 0.95)
+        output bounds:Get(0) + " to " + bounds:Get(1)
+    */
+    action Correlation(number r, number n, boolean ranked, number confidence) returns Array<number>
+        Array<number> bounds
+        if n < 4 or r <= -1 or r >= 1
+            return bounds
+        end
+        number se = 1 / math:SquareRoot(n - 3)
+        if ranked
+            se = math:SquareRoot((1 + r * r / 2) / (n - 3))
+        end
+        number critical = NormalQuantile((1 + confidence) / 2)
+        number z = 0.5 * math:NaturalLogarithm((1 + r) / (1 - r))
+        bounds:Add(Tanh(z - critical * se))
+        bounds:Add(Tanh(z + critical * se))
+        return bounds
+    end
+
+    /*
+        The noncentrality at which P(F' <= f) is the target, or 0 if even
+        the central F's probability is below it.
+    */
+    private action FNoncentrality(number f, number numerator, number denominator, number target) returns number
+        if FBelow(f, numerator, denominator, 0) < target
+            return 0
+        end
+        number low = 0
+        number high = math:MaximumOf(1.0, f * numerator)
+        integer steps = 0
+        repeat while FBelow(f, numerator, denominator, high) > target and steps < MAXIMUM_DOUBLINGS
+            low = high
+            high = high * 2
+            steps = steps + 1
+        end
+        steps = 0
+        repeat while steps < BISECTION_STEPS and high - low > BRACKET_TOLERANCE * high
+            number middle = (low + high) / 2
+            if FBelow(f, numerator, denominator, middle) > target
+                low = middle
+            else
+                high = middle
+            end
+            steps = steps + 1
+        end
+        return (low + high) / 2
+    end
+
+    private action FBelow(number f, number numerator, number denominator, number noncentrality) returns number
+        VarianceRatioDistribution distribution
+        distribution:Setup(numerator, denominator, noncentrality)
+        return distribution:CumulativeDistribution(f)
+    end
+
+    /*
+        The noncentrality at which P(T' <= t) is the target. The probability
+        falls as the noncentrality rises, which can be below 0.
+    */
+    private action TNoncentrality(number t, number degreesOfFreedom, number target) returns number
+        number low = t - 10
+        number high = t + 10
+        integer steps = 0
+        repeat while TBelow(t, degreesOfFreedom, low) < target and steps < MAXIMUM_DOUBLINGS
+            low = low - 10
+            steps = steps + 1
+        end
+        steps = 0
+        repeat while TBelow(t, degreesOfFreedom, high) > target and steps < MAXIMUM_DOUBLINGS
+            high = high + 10
+            steps = steps + 1
+        end
+        steps = 0
+        repeat while steps < BISECTION_STEPS and high - low > BRACKET_TOLERANCE
+            number middle = (low + high) / 2
+            if TBelow(t, degreesOfFreedom, middle) > target
+                low = middle
+            else
+                high = middle
+            end
+            steps = steps + 1
+        end
+        return (low + high) / 2
+    end
+
+    private action TBelow(number t, number degreesOfFreedom, number noncentrality) returns number
+        HeavyTailNormalDistribution distribution
+        distribution:Setup(degreesOfFreedom, noncentrality)
+        return distribution:CumulativeDistribution(t)
+    end
+
+    /*
+        The noncentrality at which P(X' <= x) is the target, or 0 if even
+        the central chi-squared probability is below it.
+    */
+    private action ChiSquaredLambda(number x, number degreesOfFreedom, number target) returns number
+        if ChiSquaredBelow(x, degreesOfFreedom, 0) < target
+            return 0
+        end
+        number low = 0
+        number high = math:MaximumOf(1.0, x)
+        integer steps = 0
+        repeat while ChiSquaredBelow(x, degreesOfFreedom, high) > target and steps < MAXIMUM_DOUBLINGS
+            low = high
+            high = high * 2
+            steps = steps + 1
+        end
+        steps = 0
+        repeat while steps < BISECTION_STEPS and high - low > BRACKET_TOLERANCE * high
+            number middle = (low + high) / 2
+            if ChiSquaredBelow(x, degreesOfFreedom, middle) > target
+                low = middle
+            else
+                high = middle
+            end
+            steps = steps + 1
+        end
+        return (low + high) / 2
+    end
+
+    private action ChiSquaredBelow(number x, number degreesOfFreedom, number noncentrality) returns number
+        ClassificationDistribution distribution
+        distribution:Setup(degreesOfFreedom, noncentrality)
+        return distribution:CumulativeDistribution(x)
+    end
+
+    /*
+        The standard normal value with probability p below it, by bisection
+        on P(Z <= z) from the regularized gamma function, to full precision.
+    */
+    private action NormalQuantile(number p) returns number
+        Gamma gamma
+        number low = -40
+        number high = 40
+        integer steps = 0
+        repeat while steps < BISECTION_STEPS * 2 and high - low > 0
+            number middle = (low + high) / 2
+            if middle = low or middle = high
+                steps = BISECTION_STEPS * 2
+            else
+                number half = 0.5 * gamma:RegularizedGammaQ(0.5, 0.5 * middle * middle)
+                number below = 1 - half
+                if middle < 0
+                    below = half
+                end
+                if below < p
+                    low = middle
+                else
+                    high = middle
+                end
+                steps = steps + 1
+            end
+        end
+        return (low + high) / 2
+    end
+
+    private action Tanh(number z) returns number
+        number e = math:RaiseNaturalNumberToPower(2 * z)
+        return (e - 1) / (e + 1)
+    end
+end

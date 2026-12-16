@@ -1,0 +1,268 @@
+package Libraries.Data.Formats.Markdown
+
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Data.Formats.Markup.MarkupTreeReader
+use Libraries.Data.Formats.CharacterTests
+
+/*
+    MarkdownWebTagFinder finds where a piece of HTML that Markdown
+    recognizes ends: an opening or closing tag, a comment, a processing
+    instruction, a declaration or a CDATA section. MarkdownReader keeps such
+    HTML as text rather than passing it on, but has to know where it ends
+    so that stars and brackets inside it are not read as Markdown.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Markdown.MarkdownWebTagFinder
+
+    MarkdownWebTagFinder matcher
+    output matcher:Match("<b>bold</b>", 0)
+*/
+class MarkdownWebTagFinder
+    MarkupTreeReader markup
+    text value = ""
+    integer size = 0
+    RichTextConstants constants
+    CharacterTests characters
+
+    /*
+        The kinds of HTML CommonMark recognizes (0.31.2, section 6.6).
+    */
+    constant text COMMENT_START = "<!--"
+    constant text EMPTY_COMMENT = "<!-->"
+    constant text DASH_COMMENT = "<!--->"
+    constant text COMMENT_END = "-->"
+    constant text INSTRUCTION_END = "?>"
+    constant text TAG_END = ">"
+
+    /*
+        Returns the character code at a position in the text, or -1 if the
+        position is outside it.
+
+        Attribute: Parameter at The position.
+        Attribute: Returns The character code, or -1.
+    */
+    private action Peek(integer at) returns integer
+        if at >= 0 and at < size
+            return value:GetUnicodeInteger(at)
+        end
+        return -1
+    end
+
+    /*
+        True if the text has prefix at a position.
+
+        Attribute: Parameter at The position.
+        Attribute: Parameter prefix The text to look for.
+        Attribute: Returns True if the text has prefix at that position.
+    */
+    private action StartsWithAt(integer at, text prefix) returns boolean
+        return characters:GetSubtextUpTo(value, at, prefix:GetSize()) = prefix
+    end
+
+    /*
+        Returns the position after the HTML that starts at a < in the text,
+        or -1 if no recognized HTML starts there.
+
+        Attribute: Parameter source The text.
+        Attribute: Parameter at The position of the <.
+        Attribute: Returns The position after the HTML, or -1.
+    */
+    action Match(text source, integer at) returns integer
+        value = source
+        size = source:GetSize()
+        if Peek(at) not= constants:CODE_LESS
+            return -1
+        end
+        integer next = Peek(at + 1)
+        if characters:IsAsciiLetter(next)
+            return MatchOpenTag(at + 1)
+        elseif next = constants:CODE_SLASH
+            return MatchClosingTag(at + 2)
+        elseif next = constants:CODE_QUESTION
+            return FindAfter(at + 2, INSTRUCTION_END)
+        elseif next = constants:CODE_EXCLAMATION
+            if StartsWithAt(at, COMMENT_START)
+                if StartsWithAt(at, EMPTY_COMMENT)
+                    return at + EMPTY_COMMENT:GetSize()
+                end
+                if StartsWithAt(at, DASH_COMMENT)
+                    return at + DASH_COMMENT:GetSize()
+                end
+                return FindAfter(at + COMMENT_START:GetSize(), COMMENT_END)
+            end
+            if StartsWithAt(at, markup:CHARACTER_DATA_START)
+                return FindAfter(at + markup:CHARACTER_DATA_START:GetSize(), markup:CHARACTER_DATA_END)
+            end
+            if characters:IsAsciiLetter(Peek(at + 2))
+                return FindAfter(at + 2, TAG_END)
+            end
+        end
+        return -1
+    end
+
+    /*
+        Returns the position after an opening or closing tag that starts at
+        a < in the text, or -1. Comments and other kinds of HTML don't count.
+
+        Attribute: Parameter source The text.
+        Attribute: Parameter at The position of the <.
+        Attribute: Returns The position after the tag, or -1.
+    */
+    action MatchTag(text source, integer at) returns integer
+        value = source
+        size = source:GetSize()
+        if Peek(at) not= constants:CODE_LESS
+            return -1
+        end
+        if characters:IsAsciiLetter(Peek(at + 1))
+            return MatchOpenTag(at + 1)
+        elseif Peek(at + 1) = constants:CODE_SLASH
+            return MatchClosingTag(at + 2)
+        end
+        return -1
+    end
+
+    /*
+        Returns the position after the first appearance of an ending at or
+        after a position.
+
+        Attribute: Parameter at The position to search from.
+        Attribute: Parameter ending The text that ends the HTML.
+        Attribute: Returns The position after the ending, or -1 if it isn't
+        found.
+    */
+    private action FindAfter(integer at, text ending) returns integer
+        integer found = value:IndexOf(ending, at)
+        if found < 0
+            return -1
+        end
+        return found + ending:GetSize()
+    end
+
+    /*
+        Skips a tag name: an ASCII letter, then ASCII letters, digits and
+        hyphens.
+
+        Attribute: Parameter at The position where the name starts.
+        Attribute: Returns The position after the name, or -1 if no letter
+        starts it.
+    */
+    private action SkipName(integer at) returns integer
+        integer p = at
+        if not characters:IsAsciiLetter(Peek(p))
+            return -1
+        end
+        p = p + 1
+        repeat while characters:IsAsciiLetter(Peek(p)) or characters:IsDigit(Peek(p)) or Peek(p) = constants:CODE_MINUS
+            p = p + 1
+        end
+        return p
+    end
+
+    /*
+        Skips white space as HTML counts it.
+
+        Attribute: Parameter at The position to start from.
+        Attribute: Returns The position after the white space.
+    */
+    private action SkipSpace(integer at) returns integer
+        integer p = at
+        repeat while characters:IsMarkupSpace(Peek(p))
+            p = p + 1
+        end
+        return p
+    end
+
+    /*
+        Matches the rest of a closing tag after its angle bracket and slash:
+        a name, optional white space and a closing angle bracket.
+
+        Attribute: Parameter at The position after the slash.
+        Attribute: Returns The position after the tag, or -1.
+    */
+    private action MatchClosingTag(integer at) returns integer
+        integer p = SkipName(at)
+        if p < 0
+            return -1
+        end
+        p = SkipSpace(p)
+        if Peek(p) = constants:CODE_GREATER
+            return p + 1
+        end
+        return -1
+    end
+
+    /*
+        Matches the rest of an opening tag after its angle bracket: a name,
+        then any attributes, each after white space, and a closing angle
+        bracket, or a slash and a closing angle bracket.
+
+        An attribute name starts with an ASCII letter, underscore or colon,
+        then has letters, digits, underscores, periods, colons and hyphens.
+        An optional value follows an equals sign. It is in double quotes, in
+        single quotes, or unquoted without white space, quotes, equals
+        signs, angle brackets or backticks.
+
+        Attribute: Parameter at The position of the name.
+        Attribute: Returns The position after the tag, or -1.
+    */
+    private action MatchOpenTag(integer at) returns integer
+        integer p = SkipName(at)
+        if p < 0
+            return -1
+        end
+        repeat while true
+            integer afterSpace = SkipSpace(p)
+            integer code = Peek(afterSpace)
+            if code = constants:CODE_GREATER
+                return afterSpace + 1
+            elseif code = constants:CODE_SLASH
+                if Peek(afterSpace + 1) = constants:CODE_GREATER
+                    return afterSpace + 2
+                end
+                return -1
+            end
+            if afterSpace = p
+                return -1
+            end
+            /*
+                An attribute name.
+            */
+            if not (characters:IsAsciiLetter(code) or code = constants:CODE_UNDERSCORE or code = constants:CODE_COLON)
+                return -1
+            end
+            p = afterSpace + 1
+            repeat while characters:IsAsciiLetter(Peek(p)) or characters:IsDigit(Peek(p)) or Peek(p) = constants:CODE_UNDERSCORE or Peek(p) = constants:CODE_DOT or Peek(p) = constants:CODE_COLON or Peek(p) = constants:CODE_MINUS
+                p = p + 1
+            end
+            /*
+                An optional value.
+            */
+            integer beforeEquals = SkipSpace(p)
+            if Peek(beforeEquals) = constants:CODE_EQUALS
+                integer v = SkipSpace(beforeEquals + 1)
+                integer quote = Peek(v)
+                if quote = constants:CODE_QUOTE or quote = constants:CODE_APOSTROPHE
+                    integer close = v + 1
+                    repeat while close < size and Peek(close) not= quote
+                        close = close + 1
+                    end
+                    if close >= size
+                        return -1
+                    end
+                    p = close + 1
+                else
+                    integer start = v
+                    repeat while v < size and not characters:IsMarkupSpace(Peek(v)) and Peek(v) not= constants:CODE_QUOTE and Peek(v) not= constants:CODE_APOSTROPHE and Peek(v) not= constants:CODE_EQUALS and Peek(v) not= constants:CODE_LESS and Peek(v) not= constants:CODE_GREATER and Peek(v) not= constants:CODE_BACKTICK
+                        v = v + 1
+                    end
+                    if v = start
+                        return -1
+                    end
+                    p = v
+                end
+            end
+        end
+        return -1
+    end
+end

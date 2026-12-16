@@ -1,5 +1,6 @@
 package Libraries.Game.Graphics.Vulkan
 
+use Libraries.Game.Graphics.Timing.GraphicsTimer
 use Libraries.System.Logging.SharedLogger
 
 use Libraries.Game.Graphics.GraphicsManager
@@ -8,6 +9,7 @@ use Libraries.Game.Graphics.Vulkan.Commands.all
 use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
 use Libraries.Game.Graphics.Shaders.Programs.ShaderProgramStrategy
 use Libraries.Game.GameStateManager
+use Libraries.Compute.Hardware.Vulkan.VulkanComputeDevice
 use Libraries.Game.DesktopApplication
 use Libraries.Game.DesktopDisplay
 use Libraries.Compute.BitwiseOperations
@@ -19,6 +21,8 @@ use Libraries.Game.Graphics.DeviceCoordinates
 
 use Libraries.Game.DesktopConfiguration
 class VulkanGraphics is GraphicsManager
+    // Times the GPU's phases of each frame, when turned on. Game:SetGraphicsTiming turns it on.
+    GraphicsTimer graphicsTimer
     
 VulkanConstants constants
     
@@ -32,13 +36,13 @@ VulkanConstants constants
     VulkanCommandPool commandPool = undefined
     VulkanRenderPass renderPass = undefined
 
-    // MSAA for 3D (Item 27): how many samples per pixel the game asked for.
+    // MSAA for 3D: how many samples per pixel the game asked for.
     // 1 is off. GetUsableMultisampleCount gives the count the device can do.
     integer multisampleCount = 1
     boolean warnedAboutSampleCount = false
 
     // MSAA for everything drawn on the swapchain image: 2D layers, and the
-    // 3D layers' final copy and sky (Item 29). 1 is off.
+    // 3D layers' final copy and sky. 1 is off.
     integer multisampleCount2D = 1
     boolean warnedAboutSampleCount2D = false
 
@@ -83,12 +87,11 @@ VulkanImage depthBufferImage = undefined
     integer currentSwapchainIndex = - 1
     integer currentResourceIndex = -1
 
-    // Counts frames: BeginNextFrame adds one (Item 31). Objects handed to
+    // Counts frames: BeginNextFrame adds one. Objects handed to
     // Retire are freed by frame number.
     integer frameNumber = 0
 
-    // Objects waiting until no frame on the GPU can use them, oldest first
-    // (Item 31).
+    // Objects waiting until no frame on the GPU can use them, oldest first.
     Array<VulkanRetirable> retired
     VulkanFramebuffer currentFramebuffer = undefined
     
@@ -112,6 +115,13 @@ We use the physical device limits to figure out how many descriptors we can stor
 some platforms return -1 instead of a reasonable value. In this case, we use this default value.
 */
     constant integer DEFAULT_MAX_DESCRIPTORS = 256
+
+    /*
+    How many of a fragment stage's sampled images are kept for the textures
+    other than the texture groups' (the G-buffer, shadows, the sky's cubes,
+    what is behind): the see-through and forward programs bind about 17.
+    */
+    constant integer OTHER_SAMPLED_IMAGES = 32
     
     // Resources for compute shaders.
     VulkanQueue computeQueue = undefined
@@ -308,7 +318,7 @@ some platforms return -1 instead of a reasonable value. In this case, we use thi
             end
 
         // The render pass, depth image and framebuffers for the swapchain's
-        // images, and with 2D MSAA the multisampled color image (Item 29).
+        // images, and with 2D MSAA the multisampled color image.
         success = MakeSwapchainFramebuffers()
         if not success
             return false
@@ -358,8 +368,28 @@ some platforms return -1 instead of a reasonable value. In this case, we use thi
         ndc:SetDefaultCoordinateSpace(ndc:LEFT_HANDED)
         ndc:SetDefaultDepthRange(ndc:DEPTH_ZERO_TO_ONE)
 
+        // The GPU timer learns the device's clock: nanoseconds per tick, and
+        // how many bits of a timestamp the graphics queue writes.
+        graphicsTimer:Setup(device, GetPhysicalDeviceLimits():GetTimestampPeriod(), graphicsQueue:GetQueueFamily():GetTimestampValidBits())
+
         initialized = true
+
+        // computations made from now on share this device (GameStateManager:GetComputeDevice)
+        VulkanComputeDevice computeDevice
+        if computeDevice:Share(me)
+            gameState:SetComputeDevice(computeDevice)
+        end
         return true
+    end
+
+    /*
+    This action returns the GPU timer, which times each frame's phases when
+    turned on.
+
+    Attribute: Returns The timer
+    */
+    action GetGraphicsTimer returns GraphicsTimer
+        return graphicsTimer
     end
 
     /*
@@ -439,8 +469,12 @@ some platforms return -1 instead of a reasonable value. In this case, we use thi
         // Ensure that all work associated with this image has previously finished.
         currentRenderFence:Wait()
 
+        // The frame that last used this slot has finished, so its GPU times
+        // can be read.
+        graphicsTimer:Collect(currentResourceIndex)
+
         // Frame frameNumber - N, the last to use this slot, has now
-        // finished, so whatever was retired by then can be freed (Item 31).
+        // finished, so whatever was retired by then can be freed.
         ReleaseRetired(false)
         
         GameDisplay display = gameState:GetGameDisplay()
@@ -462,7 +496,7 @@ some platforms return -1 instead of a reasonable value. In this case, we use thi
         end
 
         // If the 2D sample count changed, remake the swapchain's
-        // framebuffers for it (Item 29), as a resize would. The painters
+        // framebuffers for it, as a resize would. The painters
         // see their passes no longer match, and remake them.
         if GetUsableMultisampleCount2D() not= swapchainSampleCount
             device:WaitUntilIdle()
@@ -495,6 +529,9 @@ currentFramebuffer = swapchainFramebuffers:Get(currentSwapchainIndex)
         
         // Begin recording commands for our chosen command buffer.
         currentRenderCommandBuffer:BeginRecording()
+
+        // Stamp the frame's start, when timing.
+        graphicsTimer:BeginFrame(currentRenderCommandBuffer, currentResourceIndex, frameNumber)
     end
 
     // Asks the system to get the index of the next image in the Swapchain, and returns a boolean indicating if the operation was successful or not.
@@ -510,7 +547,8 @@ currentFramebuffer = swapchainFramebuffers:Get(currentSwapchainIndex)
             return now
         end
         
-        // Stop recording commands.
+        // Stamp the frame's end, when timing, then stop recording commands.
+        graphicsTimer:EndFrame(currentRenderCommandBuffer)
         currentRenderCommandBuffer:EndRecording()
 
 
@@ -562,7 +600,7 @@ boolean success = swapchain:Create(device, surface, info)
         end
         
         // The depth image, multisampled image and framebuffers at the new
-        // size (Item 29).
+        // size.
         if not MakeSwapchainFramebuffers()
             alert("Failed to create framebuffers during swapchain regeneration!")
         end
@@ -573,7 +611,7 @@ boolean success = swapchain:Create(device, surface, info)
         repeat while i < swapchain:GetImageCount()
             // The old semaphore may still have a signal pending from the
             // acquire that found the swapchain out of date, so it is freed
-            // a few frames later rather than now (Item 32).
+            // a few frames later rather than now.
             if i < imageAcquiredSemaphores:GetSize()
                 Retire(imageAcquiredSemaphores:Get(i))
             end
@@ -736,7 +774,7 @@ boolean success = swapchain:Create(device, surface, info)
     swapchain image, and returns its one subpass. The 2D painter, the 3D
     painter's result pass, and the swapchain's framebuffers all use it, so
     they always match. Without MSAA the attachments are [swapchain image,
-    depth]; with 2D MSAA (Item 29) they are [multisampled color, multisampled
+    depth]; with 2D MSAA they are [multisampled color, multisampled
     depth, swapchain image], and the subpass resolves the multisampled color
     into the swapchain image as it ends. Either way the clear color is at 0
     and depth at 1.
@@ -841,11 +879,11 @@ boolean success = swapchain:Create(device, surface, info)
         dependency:SetSourceStageMask(constants:PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT + constants:PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
         dependency:SetDestinationStageMask(constants:PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT + constants:PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT)
         dependency:SetSourceAccessMask(constants:ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT + constants:ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
-        dependency:SetDestinationAccessMask(constants:ACCESS_COLOR_ATTACHMENT_WRITE_BIT + constants:ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+        dependency:SetDestinationAccessMask(constants:ACCESS_COLOR_ATTACHMENT_READ_BIT + constants:ACCESS_COLOR_ATTACHMENT_WRITE_BIT + constants:ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
         Array<VulkanSubpassDependency> subpassDependencies
         subpassDependencies:Add(dependency)
 
-        // The old pass is freed once no frame uses it (Item 32).
+        // The old pass is freed once no frame uses it.
         Retire(renderPass)
         VulkanRenderPass pass
         renderPass = pass
@@ -1246,16 +1284,34 @@ Attribute: Returns True if the application has paused rendering, or false if it 
         return renderingPaused
     end
     
+    /*
+    This action returns how many textures one texture group holds (the size
+    of VulkanTextureManager's descriptor sets). A material binds only its
+    color texture's group and finds its other maps inside it, so a material
+    whose textures fall in two groups reads other textures for some of its
+    maps; larger groups make that rare. The groups are sampled images, so
+    the size comes from the device's per-stage limit on sampled images,
+    less OTHER_SAMPLED_IMAGES for the other textures the same shaders bind.
+    It used to come from the limit on uniform buffers, 31 on Apple's GPUs
+    (MoltenVK), so on a Mac a group held 31 textures; that value is still
+    used where it is larger, so other platforms keep their groups.
+
+    Attribute: Returns The number of textures in a texture group.
+    */
     action GetMaxDescriptorsPerStage returns integer
         if cachedMaxDescriptors = false
             VulkanPhysicalDevice physical = device:GetPhysicalDevice()
         VulkanPhysicalDeviceLimits limits = physical:GetLimits()
         maxDescriptors = limits:GetMaxPerStageDescriptorUniformBuffers()
-        
+        integer sampledImages = limits:GetMaxPerStageDescriptorSampledImages() - OTHER_SAMPLED_IMAGES
+        if sampledImages > maxDescriptors
+            maxDescriptors = sampledImages
+        end
+
         if maxDescriptors <= 0
             maxDescriptors = DEFAULT_MAX_DESCRIPTORS
         end
-            
+
             cachedMaxDescriptors = true
         end
         return maxDescriptors

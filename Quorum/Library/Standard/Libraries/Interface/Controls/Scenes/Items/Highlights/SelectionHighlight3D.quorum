@@ -1,6 +1,7 @@
 package Libraries.Interface.Controls.Scenes.Items.Highlights
 
 use Libraries.Game.Scenes.SceneProperties
+use Libraries.Interface.Item
 use Libraries.Interface.Item3D
 use Libraries.Interface.Events.FocusEvent
 use Libraries.Game.Graphics.Color
@@ -22,6 +23,15 @@ use Libraries.Interface.Controls.Scenes.SceneEditor
 class SelectionHighlight3D is EditorItem3D, SelectionHighlight
     
     EditorModel item = undefined
+    SelectionBoxMesh boxMesh
+
+    // True while the box is drawn faint, such as over a vehicle whose
+    // guides show inside it, and whether it is selected now.
+    boolean faint = false
+    boolean selectedNow = false
+    // How much of its color a faint box's fill and edges keep.
+    constant number FAINT_FILL_SHARE = 0.3
+    constant number FAINT_EDGE_SHARE = 0.5
 
     on create
         SetInputGroup("SelectionHighlight3D")
@@ -32,17 +42,29 @@ class SelectionHighlight3D is EditorItem3D, SelectionHighlight
     end
 
     /*
+        This action returns the selected item's friction as the scene editor
+        stores it. A 3D item with no friction saved has the 3D physics
+        default, 0.5, as EditorItem3D says. Both parents have this action,
+        so this class chooses: the selected item's value, with the 3D
+        default.
+
+        Attribute: Returns The coefficient of friction.
+    */
+    action GetEditorFriction returns number
+        SceneProperties properties
+        Item selected = GetItem()
+        if selected not= undefined and selected:HasProperty(properties:FRICTION)
+            return selected:GetProperty(properties:FRICTION):GetNumber()
+        end
+        return 0.5
+    end
+
+    /*
         Loads a box that is big enough to contain the entire selected item.
     */
     action Load(EditorModel item, SceneEditor controller)
-        Color color = undefined
         SceneConstants constants = GetConstants()
-
-        if IsFocused()
-            color = constants:SELECTION_HIGHLIGHT_SELECTED_COLOR
-        else
-            color = constants:SELECTION_HIGHLIGHT_UNSELECTED_COLOR
-        end
+        selectedNow = IsFocused()
 
         number padding = constants:SELECTION_HIGHLIGHT_PADDING_3D
 
@@ -50,35 +72,89 @@ class SelectionHighlight3D is EditorItem3D, SelectionHighlight
 
         SetScale(item:GetScaleX(), item:GetScaleY(), item:GetScaleZ())
 
-        boolean loadedShape = false
-        if item is Model
-            Model model = cast(Model, item)
-            integer type = model:GetModelType()
-            if type = properties:BOX
-                LoadBox(item:GetWidth() + padding, item:GetHeight() + padding, item:GetDepth() + padding, color)
-                loadedShape = true
-            elseif type = properties:SPHERE
-                LoadSphere(item:GetWidth() + padding, item:GetHeight() + padding, item:GetDepth() + padding, color)
-                loadedShape = true
-            elseif type = properties:CYLINDER
-                LoadCylinder(item:GetWidth() + padding, item:GetHeight() + padding, item:GetDepth() + padding, color)
-                loadedShape = true
-            elseif type = properties:PLANE
-                LoadBox(item:GetWidth() + padding, padding, item:GetDepth() + padding, color)
-                loadedShape = true
-            end
-        end
+        // The box is scaled with the item, so the padding is divided by the
+        // scale, to stay the same size in the world at any scale.
+        number boxWidth = item:GetWidth() + padding / ScaleOrOne(item:GetScaleX())
+        number boxHeight = item:GetHeight() + padding / ScaleOrOne(item:GetScaleY())
+        number boxDepth = item:GetDepth() + padding / ScaleOrOne(item:GetScaleZ())
 
-        if loadedShape = false
-            LoadBox(item:GetWidth() + padding, item:GetHeight() + padding, item:GetDepth() + padding, color)
+        // An unlit, see-through box with bright edges, the same in sun or
+        // shade (SelectionBoxMesh). A plane's box is thin.
+        number shownHeight = boxHeight
+        if item:GetModelType() = properties:PLANE
+            shownHeight = padding / ScaleOrOne(item:GetScaleY())
         end
+        Vector3 itemScale
+        itemScale:Set(item:GetScaleX(), item:GetScaleY(), item:GetScaleZ())
+        parent:Model:Load(boxMesh:GetBlueprint(boxWidth, shownHeight, boxDepth, itemScale))
+        ShowColor()
 
         SetRotationTransform(item:GetRotationTransform())
+        // The angles the item was turned by, kept on it as it turns and
+        // saved with the scene, so Properties shows them and a new angle is
+        // set from them. The box already has the item's turn.
+        if item:HasProperty(constants:EULER_ANGLES)
+            JavaScriptObjectNotation angles = item:GetProperty(constants:EULER_ANGLES)
+            SetAngles(angles:Get(0):GetNumber(), angles:Get(1):GetNumber(), angles:Get(2):GetNumber())
+        else
+            SetAngles(0, 0, 0)
+        end
 
-        SetPosition(item:GetGlobalPosition())
+        // The box goes over the middle of the model's shape, not its
+        // origin. The item isn't set yet, so this moves only the box.
+        SetPosition(GetItemMiddle(item))
 
         me:item = item
         SetSceneEditor(controller)
+    end
+
+    /*
+        Returns the size of a scale, ignoring its sign, or 1 for a scale of
+        0, so it can be divided by.
+    */
+    private action ScaleOrOne(number scale) returns number
+        number size = scale
+        if size < 0
+            size = -size
+        end
+        if size = 0
+            return 1
+        end
+        return size
+    end
+
+    /*
+        Returns where the middle of an item's shape is in the world. A
+        model's mesh is often not centered on the model's origin, such as a
+        figure whose origin is at its feet, so the middle of its bounds is
+        taken through the model's position, turn and scale.
+    */
+    private action GetItemMiddle(EditorModel item) returns Vector3
+        Vector3 middle
+        middle:Set(item:GetGlobalX(), item:GetGlobalY(), item:GetGlobalZ())
+        if item:GetModelBlueprint() = undefined
+            return middle
+        end
+        BoundingBox box = item:CalculateBoundingBox()
+        if not box:IsValid()
+            return middle
+        end
+        middle:Set(box:GetCenter())
+        middle:Multiply(item:GetTransform())
+        return middle
+    end
+
+    /*
+        Moves the box, and not the item, back over the middle of the item's
+        shape, such as after the item is turned or scaled, which turns or
+        scales the box around its own middle.
+    */
+    action PlaceOverItem
+        if item = undefined
+            return now
+        end
+        Vector3 middle = GetItemMiddle(item)
+        parent:Model:Move(middle:GetX() - GetGlobalX(), middle:GetY() - GetGlobalY(), middle:GetZ() - GetGlobalZ())
     end
 
     /*
@@ -93,7 +169,8 @@ class SelectionHighlight3D is EditorItem3D, SelectionHighlight
         is much brighter.
     */
     action GainedSelection
-        parent:Model:SetColor(GetConstants():SELECTION_HIGHLIGHT_SELECTED_COLOR)
+        selectedNow = true
+        ShowColor()
     end
 
     /*
@@ -101,7 +178,47 @@ class SelectionHighlight3D is EditorItem3D, SelectionHighlight
         is much dimmer.
     */
     action LostSelection
-        parent:Model:SetColor(GetConstants():SELECTION_HIGHLIGHT_UNSELECTED_COLOR)
+        selectedNow = false
+        ShowColor()
+    end
+
+    /*
+        This action draws the box faint, or as usual, such as so the vehicle
+        guides inside a selected car show. A faint box keeps its color, so it
+        still reads as selected or not.
+
+        Attribute: Parameter value True to draw the box faint
+    */
+    action SetFaint(boolean value)
+        faint = value
+        ShowColor()
+    end
+
+    /*
+        Gives the box its color: selected or not, and faint or not.
+    */
+    private action ShowColor
+        SceneConstants constants = GetConstants()
+        Color fill = constants:SELECTION_BOX_UNSELECTED_FILL
+        Color edges = constants:SELECTION_BOX_UNSELECTED_EDGES
+        if selectedNow
+            fill = constants:SELECTION_BOX_SELECTED_FILL
+            edges = constants:SELECTION_BOX_SELECTED_EDGES
+        end
+        Color shownFill
+        shownFill:SetColor(fill:GetRed(), fill:GetGreen(), fill:GetBlue(), fill:GetAlpha())
+        Color shownEdges
+        shownEdges:SetColor(edges:GetRed(), edges:GetGreen(), edges:GetBlue(), edges:GetAlpha())
+        // Faint, such as over a vehicle whose guides show inside it.
+        if faint
+            shownFill:SetAlpha(fill:GetAlpha() * FAINT_FILL_SHARE)
+            shownEdges:SetAlpha(edges:GetAlpha() * FAINT_EDGE_SHARE)
+        end
+        // Part 0 is the fill, part 1 the edges (SelectionBoxMesh).
+        if parent:Model:GetPartCount() >= 2
+            parent:Model:SetColor(0, shownFill)
+            parent:Model:SetColor(1, shownEdges)
+        end
     end
 
     // Overriding the Move calls below also overrides the SetX/Y/Z/Position calls, which use Move in their implementation.

@@ -13,8 +13,6 @@ import quorum.Libraries.Game.DesktopDisplay_;
 import quorum.Libraries.Game.Shapes.Rectangle_;
 import quorum.Libraries.Interface.Controls.ButtonGroup_;
 import quorum.Libraries.Interface.Controls.Button_;
-import quorum.Libraries.Interface.Controls.Cell_;
-import quorum.Libraries.Interface.Controls.Column_;
 import quorum.Libraries.Interface.Controls.ListItem_;
 import quorum.Libraries.Interface.Controls.List_;
 import quorum.Libraries.Interface.Item_;
@@ -23,11 +21,20 @@ import quorum.Libraries.Interface.Controls.TextBox_;
 import quorum.Libraries.Interface.Controls.MenuItem_;
 import quorum.Libraries.Interface.Controls.MenuRoot_;
 import quorum.Libraries.Interface.Controls.ProgressBar_;
+import quorum.Libraries.Interface.Controls.Slider_;
+import quorum.Libraries.Interface.Controls.Tooltip_;
+import quorum.Libraries.Interface.Controls.ComboBox_;
+import quorum.Libraries.Interface.Controls.ColorWell_;
+import quorum.Libraries.Interface.Controls.Calendar_;
+import quorum.Libraries.System.CalendarDate_;
+import quorum.Libraries.Interface.Controls.Control_;
 import quorum.Libraries.Interface.Controls.RadioButton_;
 import quorum.Libraries.Interface.Controls.Spreadsheet_;
 import quorum.Libraries.Interface.Controls.TabPane_;
 import quorum.Libraries.Interface.Controls.Tab_;
 import quorum.Libraries.Interface.Controls.TextField_;
+import quorum.Libraries.Interface.Controls.TextRange_;
+import quorum.Libraries.Interface.Controls.TextStructure_;
 import quorum.Libraries.Interface.Controls.TextStyles.TextHighlight_;
 import quorum.Libraries.Interface.Controls.TextStyles.TextStyle_;
 import quorum.Libraries.Interface.Controls.ToggleButton_;
@@ -90,7 +97,12 @@ public class AccessibilityManager
         CHART_ITEM,
         CHART_SECTION,
 
-        LABEL
+        LABEL,
+        SLIDER,
+        TOOLTIP,
+        COMBO_BOX,
+        COLOR_WELL,
+        CALENDAR
     }
             
     enum MenuChanges {
@@ -151,6 +163,11 @@ public class AccessibilityManager
         ACCESSIBILITYCODES_MAP.put(ACCESSIBILITYCODES.Get_Libraries_Interface_Item__CHART_ITEM_(), AccessibilityCodes.CHART_ITEM);
         ACCESSIBILITYCODES_MAP.put(ACCESSIBILITYCODES.Get_Libraries_Interface_Item__CHART_SECTION_(), AccessibilityCodes.CHART_SECTION);
         ACCESSIBILITYCODES_MAP.put(ACCESSIBILITYCODES.Get_Libraries_Interface_Item__LABEL_(), AccessibilityCodes.LABEL);
+        ACCESSIBILITYCODES_MAP.put(ACCESSIBILITYCODES.Get_Libraries_Interface_Item__SLIDER_(), AccessibilityCodes.SLIDER);
+        ACCESSIBILITYCODES_MAP.put(ACCESSIBILITYCODES.Get_Libraries_Interface_Item__TOOLTIP_(), AccessibilityCodes.TOOLTIP);
+        ACCESSIBILITYCODES_MAP.put(ACCESSIBILITYCODES.Get_Libraries_Interface_Item__COMBO_BOX_(), AccessibilityCodes.COMBO_BOX);
+        ACCESSIBILITYCODES_MAP.put(ACCESSIBILITYCODES.Get_Libraries_Interface_Item__COLOR_WELL_(), AccessibilityCodes.COLOR_WELL);
+        ACCESSIBILITYCODES_MAP.put(ACCESSIBILITYCODES.Get_Libraries_Interface_Item__CALENDAR_(), AccessibilityCodes.CALENDAR);
 
         MENUCHANGES_MAP.put(MENUCHANGECODES.Get_Libraries_Interface_Events_MenuChangeEvent__OPENED_(), MenuChanges.EXPANDED);
         MENUCHANGES_MAP.put(MENUCHANGECODES.Get_Libraries_Interface_Events_MenuChangeEvent__CLOSED_(), MenuChanges.COLLAPSED);
@@ -201,6 +218,11 @@ public class AccessibilityManager
     private native long CreateMenuBarNative(long parent, String name, Item_ item);
     private native long CreateMenuNative(long parent, String name, Item_ item); //popup menus are called Menus in UIA
     private native long CreateProgressBarNative(long parent, String name, String description, Item_ item);
+    private native long CreateSliderNative(long parent, String name, String description, Item_ item);
+    private native long CreateTooltipNative(long parent, String name, String description, boolean hasContent, Item_ item);
+    private native long CreateComboBoxNative(long parent, String name, String description, Item_ item);
+    private native long CreateColorWellNative(long parent, String name, String description, Item_ item);
+    private native long CreateCalendarNative(long parent, String name, String description, Item_ item);
     private native long CreateTreeNative(long parent, String name, Item_ item);
     private native long CreateTabPaneNative(long parent, String name, Item_ item);
     private native long CreateTabNative(long parent, String name, Item_ item);
@@ -225,6 +247,13 @@ public class AccessibilityManager
     */
     private native boolean ButtonInvoked(long nativePointer);
     private native boolean ProgressBarValueChanged(long nativePointer, double value);
+    private native boolean SliderValueChangedNative(long nativePointer, double value);
+    private native boolean TooltipOpenedNative(long nativePointer);
+    private native boolean TooltipClosedNative(long nativePointer);
+    private native boolean ComboBoxExpandCollapseNative(long nativePointer, boolean open);
+    private native boolean ColorWellChangedNative(long nativePointer);
+    private native boolean CalendarChangedNative(long nativePointer);
+    private native boolean SpreadsheetChangedNative(long nativePointer);
     private native boolean ToggleButtonToggled(long nativePointer, boolean selected);
     private native boolean NameChangedNative(long nativePointer, String name);
     private native boolean DescriptionChangedNative(long nativePointer, String description);
@@ -234,6 +263,7 @@ public class AccessibilityManager
     private native boolean TextFieldTextChangedNative(long nativePointer);
     private native boolean TextFieldPasswordPropertyChangedNative(long nativePointer, boolean isPassword);
     private native long SetFocusNative(long nativePointer);
+    private native boolean SetActivePartNative(long focusPointer, long partPointer);
     private native boolean SelectMenuItemNative(long selectedMenuItem);
     private native boolean SelectListItemNative(long selectedListItem);
     private native boolean DeselectMenuItemNative(long menubar);
@@ -276,32 +306,32 @@ public class AccessibilityManager
         switch(code)
         {
             case ITEM:
-                nativePointer = CreateItemNative(parentLong, item.GetName(), item.GetDescription(), item);
+                nativePointer = CreateItemNative(parentLong, item.GetName(), GetHelpText(item), item);
                 break;
             case CUSTOM:
                 // Not implemented yet. Create as Item for now.
-                nativePointer = CreateItemNative(parentLong, item.GetName(), item.GetDescription(), item);
+                nativePointer = CreateItemNative(parentLong, item.GetName(), GetHelpText(item), item);
                 break;
             case CHART:
                 // Not implemented yet. Create as Item for now.
-                nativePointer = CreateItemNative(parentLong, item.GetName(), item.GetDescription(), item);
+                nativePointer = CreateItemNative(parentLong, item.GetName(), GetHelpText(item), item);
                 break;
             case CHART_ITEM:
                 // Not implemented yet. Create as Item for now.
-                nativePointer = CreateItemNative(parentLong, item.GetName(), item.GetDescription(), item);
+                nativePointer = CreateItemNative(parentLong, item.GetName(), GetHelpText(item), item);
                 break;
             case CHART_SECTION:
                 // Not implemented yet. Create as Item for now.
-                nativePointer = CreateItemNative(parentLong, item.GetName(), item.GetDescription(), item);
+                nativePointer = CreateItemNative(parentLong, item.GetName(), GetHelpText(item), item);
                 break;
             case LABEL:
                 // Not implemented yet. Create as Item for now.
-                nativePointer = CreateItemNative(parentLong, item.GetName(), item.GetDescription(), item);
+                nativePointer = CreateItemNative(parentLong, item.GetName(), GetHelpText(item), item);
                 break;
             // For now, consider TOGGLE_BUTTON and CHECKBOX to be identical cases.
             case TOGGLE_BUTTON:
             case CHECKBOX:
-                nativePointer = CreateCheckBoxNative(parentLong, item.GetName(), item.GetDescription(), item);
+                nativePointer = CreateCheckBoxNative(parentLong, item.GetName(), GetHelpText(item), item);
                 break;
             case RADIO_BUTTON:
                 RadioButton_ button = (RadioButton_)item;
@@ -309,7 +339,7 @@ public class AccessibilityManager
                 long groupPointer = GetItemPointer(group);
                 if (groupPointer < 0)
                     groupPointer = 0;
-                nativePointer = CreateRadioButtonNative(parentLong, item.GetName(), item.GetDescription(), groupPointer, item);
+                nativePointer = CreateRadioButtonNative(parentLong, item.GetName(), GetHelpText(item), groupPointer, item);
                 break;
             case TABLE:
                 nativePointer = CreateSpreadsheetNative(parentLong, item.GetName(), item);
@@ -333,14 +363,14 @@ public class AccessibilityManager
                 nativePointer = CreateListItemNative(listItemLong, item.GetName(), item);
                 break;
             case BUTTON:
-                nativePointer = CreateButtonNative(parentLong, item.GetName(), item.GetDescription(), item);
+                nativePointer = CreateButtonNative(parentLong, item.GetName(), GetHelpText(item), item);
                 break;
             case GROUP:
-                nativePointer = CreateGroupNative(parentLong, item.GetName(), item.GetDescription(), item);
+                nativePointer = CreateGroupNative(parentLong, item.GetName(), GetHelpText(item), item);
                 break;
             case TEXTBOX:
                 TextBox_ textbox = (TextBox_)item;
-                nativePointer = CreateTextBoxNative(parentLong, textbox.GetName(), textbox.GetDescription(), textbox);
+                nativePointer = CreateTextBoxNative(parentLong, textbox.GetName(), GetHelpText(textbox), textbox);
                 if (nativePointer != 0 && textbox.IsEmpty() == false)
                 {
                     // Push down the textbox's starting text.
@@ -350,7 +380,7 @@ public class AccessibilityManager
                 break;
             case TEXT_FIELD:
                 TextField_ textField = (TextField_)item;
-                nativePointer = CreateTextFieldNative(parentLong, textField.GetName(), textField.GetDescription(), textField);
+                nativePointer = CreateTextFieldNative(parentLong, textField.GetName(), GetHelpText(textField), textField);
                 if (nativePointer != 0 && textField.IsEmpty() == false)
                 {
                     // Push down the textbox's starting text.
@@ -364,7 +394,40 @@ public class AccessibilityManager
                 nativePointer = CreateMenuNative(parentLong, item.GetName(), item);
                 break;
             case PROGRESS_BAR:
-                nativePointer = CreateProgressBarNative(parentLong, item.GetName(), item.GetDescription(), item);
+                nativePointer = CreateProgressBarNative(parentLong, item.GetName(), GetHelpText(item), item);
+                break;
+            case SLIDER:
+                nativePointer = CreateSliderNative(parentLong, item.GetName(), GetHelpText(item), item);
+                break;
+            case TOOLTIP:
+            {
+                // A tooltip of plain text is one element named with its words;
+                // one with content, such as buttons, is a pane holding them.
+                boolean hasContent = false;
+                if (item instanceof Tooltip_ && ((Tooltip_) item).GetContent() != null)
+                    hasContent = true;
+                nativePointer = CreateTooltipNative(parentLong, item.GetName(), item.GetDescription(), hasContent, item);
+            }
+                break;
+            case COMBO_BOX:
+            {
+                // A combo box is a text field whose list opens below it.
+                TextField_ comboField = (TextField_)item;
+                nativePointer = CreateComboBoxNative(parentLong, item.GetName(), GetHelpText(item), item);
+                if (nativePointer != 0 && comboField.IsEmpty() == false)
+                {
+                    // Push down the combo box's starting text.
+                    TextFieldTextChangedNative(nativePointer);
+                }
+                if (nativePointer != 0 && item instanceof ComboBox_ && ((ComboBox_) item).IsOpen())
+                    ComboBoxExpandCollapseNative(nativePointer, true);
+            }
+                break;
+            case COLOR_WELL:
+                nativePointer = CreateColorWellNative(parentLong, item.GetName(), GetHelpText(item), item);
+                break;
+            case CALENDAR:
+                nativePointer = CreateCalendarNative(parentLong, item.GetName(), GetHelpText(item), item);
                 break;
             case MENU_ITEM:
                 MenuItem_ menuItem = (MenuItem_)item;
@@ -412,7 +475,7 @@ public class AccessibilityManager
                     return false;
                     
                 nativePointer = CreateTreeItemNative(parentLong, treeItem.GetName(), 
-                        treeItem.GetDescription(), treeItem.IsSubtree(), 
+                        GetHelpText(treeItem), treeItem.IsSubtree(), 
                         treeItem.IsOpen(), parentSubtree, parentTree, treeItem);
             }
                 break;
@@ -614,6 +677,30 @@ public class AccessibilityManager
         }
     }
     
+    /*
+        The focused item's active part changed, such as a combo box's
+        highlighted row: UI Automation's focus moves to the part, while the
+        Quorum focus stays on the item. A part with no native item yet is
+        added first. With no part, the focus goes back to the item.
+    */
+    public void SetActivePart(Item_ focus, Item_ active)
+    {
+        Long focusPointer = ITEM_MAP.get(focus);
+        if (focusPointer == null)
+            return;
+
+        long partPointer = 0;
+        if (active != null && active != focus)
+        {
+            Long pointer = ITEM_MAP.get(active);
+            if (pointer == null && NativeAdd(active))
+                pointer = ITEM_MAP.get(active);
+            if (pointer != null)
+                partPointer = pointer;
+        }
+        SetActivePartNative(focusPointer, partPointer);
+    }
+    
     public boolean NativeMenuChanged(MenuChangeEvent_ event)
     {
         Item_ item = event.GetMenuItem();
@@ -743,6 +830,22 @@ public class AccessibilityManager
         TextBoxTextChangedNative(nativePointer);
     }
     
+    /*
+        A rich text box rebuilt its structure (headings, links, styles) for
+        part of its text. The Windows text providers read the structure from
+        Java each time a screen reader asks, with nothing kept, so all this
+        has to do is tell UI Automation the text changed so screen readers
+        ask again. The range is not needed for that.
+    */
+    public void NativeStructureChanged(TextBox_ box, int startIndex, int endIndex)
+    {
+        if (ITEM_MAP.containsKey(box) == false)
+            return;
+
+        long nativePointer = ITEM_MAP.get((Item_)box);
+        TextBoxTextChangedNative(nativePointer);
+    }
+
     public void NativeTextChanged(TextField_ textField, TextChangeEvent_ event)
     {
         if (ITEM_MAP.containsKey(textField) == false)
@@ -766,9 +869,112 @@ public class AccessibilityManager
         
         long nativePointer = ITEM_MAP.get(item);
         
-        ProgressBarValueChanged(nativePointer, (int)item.GetValue());
+        ProgressBarValueChanged(nativePointer, item.GetValue());
+    }
+
+    /*
+        A slider's value changed: UI Automation's value events are raised
+        with its new number and text (SliderControl).
+    */
+    public void SliderChanged(Slider_ item) {
+        if (ITEM_MAP.containsKey(item) == false)
+            return;
+
+        long nativePointer = ITEM_MAP.get(item);
+
+        SliderValueChangedNative(nativePointer, item.GetValue());
     }
     
+    /*
+        A tooltip opened: UI Automation's tooltip opened event is raised on
+        it, so Narrator reads it, as for a native Windows tooltip.
+    */
+    public void TooltipOpened(Tooltip_ tooltip) {
+        Long nativePointer = ITEM_MAP.get((Item_) tooltip);
+        if (nativePointer == null)
+            return;
+
+        TooltipOpenedNative(nativePointer);
+    }
+
+    /*
+        A tooltip is about to close: UI Automation's tooltip closed event is
+        raised on it before it leaves the tree.
+    */
+    public void TooltipClosed(Tooltip_ tooltip) {
+        Long nativePointer = ITEM_MAP.get((Item_) tooltip);
+        if (nativePointer == null)
+            return;
+
+        TooltipClosedNative(nativePointer);
+    }
+
+    /*
+        A combo box's list opened or closed: UI Automation's expand collapse
+        state changes on it, as for a native combo box.
+    */
+    public void ComboBoxExpandChanged(ComboBox_ box, boolean open) {
+        Long nativePointer = ITEM_MAP.get((Item_) box);
+        if (nativePointer == null)
+            return;
+
+        ComboBoxExpandCollapseNative(nativePointer, open);
+    }
+
+    /*
+        A color well's color changed: UI Automation's value changes on it,
+        giving the new color in words.
+    */
+    public void ColorWellValueChanged(ColorWell_ well) {
+        Long nativePointer = ITEM_MAP.get((Item_) well);
+        if (nativePointer == null)
+            return;
+
+        ColorWellChangedNative(nativePointer);
+    }
+
+    /*
+        A calendar changed: its days are refreshed for UI Automation, and the
+        focus follows the current day while the calendar has it.
+    */
+    public void CalendarUpdated(Calendar_ calendar) {
+        Long nativePointer = ITEM_MAP.get((Item_) calendar);
+        if (nativePointer == null)
+            return;
+
+        CalendarChangedNative(nativePointer);
+    }
+
+    /*
+        A spreadsheet changed: its values, its size, what is on screen or the
+        selection. Its cells are read again for UI Automation, and the focus
+        follows the current cell while the spreadsheet has it.
+    */
+    public void SpreadsheetUpdated(Spreadsheet_ sheet) {
+        Long nativePointer = ITEM_MAP.get((Item_) sheet);
+        if (nativePointer == null)
+            return;
+
+        SpreadsheetChangedNative(nativePointer);
+    }
+
+    /*
+        The words UI Automation gives as an item's help text. A control's
+        tooltip words, when its tooltip is on, replace its description, as a
+        native Windows control's tooltip is its help text.
+    */
+    private String GetHelpText(Item_ item) {
+        if (item instanceof Control_) {
+            Control_ control = (Control_) item;
+            if (control.IsTooltipEnabled() && control.HasTooltipContent()) {
+                String words = control.GetTooltipWords();
+                if (words != null && !words.isEmpty())
+                    return words;
+            }
+        }
+        return item.GetDescription();
+    }
+
     public void NameChanged(Item_ item)
     {
         if (ITEM_MAP.containsKey(item) == false)
@@ -786,7 +992,7 @@ public class AccessibilityManager
         
         long nativePointer = ITEM_MAP.get(item);
         
-        DescriptionChangedNative(nativePointer, item.GetDescription());
+        DescriptionChangedNative(nativePointer, GetHelpText(item));
     }
     
     public void BoundsChanged(Item_ item) {}
@@ -820,6 +1026,12 @@ public class AccessibilityManager
         {
             // Inform the native layer that the ToggleButton is being toggled,
             // unless it's otherwise handled by the system.
+            return false;
+        }
+        else if (button instanceof ColorWell_)
+        {
+            // A color well's element isn't a plain button's (ColorWellControl),
+            // and its value tells of its color instead.
             return false;
         }
         else
@@ -994,26 +1206,6 @@ public class AccessibilityManager
         return 1;
     }
     
-    /*
-    Used by the native layer. Given a Spreadsheet_ object, returns a pointer for
-    the selected TreeItem, or 0 if there's no selection.
-    */
-    public static long GetSpreadsheetSelectionPointer(Spreadsheet_ sheet)
-    {
-        SpreadsheetSelection_ selection = sheet.GetSelection();
-        Item_ item = selection.Get();
-        if (item == null)
-            return 0;
-        
-        Long itemPointer = ITEM_MAP.get(item);
-        
-        if (itemPointer == null)
-            return 0;
-        else
-            return itemPointer;
-    }
-    
-    
     public static void SetTabSelection(TabPane_ tabs, Tab_ tab) {
         tabs.Select(tab);
     }
@@ -1039,24 +1231,13 @@ public class AccessibilityManager
     
     /*
     Used by the native layer. Returns the index of the column containing the
-    provided cell. The cell given might be a Cell object or a TreeTableCell. If
-    the value couldn't be retrieved for some reason, this returns -1.
+    provided TreeTableCell. A Spreadsheet's cells aren't items: the native
+    layer knows their rows and columns. If the value couldn't be retrieved
+    for some reason, this returns -1.
     */
     public static int GetCellColumnIndex(Object_ object)
     {
-        if (object instanceof Cell_)
-        {
-            Cell_ cell = (Cell_)object;
-            Column_ column = cell.GetColumn();
-            
-            if (column != null)
-            {
-                Spreadsheet_ spreadsheet = cell.GetSpreadsheet();
-                if (spreadsheet != null)
-                    return spreadsheet.GetColumnIndex(column);
-            }
-        }
-        else if (object instanceof TreeTableCell_)
+        if (object instanceof TreeTableCell_)
         {
             TreeTableCell_ cell = (TreeTableCell_)object;
             TreeTableColumn_ column = cell.GetColumn();
@@ -1075,22 +1256,12 @@ public class AccessibilityManager
     
     /*
     Used by the native layer. Returns the index of the row containing a cell
-    (its y-index, essentially). The cell given might be a Cell object or a
-    TreeTableCell. If the value can't be retrieved, this returns -1.
+    (its y-index, essentially). The cell given is a TreeTableCell. If the
+    value can't be retrieved, this returns -1.
     */
     public static int GetCellRowIndex(Object_ object)
     {
-        if (object instanceof Cell_)
-        {
-            Cell_ cell = (Cell_)object;
-            Column_ column = cell.GetColumn();
-            
-            if (column != null)
-            {
-                return column.GetCellIndex(cell);
-            }
-        }
-        else if (object instanceof TreeTableCell_)
+        if (object instanceof TreeTableCell_)
         {
             TreeTableCell_ cell = (TreeTableCell_)object;
             TreeTableColumn_ column = cell.GetColumn();
@@ -1105,26 +1276,22 @@ public class AccessibilityManager
         return -1;
     }
     
+    /*
+    Used by the native layer. Returns the pointer of a TreeTable's cell, or 0.
+    A Spreadsheet's cells aren't items (the native layer makes them from
+    their rows and columns), so a Spreadsheet gives 0.
+    */
     public static long GetTableItem(Object_ object, int row, int column)
     {
-        Spreadsheet_ spreadsheet = null;
         TreeTable_ treeTable = null;
         
-        if (object instanceof Spreadsheet_)
-        {
-            spreadsheet = (Spreadsheet_)object;
-        }
-        else if (object instanceof TreeTable_)
+        if (object instanceof TreeTable_)
         {
             treeTable = (TreeTable_)object;
         }
         
         Item_ item = null;
-        if (spreadsheet != null)
-        {
-            item = spreadsheet.GetCell(row, column);
-        }
-        else if (treeTable != null)
+        if (treeTable != null)
         {
             item = treeTable.GetCell(row, column);
         }
@@ -1146,7 +1313,8 @@ public class AccessibilityManager
     
     /*
     Used by the native layer. Returns the total number of columns in a TreeTable
-    or Spreadsheet. If a Cell or TreeTableCell is given, gives information about
+    or Spreadsheet: for a Spreadsheet, the columns shown, its values and the
+    blank columns after them. If a TreeTableCell is given, gives information about
     the table structure that contains that cell. If the value can't be retrieved,
     this returns -1.
     */
@@ -1163,10 +1331,6 @@ public class AccessibilityManager
         {
             treeTable = (TreeTable_)object;
         }
-        else if (object instanceof Cell_)
-        {
-            spreadsheet = ((Cell_)object).GetSpreadsheet();
-        }
         else if (object instanceof TreeTableCell_)
         {
             treeTable = ((TreeTableCell_)object).GetTreeTable();
@@ -1174,7 +1338,7 @@ public class AccessibilityManager
         
         if (spreadsheet != null)
         {
-            return spreadsheet.GetColumnsSize();
+            return spreadsheet.GetDisplayedColumnSize();
         }
         else if (treeTable != null)
         {
@@ -1187,7 +1351,8 @@ public class AccessibilityManager
     
     /*
     Used by the native layer. Returns the total number of rows in a TreeTable
-    or Spreadsheet. If a Cell or TreeTableCell is given, gives information about
+    or Spreadsheet: for a Spreadsheet, the rows shown, its values and the
+    blank rows after them. If a TreeTableCell is given, gives information about
     the table structure that contains that cell. If the value can't be retrieved,
     this returns -1.
     */
@@ -1204,10 +1369,6 @@ public class AccessibilityManager
         {
             treeTable = (TreeTable_)object;
         }
-        else if (object instanceof Cell_)
-        {
-            spreadsheet = ((Cell_)object).GetSpreadsheet();
-        }
         else if (object instanceof TreeTableCell_)
         {
             treeTable = ((TreeTableCell_)object).GetTreeTable();
@@ -1215,7 +1376,7 @@ public class AccessibilityManager
         
         if (spreadsheet != null)
         {
-            return spreadsheet.GetRowsSize();
+            return spreadsheet.GetDisplayedRowSize();
         }
         else if (treeTable != null)
         {
@@ -1232,17 +1393,12 @@ public class AccessibilityManager
     
     /*
     Used by the native layer. Returns the text value of a given cell.
-    The cell given might be a Cell object or a TreeTableCell. 
+    The cell given is a TreeTableCell.
     If the value can't be retrieved, this returns the empty string.
     */
     public static String GetCellText(Object_ object)
     {
-        if (object instanceof Cell_)
-        {
-            Cell_ cell = (Cell_)object;
-            return cell.GetText();
-        }
-        else if (object instanceof TreeTableCell_)
+        if (object instanceof TreeTableCell_)
         {
             TreeTableCell_ cell = (TreeTableCell_)object;
             return cell.GetText();
@@ -1300,23 +1456,34 @@ public class AccessibilityManager
             if (itemY == Double.NaN)
                 itemY = 0;
             
+            // The size on screen, with the item's scale, such as a shape
+            // grown while it has the focus.
+            double width = ((Item2D_) item).GetWidth() * ((Item2D_) item).GetScaleX();
+            double height = ((Item2D_) item).GetHeight() * ((Item2D_) item).GetScaleY();
+
             bounds[0] = windowX + itemX;
-            bounds[1] = windowY + (windowHeight - (itemY + ((Item2D_) item).GetHeight()));
-            bounds[2] = ((Item2D_) item).GetWidth();
-            bounds[3] = ((Item2D_) item).GetHeight();
+            bounds[1] = windowY + (windowHeight - (itemY + height));
+            bounds[2] = width;
+            bounds[3] = height;
         }
         else if (item instanceof Item3D_)
         {
-            // This is only a place holder, to place a small box roughly at the
-            // center of a 3D object in the screen. To calculate this correctly,
-            // check how we calculate mouse input detection for 3D objects.
-            
+            // The part of the window the item covers, in pixels from the
+            // bottom left, viewport included, or undefined if none shows.
             Rectangle_ rectangle = ((Item3D_) item).GetScreenBounds();
             
-            bounds[0] = windowX + rectangle.GetX();
-            bounds[1] = windowY + (windowHeight - (rectangle.GetY() + rectangle.GetHeight()));
-            bounds[2] = rectangle.GetWidth();
-            bounds[3] = rectangle.GetHeight();
+            if (rectangle == null)
+            {
+                for (int i = 0; i < bounds.length; i++)
+                    bounds[i] = 0;
+            }
+            else
+            {
+                bounds[0] = windowX + rectangle.GetX();
+                bounds[1] = windowY + (windowHeight - (rectangle.GetY() + rectangle.GetHeight()));
+                bounds[2] = rectangle.GetWidth();
+                bounds[3] = rectangle.GetHeight();
+            }
         }
         else
         {
@@ -1328,6 +1495,271 @@ public class AccessibilityManager
         return bounds;
     }
     
+    /*
+        Facts about a Calendar's days for UI Automation (CalendarControl).
+        The native side names each day by its day number: days from January
+        1, 1970, as CalendarDate's GetDayNumber gives.
+    */
+    private static quorum.Libraries.System.CalendarDate CalendarDateFromDayNumber(int dayNumber) {
+        quorum.Libraries.System.CalendarDate date = new quorum.Libraries.System.CalendarDate();
+        date.SetDayNumber(dayNumber);
+        return date;
+    }
+
+    // The day number of the top left day of the grid.
+    public static int GetCalendarFirstShownDay(Object_ object) {
+        if (!(object instanceof Calendar_))
+            return 0;
+        CalendarDate_ date = ((Calendar_) object).GetShownDay(0, 0);
+        if (date == null)
+            return 0;
+        return date.GetDayNumber();
+    }
+
+    // The day number of the day the keys are on.
+    public static int GetCalendarCurrentDay(Object_ object) {
+        if (!(object instanceof Calendar_))
+            return 0;
+        CalendarDate_ date = ((Calendar_) object).GetCurrentDay();
+        if (date == null)
+            return 0;
+        return date.GetDayNumber();
+    }
+
+    // The day number of the chosen day, or the smallest integer when none is.
+    public static int GetCalendarChosenDay(Object_ object) {
+        if (!(object instanceof Calendar_))
+            return Integer.MIN_VALUE;
+        CalendarDate_ date = ((Calendar_) object).GetDate();
+        if (date == null)
+            return Integer.MIN_VALUE;
+        return date.GetDayNumber();
+    }
+
+    // What a screen reader says for a day.
+    public static String GetCalendarDayText(Object_ object, int dayNumber) {
+        if (!(object instanceof Calendar_))
+            return "";
+        // The date in words, and "today": not the calendar's own words for
+        // selected and unavailable, which UI Automation already gives through
+        // the day's selected and enabled states.
+        quorum.Libraries.System.CalendarDate_ date = CalendarDateFromDayNumber(dayNumber);
+        if (date == null)
+            return "";
+        String words = date.ToSpokenText();
+        if (words == null)
+            return "";
+        quorum.Libraries.System.CalendarDate today = new quorum.Libraries.System.CalendarDate();
+        today.SetToToday();
+        if (today.GetDayNumber() == dayNumber)
+            words = words + ", today";
+        return words;
+    }
+
+    // Whether a day can be chosen.
+    public static boolean IsCalendarDayAvailable(Object_ object, int dayNumber) {
+        if (!(object instanceof Calendar_))
+            return false;
+        return ((Calendar_) object).IsAvailable(CalendarDateFromDayNumber(dayNumber));
+    }
+
+    /*
+        The screen bounds (left, top, width, height) of a day's cell, or of a
+        weekday name for row -1. The calendar's parts are drawn, not items,
+        so their places come from the calendar's bounds and the sizes it is
+        laid out with (Calendar.quorum: 268 by 292 points, a padding of 8,
+        cells of 36 and the weekday row of 24, above the six rows of days).
+    */
+    public static double[] GetCalendarCellBounds(Object_ object, int row, int column) {
+        double[] calendarBounds = GetBoundingRectangle(object);
+        double[] bounds = new double[4];
+        double width = 268;
+        double height = 292;
+        double padding = 8;
+        double cell = 36;
+        double weekdayHeight = 24;
+        int rows = 6;
+
+        double scaleX = calendarBounds[2] / width;
+        double scaleY = calendarBounds[3] / height;
+
+        // Distances from the calendar's bottom, as Quorum places them.
+        double bottom;
+        double partHeight;
+        if (row < 0) {
+            bottom = padding + rows * cell;
+            partHeight = weekdayHeight;
+        } else {
+            bottom = padding + (rows - 1 - row) * cell;
+            partHeight = cell;
+        }
+
+        bounds[0] = calendarBounds[0] + (padding + column * cell) * scaleX;
+        bounds[1] = calendarBounds[1] + calendarBounds[3] - (bottom + partHeight) * scaleY;
+        bounds[2] = cell * scaleX;
+        bounds[3] = partHeight * scaleY;
+        return bounds;
+    }
+
+    /*
+        Facts about a Spreadsheet's cells for UI Automation (SpreadsheetControl).
+        The cells aren't items: the native side knows each by its row and
+        column, from 0, and asks for it here.
+    */
+
+    // The positions in the array GetSpreadsheetState gives.
+    private static final int SPREADSHEET_STATE_SIZE = 14;
+
+    /*
+        Everything the native side compares after a change, in one call:
+        0 the rows shown, 1 the columns shown, 2 to 5 the first and last rows
+        and columns on screen, 6 and 7 the current cell's row and column (-1
+        when none), 8 the selection's kind, 9 to 12 its first and last rows
+        and columns, and 13 whether a cell is being edited (1) or not (0).
+    */
+    public static int[] GetSpreadsheetState(Object_ object) {
+        int[] state = new int[SPREADSHEET_STATE_SIZE];
+        state[6] = -1;
+        state[7] = -1;
+        if (!(object instanceof Spreadsheet_))
+            return state;
+        Spreadsheet_ sheet = (Spreadsheet_) object;
+        state[0] = sheet.GetDisplayedRowSize();
+        state[1] = sheet.GetDisplayedColumnSize();
+        state[2] = sheet.GetFirstVisibleRow();
+        state[3] = sheet.GetLastVisibleRow();
+        state[4] = sheet.GetFirstVisibleColumn();
+        state[5] = sheet.GetLastVisibleColumn();
+        SpreadsheetSelection_ selection = sheet.GetSelection();
+        if (selection != null && !selection.IsEmpty()) {
+            state[6] = selection.GetRow();
+            state[7] = selection.GetColumn();
+            state[8] = selection.GetKind();
+            state[9] = selection.GetFirstRow();
+            state[10] = selection.GetLastRow();
+            state[11] = selection.GetFirstColumn();
+            state[12] = selection.GetLastColumn();
+        }
+        state[13] = sheet.IsEditing() ? 1 : 0;
+        return state;
+    }
+
+    // A cell's text: its value.
+    public static String GetSpreadsheetCellText(Object_ object, int row, int column) {
+        if (!(object instanceof Spreadsheet_))
+            return "";
+        String value = ((Spreadsheet_) object).GetText(row, column);
+        if (value == null)
+            return "";
+        return value;
+    }
+
+    // What a screen reader says for a cell: its text or "blank".
+    public static String GetSpreadsheetCellName(Object_ object, int row, int column) {
+        if (!(object instanceof Spreadsheet_))
+            return "";
+        String value = ((Spreadsheet_) object).GetCellSpokenText(row, column);
+        if (value == null)
+            return "";
+        return value;
+    }
+
+    // A column's letters, such as "C".
+    public static String GetSpreadsheetColumnLabel(Object_ object, int column) {
+        if (!(object instanceof Spreadsheet_))
+            return "";
+        String value = ((Spreadsheet_) object).GetColumnLabel(column);
+        if (value == null)
+            return "";
+        return value;
+    }
+
+    /*
+        What a screen reader says in place of a part's role: for a cell, its
+        name, such as "C2" (with the range, for the current cell of a range);
+        for a row's number (column -1), "row" or "row, selected"; for a
+        column's letters (row -1), "column" or "column, selected".
+    */
+    public static String GetSpreadsheetRoleText(Object_ object, int row, int column) {
+        if (!(object instanceof Spreadsheet_))
+            return "";
+        Spreadsheet_ sheet = (Spreadsheet_) object;
+        String value;
+        if (row < 0)
+            value = sheet.GetColumnHeaderRoleText(column);
+        else if (column < 0)
+            value = sheet.GetRowHeaderRoleText(row);
+        else
+            value = sheet.GetCellRoleText(row, column);
+        if (value == null)
+            return "";
+        return value;
+    }
+
+    // Whether a cell is in the selection.
+    public static boolean IsSpreadsheetCellSelected(Object_ object, int row, int column) {
+        if (!(object instanceof Spreadsheet_))
+            return false;
+        SpreadsheetSelection_ selection = ((Spreadsheet_) object).GetSelection();
+        if (selection == null)
+            return false;
+        return selection.Contains(row, column);
+    }
+
+    /*
+        The screen bounds (left, top, width, height) of a cell, or of a
+        column's letters for row -1, or of a row's number for column -1. The
+        spreadsheet gives its cells' places in pixels from the left of the
+        spreadsheet and the top of the area that shows cells, after scrolling.
+    */
+    public static double[] GetSpreadsheetCellBounds(Object_ object, int row, int column) {
+        double[] bounds = new double[4];
+        if (!(object instanceof Spreadsheet_))
+            return bounds;
+        Spreadsheet_ sheet = (Spreadsheet_) object;
+        double[] sheetBounds = GetBoundingRectangle(object);
+        double viewTop = sheetBounds[1];
+        Control_ region = sheet.GetScrollableRegion();
+        if (region != null) {
+            double[] regionBounds = GetBoundingRectangle(region);
+            viewTop = regionBounds[1];
+        }
+
+        if (column < 0) {
+            bounds[0] = sheetBounds[0];
+            bounds[2] = sheet.GetRowLabelWidthInPixels();
+        } else {
+            bounds[0] = sheetBounds[0] + sheet.GetCellLeft(column);
+            bounds[2] = sheet.GetColumnWidthInPixels(column);
+        }
+
+        if (row < 0) {
+            bounds[1] = viewTop;
+            bounds[3] = sheet.GetHeaderHeightInPixels();
+        } else {
+            bounds[1] = viewTop + sheet.GetCellTop(row);
+            bounds[3] = sheet.GetRowHeightInPixels();
+        }
+        return bounds;
+    }
+
+    // Moves the current cell, as the arrow keys do; with extend, the
+    // selection grows from its anchor, as Shift with an arrow key does.
+    public static void MoveSpreadsheetTo(Object_ object, int row, int column, boolean extend) {
+        if (!(object instanceof Spreadsheet_))
+            return;
+        ((Spreadsheet_) object).MoveTo(row, column, extend);
+    }
+
+    // Sets a cell's text as typing does, so it can be undone.
+    public static void SetSpreadsheetCellText(Object_ object, int row, int column, String value) {
+        if (!(object instanceof Spreadsheet_))
+            return;
+        if (value == null)
+            value = "";
+        ((Spreadsheet_) object).SetTextAsUser(row, column, value);
+    }
+
     public static double[] GetTextBoundingRectangle(Object_ object, int startIndex, int endIndex)
     {
         // The order of values in the bounding box is left, top, width, height.
@@ -1421,5 +1853,289 @@ public class AccessibilityManager
         String separator = textBox.GetLineSeparator();
         
         return lineIndex == (text.length() - separator.length()) && text.endsWith(separator);
+    }
+
+
+    /*
+        Rich text, for the Windows text providers (TextRangeProvider.cpp).
+        These read the structure a TextBox gives in GetAccessibleStructure:
+        a plain TextBox gives none, and the native side then behaves as it
+        always has. The kind numbers are the constants in
+        Libraries.Interface.Accessibility.TextRange, and the style bits are
+        the TextStyleFlags in TextControlBase.h; both sides must match.
+    */
+    private static final int KIND_HEADING = 0;
+    private static final int KIND_PARAGRAPH = 1;
+    private static final int KIND_QUOTE = 2;
+    private static final int KIND_CODE_BLOCK = 3;
+    private static final int KIND_LIST_ITEM = 5;
+    private static final int KIND_LINK = 6;
+    private static final int KIND_STRONG = 7;
+    private static final int KIND_EMPHASIS = 8;
+    private static final int KIND_UNDERLINE = 9;
+    private static final int KIND_STRIKE_THROUGH = 10;
+    private static final int KIND_CODE = 11;
+    private static final int KIND_SUPERSCRIPT = 12;
+    private static final int KIND_SUBSCRIPT = 13;
+    private static final int KIND_PICTURE = 14;
+    private static final int KIND_LANGUAGE = 15;
+    private static final int KIND_CELL = 18;
+    private static final int KIND_HEADER_CELL = 19;
+
+    private static final int STYLE_STRONG = 1;
+    private static final int STYLE_EMPHASIS = 2;
+    private static final int STYLE_UNDERLINE = 4;
+    private static final int STYLE_STRIKE_THROUGH = 8;
+    private static final int STYLE_SUPERSCRIPT = 16;
+    private static final int STYLE_SUBSCRIPT = 32;
+    private static final int STYLE_CODE = 64;
+    private static final int STYLE_LINK = 128;
+    private static final int STYLE_QUOTE = 256;
+    private static final int STYLE_CODE_BLOCK = 512;
+    private static final int STYLE_LIST_ITEM = 1024;
+    private static final int STYLE_ORDERED_LIST_ITEM = 2048;
+    private static final int STYLE_PICTURE = 4096;
+    private static final int STYLE_HEADER_CELL = 8192;
+
+    /*
+        Ranges are only read this far when finding the rectangles a range
+        of text is drawn in, so a screen reader asking for the whole of a
+        long document doesn't stall the game.
+    */
+    private static final int MAXIMUM_BOUNDS_CHARACTERS = 10000;
+
+    /*
+        Returns the ranges that hold a character, outermost first, or an
+        empty array when the box has no structure.
+    */
+    private static TextRange_[] GetTextBoxRangesAt(TextBox_ box, int index)
+    {
+        TextStructure_ structure = box.GetAccessibleStructure();
+        if (structure == null)
+            return new TextRange_[0];
+
+        Array_ array = structure.GetRangesAt(index);
+        if (array == null)
+            return new TextRange_[0];
+
+        TextRange_[] ranges = new TextRange_[array.GetSize()];
+        for (int i = 0; i < ranges.length; i++)
+            ranges[i] = (TextRange_)array.Get(i);
+        return ranges;
+    }
+
+    public static boolean HasTextBoxStructure(TextBox_ box)
+    {
+        return box.GetAccessibleStructure() != null;
+    }
+
+    /*
+        Returns the style bits (TextStyleFlags) of the ranges that hold a
+        character.
+    */
+    public static int GetTextBoxStyleFlags(TextBox_ box, int index)
+    {
+        int flags = 0;
+        for (TextRange_ range : GetTextBoxRangesAt(box, index))
+        {
+            switch (range.GetKind())
+            {
+                case KIND_STRONG: flags |= STYLE_STRONG; break;
+                case KIND_EMPHASIS: flags |= STYLE_EMPHASIS; break;
+                case KIND_UNDERLINE: flags |= STYLE_UNDERLINE; break;
+                case KIND_STRIKE_THROUGH: flags |= STYLE_STRIKE_THROUGH; break;
+                case KIND_SUPERSCRIPT: flags |= STYLE_SUPERSCRIPT; break;
+                case KIND_SUBSCRIPT: flags |= STYLE_SUBSCRIPT; break;
+                case KIND_CODE: flags |= STYLE_CODE; break;
+                case KIND_LINK: flags |= STYLE_LINK; break;
+                case KIND_QUOTE: flags |= STYLE_QUOTE; break;
+                case KIND_CODE_BLOCK: flags |= STYLE_CODE_BLOCK; break;
+                case KIND_PICTURE: flags |= STYLE_PICTURE; break;
+                case KIND_HEADER_CELL: flags |= STYLE_HEADER_CELL; break;
+                case KIND_LIST_ITEM:
+                    flags |= STYLE_LIST_ITEM;
+                    if (range.IsOrdered())
+                        flags |= STYLE_ORDERED_LIST_ITEM;
+                    break;
+                default: break;
+            }
+        }
+        return flags;
+    }
+
+    /*
+        Returns the level, 1 to 6, of the heading that holds a character, or
+        0 if it isn't in a heading.
+    */
+    public static int GetTextBoxHeadingLevel(TextBox_ box, int index)
+    {
+        int level = 0;
+        for (TextRange_ range : GetTextBoxRangesAt(box, index))
+        {
+            if (range.GetKind() == KIND_HEADING)
+                level = range.GetLevel();
+        }
+        return level;
+    }
+
+    /*
+        Returns the language tag, such as "fr" or "en-US", of the innermost
+        language range that holds a character, or "" if there is none.
+    */
+    public static String GetTextBoxLanguage(TextBox_ box, int index)
+    {
+        String language = "";
+        for (TextRange_ range : GetTextBoxRangesAt(box, index))
+        {
+            if (range.GetKind() == KIND_LANGUAGE && range.GetLanguage() != null)
+                language = range.GetLanguage();
+        }
+        return language;
+    }
+
+    public static int GetTextBoxBoundaryAfter(TextBox_ box, int index)
+    {
+        TextStructure_ structure = box.GetAccessibleStructure();
+        if (structure == null)
+            return -1;
+        return structure.GetBoundaryAfter(index);
+    }
+
+    public static int GetTextBoxBoundaryBefore(TextBox_ box, int index)
+    {
+        TextStructure_ structure = box.GetAccessibleStructure();
+        if (structure == null)
+            return -1;
+        return structure.GetBoundaryBefore(index);
+    }
+
+    /*
+        Returns 1 if a block (a heading, paragraph, quote, code block, list
+        item or table cell) starts at a character, 0 if not, and -1 if the
+        box has no structure, so the native side uses its lines instead.
+    */
+    public static int IsTextBoxBlockStart(TextBox_ box, int index)
+    {
+        if (box.GetAccessibleStructure() == null)
+            return -1;
+        if (index <= 0)
+            return 1;
+
+        for (TextRange_ range : GetTextBoxRangesAt(box, index))
+        {
+            int kind = range.GetKind();
+            boolean block = kind == KIND_HEADING || kind == KIND_PARAGRAPH || kind == KIND_QUOTE
+                || kind == KIND_CODE_BLOCK || kind == KIND_LIST_ITEM || kind == KIND_CELL
+                || kind == KIND_HEADER_CELL;
+            if (block && range.GetStart() == index)
+                return 1;
+        }
+        return 0;
+    }
+
+    /*
+        Returns 1 if a character is the first on a line as drawn, 0 if not,
+        and -1 if the box has no structure. A rich text box wraps its own
+        text, and the lines a TextBox knows about are its blocks, so the
+        lines on screen are found from where the characters are drawn.
+    */
+    public static int IsTextBoxLineStart(TextBox_ box, int index)
+    {
+        if (box.GetAccessibleStructure() == null)
+            return -1;
+        if (index <= 0)
+            return 1;
+        return box.GetCharacterY(index) != box.GetCharacterY(index - 1) ? 1 : 0;
+    }
+
+    /*
+        Returns the start and end of the innermost link that holds a
+        character, or null if it isn't in a link.
+    */
+    public static int[] GetTextBoxLinkRange(TextBox_ box, int index)
+    {
+        int[] result = null;
+        for (TextRange_ range : GetTextBoxRangesAt(box, index))
+        {
+            if (range.GetKind() == KIND_LINK)
+                result = new int[] {range.GetStart(), range.GetEnd()};
+        }
+        return result;
+    }
+
+    public static boolean IsTextBoxReadOnly(TextBox_ box)
+    {
+        return box.IsEditable() == false;
+    }
+
+    /*
+        Returns the rectangles a range of text is drawn in on the screen,
+        one for each line it is drawn on that shows in the box: four numbers
+        each, left, top, width and height, in screen pixels as in
+        GetBoundingRectangle. A line is the characters that share a y
+        position. Each line is as tall as the box's line height, which is
+        exact for plain text and close for rich text, whose lines can be
+        taller.
+    */
+    public static double[] GetTextBoxRangeBounds(TextBox_ box, int start, int end)
+    {
+        DesktopDisplay_ display = (DesktopDisplay_)GameStateManager.display;
+        if (display == null || start < 0 || end <= start)
+            return new double[0];
+
+        int size = box.GetSize();
+        if (end > size)
+            end = size;
+        if (end - start > MAXIMUM_BOUNDS_CHARACTERS)
+            end = start + MAXIMUM_BOUNDS_CHARACTERS;
+        if (end <= start)
+            return new double[0];
+
+        double windowX = display.GetDisplayX();
+        double windowY = display.GetDisplayY();
+        double windowHeight = display.GetHeight();
+        double boxX = box.GetScreenX();
+        double boxY = box.GetScreenY();
+        double boxHeight = box.GetHeight();
+        double lineHeight = box.GetLineHeight();
+
+        java.util.ArrayList<Double> values = new java.util.ArrayList<>();
+        int lineStart = start;
+        double lineY = box.GetCharacterY(start);
+        for (int i = start + 1; i <= end; i++)
+        {
+            double y = i < end ? box.GetCharacterY(i) : Double.NaN;
+            if (i < end && y == lineY)
+                continue;
+
+            // The line is lineStart to i. Its right edge is where the next
+            // character starts if that is on the same line. Otherwise the
+            // last character's width isn't known, and half the line height
+            // stands in for it.
+            double left = box.GetCharacterX(lineStart);
+            double right;
+            if (i == end && i < size && box.GetCharacterY(i) == lineY)
+                right = box.GetCharacterX(i);
+            else
+                right = box.GetCharacterX(i - 1) + lineHeight / 2;
+
+            // Only the part shown in the box.
+            if (lineY >= 0 && lineY <= boxHeight)
+            {
+                double bottom = boxY + lineY;
+                values.add(windowX + boxX + left);
+                values.add(windowY + (windowHeight - (bottom + lineHeight)));
+                values.add(Math.max(right - left, 1));
+                values.add(lineHeight);
+            }
+
+            lineStart = i;
+            lineY = y;
+        }
+
+        double[] bounds = new double[values.size()];
+        for (int i = 0; i < bounds.length; i++)
+            bounds[i] = values.get(i);
+        return bounds;
     }
 }

@@ -1,5 +1,6 @@
 package Libraries.Interface.Accessibility
 
+use Libraries.Interface.Controls.TextBox
 use Libraries.Interface.Item
 use Libraries.Interface.Events.FocusEvent
 use Libraries.Interface.Events.SelectionEvent
@@ -14,6 +15,14 @@ use Libraries.Interface.Controls.Button
 use Libraries.Interface.Controls.ToggleButton
 use Libraries.Interface.Controls.TextField
 use Libraries.Interface.Events.ProgressBarValueChangedEvent
+use Libraries.Interface.Events.SliderChangedEvent
+use Libraries.Interface.Controls.Slider
+use Libraries.Interface.Controls.Tooltip
+use Libraries.Interface.Controls.ComboBox
+use Libraries.Interface.Controls.ColorWell
+use Libraries.Interface.Controls.Calendar
+use Libraries.Interface.Controls.PopupMenu
+use Libraries.Interface.Controls.Tab
 use Libraries.Interface.Accessibility
 use Libraries.Game.GameStateManager
 use Libraries.Interface.Item2D
@@ -28,7 +37,7 @@ use Libraries.Interface.Controls.MenuItem
 use Libraries.Interface.Selections.TreeSelection
 use Libraries.Interface.Controls.TreeItem
 use Libraries.Interface.Selections.SpreadsheetSelection
-use Libraries.Interface.Controls.Cell
+use Libraries.Interface.Controls.Spreadsheet
 use Libraries.Interface.Selections.ListSelection
 use Libraries.Interface.Controls.ListItem
 use Libraries.Interface.Selections.TreeTableSelection
@@ -56,6 +65,191 @@ class WebAccessibility is Accessibility
     system action TextSelectionChanged(TextFieldSelection selection)
 
     system action ProgressBarValueChanged(ProgressBarValueChangedEvent progress)
+
+    /*
+        A slider's value changed: its element's aria values and value text
+        are updated, so a screen reader says the new value.
+    */
+    action SliderValueChanged(SliderChangedEvent event)
+        if event:GetSlider() not= undefined
+            SliderChanged(event:GetSlider())
+        end
+    end
+
+    system action SliderChanged(Slider slider)
+
+    /*
+        A control's tooltip opened: the control's element is described by the
+        tooltip's element, so a screen reader reads the tooltip with it.
+    */
+    action TooltipShown(Tooltip tooltip)
+        if tooltip not= undefined
+            TooltipOpened(tooltip)
+        end
+    end
+
+    /*
+        A control's tooltip is about to close: the control's element is no
+        longer described by the tooltip's element, and its own description
+        comes back.
+    */
+    action TooltipHidden(Tooltip tooltip)
+        if tooltip not= undefined
+            TooltipClosed(tooltip)
+        end
+    end
+
+    system action TooltipOpened(Tooltip tooltip)
+
+    system action TooltipClosed(Tooltip tooltip)
+
+    /*
+        A combo box's list opened: its element is marked expanded, controls
+        the list's element, and points at the highlighted choice.
+    */
+    action ComboBoxOpened(ComboBox box)
+        if box not= undefined
+            ComboBoxExpanded(box)
+        end
+    end
+
+    /*
+        A combo box's list closed: its element is marked collapsed, with no
+        highlighted choice.
+    */
+    action ComboBoxClosed(ComboBox box)
+        if box not= undefined
+            ComboBoxCollapsed(box)
+        end
+    end
+
+    /*
+        A tab was selected: the tabs of its pane are marked selected or not,
+        and only the selected tab's panel is shown to screen readers.
+    */
+    action TabSelected(Tab tab)
+        if tab not= undefined
+            TabSelectedNative(tab)
+        end
+    end
+
+    system action TabSelectedNative(Tab tab)
+
+    /*
+        A popup menu opened: the control that opened it is marked as having a
+        menu, open, that it controls.
+    */
+    action PopupMenuOpened(PopupMenu menu, Item opener)
+        if menu not= undefined
+            if opener not= undefined
+                PopupMenuOpenedNative(menu, opener)
+            end
+        end
+    end
+
+    /*
+        A popup menu closed: the control that opened it gets back the
+        attributes it had before.
+    */
+    action PopupMenuClosed(PopupMenu menu, Item opener)
+        if menu not= undefined
+            PopupMenuClosedNative(menu)
+        end
+    end
+
+    system action PopupMenuOpenedNative(PopupMenu menu, Item opener)
+
+    system action PopupMenuClosedNative(PopupMenu menu)
+
+    system action ComboBoxExpanded(ComboBox box)
+
+    system action ComboBoxCollapsed(ComboBox box)
+
+    /*
+        A color well's color changed: its element's label gets the new
+        color's words, and whether its picker is open.
+    */
+    action ColorWellChanged(ColorWell well)
+        if well not= undefined
+            ColorWellUpdated(well)
+        end
+    end
+
+    system action ColorWellUpdated(ColorWell well)
+
+    /*
+        A calendar changed: its grid's days are filled in again, and the
+        focus follows the current day.
+    */
+    action CalendarChanged(Calendar calendar)
+        if calendar not= undefined
+            CalendarUpdated(calendar)
+        end
+    end
+
+    system action CalendarUpdated(Calendar calendar)
+
+    /*
+        A spreadsheet changed: its values, its size, what is on screen, or
+        the selection. Its grid's cells are filled in again, and the focus
+        follows the current cell.
+    */
+    action SpreadsheetChanged(Spreadsheet sheet)
+        if sheet not= undefined
+            SpreadsheetUpdated(sheet)
+        end
+    end
+
+    system action SpreadsheetUpdated(Spreadsheet sheet)
+
+    /*
+        This action indicates that the active part of the focused item changed,
+        such as the row a combo box highlights as the arrow keys move. The
+        item's element gets an aria-activedescendant pointing at the part's
+        element, so a screen reader reads the part while the focus stays on the
+        item. When the active part is undefined, the attribute is removed.
+
+        Attribute: Parameter focus The focused item.
+        Attribute: Parameter active The item's new active part, or undefined.
+
+        Attribute: Example
+        use Libraries.Interface.Accessibility.WebAccessibility
+        use Libraries.Interface.Controls.ComboBox
+
+        WebAccessibility accessibility
+        ComboBox sizes
+        sizes:Add("Small")
+        sizes:Open()
+        sizes:MoveHighlight(1)
+        accessibility:ActiveDescendantChanged(sizes, sizes:GetActiveDescendant())
+    */
+    action ActiveDescendantChanged(Item focus, Item active)
+        if focus not= undefined
+            ActiveDescendantUpdated(focus, active)
+        end
+    end
+
+    /*
+        This action points the focused item's element at the element of its
+        active part, adding the part's element if it is missing, or removes
+        the pointer when the part is undefined. ActiveDescendantChanged calls
+        it, so most users won't need to call it directly.
+
+        Attribute: Parameter focus The focused item.
+        Attribute: Parameter active The item's active part, or undefined.
+
+        Attribute: Example
+        use Libraries.Interface.Accessibility.WebAccessibility
+        use Libraries.Interface.Controls.ComboBox
+
+        WebAccessibility accessibility
+        ComboBox sizes
+        sizes:Add("Small")
+        sizes:Open()
+        sizes:MoveHighlight(1)
+        accessibility:ActiveDescendantUpdated(sizes, sizes:GetActiveDescendant())
+    */
+    system action ActiveDescendantUpdated(Item focus, Item active)
 
     system action Select(Item item) returns boolean
 
@@ -127,4 +321,20 @@ end
     
 
     action IsScreenReaderListening returns boolean return false end
+
+    /*
+        This action indicates that the structure or styles of part of a text
+        box's text changed (see TextBox:GetAccessibleStructure). This
+        platform doesn't report text structure to screen readers yet, so it
+        does nothing; that work is part 8 of the rich text accessibility
+        plan.
+
+        Attribute: Parameter box The text box.
+        Attribute: Parameter startIndex The index of the first character whose
+        structure may have changed.
+        Attribute: Parameter endIndex The index just after the last such
+        character.
+    */
+    action StructureChanged(TextBox box, integer startIndex, integer endIndex)
+    end
 end

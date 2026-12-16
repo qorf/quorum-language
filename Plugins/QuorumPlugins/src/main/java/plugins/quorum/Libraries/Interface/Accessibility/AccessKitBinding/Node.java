@@ -13,6 +13,13 @@ package plugins.quorum.Libraries.Interface.Accessibility.AccessKitBinding;
 public final class Node {
     long ptr;
 
+    // The children named so far, kept on the Java side as well, so a
+    // TreeUpdate can be checked against AccessKit's rules before it is sent
+    // (MacAccessibility's UpdateCheck). The native node has no way to read
+    // them back.
+    private long[] childIds = new long[0];
+    private int childCount = 0;
+
     public Node(Role role) {
         ptr = nativeNew(role.value);
     }
@@ -44,6 +51,15 @@ public final class Node {
         nativeSetValue(ptr, Util.bytesFromString(value));
     }
 
+    /*
+        What VoiceOver calls the item instead of its role's name, such as
+        "terrain" or "block" (Item:GetAccessibilityRoleDescription).
+    */
+    public void setRoleDescription(String value) {
+        checkActive();
+        nativeSetRoleDescription(ptr, Util.bytesFromString(value));
+    }
+
     public void setAccessKey(String value) {
         checkActive();
         nativeSetAccessKey(ptr, Util.bytesFromString(value));
@@ -72,11 +88,22 @@ public final class Node {
     public void addChild(NodeId id) {
         checkActive();
         nativeAddChild(ptr, id.value);
+        if (childCount == childIds.length) {
+            childIds = java.util.Arrays.copyOf(childIds, Math.max(4, childCount * 2));
+        }
+        childIds[childCount] = id.value;
+        childCount = childCount + 1;
+    }
+
+    /* The ids of the children named so far, in order. */
+    public long[] getChildIds() {
+        return java.util.Arrays.copyOf(childIds, childCount);
     }
 
     public void clearChildren() {
         checkActive();
         nativeClearChildren(ptr);
+        childCount = 0;
     }
 
     public void setChildren(Iterable<NodeId> ids) {
@@ -85,6 +112,29 @@ public final class Node {
             addChild(id);
         }
     }
+
+    /*
+        Names a node whose text describes this one, such as a control's open
+        tooltip. The native side needs Mac.so built with nativeAddDescribedBy;
+        with an older Mac.so the relation is left out, once noted, and
+        everything else still works.
+    */
+    public void addDescribedBy(NodeId id) {
+        checkActive();
+        if (!describedByAvailable) {
+            return;
+        }
+        try {
+            nativeAddDescribedBy(ptr, id.value);
+        } catch (UnsatisfiedLinkError error) {
+            describedByAvailable = false;
+            java.util.logging.Logger.getLogger(Node.class.getName()).log(java.util.logging.Level.WARNING,
+                "Mac.so has no nativeAddDescribedBy, so tooltips aren't tied to their controls for VoiceOver. Rebuild the native library to add it.");
+        }
+    }
+
+    // False once an older Mac.so turns out not to have nativeAddDescribedBy.
+    private static boolean describedByAvailable = true;
 
     public void setToggled(Toggled value) {
         checkActive();
@@ -187,6 +237,144 @@ public final class Node {
         nativeSetSelected(ptr, value);
     }
 
+    /*
+        Rich text (TextboxKit, when a text box has a structure). AccessKit
+        reports these to VoiceOver in attributed text, inherited by the text
+        runs inside the node that sets them.
+    */
+
+    /* The font weight, such as 700 for bold (CSS font-weight numbers). */
+    public void setFontWeight(float value) {
+        checkActive();
+        nativeSetFontWeight(ptr, value);
+    }
+
+    public void setItalic() {
+        checkActive();
+        nativeSetItalic(ptr);
+    }
+
+    /* A solid underline. */
+    public void setUnderline() {
+        checkActive();
+        nativeSetUnderline(ptr);
+    }
+
+    /* A solid line through the text. */
+    public void setStrikethrough() {
+        checkActive();
+        nativeSetStrikethrough(ptr);
+    }
+
+    /* A link's address. */
+    public void setUrl(String value) {
+        checkActive();
+        nativeSetUrl(ptr, Util.bytesFromString(value));
+    }
+
+    /* A language tag, such as en or fr-CA. */
+    public void setLanguage(String value) {
+        checkActive();
+        nativeSetLanguage(ptr, Util.bytesFromString(value));
+    }
+
+    /* A list's marker style: one of the LIST_STYLE_ values. */
+    public void setListStyle(int value) {
+        checkActive();
+        nativeSetListStyle(ptr, value);
+    }
+
+    /* AccessKit's list styles (accesskit_list_style). */
+    public static final int LIST_STYLE_CIRCLE = 0;
+    public static final int LIST_STYLE_DISC = 1;
+    public static final int LIST_STYLE_IMAGE = 2;
+    public static final int LIST_STYLE_NUMERIC = 3;
+    public static final int LIST_STYLE_SQUARE = 4;
+    public static final int LIST_STYLE_OTHER = 5;
+
+    /* Raised or lowered text: one of the VERTICAL_OFFSET_ values. */
+    public void setVerticalOffset(int value) {
+        checkActive();
+        nativeSetVerticalOffset(ptr, value);
+    }
+
+    /* AccessKit's vertical offsets (accesskit_vertical_offset). */
+    public static final int VERTICAL_OFFSET_SUBSCRIPT = 0;
+    public static final int VERTICAL_OFFSET_SUPERSCRIPT = 1;
+
+    /* A table's row and column counts, and a row's or cell's 0-based indexes. */
+    public void setRowCount(int value) {
+        checkActive();
+        nativeSetRowCount(ptr, value);
+    }
+
+    public void setColumnCount(int value) {
+        checkActive();
+        nativeSetColumnCount(ptr, value);
+    }
+
+    public void setRowIndex(int value) {
+        checkActive();
+        nativeSetRowIndex(ptr, value);
+    }
+
+    public void setColumnIndex(int value) {
+        checkActive();
+        nativeSetColumnIndex(ptr, value);
+    }
+
+    /* Text that can be read and selected but not changed. */
+    public void setReadOnly() {
+        checkActive();
+        nativeSetReadOnly(ptr);
+    }
+
+    /*
+        The text runs before and after this one on the same line. AccessKit
+        treats a run with no next run on its line as the end of a line, so
+        a line made of several runs links them in order.
+    */
+    public void setNextOnLine(NodeId id) {
+        checkActive();
+        nativeSetNextOnLine(ptr, id.value);
+    }
+
+    public void setPreviousOnLine(NodeId id) {
+        checkActive();
+        nativeSetPreviousOnLine(ptr, id.value);
+    }
+
+    /*
+        True if Mac.so has the rich text setters above. An older Mac.so,
+        built before them, doesn't, and calling one would throw
+        UnsatisfiedLinkError; TextboxKit then reports plain text, as before.
+    */
+    public static boolean hasRichText() {
+        if (richTextChecked) {
+            return richTextAvailable;
+        }
+        richTextChecked = true;
+        long probe = 0;
+        try {
+            probe = nativeNew(Role.TEXT_RUN.value);
+            nativeSetItalic(probe);
+            nativeSetNextOnLine(probe, 1);
+            richTextAvailable = true;
+        } catch (UnsatisfiedLinkError error) {
+            richTextAvailable = false;
+            java.util.logging.Logger.getLogger(Node.class.getName()).log(java.util.logging.Level.WARNING,
+                "Mac.so has no rich text setters, so text boxes report plain text to VoiceOver. Rebuild the native library to add them.");
+        } finally {
+            if (probe != 0) {
+                nativeDrop(probe);
+            }
+        }
+        return richTextAvailable;
+    }
+
+    private static boolean richTextChecked = false;
+    private static boolean richTextAvailable = false;
+
     void checkActive() {
         Util.checkActive(ptr);
     }
@@ -203,6 +391,8 @@ public final class Node {
 
     private static native void nativeSetValue(long ptr, byte[] value);
 
+    private static native void nativeSetRoleDescription(long ptr, byte[] value);
+
     private static native void nativeSetAccessKey(long ptr, byte[] value);
 
     private static native void nativeSetKeyboardShortcut(long ptr, byte[] value);
@@ -214,6 +404,7 @@ public final class Node {
     private static native void nativeAddChild(long ptr, long id);
 
     private static native void nativeClearChildren(long ptr);
+    private static native void nativeAddDescribedBy(long ptr, long id);
 
     private static native void nativeSetToggled(long ptr, int value);
 
@@ -250,4 +441,34 @@ public final class Node {
     private static native void nativeSetExpanded(long ptr, boolean value);
 
     private static native void nativeSetSelected(long ptr, boolean value);
+
+    private static native void nativeSetFontWeight(long ptr, float value);
+
+    private static native void nativeSetItalic(long ptr);
+
+    private static native void nativeSetUnderline(long ptr);
+
+    private static native void nativeSetStrikethrough(long ptr);
+
+    private static native void nativeSetUrl(long ptr, byte[] value);
+
+    private static native void nativeSetLanguage(long ptr, byte[] value);
+
+    private static native void nativeSetListStyle(long ptr, int value);
+
+    private static native void nativeSetVerticalOffset(long ptr, int value);
+
+    private static native void nativeSetRowCount(long ptr, int value);
+
+    private static native void nativeSetColumnCount(long ptr, int value);
+
+    private static native void nativeSetRowIndex(long ptr, int value);
+
+    private static native void nativeSetColumnIndex(long ptr, int value);
+
+    private static native void nativeSetReadOnly(long ptr);
+
+    private static native void nativeSetNextOnLine(long ptr, long id);
+
+    private static native void nativeSetPreviousOnLine(long ptr, long id);
 }

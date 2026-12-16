@@ -3,48 +3,357 @@ package Libraries.Game.Graphics.Fonts
 use Libraries.System.File
 use Libraries.System.BinaryFileReader
 use Libraries.Containers.ByteArray
-use Libraries.Containers.Support.ByteReader
 use Libraries.Containers.Array
 use Libraries.Containers.HashTable
-use Libraries.Containers.Iterator
+use Libraries.Containers.Integer32BitArray
 use Libraries.Compute.BigInteger
 use Libraries.Compute.BitwiseOperations
+use Libraries.Language.Support.TextBuilder
 use Libraries.Game.Graphics.Fonts.all
 
 /*
-The FontFileReader class is used to read font files. Currently it only supports
-TrueType files (.ttf extension). TrueType files come in different formats, and
-not all of these formats are supported at the moment. As a result, some TrueType
-files will load and be read, but they will not display characters correctly.
+The FontFileReader class reads TrueType and OpenType font files (.ttf, .otf)
+and TrueType collections (.ttc). It finds the glyph for a character, each
+glyph's width and outline, the font's size and style numbers, its names and
+its embedding license. It reads the font's tables directly, so it works
+without a running game, and on any platform, from a file or from the font's
+bytes. The numbers it reads are kept in a TrueTypeFileInformation (see
+GetFileInformation); the lookups are actions of this class.
+
+The tables are described in Microsoft's OpenType specification and Apple's
+TrueType Reference Manual. Fonts with PostScript outlines (a "CFF " table,
+as most .otf files have) are read, but have no TrueType outlines (see
+HasTrueTypeOutlines); their "CFF " table is available whole (see
+GetCompactFontFormatTable). A collection holds several fonts, called faces
+here: Read reads the first, and Read with a face number reads another (see
+GetFaceCount, and GetFullName and IsBold to tell the faces apart).
 
 Attribute: Example
+use Libraries.Game.Graphics.Fonts.FontFileReader
+use Libraries.System.File
 
-    use Libraries.Game.Graphics.Fonts.all
-    use Libraries.Game.Game
-    use Libraries.System.File
-
-    class Main is Game
-        action Main
-            StartGame()
-        end
-
-        action CreateGame
-            FontFileReader reader
-            File file
-            // This is the directory for fonts on Mac
-            file:SetWorkingDirectory("/Library/Fonts")
-            file:SetPath("Arial.ttf")
-            reader:Load(file)
-        end
-    end
+File file
+file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+FontFileReader reader
+if reader:Read(file)
+    integer glyph = reader:GetGlyph(65)
+    output "The glyph for A is " + glyph + ", " + reader:GetAdvance(glyph) + " units wide."
+else
+    output reader:GetProblem()
+end
 */
 class FontFileReader
-    /*ByteArray to store information read from the font file.*/
-    ByteArray byteArray = undefined
-    /*ByteReader that reads through the font file.*/
-    ByteReader byteReader = undefined
-    /*Termination null character.*/
-    text NULL_TERMINATOR = ""
+    BitwiseOperations bitwise
+
+    /*
+        A table tag is four ASCII characters, padded with spaces, such as
+        "glyf" or "cvt " (OpenType specification, "Table Directory").
+    */
+    constant integer TAG_SIZE = 4
+    /*
+        The tags of the tables this reader uses (OpenType specification,
+        "Font tables" and "Tables related to TrueType outlines"):
+        cmap maps characters to glyphs; head is the font header; hhea the
+        horizontal header; hmtx the horizontal metrics; maxp the maximum
+        profile, with the glyph count; name the naming table; OS/2 the OS/2
+        and Windows metrics; post the PostScript information; glyf the
+        TrueType outlines; loca where each outline starts; kern the
+        kerning pairs; CFF the PostScript (Compact Font Format) outlines.
+    */
+    public constant text CHARACTER_MAP_TABLE = "cmap"
+    public constant text HEADER_TABLE = "head"
+    public constant text HORIZONTAL_HEADER_TABLE = "hhea"
+    public constant text HORIZONTAL_METRICS_TABLE = "hmtx"
+    public constant text MAXIMUM_PROFILE_TABLE = "maxp"
+    public constant text NAMING_TABLE = "name"
+    public constant text OS2_METRICS_TABLE = "OS/2"
+    public constant text POSTSCRIPT_TABLE = "post"
+    public constant text GLYPH_OUTLINES_TABLE = "glyf"
+    public constant text GLYPH_LOCATIONS_TABLE = "loca"
+    public constant text KERNING_TABLE = "kern"
+    public constant text COMPACT_FONT_FORMAT_TABLE = "CFF "
+
+    /*
+        A TrueType collection (.ttc) starts with this tag in place of a
+        font's version (OpenType specification, "Font Collections"). Its
+        header gives a major version (2 bytes) at byte 4, the number of
+        fonts (4 bytes) at byte 8, and each font's table directory offset (4
+        bytes each) from byte 12.
+    */
+    constant text COLLECTION_TAG = "ttcf"
+    constant integer COLLECTION_FONT_COUNT = 8
+    constant integer COLLECTION_OFFSETS = 12
+    /*
+        A font's table directory starts with its version (OpenType
+        specification, "Table Directory"): 00010000 in hexadecimal for
+        TrueType outlines, the tag "OTTO" for CFF outlines, or the tag
+        "true", which Apple's TrueType fonts may use.
+    */
+    constant integer TRUE_TYPE_VERSION = 65536
+    constant text OPEN_TYPE_TAG = "OTTO"
+    constant text APPLE_TRUE_TYPE_TAG = "true"
+    constant integer OFFSET_SIZE = 4
+
+    /*
+        The table directory: the font's version (4 bytes), the number of
+        tables, then three search hints (2 bytes each), making a 12-byte
+        header, then a 16-byte record for each table holding its tag, check
+        value, offset from the start of the file, and length.
+    */
+    constant integer DIRECTORY_HEADER_SIZE = 12
+    constant integer DIRECTORY_TABLE_COUNT = 4
+    constant integer DIRECTORY_SEARCH_RANGE = 6
+    constant integer DIRECTORY_ENTRY_SELECTOR = 8
+    constant integer DIRECTORY_RANGE_SHIFT = 10
+    constant integer TABLE_RECORD_SIZE = 16
+    constant integer RECORD_CHECK_VALUE = 4
+    constant integer RECORD_OFFSET = 8
+    constant integer RECORD_LENGTH = 12
+
+    /*
+        Positions of fields in the head table (OpenType specification,
+        "head"): flags, units per em, the created and modified dates (8
+        bytes each), the bounding box of all glyphs, the Mac style flags,
+        the smallest readable size, the direction hint, and the format of
+        the loca table.
+    */
+    constant integer HEAD_FLAGS = 16
+    constant integer HEAD_UNITS_PER_EM = 18
+    constant integer HEAD_CREATED = 20
+    constant integer HEAD_MODIFIED = 28
+    constant integer HEAD_X_MIN = 36
+    constant integer HEAD_Y_MIN = 38
+    constant integer HEAD_X_MAX = 40
+    constant integer HEAD_Y_MAX = 42
+    constant integer HEAD_MAC_STYLE = 44
+    constant integer HEAD_LOWEST_PIXELS_PER_EM = 46
+    constant integer HEAD_DIRECTION_HINT = 48
+    constant integer HEAD_LOCATION_FORMAT = 50
+    constant integer DATE_SIZE = 8
+    /*
+        The loca table's two formats: short offsets (2 bytes, stored
+        halved) and long offsets (4 bytes).
+    */
+    public constant integer SHORT_LOCATIONS = 0
+    public constant integer LONG_LOCATIONS = 1
+    constant integer SHORT_LOCATION_SIZE = 2
+    constant integer SHORT_LOCATION_SCALE = 2
+    constant integer LONG_LOCATION_SIZE = 4
+
+    /*
+        Positions in the hhea table (OpenType specification, "hhea"):
+        the ascender, descender and line gap, and the number of glyphs with
+        their own entry in hmtx. Each hmtx entry is an advance width and a
+        left side bearing, 2 bytes each.
+    */
+    constant integer HHEA_ASCENDER = 4
+    constant integer HHEA_DESCENDER = 6
+    constant integer HHEA_LINE_GAP = 8
+    constant integer HHEA_METRIC_COUNT = 34
+    constant integer METRIC_SIZE = 4
+
+    /*
+        The glyph count in the maxp table (OpenType specification, "maxp").
+    */
+    constant integer MAXP_GLYPH_COUNT = 4
+
+    /*
+        Positions in the OS/2 table (OpenType specification, "OS/2"): the
+        weight class, the embedding flags (fsType), and the cap height,
+        which only version 2 and later tables have; those are at least 90
+        bytes long.
+    */
+    constant integer OS2_WEIGHT_CLASS = 4
+    constant integer OS2_EMBEDDING_FLAGS = 8
+    constant integer OS2_CAP_HEIGHT = 88
+    constant integer OS2_CAP_HEIGHT_VERSION = 2
+    constant integer OS2_CAP_HEIGHT_SIZE = 90
+    /*
+        The embedding license is in fsType's bits 0 to 3, which are its
+        value mod 16. The value 2 there alone means restricted license
+        embedding, which forbids embedding the font; the other values
+        allow it, for previewing and printing at least.
+    */
+    constant integer EMBEDDING_LICENSE_VALUES = 16
+    constant integer RESTRICTED_LICENSE = 2
+
+    /*
+        Positions in the post table (OpenType specification, "post"): the
+        italic angle, a 16.16 fixed-point number (a signed whole part, then
+        a fraction in 65536ths), and isFixedPitch, a 4-byte number that is
+        not 0 for a fixed pitch font.
+    */
+    constant integer POST_ITALIC_ANGLE = 4
+    constant integer POST_ITALIC_FRACTION = 6
+    constant integer POST_FIXED_PITCH = 12
+    constant number FIXED_POINT_ONE = 65536.0
+
+    /*
+        The name table (OpenType specification, "name"): a 6-byte header
+        with the record count at byte 2 and where the strings start at byte
+        4, then 12-byte records, each with a platform, an encoding, a
+        language, a name number, a length and an offset (2 bytes each).
+        Name number 2 is the style name, such as Bold, and 6 the PostScript
+        name.
+    */
+    constant integer NAME_COUNT = 2
+    constant integer NAME_STRINGS = 4
+    constant integer NAME_HEADER_SIZE = 6
+    constant integer NAME_RECORD_SIZE = 12
+    constant integer NAME_RECORD_ENCODING = 2
+    constant integer NAME_RECORD_LANGUAGE = 4
+    constant integer NAME_RECORD_ID = 6
+    constant integer NAME_RECORD_LENGTH = 8
+    constant integer NAME_RECORD_OFFSET = 10
+    constant integer STYLE_NAME_ID = 2
+    constant integer POSTSCRIPT_NAME_ID = 6
+
+    /*
+        More name numbers: 1 is the family name, such as Arial, and 4 the
+        full name, such as Arial Bold. A font with more than the four basic
+        styles in its family may also have a typographic family (16) and
+        style (17), which are used first when present.
+    */
+    constant integer FAMILY_NAME_ID = 1
+    constant integer FULL_NAME_ID = 4
+    constant integer TYPOGRAPHIC_FAMILY_NAME_ID = 16
+    constant integer TYPOGRAPHIC_STYLE_NAME_ID = 17
+
+    /*
+        The head table's macStyle flags (OpenType specification, "head"):
+        bit 0, the value 1, says the font is bold, and bit 1, the value 2,
+        that it is italic.
+    */
+    constant integer BOLD_STYLE_FLAG = 1
+    constant integer ITALIC_STYLE_FLAG = 2
+
+    /*
+        Platforms: Unicode and Windows store names in UTF-16, 2 bytes a
+        character; Windows maps with encoding 1 (Unicode's Basic
+        Multilingual Plane) or 10 (all of Unicode). Other platforms store
+        names one byte a character.
+    */
+    constant integer UNICODE_PLATFORM = 0
+    constant integer WINDOWS_PLATFORM = 3
+    constant integer WINDOWS_BASIC_PLANE = 1
+    constant integer WINDOWS_FULL_UNICODE = 10
+    constant integer UTF16_UNIT_SIZE = 2
+
+    /*
+        The cmap table (OpenType specification, "cmap"): a header with the
+        subtable count at byte 2, then an 8-byte encoding record for each
+        subtable: platform, encoding, and the subtable's offset from the
+        table's start. Each subtable starts with its format.
+    */
+    constant integer CMAP_COUNT = 2
+    constant integer CMAP_HEADER_SIZE = 4
+    constant integer ENCODING_RECORD_SIZE = 8
+    constant integer ENCODING_RECORD_ENCODING = 2
+    constant integer ENCODING_RECORD_OFFSET = 4
+    constant integer FORMAT_SIZE = 2
+    constant integer NO_MAP = 0
+    /*
+        Format 4 maps the Basic Multilingual Plane in segments: twice the
+        segment count is at byte 6, and the segments' end codes start at
+        byte 14; a 2-byte pad comes before their start codes.
+    */
+    constant integer SEGMENT_MAP = 4
+    constant integer SEGMENT_COUNT_TWICE = 6
+    constant integer SEGMENT_END_CODES = 14
+    constant integer SEGMENT_PAD_SIZE = 2
+    constant integer SEGMENT_ENTRY_SIZE = 2
+    /*
+        Format 6 maps a range of codes: the first code at byte 6, the count
+        at byte 8, then a glyph for each code from byte 10.
+    */
+    constant integer TRIMMED_MAP = 6
+    constant integer TRIMMED_FIRST_CODE = 6
+    constant integer TRIMMED_COUNT = 8
+    constant integer TRIMMED_GLYPHS = 10
+    constant integer TRIMMED_ENTRY_SIZE = 2
+    /*
+        Format 12 maps all of Unicode in groups: the group count at byte
+        12, then 12-byte groups from byte 16, each with a first code, a last
+        code and the first code's glyph.
+    */
+    constant integer GROUP_MAP = 12
+    constant integer GROUP_COUNT = 12
+    constant integer GROUPS_START = 16
+    constant integer GROUP_SIZE = 12
+    constant integer GROUP_LAST_CODE = 4
+    constant integer GROUP_FIRST_GLYPH = 8
+    /*
+        Glyph numbers are 16 bits, so in format 4 they wrap around at
+        65,536 when a segment's delta is added. It is also the number of
+        codes in the Basic Multilingual Plane, the codes format 4 maps.
+    */
+    constant integer GLYPH_NUMBER_VALUES = 65536
+
+    /*
+        The kern table (OpenType specification, "kern"), version 0: the
+        number of subtables at byte 2, the subtables from byte 4, each with
+        its length at byte 2 and coverage at byte 4, whose high byte is the
+        subtable's format. Format 0 has its pair count at byte 6 and 6-byte
+        pairs from byte 14: the left glyph, the right glyph and the
+        adjustment.
+    */
+    constant integer KERNING_VERSION = 0
+    constant integer KERNING_SUBTABLE_COUNT = 2
+    constant integer KERNING_SUBTABLES = 4
+    constant integer KERNING_SUBTABLE_LENGTH = 2
+    constant integer KERNING_COVERAGE = 4
+    constant integer KERNING_FORMAT_SCALE = 256
+    constant integer KERNING_PAIR_LIST = 0
+    constant integer KERNING_PAIR_COUNT = 6
+    constant integer KERNING_PAIRS = 14
+    constant integer KERNING_PAIR_SIZE = 6
+    constant integer KERNING_PAIR_RIGHT = 2
+    constant integer KERNING_PAIR_VALUE = 4
+
+    /*
+        A glyph in the glyf table (OpenType specification, "glyf"): its
+        contour count, negative for a composite glyph made of other glyphs,
+        then its bounding box, making a 10-byte header.
+    */
+    constant integer GLYPH_HEADER_SIZE = 10
+    constant integer GLYPH_X_MIN = 2
+    constant integer GLYPH_Y_MIN = 4
+    constant integer GLYPH_X_MAX = 6
+    constant integer GLYPH_Y_MAX = 8
+    /*
+        Sizes in a simple glyph's description: contour end points and the
+        instruction length are 2 bytes each, flags and short coordinates 1
+        byte, long coordinates 2 bytes.
+    */
+    constant integer CONTOUR_END_SIZE = 2
+    constant integer INSTRUCTION_LENGTH_SIZE = 2
+    constant integer SHORT_COORDINATE_SIZE = 1
+    constant integer LONG_COORDINATE_SIZE = 2
+    constant integer FLAG_SIZE = 1
+    /*
+        A F2Dot14 number, used for a component's scale, has a signed 2-bit
+        whole part and a 14-bit fraction (OpenType specification, "Data
+        Types").
+    */
+    constant integer FRACTION_BITS = 14
+    constant number FRACTION_SCALE = 16384.0
+
+    ByteArray data = undefined
+    HashTable<text, integer> tableOffsets
+    HashTable<text, integer> tableLengths
+    text problem = ""
+    text postScriptName = ""
+    text fullName = ""
+    text familyName = ""
+    text styleName = ""
+    integer styleFlags = 0
+    boolean collection = false
+    integer faceIndex = 0
+    integer faceCount = 0
+    integer characterMapOffset = -1
+    integer characterMapFormat = 0
+    HashTable<integer, integer> glyphCache
+
     /*TrueTypeFileInformation that maintains information about the font, as read from the file.*/
     TrueTypeFileInformation fileInformation
     /*CharacterMap that maintains individual character information, such as its UNICODE
@@ -55,289 +364,1283 @@ class FontFileReader
     /*TrueTypeCollectionRecords that maintains human-readable information about the font file.*/
     TrueTypeCollectionRecords trueTypeTable
 
-    on create
-        NULL_TERMINATOR = NULL_TERMINATOR:GetUnicodeValue(0)
-    end
-
     /*
-    This action returns all the information read from the TrueType file.
+    This action returns all the information read from the font file: its
+    table directory, its size and style numbers, and where its tables are.
 
     Attribute: Returns Returns a TrueTypeFileInformation containing all of the
     contents from the TrueType file.
 
     Attribute: Example
-    
-        use Libraries.Game.Graphics.Fonts.all
-        use Libraries.Game.Game
-        use Libraries.System.File
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+    use Libraries.System.File
 
-        class Main is Game
-            action Main
-                StartGame()
-            end
-
-            action CreateGame
-                FontFileReader reader
-                File file
-                TrueTypeFileInformation information
-                // This is the directory for fonts on Mac
-                file:SetWorkingDirectory("/Library/Fonts")
-                file:SetPath("Arial.ttf")
-                reader:Load(file)
-                information = reader:GetFileInformation()
-            end
-        end
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        TrueTypeFileInformation information = reader:GetFileInformation()
+        output information:GetUnitsPerEm()
+    end
     */
     action GetFileInformation() returns TrueTypeFileInformation
         return me:fileInformation
     end
 
     /*
-    This action will load the font file if it is found on the system and then read
-    all information from the file.
+    This action reads a font file, as Read does, without saying whether it
+    could. Use Read and GetProblem to know.
 
-    Attribute: Parameter fileInformation The TrueType font file to read.
+    Attribute: Parameter fileInformation The font file to read.
 
     Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
 
-        use Libraries.Game.Graphics.Fonts.all
-        use Libraries.Game.Game
-        use Libraries.System.File
-
-        class Main is Game
-            action Main
-                StartGame()
-            end
-
-            action CreateGame
-                FontFileReader reader
-                File file
-                // This is the directory for fonts on Mac
-                file:SetWorkingDirectory("/Library/Fonts")
-                file:SetPath("Arial.ttf")
-                reader:Load(file)
-            end
-        end
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    reader:Load(file)
     */
     action Load(File fileInformation)
-        if not fileInformation:Exists()
-            alert ("File doesn't exist")
-            return now
+        boolean unused = Read(fileInformation)
+    end
+
+    /*
+    This action returns why the last Read failed, or an empty text if it
+    didn't.
+
+    Attribute: Returns The reason.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/No/Such/Font.ttf")
+    FontFileReader reader
+    if not reader:Read(file)
+        output reader:GetProblem()
+    end
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+    This action reads a font file.
+
+    Attribute: Parameter file The font file, such as a .ttf, .otf or .ttc file.
+
+    Attribute: Returns True if the font could be read; if not, GetProblem
+    says why.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    output reader:Read(file)
+    */
+    action Read(File file) returns boolean
+        return Read(file, 0)
+    end
+
+    /*
+    This action reads one font, or face, of a font file: of a TrueType
+    collection (.ttc), the face with the given number, counted from 0. For a
+    file with one font, the face number must be 0.
+
+    Attribute: Parameter file The font file, such as a .ttc file.
+
+    Attribute: Parameter face The face's number, from 0 to one less than
+    GetFaceCount.
+
+    Attribute: Returns True if the face could be read; if not, GetProblem
+    says why.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Helvetica.ttc")
+    FontFileReader reader
+    if reader:Read(file, 1)
+        output reader:GetFullName()
+    end
+    */
+    action Read(File file, integer face) returns boolean
+        if file = undefined or not file:Exists()
+            text name = ""
+            if file not= undefined
+                name = file:GetAbsolutePath()
+            end
+            problem = "The font " + name + " doesn't exist."
+            return false
         end
         BinaryFileReader reader
-        reader:OpenForRead(fileInformation)
-        byteArray = reader:ReadBytes()
-        // True type font format (ttf) is big endian
-        byteArray:SetBigEndian(true)
-        byteReader = byteArray:GetByteReader()
-        GetRecords()
+        reader:OpenForRead(file)
+        ByteArray bytes = reader:ReadBytes()
+        return Read(bytes, face)
     end
 
-    // This action is used in the GetRecords() when reading a .ttc file. .ttc files
-    // have a different format from .ttf so must be read in differently. If this
-    // needs to be modified, Microsoft has good documentation on .ttc files
-    // in their OpenType documentation (I did not see anything on the Apple TrueType
-    // documentation).
-    private action GetTrueTypeCollectionRecords()
-        fileInformation:SetTrueTypeCollectionFlag(true)
-        integer majorVersionNumber = byteReader:NextTwoByteUnsignedInteger()
-        integer minorVersionNumber = byteReader:NextTwoByteUnsignedInteger()
-        integer numberOfFontsInCollection = byteReader:NextInteger()
-        trueTypeTable:SetNumberOfFontsInCollection(numberOfFontsInCollection)
+    /*
+    This action reads a font from its bytes, such as the bytes of a .ttf file.
+
+    Attribute: Parameter bytes The font's bytes.
+
+    Attribute: Returns True if the font could be read; if not, GetProblem
+    says why.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.Containers.ByteArray
+    use Libraries.System.File
+    use Libraries.System.BinaryFileReader
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    BinaryFileReader bytes
+    bytes:OpenForRead(file)
+    FontFileReader reader
+    output reader:Read(bytes:ReadBytes())
+    */
+    action Read(ByteArray bytes) returns boolean
+        return Read(bytes, 0)
+    end
+
+    /*
+    This action reads one font, or face, from a font's bytes: of a TrueType
+    collection (.ttc), the face with the given number, counted from 0. For
+    bytes holding one font, the face number must be 0.
+
+    Attribute: Parameter bytes The font's bytes.
+
+    Attribute: Parameter face The face's number, from 0 to one less than
+    GetFaceCount.
+
+    Attribute: Returns True if the face could be read; if not, GetProblem
+    says why.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+    use Libraries.System.BinaryFileReader
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Helvetica.ttc")
+    BinaryFileReader bytes
+    bytes:OpenForRead(file)
+    FontFileReader reader
+    if reader:Read(bytes:ReadBytes(), 1)
+        output reader:GetFullName()
+    end
+    */
+    action Read(ByteArray bytes, integer face) returns boolean
+        data = bytes
+        problem = ""
+        postScriptName = ""
+        fullName = ""
+        familyName = ""
+        styleName = ""
+        styleFlags = 0
+        faceIndex = face
+        faceCount = 0
+        collection = false
+        characterMapOffset = -1
+        characterMapFormat = NO_MAP
+        tableOffsets:Empty()
+        tableLengths:Empty()
+        glyphCache:Empty()
+        if bytes = undefined or bytes:GetSize() < DIRECTORY_HEADER_SIZE
+            problem = "This isn't a font."
+            return false
+        end
+        integer start = 0
+        if Tag(0) = COLLECTION_TAG
+            collection = true
+            fileInformation:SetTrueTypeCollectionFlag(true)
+            start = ReadCollection(face)
+            tableOffsets:Empty()
+            tableLengths:Empty()
+            if face < 0 or face >= faceCount
+                problem = "The font collection has no face number " + face + "; it has " + faceCount + "."
+                return false
+            end
+        else
+            fileInformation:SetTrueTypeCollectionFlag(false)
+            faceCount = 1
+            if face not= 0
+                problem = "The font has one face, number 0, so there is no face number " + face + "."
+                return false
+            end
+        end
+        if start < 0 or start + DIRECTORY_HEADER_SIZE > data:GetSize() or not IsFontVersion(start)
+            problem = "This isn't a font."
+            return false
+        end
+        ReadDirectory(start)
+        if not HasTable(HEADER_TABLE) or not HasTable(HORIZONTAL_HEADER_TABLE) or not HasTable(HORIZONTAL_METRICS_TABLE) or not HasTable(MAXIMUM_PROFILE_TABLE) or not HasTable(CHARACTER_MAP_TABLE) or (HasTable(GLYPH_OUTLINES_TABLE) and not HasTable(GLYPH_LOCATIONS_TABLE))
+            problem = "The font is missing a table it needs."
+            return false
+        end
+        ReadTables()
+        if characterMapOffset < 0
+            problem = "The font has no Unicode character map."
+            return false
+        end
+        return true
+    end
+
+    /*
+    This action returns true if the font read was a TrueType collection
+    (.ttc), of which the first font was read.
+
+    Attribute: Returns Whether the file was a collection.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Helvetica.ttc")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:IsCollection()
+    end
+    */
+    action IsCollection returns boolean
+        return collection
+    end
+
+    /*
+    This action returns how many fonts, or faces, the file read holds: the
+    number of fonts in a TrueType collection, or 1 for any other font file.
+
+    Attribute: Returns The number of faces, or 0 if nothing could be read.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Helvetica.ttc")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetFaceCount()
+    end
+    */
+    action GetFaceCount returns integer
+        return faceCount
+    end
+
+    /*
+    This action returns the number of the face read, counted from 0: always
+    0 for a file with one font.
+
+    Attribute: Returns The face's number.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Helvetica.ttc")
+    FontFileReader reader
+    if reader:Read(file, 2)
+        output reader:GetFaceIndex()
+    end
+    */
+    action GetFaceIndex returns integer
+        return faceIndex
+    end
+
+    /*
+    This action returns the font's full name, such as Arial Bold (name
+    number 4 of the name table).
+
+    Attribute: Returns The full name, or an empty text if the font has none.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial Bold.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetFullName()
+    end
+    */
+    action GetFullName returns text
+        return fullName
+    end
+
+    /*
+    This action returns the font's family name, such as Arial: the
+    typographic family (name number 16) if the font has one, else the family
+    (name number 1).
+
+    Attribute: Returns The family name, or an empty text if the font has
+    none.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial Bold.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetFamilyName()
+    end
+    */
+    action GetFamilyName returns text
+        return familyName
+    end
+
+    /*
+    This action returns the font's style name, such as Bold or Light
+    Oblique: the typographic style (name number 17) if the font has one,
+    else the style (name number 2).
+
+    Attribute: Returns The style name, or an empty text if the font has
+    none.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial Bold.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetStyleName()
+    end
+    */
+    action GetStyleName returns text
+        return styleName
+    end
+
+    /*
+    This action returns true if the font says it is bold, in its head
+    table's style flags.
+
+    Attribute: Returns Whether the font is bold.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial Bold.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:IsBold()
+    end
+    */
+    action IsBold returns boolean
+        return bitwise:And(styleFlags, BOLD_STYLE_FLAG) not= 0
+    end
+
+    /*
+    This action returns true if the font says it is italic, in its head
+    table's style flags.
+
+    Attribute: Returns Whether the font is italic.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial Italic.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:IsItalic()
+    end
+    */
+    action IsItalic returns boolean
+        return bitwise:And(styleFlags, ITALIC_STYLE_FLAG) not= 0
+    end
+
+    /*
+    This action returns true if the font has PostScript outlines in
+    Compact Font Format (a "CFF " table), as most .otf files do.
+
+    Attribute: Returns Whether the font has a CFF table.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/Library/Fonts/SomeFont.otf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:HasCompactFontFormatOutlines()
+    end
+    */
+    action HasCompactFontFormatOutlines returns boolean
+        return HasTable(COMPACT_FONT_FORMAT_TABLE)
+    end
+
+    /*
+    This action returns a copy of the font's "CFF " table, its PostScript
+    outlines in Compact Font Format (Adobe Technical Note 5176).
+
+    Attribute: Returns The table's bytes, or undefined if the font has no
+    CFF table.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.Containers.ByteArray
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/Library/Fonts/SomeFont.otf")
+    FontFileReader reader
+    if reader:Read(file) and reader:HasCompactFontFormatOutlines()
+        ByteArray table = reader:GetCompactFontFormatTable()
+        output table:GetSize()
+    end
+    */
+    action GetCompactFontFormatTable returns ByteArray
+        if not HasCompactFontFormatOutlines()
+            return undefined
+        end
+        integer offset = GetTableOffset(COMPACT_FONT_FORMAT_TABLE)
+        integer length = GetTableLength(COMPACT_FONT_FORMAT_TABLE)
+        ByteArray table
+        table:SetSize(length)
+        integer i = 0
+        repeat while i < length
+            table:Set(i, data:Get(offset + i))
+            i = i + 1
+        end
+        return table
+    end
+
+    /*
+    This action returns true if the font has TrueType outlines (a glyf table
+    and no CFF table), the kind TrueTypeSubsetter can subset.
+
+    Attribute: Returns Whether the font has TrueType outlines.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:HasTrueTypeOutlines()
+    end
+    */
+    action HasTrueTypeOutlines returns boolean
+        return HasTable(GLYPH_OUTLINES_TABLE) and not HasTable(COMPACT_FONT_FORMAT_TABLE)
+    end
+
+    /*
+    This action returns the bytes of the font file last read.
+
+    Attribute: Returns The bytes, or undefined if nothing was read.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetBytes():GetSize()
+    end
+    */
+    action GetBytes returns ByteArray
+        return data
+    end
+
+    /*
+    This action returns true if the font has a table.
+
+    Attribute: Parameter tag The table's four-character tag, such as "glyf"
+    or "OS/2".
+
+    Attribute: Returns Whether the font has the table.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:HasTable("kern")
+    end
+    */
+    action HasTable(text tag) returns boolean
+        return tableOffsets:HasKey(tag)
+    end
+
+    /*
+    This action returns where a table starts in the font file's bytes.
+
+    Attribute: Parameter tag The table's four-character tag, such as "glyf".
+
+    Attribute: Returns The table's offset from the start of the file, or -1
+    if the font has no such table.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetTableOffset("head")
+    end
+    */
+    action GetTableOffset(text tag) returns integer
+        if tableOffsets:HasKey(tag)
+            return tableOffsets:GetValue(tag)
+        end
+        return -1
+    end
+
+    /*
+    This action returns how many bytes long a table is.
+
+    Attribute: Parameter tag The table's four-character tag, such as "glyf".
+
+    Attribute: Returns The table's length, or -1 if the font has no such
+    table.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetTableLength("head")
+    end
+    */
+    action GetTableLength(text tag) returns integer
+        if tableLengths:HasKey(tag)
+            return tableLengths:GetValue(tag)
+        end
+        return -1
+    end
+
+    /*
+    This action returns the glyph for a Unicode character, from the font's
+    character map. It prefers a map of all of Unicode (format 12), then one
+    of the Basic Multilingual Plane (format 4), then a trimmed range
+    (format 6), so characters beyond the Basic Multilingual Plane, such as
+    emoji, are found when the font maps them.
+
+    Attribute: Parameter codePoint The character's Unicode code point, such
+    as 65 for A.
+
+    Attribute: Returns The glyph number, or 0, the missing glyph, if the font
+    has none for the character.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetGlyph(65)
+    end
+    */
+    action GetGlyph(integer codePoint) returns integer
+        if glyphCache:HasKey(codePoint)
+            return glyphCache:GetValue(codePoint)
+        end
+        integer glyph = 0
+        if codePoint < 0 or characterMapOffset < 0
+            glyph = 0
+        elseif characterMapFormat = GROUP_MAP
+            glyph = GroupMapGlyph(codePoint)
+        elseif characterMapFormat = SEGMENT_MAP and codePoint < GLYPH_NUMBER_VALUES
+            glyph = SegmentMapGlyph(codePoint)
+        elseif characterMapFormat = TRIMMED_MAP
+            integer first = data:GetBigEndian16(characterMapOffset + TRIMMED_FIRST_CODE)
+            integer count = data:GetBigEndian16(characterMapOffset + TRIMMED_COUNT)
+            if codePoint >= first and codePoint < first + count
+                glyph = data:GetBigEndian16(characterMapOffset + TRIMMED_GLYPHS + (codePoint - first) * TRIMMED_ENTRY_SIZE)
+            end
+        end
+        if glyph >= fileInformation:GetGlyphCount()
+            glyph = 0
+        end
+        glyphCache:Set(codePoint, glyph)
+        return glyph
+    end
+
+    /*
+    This action finds a code point's glyph in a format 12 character map, by
+    a binary search of its groups, which are sorted by code.
+
+    Attribute: Parameter codePoint The character's code point.
+
+    Attribute: Returns The glyph number, or 0 if no group holds the code.
+    */
+    private action GroupMapGlyph(integer codePoint) returns integer
+        integer low = 0
+        integer high = data:GetBigEndian32(characterMapOffset + GROUP_COUNT) - 1
+        repeat while low <= high
+            integer middle = (low + high) / 2
+            integer record = characterMapOffset + GROUPS_START + middle * GROUP_SIZE
+            integer first = data:GetBigEndian32(record)
+            integer last = data:GetBigEndian32(record + GROUP_LAST_CODE)
+            if codePoint < first
+                high = middle - 1
+            elseif codePoint > last
+                low = middle + 1
+            else
+                return data:GetBigEndian32(record + GROUP_FIRST_GLYPH) + codePoint - first
+            end
+        end
+        return 0
+    end
+
+    /*
+    This action finds a code point's glyph in a format 4 character map: the
+    first segment whose end code is at or above the code holds it, if the
+    segment's start code is at or below it. The glyph is the code plus the
+    segment's delta, or, when the segment has a range offset, the number
+    found that far into the glyph array, plus the delta.
+
+    Attribute: Parameter codePoint The character's code point, below 65,536.
+
+    Attribute: Returns The glyph number, or 0 if no segment holds the code.
+    */
+    private action SegmentMapGlyph(integer codePoint) returns integer
+        integer segments = data:GetBigEndian16(characterMapOffset + SEGMENT_COUNT_TWICE) / SEGMENT_ENTRY_SIZE
+        integer ends = characterMapOffset + SEGMENT_END_CODES
+        integer starts = ends + segments * SEGMENT_ENTRY_SIZE + SEGMENT_PAD_SIZE
+        integer deltas = starts + segments * SEGMENT_ENTRY_SIZE
+        integer ranges = deltas + segments * SEGMENT_ENTRY_SIZE
+        integer segment = 0
+        repeat while segment < segments
+            integer entry = segment * SEGMENT_ENTRY_SIZE
+            if codePoint <= data:GetBigEndian16(ends + entry)
+                integer first = data:GetBigEndian16(starts + entry)
+                if codePoint < first
+                    return 0
+                end
+                integer delta = data:GetSignedBigEndian16(deltas + entry)
+                integer rangeOffset = data:GetBigEndian16(ranges + entry)
+                if rangeOffset = 0
+                    return WrapGlyph(codePoint + delta)
+                end
+                integer found = data:GetBigEndian16(ranges + entry + rangeOffset + (codePoint - first) * SEGMENT_ENTRY_SIZE)
+                if found = 0
+                    return 0
+                end
+                return WrapGlyph(found + delta)
+            end
+            segment = segment + 1
+        end
+        return 0
+    end
+
+    /*
+    This action wraps a glyph number around at 65,536, as a format 4 map's
+    deltas need.
+
+    Attribute: Parameter value The glyph number before wrapping, which may be
+    negative or 65,536 or more.
+
+    Attribute: Returns The glyph number, from 0 to 65,535.
+    */
+    private action WrapGlyph(integer value) returns integer
+        integer glyph = value mod GLYPH_NUMBER_VALUES
+        if glyph < 0
+            glyph = glyph + GLYPH_NUMBER_VALUES
+        end
+        return glyph
+    end
+
+    /*
+    This action returns how far a glyph moves the pen, from the hmtx table.
+
+    Attribute: Parameter glyph The glyph number.
+
+    Attribute: Returns The advance width, in font units (see
+    TrueTypeFileInformation:GetUnitsPerEm).
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        integer units = reader:GetAdvance(reader:GetGlyph(65))
+        output units * 12.0 / reader:GetFileInformation():GetUnitsPerEm()
+    end
+    */
+    action GetAdvance(integer glyph) returns integer
+        integer metrics = GetTableOffset(HORIZONTAL_METRICS_TABLE)
+        integer count = fileInformation:GetHorizontalMetricCount()
+        if metrics < 0 or count <= 0
+            return 0
+        end
+        if glyph >= 0 and glyph < count
+            return data:GetBigEndian16(metrics + glyph * METRIC_SIZE)
+        end
+        return data:GetBigEndian16(metrics + (count - 1) * METRIC_SIZE)
+    end
+
+    /*
+    This action returns where a glyph's outline starts in the glyf table,
+    from the loca table. A glyph with no outline, such as a space, starts
+    where the next glyph does; the location of the glyph after the last
+    gives where the outlines end.
+
+    Attribute: Parameter glyph The glyph number, from 0 up to the number of
+    glyphs.
+
+    Attribute: Returns The offset from the start of the glyf table, or -1 if
+    the font has no TrueType outlines.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        integer glyph = reader:GetGlyph(65)
+        output reader:GetGlyphLocation(glyph + 1) - reader:GetGlyphLocation(glyph)
+    end
+    */
+    action GetGlyphLocation(integer glyph) returns integer
+        integer locations = GetTableOffset(GLYPH_LOCATIONS_TABLE)
+        if locations < 0
+            return -1
+        end
+        if fileInformation:GetIndexToLocationTableFormat() = SHORT_LOCATIONS
+            return data:GetBigEndian16(locations + glyph * SHORT_LOCATION_SIZE) * SHORT_LOCATION_SCALE
+        end
+        return data:GetBigEndian32(locations + glyph * LONG_LOCATION_SIZE)
+    end
+
+    /*
+    This action returns the font's PostScript name, from its name table,
+    such as ArialMT. A Windows name is preferred.
+
+    Attribute: Returns The name, or an empty text if the font has none.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetPostScriptName()
+    end
+    */
+    action GetPostScriptName returns text
+        return postScriptName
+    end
+
+    /*
+    This action returns the box that holds every glyph of the font, from the
+    head table, as a new array of four numbers: the smallest X, the smallest
+    Y, the largest X and the largest Y.
+
+    Attribute: Returns The four numbers, in font units.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.Containers.Integer32BitArray
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        Integer32BitArray box = reader:GetBoundingBox()
+        output box:Get(2) - box:Get(0)
+    end
+    */
+    action GetBoundingBox returns Integer32BitArray
+        Integer32BitArray box
+        box:SetSize(4)
+        box:Set(0, fileInformation:GetXMinimum():GetFontUnit())
+        box:Set(1, fileInformation:GetYMinimum():GetFontUnit())
+        box:Set(2, fileInformation:GetXMaximum():GetFontUnit())
+        box:Set(3, fileInformation:GetYMaximum():GetFontUnit())
+        return box
+    end
+
+    /*
+    This action returns true if the font's license allows embedding it in a
+    document, as its OS/2 table's embedding flags (fsType) say: every license
+    but restricted license embedding does, at least for previewing and
+    printing. A font without an OS/2 table may be embedded.
+
+    Attribute: Returns True if the font may be embedded.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:MayEmbed()
+    end
+    */
+    action MayEmbed returns boolean
+        return fileInformation:GetEmbeddingFlags() mod EMBEDDING_LICENSE_VALUES not= RESTRICTED_LICENSE
+    end
+
+    /*
+    This action says whether a table directory starts with a font's version.
+
+    Attribute: Parameter start Where the table directory starts.
+
+    Attribute: Returns Whether the version is one a font may have.
+    */
+    private action IsFontVersion(integer start) returns boolean
+        text tag = Tag(start)
+        return data:GetBigEndian32(start) = TRUE_TYPE_VERSION or tag = OPEN_TYPE_TAG or tag = APPLE_TRUE_TYPE_TAG
+    end
+
+    /*
+    This action reads the header of a TrueType collection, with each font's
+    table directory and style names, which it keeps in the collection
+    records (see TrueTypeFileInformation:GetTrueTypeCollectionRecords), and
+    sets the face count.
+
+    Attribute: Parameter face The number of the face to read.
+
+    Attribute: Returns Where that face's table directory starts, or -1 if
+    the collection has no face with that number.
+    */
+    private action ReadCollection(integer face) returns integer
+        integer count = 0
+        if data:GetSize() >= COLLECTION_OFFSETS
+            count = data:GetBigEndian32(COLLECTION_FONT_COUNT)
+        end
+        /*
+            A damaged header may claim more fonts than it has offsets for.
+        */
+        integer room = (data:GetSize() - COLLECTION_OFFSETS) / OFFSET_SIZE
+        if count < 0 or count > room
+            count = room
+        end
+        if count < 0
+            count = 0
+        end
+        faceCount = count
+        trueTypeTable:SetNumberOfFontsInCollection(count)
         Array<integer> offsetTable
         Array<TrueTypeCollectionData> collectionTables = trueTypeTable:GetCollectionTables()
-
         integer i = 0
-        repeat while i < numberOfFontsInCollection
-            TrueTypeCollectionData data
-            integer value = byteReader:NextInteger()
-            offsetTable:Add(value)
-            collectionTables:Add(data)
+        repeat while i < count
+            offsetTable:Add(data:GetBigEndian32(COLLECTION_OFFSETS + i * OFFSET_SIZE))
             i = i + 1
         end
-
         trueTypeTable:SetOffsetTable(offsetTable)
-
-        if majorVersionNumber = 2
-            integer digitalSignatureTag = byteReader:NextInteger()
-            integer digitalSignatureLength = byteReader:NextInteger()
-            integer digitalSignatureOffset = byteReader:NextInteger()
-        end
-
-        //iterate over all the fonts in the file numberOfFontsInCollection
         i = 0
-        repeat while i < numberOfFontsInCollection
-            TrueTypeCollectionData data = collectionTables:Get(i)
-            byteReader:SetPosition(offsetTable:Get(i))
-            i = i + 1
-            integer scalertype = byteReader:NextIntegerConvertFromUnsigned()
-            fileInformation:SetScalerType(scalertype)
-            //output "Scaler type is: " + scalertype
-
-            fileInformation:SetNumberOfTables(byteReader:NextTwoByteUnsignedInteger())
-            fileInformation:SetSearchRange(byteReader:NextTwoByteUnsignedInteger())
-            fileInformation:SetEntrySelector(byteReader:NextTwoByteUnsignedInteger())
-            fileInformation:SetRangeShift(byteReader:NextTwoByteUnsignedInteger())
-
-            integer j = 0
-            repeat while j < fileInformation:GetNumberOfTables()
-                // these tables exist for every font, need to save them per font
-                text tag = byteReader:NextTextRead(4)
-                integer checksum = byteReader:NextIntegerConvertFromUnsigned()
-                integer offset = byteReader:NextIntegerConvertFromUnsigned()
-                integer length = byteReader:NextIntegerConvertFromUnsigned()
-
-                fileInformation:AddFontTableDirectoryEntry(tag, checksum, offset, length)
-                if tag = "cmap"
-                    // reads character map table into hash table from CharacterMap class
-                    ReadCharacterMapTable(byteReader, offset)
-                elseif tag = "head"
-                    // reads head table into hash table from GlobalFontInformationFlags class
-                    ReadGlobalFontInformationTable(byteReader, offset)
-                elseif tag = "kern"
-                    // saves offset in file where kern table begins
-                    ReadKerningTable(byteReader, offset)
-                elseif tag = "glyf"
-                    // saves offset in file where glyf table begins
-                    fileInformation:SetGlyphOutlineTablePosition(offset)
-                elseif tag = "loca"
-                    // saves offset in file where loca table begins
-                    fileInformation:SetGlyphDataLocationTablePosition(offset)
-                elseif tag = "hhea"
-                    // reads the hhea table, primarily used for maximum ascent and descent of a font
-                    ReadHorizontalHeaderTable(byteReader, offset)
-                elseif tag = "name"
-                    // reads the name table, used to get human-readable text about the font, such as style name (i.e. bold)
-                    ReadNameTable(byteReader, offset, data:GetNameRecords())
+        repeat while i < count
+            TrueTypeCollectionData font
+            collectionTables:Add(font)
+            tableOffsets:Empty()
+            tableLengths:Empty()
+            integer start = offsetTable:Get(i)
+            if start >= 0 and start + DIRECTORY_HEADER_SIZE <= data:GetSize() and IsFontVersion(start)
+                ReadDirectory(start)
+                ReadTables()
+                if HasTable(NAMING_TABLE)
+                    ReadStyleNames(GetTableOffset(NAMING_TABLE), font:GetNameRecords())
                 end
-                j = j + 1
             end
-            data:SetAllTrueTypeInformation(fileInformation)
+            font:SetAllTrueTypeInformation(fileInformation)
+            i = i + 1
         end
-
         trueTypeTable:SetCollectionTables(collectionTables)
         fileInformation:SetTrueTypeCollectionRecords(trueTypeTable)
+        if face >= 0 and face < count
+            return offsetTable:Get(face)
+        end
+        return -1
     end
 
     /*
-    This action reads the name table of the ttf or ttc file. Useful primarily
-    when dealing with the ttc files, as it allows us to differentiate between
-    styles of a font in the collection (such as bold, light, etc.). For more
-    information on the variables in this action, see the "name" table documentation
-    on the Microsoft TrueType website.
+    This action reads a font's table directory: where each table starts and
+    how long it is.
+
+    Attribute: Parameter start Where the directory starts: 0 for a single
+    font, or a font's offset in a collection.
     */
-    private action ReadNameTable(ByteReader byteReader, integer nameTableOffset, Array<NameRecord> records)
-        integer previousPosition = byteReader:GetPosition()
-        byteReader:SetPosition(nameTableOffset)
-        integer format = byteReader:NextTwoByteUnsignedInteger()
-        integer numberOfNameRecords = byteReader:NextTwoByteUnsignedInteger()
-        integer stringOffset = byteReader:NextTwoByteUnsignedInteger()
+    private action ReadDirectory(integer start)
+        fileInformation:SetScalerType(data:GetBigEndian32(start))
+        integer tableCount = data:GetBigEndian16(start + DIRECTORY_TABLE_COUNT)
+        fileInformation:SetNumberOfTables(tableCount)
+        fileInformation:SetSearchRange(data:GetBigEndian16(start + DIRECTORY_SEARCH_RANGE))
+        fileInformation:SetEntrySelector(data:GetBigEndian16(start + DIRECTORY_ENTRY_SELECTOR))
+        fileInformation:SetRangeShift(data:GetBigEndian16(start + DIRECTORY_RANGE_SHIFT))
         integer i = 0
-
-        integer platformID = 0
-        integer platformSpecificID = 0
-        integer languageID = 0
-        integer nameID = 0
-        integer length = 0
-        integer offset = 0
-
-        repeat while i < numberOfNameRecords
-            NameRecord nameRecord
-            platformID = byteReader:NextTwoByteUnsignedInteger()
-            platformSpecificID = byteReader:NextTwoByteUnsignedInteger()
-            languageID = byteReader:NextTwoByteUnsignedInteger()
-            nameID = byteReader:NextTwoByteUnsignedInteger()
-            length = byteReader:NextTwoByteUnsignedInteger()
-            offset = byteReader:NextTwoByteUnsignedInteger()
-
-            if nameID = 2       // this is the string that contains the style name, so add it to the record
-                nameRecord:SetFileFormat(format)
-                nameRecord:SetNumberOfNameRecords(numberOfNameRecords)
-                nameRecord:SetStringOffset(stringOffset)
-                nameRecord:SetPlatformID(platformID)
-                nameRecord:SetPlatformSpecificID(platformSpecificID)
-                nameRecord:SetLanguageID(languageID)
-                nameRecord:SetNameID(nameID)
-                nameRecord:SetWordLength(length)
-                nameRecord:SetOffsetToWord(offset)
-                text word = ""
-                integer currentPosition = byteReader:GetPosition()
-                byteReader:SetPosition(nameTableOffset + stringOffset + offset)
-                
-                if(platformID = 3 or platformID = 0) 
-                    word = byteReader:NextTextReadUnicode(length)
-                else 
-                    word = byteReader:NextTextRead(length)
-                end
-                
-                nameRecord:SetFontStyleName(word)
-
-                records:Add(nameRecord)
-
-                byteReader:SetPosition(currentPosition)
+        repeat while i < tableCount and start + DIRECTORY_HEADER_SIZE + (i + 1) * TABLE_RECORD_SIZE <= data:GetSize()
+            integer record = start + DIRECTORY_HEADER_SIZE + i * TABLE_RECORD_SIZE
+            text tag = Tag(record)
+            integer offset = data:GetBigEndian32(record + RECORD_OFFSET)
+            integer length = data:GetBigEndian32(record + RECORD_LENGTH)
+            fileInformation:AddFontTableDirectoryEntry(tag, data:GetBigEndian32(record + RECORD_CHECK_VALUE), offset, length)
+            /*
+                A table that runs past the end of the bytes, as in a cut-off
+                file, is treated as missing.
+            */
+            if offset >= 0 and length >= 0 and offset + length <= data:GetSize()
+                tableOffsets:Set(tag, offset)
+                tableLengths:Set(tag, length)
             end
             i = i + 1
         end
-
-        byteReader:SetPosition(previousPosition)
     end
 
     /*
-        Called by FontFileReader:Load() action.
-
-        Reads entire file using class variable byteReader and saves all
-        necessary information to fileInformation object from TrueTypeFileInformation 
-        class, which includes the character map, global font information table, 
-        glyph offset location table, and kern table. 
+    This action reads the tables the directory lists into the file
+    information: head, hhea, maxp, OS/2, post, name, cmap and kern, and notes
+    where glyf and loca start.
     */
-    private action GetRecords
-        if byteReader:CheckIfTrueTypeCollection()   // For .ttc files
-            GetTrueTypeCollectionRecords()
-        else    // .ttf file
-            fileInformation:SetTrueTypeCollectionFlag(false)
-            if byteReader:HasNextInteger()
-                integer scalertype = byteReader:NextIntegerConvertFromUnsigned()
-                fileInformation:SetScalerType(scalertype)
-                fileInformation:SetNumberOfTables(byteReader:NextTwoByteUnsignedInteger())
-                fileInformation:SetSearchRange(byteReader:NextTwoByteUnsignedInteger())
-                fileInformation:SetEntrySelector(byteReader:NextTwoByteUnsignedInteger())
-                fileInformation:SetRangeShift(byteReader:NextTwoByteUnsignedInteger())
-
-                integer i = 0
-                repeat while i < fileInformation:GetNumberOfTables()
-
-                    text tag = byteReader:NextTextRead(4)
-                    integer checksum = byteReader:NextIntegerConvertFromUnsigned()
-                    integer offset = byteReader:NextIntegerConvertFromUnsigned()
-                    integer length = byteReader:NextIntegerConvertFromUnsigned()
-
-                    fileInformation:AddFontTableDirectoryEntry(tag, checksum, offset, length)
-                    if tag = "cmap"
-                        // reads character map table into hash table from CharacterMap class
-                        ReadCharacterMapTable(byteReader, offset)
-                    elseif tag = "head"
-                        // reads head table into hash table from GlobalFontInformationFlags class
-                        ReadGlobalFontInformationTable(byteReader, offset)
-                    elseif tag = "kern"
-                        // saves offset in file where kern table begins
-                        ReadKerningTable(byteReader, offset)
-                    elseif tag = "glyf"
-                        // saves offset in file where glyf table begins
-                        fileInformation:SetGlyphOutlineTablePosition(offset)
-                    elseif tag = "loca"
-                        // saves offset in file where loca table begins
-                        fileInformation:SetGlyphDataLocationTablePosition(offset)
-                    elseif tag = "hhea"
-                        ReadHorizontalHeaderTable(byteReader, offset)
-                    end
-                    i = i + 1
-                end
+    private action ReadTables
+        if HasTable(HEADER_TABLE)
+            ReadHeader(GetTableOffset(HEADER_TABLE))
+        end
+        if HasTable(HORIZONTAL_HEADER_TABLE)
+            integer header = GetTableOffset(HORIZONTAL_HEADER_TABLE)
+            fileInformation:SetHorizontalHeaderTablePosition(header)
+            fileInformation:SetMaximumAscent(data:GetSignedBigEndian16(header + HHEA_ASCENDER))
+            fileInformation:SetMaximumDescent(data:GetSignedBigEndian16(header + HHEA_DESCENDER))
+            fileInformation:SetLineGap(data:GetSignedBigEndian16(header + HHEA_LINE_GAP))
+            fileInformation:SetHorizontalMetricCount(data:GetBigEndian16(header + HHEA_METRIC_COUNT))
+        end
+        if HasTable(MAXIMUM_PROFILE_TABLE)
+            fileInformation:SetGlyphCount(data:GetBigEndian16(GetTableOffset(MAXIMUM_PROFILE_TABLE) + MAXP_GLYPH_COUNT))
+        end
+        ReadMetrics()
+        ReadPostScriptTable()
+        if HasTable(NAMING_TABLE)
+            integer names = GetTableOffset(NAMING_TABLE)
+            postScriptName = ReadName(names, POSTSCRIPT_NAME_ID)
+            fullName = ReadName(names, FULL_NAME_ID)
+            familyName = ReadName(names, TYPOGRAPHIC_FAMILY_NAME_ID)
+            if familyName:IsEmpty()
+                familyName = ReadName(names, FAMILY_NAME_ID)
             end
+            styleName = ReadName(names, TYPOGRAPHIC_STYLE_NAME_ID)
+            if styleName:IsEmpty()
+                styleName = ReadName(names, STYLE_NAME_ID)
+            end
+        end
+        if HasTable(CHARACTER_MAP_TABLE)
+            ChooseCharacterMap(GetTableOffset(CHARACTER_MAP_TABLE))
+        end
+        if HasTable(KERNING_TABLE)
+            ReadKerning(GetTableOffset(KERNING_TABLE))
+        end
+        if HasTable(GLYPH_OUTLINES_TABLE)
+            fileInformation:SetGlyphOutlineTablePosition(GetTableOffset(GLYPH_OUTLINES_TABLE))
+        end
+        if HasTable(GLYPH_LOCATIONS_TABLE)
+            fileInformation:SetGlyphDataLocationTablePosition(GetTableOffset(GLYPH_LOCATIONS_TABLE))
         end
     end
 
     /*
-    This action will return the Bezier curve glyph points of a given character. 
+    This action reads the head table: the units per em, the dates, the
+    bounding box of all glyphs, the flags and the loca table's format.
+
+    Attribute: Parameter header Where the head table starts.
+    */
+    private action ReadHeader(integer header)
+        fileInformation:SetGlobalFontInformationFlags(data:GetBigEndian16(header + HEAD_FLAGS))
+        fileInformation:SetUnitsPerEm(data:GetBigEndian16(header + HEAD_UNITS_PER_EM))
+        fileInformation:SetCreatedDate(ReadDate(header + HEAD_CREATED))
+        fileInformation:SetLastChangedDate(ReadDate(header + HEAD_MODIFIED))
+        Signed16BitFontUnit xMinimum
+        Signed16BitFontUnit yMinimum
+        Signed16BitFontUnit xMaximum
+        Signed16BitFontUnit yMaximum
+        xMinimum:SetFontUnit(data:GetSignedBigEndian16(header + HEAD_X_MIN))
+        yMinimum:SetFontUnit(data:GetSignedBigEndian16(header + HEAD_Y_MIN))
+        xMaximum:SetFontUnit(data:GetSignedBigEndian16(header + HEAD_X_MAX))
+        yMaximum:SetFontUnit(data:GetSignedBigEndian16(header + HEAD_Y_MAX))
+        fileInformation:SetXMinimum(xMinimum)
+        fileInformation:SetYMinimum(yMinimum)
+        fileInformation:SetXMaximum(xMaximum)
+        fileInformation:SetYMaximum(yMaximum)
+        styleFlags = data:GetBigEndian16(header + HEAD_MAC_STYLE)
+        fileInformation:SetMacStyleFlags(styleFlags)
+        fileInformation:SetLowestRecommendedPixelsPerEm(data:GetBigEndian16(header + HEAD_LOWEST_PIXELS_PER_EM))
+        fileInformation:SetFontDirectionHint(data:GetSignedBigEndian16(header + HEAD_DIRECTION_HINT))
+        fileInformation:SetIndexToLocationTableFormat(data:GetSignedBigEndian16(header + HEAD_LOCATION_FORMAT))
+    end
+
+    /*
+    This action reads a date from the head table: a signed 8-byte count of
+    seconds since 12:00 midnight, January 1, 1904.
+
+    Attribute: Parameter at Where the date's first byte is.
+
+    Attribute: Returns The count of seconds.
+    */
+    private action ReadDate(integer at) returns BigInteger
+        BigInteger date
+        date:SetValue(data:TextFromEightBytes(data:Get(at), data:Get(at + 1), data:Get(at + 2), data:Get(at + 3), data:Get(at + 4), data:Get(at + 5), data:Get(at + 6), data:Get(at + 7)), 10)
+        return date
+    end
+
+    /*
+    This action reads the weight class, cap height and embedding flags from
+    the OS/2 table. A font without the table is taken as regular weight,
+    embeddable, with its cap height at its ascender.
+    */
+    private action ReadMetrics
+        fileInformation:SetWeightClass(fileInformation:REGULAR_WEIGHT)
+        fileInformation:SetEmbeddingFlags(0)
+        fileInformation:SetCapHeight(fileInformation:GetMaximumAscent())
+        if not HasTable(OS2_METRICS_TABLE)
+            return now
+        end
+        integer metrics = GetTableOffset(OS2_METRICS_TABLE)
+        fileInformation:SetWeightClass(data:GetBigEndian16(metrics + OS2_WEIGHT_CLASS))
+        fileInformation:SetEmbeddingFlags(data:GetBigEndian16(metrics + OS2_EMBEDDING_FLAGS))
+        if data:GetBigEndian16(metrics) >= OS2_CAP_HEIGHT_VERSION and GetTableLength(OS2_METRICS_TABLE) >= OS2_CAP_HEIGHT_SIZE
+            fileInformation:SetCapHeight(data:GetSignedBigEndian16(metrics + OS2_CAP_HEIGHT))
+        end
+    end
+
+    /*
+    This action reads the italic angle and whether the font is fixed pitch
+    from the post table. A font without the table is upright and not fixed
+    pitch.
+    */
+    private action ReadPostScriptTable
+        fileInformation:SetItalicAngle(0)
+        fileInformation:SetFixedPitch(false)
+        if not HasTable(POSTSCRIPT_TABLE)
+            return now
+        end
+        integer post = GetTableOffset(POSTSCRIPT_TABLE)
+        fileInformation:SetItalicAngle(data:GetSignedBigEndian16(post + POST_ITALIC_ANGLE) + data:GetBigEndian16(post + POST_ITALIC_FRACTION) / FIXED_POINT_ONE)
+        fileInformation:SetFixedPitch(data:GetBigEndian32(post + POST_FIXED_PITCH) not= 0)
+    end
+
+    /*
+    This action reads one of the font's names from its name table. A
+    Windows name is used as soon as it is found; otherwise the last name
+    with the number is kept.
+
+    Attribute: Parameter names Where the name table starts.
+
+    Attribute: Parameter nameIdentifier The name's number, such as 6 for the
+    PostScript name.
+
+    Attribute: Returns The name, or an empty text if the table has none.
+    */
+    private action ReadName(integer names, integer nameIdentifier) returns text
+        text result = ""
+        integer count = data:GetBigEndian16(names + NAME_COUNT)
+        integer strings = names + data:GetBigEndian16(names + NAME_STRINGS)
+        integer i = 0
+        repeat while i < count
+            integer record = names + NAME_HEADER_SIZE + i * NAME_RECORD_SIZE
+            if data:GetBigEndian16(record + NAME_RECORD_ID) = nameIdentifier
+                integer platform = data:GetBigEndian16(record)
+                result = NameText(platform, strings + data:GetBigEndian16(record + NAME_RECORD_OFFSET), data:GetBigEndian16(record + NAME_RECORD_LENGTH))
+                if platform = WINDOWS_PLATFORM
+                    return result
+                end
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action reads every style name (name number 2) in the name table
+    into records, as a collection keeps them, to tell its fonts apart.
+
+    Attribute: Parameter names Where the name table starts.
+
+    Attribute: Parameter records The records the names are added to.
+    */
+    private action ReadStyleNames(integer names, Array<NameRecord> records)
+        integer format = data:GetBigEndian16(names)
+        integer count = data:GetBigEndian16(names + NAME_COUNT)
+        integer stringOffset = data:GetBigEndian16(names + NAME_STRINGS)
+        integer i = 0
+        repeat while i < count
+            integer record = names + NAME_HEADER_SIZE + i * NAME_RECORD_SIZE
+            if data:GetBigEndian16(record + NAME_RECORD_ID) = STYLE_NAME_ID
+                NameRecord nameRecord
+                integer platform = data:GetBigEndian16(record)
+                integer length = data:GetBigEndian16(record + NAME_RECORD_LENGTH)
+                integer offset = data:GetBigEndian16(record + NAME_RECORD_OFFSET)
+                nameRecord:SetFileFormat(format)
+                nameRecord:SetNumberOfNameRecords(count)
+                nameRecord:SetStringOffset(stringOffset)
+                nameRecord:SetPlatformID(platform)
+                nameRecord:SetPlatformSpecificID(data:GetBigEndian16(record + NAME_RECORD_ENCODING))
+                nameRecord:SetLanguageID(data:GetBigEndian16(record + NAME_RECORD_LANGUAGE))
+                nameRecord:SetNameID(STYLE_NAME_ID)
+                nameRecord:SetWordLength(length)
+                nameRecord:SetOffsetToWord(offset)
+                nameRecord:SetFontStyleName(NameText(platform, names + stringOffset + offset, length))
+                records:Add(nameRecord)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+    This action reads a name's characters: UTF-16 for the Unicode and
+    Windows platforms, one byte a character for others.
+
+    Attribute: Parameter platform The name's platform.
+
+    Attribute: Parameter at Where the name's first byte is.
+
+    Attribute: Parameter length How many bytes the name takes.
+
+    Attribute: Returns The name.
+    */
+    private action NameText(integer platform, integer at, integer length) returns text
+        TextBuilder builder
+        text characters = ""
+        if platform = WINDOWS_PLATFORM or platform = UNICODE_PLATFORM
+            integer k = 0
+            repeat while k + 1 < length
+                builder:Append(characters:GetUnicodeValue(data:GetBigEndian16(at + k)))
+                k = k + UTF16_UNIT_SIZE
+            end
+        else
+            builder:Append(data:GetAsciiText(at, length))
+        end
+        return builder:ToText()
+    end
+
+    /*
+    This action chooses the character map GetGlyph uses: a Unicode map of
+    all of Unicode (format 12) if the font has one, else one of the Basic
+    Multilingual Plane (format 4), else a trimmed range (format 6).
+
+    Attribute: Parameter map Where the cmap table starts.
+    */
+    private action ChooseCharacterMap(integer map)
+        characterMapOffset = -1
+        characterMapFormat = NO_MAP
+        integer count = data:GetBigEndian16(map + CMAP_COUNT)
+        integer i = 0
+        repeat while i < count
+            integer record = map + CMAP_HEADER_SIZE + i * ENCODING_RECORD_SIZE
+            integer platform = data:GetBigEndian16(record)
+            integer encoding = data:GetBigEndian16(record + ENCODING_RECORD_ENCODING)
+            integer offset = map + data:GetBigEndian32(record + ENCODING_RECORD_OFFSET)
+            integer format = data:GetBigEndian16(offset)
+            boolean unicode = platform = UNICODE_PLATFORM or (platform = WINDOWS_PLATFORM and (encoding = WINDOWS_BASIC_PLANE or encoding = WINDOWS_FULL_UNICODE))
+            if unicode and FormatRank(format) > FormatRank(characterMapFormat)
+                characterMapOffset = offset
+                characterMapFormat = format
+            end
+            i = i + 1
+        end
+        if characterMapOffset >= 0
+            fileInformation:SetCharacterMapTablePosition(characterMapOffset + FORMAT_SIZE, characterMapFormat)
+        end
+    end
+
+    /*
+    This action says how much a character map's format is preferred.
+
+    Attribute: Parameter format The format, such as 4.
+
+    Attribute: Returns 3 for format 12, 2 for format 4, 1 for format 6, and 0
+    for formats GetGlyph doesn't read.
+    */
+    private action FormatRank(integer format) returns integer
+        if format = GROUP_MAP
+            return 3
+        elseif format = SEGMENT_MAP
+            return 2
+        elseif format = TRIMMED_MAP
+            return 1
+        end
+        return 0
+    end
+
+    /*
+    This action reads the kerning pairs of a version 0 kern table's format 0
+    subtables into the kerning table.
+
+    Attribute: Parameter kerning Where the kern table starts.
+    */
+    private action ReadKerning(integer kerning)
+        fileInformation:SetKerningSubtablePosition(kerning)
+        if data:GetBigEndian16(kerning) not= KERNING_VERSION
+            return now
+        end
+        integer count = data:GetBigEndian16(kerning + KERNING_SUBTABLE_COUNT)
+        integer at = kerning + KERNING_SUBTABLES
+        integer i = 0
+        repeat while i < count and at + KERNING_PAIRS <= data:GetSize()
+            integer length = data:GetBigEndian16(at + KERNING_SUBTABLE_LENGTH)
+            integer format = data:GetBigEndian16(at + KERNING_COVERAGE) / KERNING_FORMAT_SCALE
+            if format = KERNING_PAIR_LIST
+                integer pairs = data:GetBigEndian16(at + KERNING_PAIR_COUNT)
+                integer pair = 0
+                repeat while pair < pairs
+                    integer entry = at + KERNING_PAIRS + pair * KERNING_PAIR_SIZE
+                    kerningTable:Add(data:GetBigEndian16(entry), data:GetBigEndian16(entry + KERNING_PAIR_RIGHT), data:GetSignedBigEndian16(entry + KERNING_PAIR_VALUE))
+                    pair = pair + 1
+                end
+            end
+            if length <= 0
+                return now
+            end
+            at = at + length
+            i = i + 1
+        end
+    end
+
+    /*
+    This action reads four bytes of the font as a table tag, such as "glyf".
+
+    Attribute: Parameter at Where the tag starts.
+
+    Attribute: Returns The tag.
+    */
+    private action Tag(integer at) returns text
+        return data:GetAsciiText(at, TAG_SIZE)
+    end
+
+    /*
+    This action will return the Bezier curve glyph points of a given character.
     If the character has already been read, it gets the points from the character
     map. Otherwise, it will get the data from the font file.
 
@@ -346,27 +1649,15 @@ class FontFileReader
     Attribute: Returns Returns the Bezier curve glyph points of the character.
 
     Attribute: Example
+    use Libraries.Game.Graphics.Fonts.all
+    use Libraries.System.File
 
-        use Libraries.Game.Graphics.Fonts.all
-        use Libraries.Game.Game
-        use Libraries.System.File
-
-        class Main is Game
-            action Main
-                StartGame()
-            end
-
-            action CreateGame
-                FontFileReader reader
-                File file
-                BezierCurveGlyphPoints points
-                // This is the directory for fonts on Mac
-                file:SetWorkingDirectory("/Library/Fonts")
-                file:SetPath("Arial.ttf")
-                reader:Load(file)
-                points = reader:GetCharacterGlyphPoints("a")
-            end
-        end
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        BezierCurveGlyphPoints points = reader:GetCharacterGlyphPoints("a")
+    end
     */
     action GetCharacterGlyphPoints(text character) returns BezierCurveGlyphPoints
         if not (character:GetSize() = 1)
@@ -375,7 +1666,7 @@ class FontFileReader
 
         BezierCurveGlyphPoints glyphPoints
 
-        if character = " " 
+        if character = " "
             return glyphPoints
         end
 
@@ -389,733 +1680,271 @@ class FontFileReader
     end
 
     /*
-        called by:
-        DrawCharacters in MainGame (commented out)
-        GetCharacterGlyph in FontFileReader (above)
+    This action reads the outline of a character's glyph from the glyf
+    table and keeps it in the character map.
 
-        Locates and reads Bezier curve glyph points that outline the character glyph.
+    Attribute: Parameter character The character.
 
-        Attribute: Parameter characterCode - integer ASCII value of character (value paired 
-        with character in character map)
-
-        Attribute: Returns BezierCurveGlyphPoints object containing information
-        about a glyph's Bezier Curve outline
+    Attribute: Returns The glyph's outline, empty if the glyph has none.
     */
     private action GetCharacterGlyphPointsFromFile(text character) returns BezierCurveGlyphPoints
         BezierCurveGlyphPoints glyphPoints
-        integer characterCode = character:GetUnicodeInteger(0)
-
-        integer glyphLocationTableIndex = FindCharacterGlyphIndex(characterCode, byteReader, fileInformation:GetCharacterMapTablePosition(), fileInformation:GetCharacterMapFormat())
-        
-        integer glyphTableOffset = 0
-        check
-            glyphTableOffset = GetGlyphOffset(glyphLocationTableIndex, byteReader, fileInformation:GetGlyphDataLocationTablePosition())
-        detect e
-            glyphTableOffset = 0
+        integer glyph = GetGlyph(character:GetUnicodeInteger(0))
+        integer location = GetGlyphLocation(glyph)
+        if location < 0
+            return glyphPoints
         end
-
-        characterMap:SetGlyphIndexAndOffset(character, glyphLocationTableIndex, glyphTableOffset)
-
-        check 
-            glyphPoints = ReadGlyphPoints(byteReader, glyphTableOffset + fileInformation:GetGlyphOutlineTablePosition())
+        characterMap:SetGlyphIndexAndOffset(character, glyph, location)
+        if GetGlyphLocation(glyph + 1) <= location
+            characterMap:SetGlyphPoints(character, glyphPoints)
+            return glyphPoints
+        end
+        check
+            glyphPoints = ReadGlyphPoints(fileInformation:GetGlyphOutlineTablePosition() + location)
         detect e is Error
             return glyphPoints
         end
         characterMap:SetGlyphPoints(character, glyphPoints)
-
         return glyphPoints
     end
 
     /*
-        Uses character map and passed character code to look up glyph index in 
-        glyph offset location table.
+    This action converts a F2Dot14 number, a 16-bit number with a signed
+    2-bit whole part and a 14-bit fraction, as composite glyphs give their
+    scales.
 
-        Attribute: Parameter characterCode - ASCII value of character
+    Attribute: Parameter scale The number as a signed 16-bit integer.
 
-        Attribute: Parameter byteReader - used to traverse through the binary
-        TrueType file
-
-        Attribute: Parameter characterMapTablePosition - byteReader position 
-        of character map table in TrueType file
-
-        Attribute: Parameter characterMapFormat - format of charcter map (must
-        be 4)
-
-        Attribute: Returns integer index of character in character map table?
-
-        Attribute: example call: 
-        integer index = FindCharacterGlyphIndex(characterCode, byteReader, fileInformation:GetCharacterMapTablePosition(), fileInformation:GetCharacterMapFormat())
-    */
-    private action FindCharacterGlyphIndex(integer characterCode, ByteReader byteReader, integer characterMapTablePosition, integer characterMapFormat) returns integer
-        byteReader:SetPosition(characterMapTablePosition)
-
-        // default is glyph not found
-        integer glyphLocationTableIndex = 0
-
-        if characterMapFormat = 4
-            integer length = byteReader:NextTwoByteUnsignedInteger()
-            integer language = byteReader:NextTwoByteUnsignedInteger()
-            integer segmentCountTimesTwo = byteReader:NextTwoByteUnsignedInteger()
-            integer segmentCount = segmentCountTimesTwo / 2
-            integer searchRange = byteReader:NextTwoByteUnsignedInteger()
-            integer entrySelector = byteReader:NextTwoByteUnsignedInteger()
-            integer rangeShift = byteReader:NextTwoByteUnsignedInteger()
-            
-            integer i = 0
-            integer position = -1
-            integer endCharacterCode = -1
-            
-            repeat while i < segmentCount 
-                endCharacterCode = byteReader:NextTwoByteUnsignedInteger()
-                if endCharacterCode >= characterCode and position = -1   // set the first segment found, keep iterating to advance file reader enough
-                    position = i
-                end
-                i = i + 1
-            end
-            
-            integer pad = byteReader:NextTwoByteUnsignedInteger()
-
-            if position = -1 // character not in the font, return missing character index
-                return glyphLocationTableIndex
-            else
-                integer startCharacterCode = -1
-                byteReader:SkipBytes(position * 2)  // array of 16 bit startCharacterCodes, we need to jump to the proper index
-                startCharacterCode = byteReader:NextTwoByteUnsignedInteger()
-                byteReader:SkipBytes((segmentCount - position - 1) * 2)
-                
-                if startCharacterCode <= characterCode  // character should be present, find it
-                    integer idDelta = -1
-                    integer idRangeOffset = -1
-
-                    byteReader:SkipBytes(position * 2)
-                    idDelta = byteReader:NextTwoByteUnsignedInteger()
-                    byteReader:SkipBytes((segmentCount - position - 1) * 2)
-                    
-                    byteReader:SkipBytes(position * 2)
-                    integer idRangeOffsetPosition = byteReader:GetPosition()
-                    idRangeOffset = byteReader:NextTwoByteUnsignedInteger()
-                    
-                    if idRangeOffset not= 0 // this case not working right
-                        integer glyphIndexAddress = idRangeOffset + 2 * (characterCode - startCharacterCode) + idRangeOffsetPosition
-                        byteReader:SetPosition(glyphIndexAddress)
-                        integer glyphID = byteReader:NextTwoByteUnsignedInteger()
-                        if glyphID = 0
-                            return glyphLocationTableIndex
-                        else
-                            glyphLocationTableIndex = (idDelta + glyphID) mod 65536
-                        end
-                    else
-                        glyphLocationTableIndex = (idDelta + characterCode) mod 65536
-                    end
-                else        // character not in the font file, return missing character index
-                    return glyphLocationTableIndex
-                end
-            end
-
-        elseif characterMapFormat = 6
-            integer tableLength = byteReader:NextTwoByteUnsignedInteger()
-            integer languageCode = byteReader:NextTwoByteUnsignedInteger()
-            integer firstCharacterCode = byteReader:NextTwoByteUnsignedInteger()
-            integer entryCount = byteReader:NextTwoByteUnsignedInteger()
-            
-            integer endCharacterCode = firstCharacterCode + entryCount
-
-            if characterCode < firstCharacterCode or characterCode > endCharacterCode
-                glyphLocationTableIndex = 0
-            else
-                integer offset = characterCode - firstCharacterCode
-                byteReader:SkipBytes(offset*2)      // each entry in the table is two bytes
-                glyphLocationTableIndex = byteReader:NextTwoByteUnsignedInteger()
-            end
-
-        elseif characterMapFormat = 12 
-            integer formatDecimal = byteReader:NextTwoByteUnsignedInteger() // format 12 files have an additional 2 bytes of info for the format that wasn't read before, so need to advance file
-            integer tableLength = byteReader:NextInteger()
-            integer languageCode = byteReader:NextInteger()
-            integer numberOfGroups = byteReader:NextInteger()
-
-            integer startCharacterCode = 0
-            integer endCharacterCode = 0
-            integer startGlyphID = 0
-            integer i = 0
-            
-            repeat while i < numberOfGroups
-                startCharacterCode = byteReader:NextInteger()
-                endCharacterCode = byteReader:NextInteger()
-                startGlyphID = byteReader:NextInteger()
-                
-                if endCharacterCode >= characterCode // the character we want is in this grouping
-                    i = numberOfGroups
-                end    
-                i = i + 1
-            end 
-            
-            glyphLocationTableIndex = startGlyphID + (characterCode - startCharacterCode)
-        end
-
-        return glyphLocationTableIndex
-    end
-
-    /*
-        Uses Glyph Offset Location Table and glyph location table index to 
-        look up offset of glyph in Glyph Table.
-   
-        Attribute: Parameter glyphLocationTableIndex - index of glyph in Character Map Table 
-
-        Attribute: Parameter byteReader - used to traverse through the binary
-        TrueType file being read
-
-        Attribute: Parameter glyphOffsetLocationTablePosition - byteReader position of Glyph Offset Location Table
-        in TrueType file being read
-       
-        Attribute: Returns integer glyphTableOffset - location of glyph in Glyph Table in TrueType file
-
-        Attribute: example call:
-        integer glyphTableOffset = GetGlyphOffset(glyphLocationTableIndex, byteReader, fileInformation:GetGlyphDataLocationTablePosition())
-    */
-    private action GetGlyphOffset(integer glyphLocationTableIndex, ByteReader byteReader, integer glyphOffsetLocationTablePosition) returns integer
-        integer previousPosition = byteReader:GetPosition()
-        boolean iteratorIsValid = byteReader:SetPosition(glyphOffsetLocationTablePosition)
-
-        integer glyphTableOffset= -1
-        if iteratorIsValid
-            if fileInformation:GetIndexToLocationTableFormat() = 0 
-                byteReader:SkipBytes(glyphLocationTableIndex*2)
-                glyphTableOffset = byteReader:NextTwoByteUnsignedInteger() * 2
-            else 
-                byteReader:SkipBytes(glyphLocationTableIndex*4)
-                glyphTableOffset = byteReader:NextIntegerConvertFromUnsigned()
-            end
-        end
-        return glyphTableOffset
-    end
-
-    /*
-    F2Dot14 is a number where the first two bits of a 16 bit integer are the 
-    sign and non-decimal value, and the lower 14 bits are the fractional component
-    of the number. See the Microsoft documentation on TrueType File Information
-    for a better understanding.
+    Attribute: Returns The number.
     */
     private action ConvertIntegerToF2Dot14(integer scale) returns number
-        BitwiseOperations ops
-        integer sign = 0
-        number newScale = 0
-        integer decimalPortion = 0
-        
-        if scale < 0
-            sign = -1
-        else
-            sign = 1
-        end
-        
-        newScale = newScale + ops:And(ops:ShiftRight(scale, 14), 1)
-        decimalPortion = ops:And(scale, ops:Negate(ops:ShiftLeft(-1, 14)))
-        newScale = newScale + decimalPortion / 16384        // 16384 is the maximum representation possible with 14 bits
-
-        return newScale * sign
+        integer whole = bitwise:ShiftRight(scale, FRACTION_BITS)
+        integer fraction = scale - bitwise:ShiftLeft(whole, FRACTION_BITS)
+        return whole + fraction / FRACTION_SCALE
     end
 
     /*
-        Reads and stores information from given TrueType file about a single glyph's contours
-        and the Bezier points outlining the glyph.
+    This action reads a glyph's contours and the Bezier points outlining
+    them. A composite glyph's parts are read, moved and scaled into it.
 
-        Attribute: Parameter byteReader - used to traverse through the binary
-        TrueType file being read
+    Attribute: Parameter glyphTablePosition Where the glyph starts in the
+    font file.
 
-        Attribute: Parameter glyphTablePosition - position of Glyph Table in 
-        TrueType file being read
-
-        Attribute: Returns BezierCurveGlyphPoints object containing information
-        about a glyph's Bezier Curve outline
-
-        Attribute: example call:
-        glyph = ReadGlyph(byteReader, glyphTableOffset + fileInformation:GetGlyphTablePosition())
+    Attribute: Returns The glyph's outline.
     */
-    private action ReadGlyphPoints(ByteReader byteReader, integer glyphTablePosition) returns BezierCurveGlyphPoints
-        integer previousPosition = byteReader:GetPosition()
-        boolean iteratorIsValid = byteReader:SetPosition(glyphTablePosition)
+    private action ReadGlyphPoints(integer glyphTablePosition) returns BezierCurveGlyphPoints
         BezierCurveGlyphPoints glyphPoints
-        if iteratorIsValid
-            integer numberOfContours = byteReader:NextTwoByteInteger()
+        if glyphTablePosition < 0 or glyphTablePosition + GLYPH_HEADER_SIZE > data:GetSize()
+            return glyphPoints
+        end
+        integer at = glyphTablePosition
+        integer numberOfContours = data:GetSignedBigEndian16(at)
+        glyphPoints:SetNumberOfContours(numberOfContours)
+        glyphPoints:SetBoundingBox(data:GetSignedBigEndian16(at + GLYPH_X_MIN), data:GetSignedBigEndian16(at + GLYPH_Y_MIN), data:GetSignedBigEndian16(at + GLYPH_X_MAX), data:GetSignedBigEndian16(at + GLYPH_Y_MAX))
+        at = at + GLYPH_HEADER_SIZE
+        if numberOfContours < 0
+            ReadCompositeGlyph(at, glyphPoints)
+            return glyphPoints
+        end
 
-            // Glyph bounding box
-            integer xMin = byteReader:NextTwoByteInteger()
-            integer yMin = byteReader:NextTwoByteInteger()
-            integer xMax = byteReader:NextTwoByteInteger()
-            integer yMax = byteReader:NextTwoByteInteger()
-            
-            glyphPoints:SetNumberOfContours(numberOfContours)
-            glyphPoints:SetBoundingBox(xMin, yMin, xMax, yMax)
+        Array<integer> endPointsOfContours
+        integer numberOfPoints = 0
+        integer contour = 0
+        repeat while contour < numberOfContours
+            numberOfPoints = data:GetBigEndian16(at)
+            endPointsOfContours:Add(numberOfPoints)
+            at = at + CONTOUR_END_SIZE
+            contour = contour + 1
+        end
+        glyphPoints:SetContourEndpoints(endPointsOfContours)
+        numberOfPoints = numberOfPoints + 1
 
-            if numberOfContours >= 0    // simple glyph case
-                integer contourIterator = 0
-                Array<integer> endPointsOfContours
-                integer numberOfPoints = 0
-                // Read contour endpoints
-                repeat while contourIterator < numberOfContours
-                    numberOfPoints = byteReader:NextTwoByteUnsignedInteger()
-                    endPointsOfContours:Add(numberOfPoints)
-                    contourIterator = contourIterator + 1
-                end
+        integer instructionLength = data:GetBigEndian16(at)
+        at = at + INSTRUCTION_LENGTH_SIZE + instructionLength
 
-                glyphPoints:SetContourEndpoints(endPointsOfContours)
-
-                numberOfPoints = numberOfPoints + 1
-                
-                integer numberOfInstructions = byteReader:NextTwoByteUnsignedInteger()
-                
-                integer instructionCount = 0
-                Array<integer> instructions
-                repeat while instructionCount < numberOfInstructions
-                    instructions:Add(byteReader:NextByteAsUnsignedInteger())
-                    instructionCount = instructionCount + 1
-                end
-
-                // Read Glyph Coordinate flags
-                Array<GlyphCoordinateFlag> glyphCoordinateFlagsArray
-                repeat while glyphCoordinateFlagsArray:GetSize() < numberOfPoints
-                    integer flags = byteReader:NextByteAsUnsignedInteger()
-                    
-                    GlyphCoordinateFlag glyphCoordinateFlag
-                    glyphCoordinateFlag:SetFlags(flags)
-                    glyphCoordinateFlagsArray:Add(glyphCoordinateFlag)
-
-                    if glyphCoordinateFlag:RepetitionIsTrue()
-                        integer repetitionCount = byteReader:NextByteAsUnsignedInteger()
-                        repeat repetitionCount times
-                            glyphCoordinateFlagsArray:Add(glyphCoordinateFlag)
-                        end
-                    end
-                end
-
-                // read x-Coordinates (relative)
-                Array<integer> relativeXCoordinates
-                integer flagIterator = 0
-                repeat while relativeXCoordinates:GetSize() < numberOfPoints
-                    GlyphCoordinateFlag currentFlag = glyphCoordinateFlagsArray:Get(flagIterator)
-
-                    if currentFlag:XCoordinateIsOneByte()
-                        integer currentX = byteReader:NextByteAsUnsignedInteger()
-                        if not currentFlag:XCoordinateIsSame()
-                            // is negative coordinate
-                            currentX = currentX * -1
-                        end
-                        relativeXCoordinates:Add(currentX)
-                    else    
-                        if currentFlag:XCoordinateIsSame()
-                            integer lastX = 0
-                            relativeXCoordinates:Add(lastX)
-                        else 
-                            integer currentX = byteReader:NextTwoByteInteger()
-                            relativeXCoordinates:Add(currentX)
-                        end
-                    end
-
-                    flagIterator = flagIterator + 1
-                end
-
-                // read y-Coordinates (relative)
-                Array<integer> relativeYCoordinates
-                flagIterator = 0 // reset for y
-                repeat while relativeYCoordinates:GetSize() < numberOfPoints
-                    GlyphCoordinateFlag currentFlag = glyphCoordinateFlagsArray:Get(flagIterator)
-                    
-                    if currentFlag:YCoordinateIsOneByte()
-                        integer currentY = 0
-                        check
-                            currentY = byteReader:NextByteAsUnsignedInteger()
-                        detect e
-                        end
-                        if not currentFlag:YCoordinateIsSame()
-                            // is negative coordinate
-                            currentY = currentY * -1
-                        end
-                        relativeYCoordinates:Add(currentY)
-                    elseif currentFlag:YCoordinateIsSame()
-                        integer lastY = 0
-                        relativeYCoordinates:Add(lastY)
-                    else
-                        integer currentY = 0
-                        check
-                            currentY = byteReader:NextTwoByteInteger()
-                        detect e
-                        end
-                        relativeYCoordinates:Add(currentY)
-                    end
-
-                    flagIterator = flagIterator + 1
-                end
-
-                integer pointIterator = 0
-                repeat while pointIterator < numberOfPoints
-                    glyphPoints:AddNewPointRelativeToLast(relativeXCoordinates:Get(pointIterator), relativeYCoordinates:Get(pointIterator), glyphCoordinateFlagsArray:Get(pointIterator):IsOnCurve(), IsEndpoint(pointIterator, endPointsOfContours))
-                    pointIterator = pointIterator + 1
-                end
-
-                glyphPoints:AddVirtualPoints()
-            else    // compound glyph case, see Microsoft's documentation on the "glyf" table for relevant information
-                glyphPoints:SetCompoundGlyph(true)
-                Array<CompoundGlyphFlags> flags
-                CompoundGlyphFlags glyphFlag
-                integer instructionCount = 0
-                Array<integer> instructions
-
-                glyphFlag:SetFlags(byteReader:NextTwoByteUnsignedInteger())
-                glyphFlag:SetGlyphIndex(byteReader:NextTwoByteUnsignedInteger())
-
-                // The first two bits of the flags determine the type and use
-                // of the arguments for a component
-                if glyphFlag:GetArg1And2AreWords()
-                    if glyphFlag:GetArgsAreXYValues()
-                        glyphFlag:SetArgument1(byteReader:NextTwoByteInteger())
-                        glyphFlag:SetArgument2(byteReader:NextTwoByteInteger())
-                    else
-                        glyphFlag:SetArgument1(byteReader:NextTwoByteUnsignedInteger())
-                        glyphFlag:SetArgument2(byteReader:NextTwoByteUnsignedInteger())
-                    end
-                else
-                    if glyphFlag:GetArgsAreXYValues()
-                        glyphFlag:SetArgument1(byteReader:NextByteAsInteger())
-                        glyphFlag:SetArgument2(byteReader:NextByteAsInteger())
-                    else
-                        glyphFlag:SetArgument1(byteReader:NextByteAsUnsignedInteger())
-                        glyphFlag:SetArgument2(byteReader:NextByteAsUnsignedInteger())
-                    end
-                end
-
-                if glyphFlag:GetWeHaveAScale()
-                    glyphFlag:SetScale(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                elseif glyphFlag:GetWeHaveAnXAndYScale()
-                    glyphFlag:SetXScale(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                    glyphFlag:SetYScale(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                elseif glyphFlag:GetWeHaveATwoByTwo()
-                    glyphFlag:SetXScaleTransform(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                    glyphFlag:SetZeroOneScaleTransform(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                    glyphFlag:SetOneZeroScaleTransform(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                    glyphFlag:SetYScaleTransform(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                end
-
-                flags:Add(glyphFlag)
-
-                integer i = 0
-
-                // If there are more components to the compound glyph, keep getting
-                // their flags and arguments, store them all in the flag array
-                repeat while i < flags:GetSize() and flags:Get(i):GetMoreComponents()
-                    CompoundGlyphFlags glyphFlags
-                    glyphFlags:SetFlags(byteReader:NextTwoByteUnsignedInteger())
-                    glyphFlags:SetGlyphIndex(byteReader:NextTwoByteUnsignedInteger())
-
-                    if glyphFlags:GetArg1And2AreWords()
-                        if glyphFlags:GetArgsAreXYValues()
-                            glyphFlags:SetArgument1(byteReader:NextTwoByteInteger())
-                            glyphFlags:SetArgument2(byteReader:NextTwoByteInteger())
-                        else
-                            glyphFlags:SetArgument1(byteReader:NextTwoByteUnsignedInteger())
-                            glyphFlags:SetArgument2(byteReader:NextTwoByteUnsignedInteger())
-                        end
-                    else
-                        if glyphFlags:GetArgsAreXYValues()
-                            glyphFlags:SetArgument1(byteReader:NextByteAsInteger())
-                            glyphFlags:SetArgument2(byteReader:NextByteAsInteger())
-                        else
-                            glyphFlags:SetArgument1(byteReader:NextByteAsUnsignedInteger())
-                            glyphFlags:SetArgument2(byteReader:NextByteAsUnsignedInteger())
-                        end
-                    end
-
-                    if glyphFlags:GetWeHaveAScale()
-                        glyphFlags:SetScale(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                    elseif glyphFlags:GetWeHaveAnXAndYScale()
-                        glyphFlags:SetXScale(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                        glyphFlags:SetYScale(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                    elseif glyphFlags:GetWeHaveATwoByTwo()
-                        glyphFlags:SetXScaleTransform(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                        glyphFlags:SetZeroOneScaleTransform(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                        glyphFlags:SetOneZeroScaleTransform(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                        glyphFlags:SetYScaleTransform(ConvertIntegerToF2Dot14(byteReader:NextTwoByteInteger()))
-                    end
-
-                    flags:Add(glyphFlags)
-                    i = i + 1
-                end
-
-                i = 0
-
-                // iterate over all components, reposition/scale them as needed,
-                // add to BezierCurvePoints
-                repeat while i < flags:GetSize()
-                    BezierCurveGlyphPoints temporaryPoints
-                    glyphFlag = flags:Get(i)
-    
-                    integer glyphTableOffset = GetGlyphOffset(glyphFlag:GetGlyphIndex(), byteReader, fileInformation:GetGlyphDataLocationTablePosition())
-                    temporaryPoints = ReadGlyphPoints(byteReader, fileInformation:GetGlyphOutlineTablePosition() + glyphTableOffset)
-
-                    // apply the offset first, then scale component
-                    if glyphFlag:GetScaledComponentOffset()
-                        if glyphFlag:GetArgsAreXYValues()
-                            temporaryPoints:OffsetXY(glyphFlag:GetArgument1(), glyphFlag:GetArgument2())
-                        else
-                            // arguments are anchor points? Not yet implemented
-                        end
-
-                        if glyphFlag:GetWeHaveAScale()
-                            temporaryPoints:ScalePoints(glyphFlag:GetScale())
-                        elseif glyphFlag:GetWeHaveAnXAndYScale()
-                            temporaryPoints:ScaleXAndYDifferently(glyphFlag:GetXScale(), glyphFlag:GetYScale())
-                        elseif glyphFlag:GetWeHaveATwoByTwo()
-                            // not yet implemented
-                        end
-                    // scale the glyph, then apply the offset
-                    else
-                        if glyphFlag:GetWeHaveAScale()
-                            temporaryPoints:ScalePoints(glyphFlag:GetScale())
-                        elseif glyphFlag:GetWeHaveAnXAndYScale()
-                            temporaryPoints:ScaleXAndYDifferently(glyphFlag:GetXScale(), glyphFlag:GetYScale())
-                        elseif glyphFlag:GetWeHaveATwoByTwo()
-                            // not yet implemented
-                        end
-
-                        if glyphFlag:GetArgsAreXYValues()
-                            temporaryPoints:OffsetXY(glyphFlag:GetArgument1(), glyphFlag:GetArgument2())
-                        else
-                            // arguments are anchor points? Not yet implemented
-                        end
-                    end
-
-                    glyphPoints:AddToCompoundEndpoints(temporaryPoints:GetContourEndpoints())
-                    glyphPoints:AddToCompoundPoints(temporaryPoints:GetPoints())
-
-                    i = i + 1
+        Array<GlyphCoordinateFlag> flags
+        repeat while flags:GetSize() < numberOfPoints
+            GlyphCoordinateFlag flag
+            flag:SetFlags(data:GetUnsigned(at))
+            at = at + FLAG_SIZE
+            flags:Add(flag)
+            if flag:RepetitionIsTrue()
+                integer repetitionCount = data:GetUnsigned(at)
+                at = at + FLAG_SIZE
+                repeat repetitionCount times
+                    flags:Add(flag)
                 end
             end
         end
-        byteReader:SetPosition(previousPosition)
+
+        Integer32BitArray xCoordinates
+        xCoordinates:SetSize(numberOfPoints)
+        integer point = 0
+        repeat while point < numberOfPoints
+            GlyphCoordinateFlag flag = flags:Get(point)
+            if flag:XCoordinateIsOneByte()
+                integer x = data:GetUnsigned(at)
+                at = at + SHORT_COORDINATE_SIZE
+                if not flag:XCoordinateIsSame()
+                    x = -x
+                end
+                xCoordinates:Set(point, x)
+            elseif flag:XCoordinateIsSame()
+                xCoordinates:Set(point, 0)
+            else
+                xCoordinates:Set(point, data:GetSignedBigEndian16(at))
+                at = at + LONG_COORDINATE_SIZE
+            end
+            point = point + 1
+        end
+
+        Integer32BitArray yCoordinates
+        yCoordinates:SetSize(numberOfPoints)
+        point = 0
+        repeat while point < numberOfPoints
+            GlyphCoordinateFlag flag = flags:Get(point)
+            if flag:YCoordinateIsOneByte()
+                integer y = data:GetUnsigned(at)
+                at = at + SHORT_COORDINATE_SIZE
+                if not flag:YCoordinateIsSame()
+                    y = -y
+                end
+                yCoordinates:Set(point, y)
+            elseif flag:YCoordinateIsSame()
+                yCoordinates:Set(point, 0)
+            else
+                yCoordinates:Set(point, data:GetSignedBigEndian16(at))
+                at = at + LONG_COORDINATE_SIZE
+            end
+            point = point + 1
+        end
+
+        point = 0
+        repeat while point < numberOfPoints
+            glyphPoints:AddNewPointRelativeToLast(xCoordinates:Get(point), yCoordinates:Get(point), flags:Get(point):IsOnCurve(), IsEndpoint(point, endPointsOfContours))
+            point = point + 1
+        end
+        glyphPoints:AddVirtualPoints()
         return glyphPoints
     end
 
     /*
-        Called by AddNewPointRelativeToLast() in ReadGlyph() 
-        Traverses passed array of endpoints to check if passed targetPoint is
-        an endpoint.
+    This action reads a composite glyph's components: each one's flags,
+    glyph, offset and scale. It then reads each component's outline, moves
+    and scales it, and adds it to the glyph. Anchor point arguments and
+    two by two transforms are not applied yet.
 
-        Attribute: Parameter targetPoint - the point to be checked if endpoint
-        Attribute: Parameter endpoints - array of endpoints
+    Attribute: Parameter start Where the first component starts.
 
-        Attribute: Returns True if passed point is an endpoint
+    Attribute: Parameter glyphPoints The composite glyph's outline, which the
+    components are added to.
     */
-    private action IsEndpoint (integer targetPoint, Array<integer> endpoints) returns boolean
-        integer index = 0
+    private action ReadCompositeGlyph(integer start, BezierCurveGlyphPoints glyphPoints)
+        glyphPoints:SetCompoundGlyph(true)
+        Array<CompoundGlyphFlags> components
+        integer at = start
+        boolean more = true
+        repeat while more
+            CompoundGlyphFlags component
+            component:SetFlags(data:GetBigEndian16(at))
+            component:SetGlyphIndex(data:GetBigEndian16(at + LONG_COORDINATE_SIZE))
+            at = at + LONG_COORDINATE_SIZE * 2
+            if component:GetArg1And2AreWords()
+                if component:GetArgsAreXYValues()
+                    component:SetArgument1(data:GetSignedBigEndian16(at))
+                    component:SetArgument2(data:GetSignedBigEndian16(at + LONG_COORDINATE_SIZE))
+                else
+                    component:SetArgument1(data:GetBigEndian16(at))
+                    component:SetArgument2(data:GetBigEndian16(at + LONG_COORDINATE_SIZE))
+                end
+                at = at + LONG_COORDINATE_SIZE * 2
+            else
+                if component:GetArgsAreXYValues()
+                    component:SetArgument1(data:Get(at))
+                    component:SetArgument2(data:Get(at + SHORT_COORDINATE_SIZE))
+                else
+                    component:SetArgument1(data:GetUnsigned(at))
+                    component:SetArgument2(data:GetUnsigned(at + SHORT_COORDINATE_SIZE))
+                end
+                at = at + SHORT_COORDINATE_SIZE * 2
+            end
+            if component:GetWeHaveAScale()
+                component:SetScale(ConvertIntegerToF2Dot14(data:GetSignedBigEndian16(at)))
+                at = at + LONG_COORDINATE_SIZE
+            elseif component:GetWeHaveAnXAndYScale()
+                component:SetXScale(ConvertIntegerToF2Dot14(data:GetSignedBigEndian16(at)))
+                component:SetYScale(ConvertIntegerToF2Dot14(data:GetSignedBigEndian16(at + LONG_COORDINATE_SIZE)))
+                at = at + LONG_COORDINATE_SIZE * 2
+            elseif component:GetWeHaveATwoByTwo()
+                component:SetXScaleTransform(ConvertIntegerToF2Dot14(data:GetSignedBigEndian16(at)))
+                component:SetZeroOneScaleTransform(ConvertIntegerToF2Dot14(data:GetSignedBigEndian16(at + LONG_COORDINATE_SIZE)))
+                component:SetOneZeroScaleTransform(ConvertIntegerToF2Dot14(data:GetSignedBigEndian16(at + LONG_COORDINATE_SIZE * 2)))
+                component:SetYScaleTransform(ConvertIntegerToF2Dot14(data:GetSignedBigEndian16(at + LONG_COORDINATE_SIZE * 3)))
+                at = at + LONG_COORDINATE_SIZE * 4
+            end
+            components:Add(component)
+            more = component:GetMoreComponents()
+        end
 
+        integer i = 0
+        repeat while i < components:GetSize()
+            CompoundGlyphFlags component = components:Get(i)
+            BezierCurveGlyphPoints part = ReadGlyphPoints(fileInformation:GetGlyphOutlineTablePosition() + GetGlyphLocation(component:GetGlyphIndex()))
+            /*
+                The offset is applied before the scale when the component's
+                offset is scaled too, and after it otherwise.
+            */
+            if component:GetScaledComponentOffset()
+                if component:GetArgsAreXYValues()
+                    part:OffsetXY(component:GetArgument1(), component:GetArgument2())
+                end
+                ScaleComponent(part, component)
+            else
+                ScaleComponent(part, component)
+                if component:GetArgsAreXYValues()
+                    part:OffsetXY(component:GetArgument1(), component:GetArgument2())
+                end
+            end
+            glyphPoints:AddToCompoundEndpoints(part:GetContourEndpoints())
+            glyphPoints:AddToCompoundPoints(part:GetPoints())
+            i = i + 1
+        end
+    end
+
+    /*
+    This action scales a composite glyph's component by its one scale or its
+    separate x and y scales.
+
+    Attribute: Parameter part The component's outline.
+
+    Attribute: Parameter component The component's flags and scales.
+    */
+    private action ScaleComponent(BezierCurveGlyphPoints part, CompoundGlyphFlags component)
+        if component:GetWeHaveAScale()
+            part:ScalePoints(component:GetScale())
+        elseif component:GetWeHaveAnXAndYScale()
+            part:ScaleXAndYDifferently(component:GetXScale(), component:GetYScale())
+        end
+    end
+
+    /*
+    This action returns true if a point ends one of the glyph's contours.
+
+    Attribute: Parameter targetPoint The point's number.
+
+    Attribute: Parameter endpoints The last point of each contour.
+
+    Attribute: Returns True if the point is an endpoint.
+    */
+    private action IsEndpoint(integer targetPoint, Array<integer> endpoints) returns boolean
+        integer index = 0
         repeat while index < endpoints:GetSize()
             if targetPoint = endpoints:Get(index)
                 return true
             end
-
             index = index + 1
         end
         return false
-    end
-  
-    /*
-        Traverses through TrueType file until encounters correct character
-        map table of platform ID 0.
-
-        Attribute: Parameter byteReader - used to traverse through the binary
-        TrueType file being read.
-
-        Attribute: Parameter characterMapTablePosition - byteReader position of 
-        beginning of character map table in TrueType file being read.
-    */
-    private action ReadCharacterMapTable(ByteReader byteReader, integer characterMapTablePosition)
-        integer previousPosition = byteReader:GetPosition()
-        boolean iteratorIsValid = byteReader:SetPosition(characterMapTablePosition)
-        if iteratorIsValid
-            integer version = byteReader:NextTwoByteUnsignedInteger()
-            integer numberOfSubtables = byteReader:NextTwoByteUnsignedInteger()
-
-            integer platformID = -1
-            integer platformSpecificID = -1
-            integer characterMapOffset = -1
-
-            integer characterMapSubtable = 0
-            integer tablePosition = byteReader:GetPosition()
-            repeat while characterMapSubtable < numberOfSubtables
-                integer tempPlatformID = byteReader:NextTwoByteUnsignedInteger()
-                integer tempPlatformSpecificID= byteReader:NextTwoByteUnsignedInteger()
-                integer tempCharacterMapOffset = byteReader:NextIntegerConvertFromUnsigned()
-
-                characterMapSubtable = characterMapSubtable + 1
-
-                // The idea here is to use a more generalized and robust cmap table when possible.
-                // There are 4 platform ID options, with 1 being deprecated. Of these, Unicode
-                // is the most general and useful, followed by Windows, and finally Mac. Each of these
-                // platform IDs have encoding IDs that let us know how the tables are encoded. For example,
-                // some tables may be unicode UCS-4, which encompasses every current unicode character,
-                // while some may be UCS-2, which covers many but not all characters. The ordering here
-                // is based on the recommendation from the "cmap" table documentation on the Apple
-                // website. We only need one cmap table, and we want the best one the file has,
-                // and these conditionals are intended to get us the best one. For more information,
-                // read the Apple or Microsoft documentation on the "cmap" table. 
-                if tempPlatformID = 0
-                    if tempPlatformSpecificID = 4
-                        platformID = tempPlatformID
-                        platformSpecificID = tempPlatformSpecificID
-                        characterMapOffset = tempCharacterMapOffset
-                        characterMapSubtable = numberOfSubtables
-                    elseif tempPlatformSpecificID < 4 and platformSpecificID not= 4
-                        platformID = tempPlatformID
-                        platformSpecificID = tempPlatformSpecificID
-                        characterMapOffset = tempCharacterMapOffset
-                    end
-                elseif tempPlatformID = 3 and platformID not= 0
-                    if tempPlatformSpecificID = 10
-                        platformID = tempPlatformID
-                        platformSpecificID = tempPlatformSpecificID
-                        characterMapOffset = tempCharacterMapOffset
-                    elseif tempPlatformSpecificID = 1 and platformSpecificID not= 10
-                        platformID = tempPlatformID
-                        platformSpecificID = tempPlatformSpecificID
-                        characterMapOffset = tempCharacterMapOffset
-                    elseif tempPlatformSpecificID = 0 and platformSpecificID not= 10 and platformSpecificID not= 1
-                        platformID = tempPlatformID
-                        platformSpecificID = tempPlatformSpecificID
-                        characterMapOffset = tempCharacterMapOffset
-                    end
-                elseif tempPlatformID = 1 and platformID not= 0 and platformID not= 3
-                    platformID = tempPlatformID
-                    platformSpecificID = tempPlatformSpecificID
-                    characterMapOffset = tempCharacterMapOffset
-                end
-            end
-            ReadCharacterMapMapping(byteReader, characterMapTablePosition + characterMapOffset)
-        end
-        byteReader:SetPosition(previousPosition)
-    end
-
-    /*
-        Saves offset of character map in TrueType file to class's 
-        TrueTypeFileInformation object.
-
-        Attribute: Parameter byteReader - used to traverse through the binary
-        TrueType file being read.
-
-        Attribute: Parameter characterMapOffsetPosition - byteReader position of character map
-        in TrueType file being read.
-    */
-    private action ReadCharacterMapMapping(ByteReader byteReader, integer characterMapOffsetPosition)
-        integer previousPosition = byteReader:GetPosition()
-        boolean iteratorIsValid = byteReader:SetPosition(characterMapOffsetPosition)
-        if iteratorIsValid
-            // Formats have to be read differently, so the format has to be saved
-            integer format = byteReader:NextTwoByteUnsignedInteger()
-            integer cmapPosition = byteReader:GetPosition()
-            fileInformation:SetCharacterMapTablePosition(cmapPosition, format)
-        end
-        byteReader:SetPosition(previousPosition)
-    end
-
-    /*
-        called by:
-        GetRecords in FontFileReader
-    
-        Reads heading kern table information from given TrueType file
-        into class's TrueTypeFileInformation object. Saves offset of kern tables in class 
-        TrueTypeFileInformation object. 
-
-        Attribute: Parameter byteReader - used to traverse through the binary
-        TrueType file being read
-
-        Attribute: Parameter kernTablePosition - byteReader position of 
-        kernTable in TrueType file being read
-
-        kerning table reference: https://developer.apple.com/fonts/TrueType-Reference-Manual/RM06/Chap6kern.html
-    */
-    private action ReadKerningTable (ByteReader byteReader, integer kernTablePosition)
-        integer previousPosition = byteReader:GetPosition()
-        boolean iteratorIsValid = byteReader:SetPosition(kernTablePosition)
-        if iteratorIsValid
-            fileInformation:SetKerningSubtablePosition(kernTablePosition)
-            
-            integer version = byteReader:NextTwoByteUnsignedInteger()
-            integer numberOfSubtables = byteReader:NextTwoByteUnsignedInteger()
-
-            integer kerningSubtable = 0            
-            repeat while kerningSubtable < numberOfSubtables
-                
-                BitwiseOperations bitwiseOperation
-                integer length = byteReader:NextIntegerConvertFromUnsigned()
-                integer coverage = byteReader:NextTwoByteUnsignedInteger()
-                integer format = bitwiseOperation:And(coverage, 65280)            // use mask value 0x00ff
-                
-                // Format 0: Ordered List of Kerning Pairs
-                if format = 0
-                    ReadKerningSubtableFormat0(byteReader, byteReader:GetPosition())
-                end
-                kerningSubtable = kerningSubtable + 1
-            end 
-        end
-        byteReader:SetPosition(previousPosition)
-    end
-
-    /*
-    This action reads the Horizontal Header (hhea) table from the font file.
-    */  
-    private action ReadHorizontalHeaderTable(ByteReader byteReader, integer horizontalHeaderPosition)
-        integer previousPosition = byteReader:GetPosition()
-        boolean iteratorIsValid = byteReader:SetPosition(horizontalHeaderPosition)
-        if iteratorIsValid
-            fileInformation:SetHorizontalHeaderTablePosition(horizontalHeaderPosition)
-
-            integer version = byteReader:NextTwoByteUnsignedInteger()
-            integer versionDecimal = byteReader:NextTwoByteUnsignedInteger()
-            integer ascent = byteReader:NextTwoByteInteger()
-            fileInformation:SetMaximumAscent(ascent)
-            integer descent = byteReader:NextTwoByteInteger()
-            fileInformation:SetMaximumDescent(descent)
-            integer lineGap = byteReader:NextTwoByteInteger()
-            fileInformation:SetLineGap(lineGap)
-        end
-
-        byteReader:SetPosition(previousPosition)
-    end
-
-    /* 
-        called by: 
-        ReadKernTables in FontFileReader (above).
-
-        Reads and stores kerning values to kerning table object in class's
-        TrueTypeFileInformation object.
-
-        Attribute: Parameter byteReader - used to travers ethrough the binary
-        TrueType file being read.
-
-        Attribute: Parameter kerningValuesPosition - byteReader position of
-        beginning of kerning values in TrueType file being read.
-    */
-    private action ReadKerningSubtableFormat0(ByteReader byteReader, integer kerningSubtablePosition)
-        integer previousPosition = byteReader:GetPosition()
-        boolean iteratorIsValid = byteReader:SetPosition(kerningSubtablePosition)
-
-        if iteratorIsValid
-            integer nPairs = byteReader:NextTwoByteUnsignedInteger()
-            integer searchRange = byteReader:NextTwoByteUnsignedInteger()
-            integer entrySelector = byteReader:NextTwoByteUnsignedInteger()
-            integer rangeShift = byteReader:NextTwoByteUnsignedInteger()
-
-            integer pairIterator = 0
-            repeat while pairIterator < nPairs
-                integer leftCharacterGlyphIndex = byteReader:NextTwoByteUnsignedInteger()
-                integer rightCharacterGlyphIndex = byteReader:NextTwoByteUnsignedInteger()
-                integer kerningValue = byteReader:NextTwoByteInteger()
-     
-                number kerningValueNumber = kerningValue / 1000
-                kerningTable:Add(leftCharacterGlyphIndex, rightCharacterGlyphIndex, kerningValue)
-                
-                pairIterator = pairIterator + 1
-            end 
-        end
-        byteReader:SetPosition(previousPosition)
     end
 
     /*
@@ -1128,54 +1957,23 @@ class FontFileReader
     Attribute: Returns Returns the kerning value between two given characters.
 
     Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
 
-        use Libraries.Game.Graphics.Fonts.all
-        use Libraries.Game.Game
-        use Libraries.System.File
-
-        class Main is Game
-            action Main
-                StartGame()
-            end
-
-            action CreateGame
-                FontFileReader reader
-                File file
-                // This is the directory for fonts on Mac
-                file:SetWorkingDirectory("/Library/Fonts")
-                file:SetPath("Arial.ttf")
-                reader:Load(file)
-                integer kerning = reader:GetKerningValue("A", "V")
-                output kerning
-            end
-        end
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        output reader:GetKerningValue("A", "V")
+    end
     */
     action GetKerningValue(text lefthandCharacter, text righthandCharacter) returns integer
-        integer kerningValue = 0
-        integer leftCharacterGlyphIndex = -1
-        integer rightCharacterGlyphIndex = -1
-
-        // get left character glyph index
-        if characterMap:GlyphPointsHaveBeenRead(lefthandCharacter)
-            leftCharacterGlyphIndex = characterMap:GetGlyphIndex(lefthandCharacter)
-        else
-            integer characterCode = characterMap:GetCharacterCode(lefthandCharacter)
-            leftCharacterGlyphIndex = FindCharacterGlyphIndex(characterCode, byteReader, fileInformation:GetCharacterMapTablePosition(), fileInformation:GetCharacterMapFormat())
+        integer left = GetGlyph(lefthandCharacter:GetUnicodeInteger(0))
+        integer right = GetGlyph(righthandCharacter:GetUnicodeInteger(0))
+        if kerningTable:HasPair(left, right)
+            return kerningTable:GetKerningValue(left, right)
         end
-        
-        // get right character glyph index
-        if characterMap:GlyphPointsHaveBeenRead(righthandCharacter)
-            rightCharacterGlyphIndex = characterMap:GetGlyphIndex(righthandCharacter)
-        else
-            integer characterCode = characterMap:GetCharacterCode(righthandCharacter)
-            rightCharacterGlyphIndex = FindCharacterGlyphIndex(characterCode, byteReader, fileInformation:GetCharacterMapTablePosition(), fileInformation:GetCharacterMapFormat())     
-        end
-
-        // retrieve kerning value from kerning table
-        if leftCharacterGlyphIndex > -1 and rightCharacterGlyphIndex > -1 and kerningTable:HasPair(leftCharacterGlyphIndex, rightCharacterGlyphIndex)
-            kerningValue = me:kerningTable:GetKerningValue(leftCharacterGlyphIndex, rightCharacterGlyphIndex)
-        end
-        return kerningValue
+        return 0
     end
 
     /*
@@ -1185,96 +1983,17 @@ class FontFileReader
     Attribute: Returns Returns the kerning table of the font.
 
     Attribute: Example
+    use Libraries.Game.Graphics.Fonts.all
+    use Libraries.System.File
 
-        use Libraries.Game.Graphics.Fonts.all
-        use Libraries.Game.Game
-        use Libraries.System.File
-
-        class Main is Game
-            action Main
-                StartGame()
-            end
-
-            action CreateGame
-                FontFileReader reader
-                File file
-                KerningTable table
-                // This is the directory for fonts on Mac
-                file:SetWorkingDirectory("/Library/Fonts")
-                file:SetPath("Arial.ttf")
-                reader:Load(file)
-                table = reader:GetKerningTable()
-            end
-        end
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        KerningTable table = reader:GetKerningTable()
+    end
     */
     action GetKerningTable() returns KerningTable
         return me:kerningTable
-    end
-
-    /*
-        Reads and stores information from Global Font Information Table, which 
-        contains general measurements that apply to all characters of the font
-
-        Attribute: Parameter byteReader - used to traverse through the binary
-        TrueType file being read
-
-        Attribute: Parameter GlobalFontInformationTablePosition - position of Global Font Information Table
-        in TrueType file being read
-    */
-    private action ReadGlobalFontInformationTable (ByteReader byteReader, integer GlobalFontInformationTablePosition)
-        integer previousPosition = byteReader:GetPosition()
-        boolean iteratorIsValid = byteReader:SetPosition(GlobalFontInformationTablePosition)
-        if iteratorIsValid
-            // The first two entries are 16.16 fixed point values, that I don't know
-            // how to deal with yet. They contain the version number only, so I am
-            // going to skip them  (2x32 bit = 8 byte)
-            byteReader:SkipBytes(8)
-            integer checksum = byteReader:NextIntegerConvertFromUnsigned()
-            integer magicNumber = byteReader:NextIntegerConvertFromUnsigned()
-            
-            // these are bitflags with specific meanings. See https://developer.apple.com/fonts/TrueType-Reference-Manual/RM06/Chap6head.html
-            integer flags = byteReader:NextTwoByteUnsignedInteger()
-            fileInformation:SetGlobalFontInformationFlags(flags)
-
-            integer unitsPerEm = byteReader:NextTwoByteUnsignedInteger()
-            fileInformation:SetUnitsPerEm(unitsPerEm)
-
-            fileInformation:SetCreatedDate(byteReader:NextLong())
-            fileInformation:SetLastChangedDate(byteReader:NextLong())
-
-            Signed16BitFontUnit xMin
-            Signed16BitFontUnit yMin
-            Signed16BitFontUnit xMax
-            Signed16BitFontUnit yMax
-
-            xMin:SetFontUnit(byteReader:NextTwoByteInteger())
-            yMin:SetFontUnit(byteReader:NextTwoByteInteger())
-            xMax:SetFontUnit(byteReader:NextTwoByteInteger())
-            yMax:SetFontUnit(byteReader:NextTwoByteInteger())
-
-            fileInformation:SetXMinimum(xMin)
-            fileInformation:SetYMinimum(yMin)
-            fileInformation:SetXMaximum(xMax)
-            fileInformation:SetYMaximum(yMax)
-            
-            // Flags again, this time macStyle.
-            integer macStyleFlags = byteReader:NextTwoByteUnsignedInteger()
-            fileInformation:SetMacStyleFlags(macStyleFlags)
-
-            // lowest recommended points per EM
-            integer lowestRecommendedPixelsPerEm = byteReader:NextTwoByteUnsignedInteger()
-            fileInformation:SetLowestRecommendedPixelsPerEm(lowestRecommendedPixelsPerEm)
-
-            // contains small integer giving info on direction
-            // 0 : mixed; 1: only left to right; 2: like 1 but contains neutrals
-            // -1: right to left; -2: like -1 but contains neutrals
-            integer fontDirectionHint = byteReader:NextTwoByteUnsignedInteger()
-            fileInformation:SetFontDirectionHint(fontDirectionHint)
-
-            integer indexToLocationTableFormat = byteReader:NextTwoByteInteger()
-            fileInformation:SetIndexToLocationTableFormat(indexToLocationTableFormat)
-            integer glyphDataFormat = byteReader:NextTwoByteInteger()    
-        end
-        byteReader:SetPosition(previousPosition)
     end
 end

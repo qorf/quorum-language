@@ -1,0 +1,55 @@
+package Libraries.Interface.Controls.Charts.Scales
+
+use Libraries.Compute.Math
+
+/*
+    PowerScale spreads values by raising them to a power (the exponent).
+    Negative values keep their sign. An exponent below 1 spreads out small
+    values; above 1, large ones. Ticks are the same as on a linear scale,
+    placed by the scale, so they aren't evenly spaced.
+
+    Attribute: Example
+
+    use Libraries.Interface.Controls.Charts.Scales.PowerScale
+
+    PowerScale scale
+    scale:SetExponent(2)
+    scale:SetDomain(0, 10)
+    output scale:ToFraction(5)     // 0.25
+*/
+class PowerScale is AxisScale
+    private number exponent = 1
+    Math powerMath
+
+    action SetExponent(number value)
+        if value > 0
+            exponent = value
+        end
+    end
+
+    action GetExponent returns number
+        return exponent
+    end
+
+    action Transform(number value) returns number
+        if value < 0
+            return -powerMath:RaiseToPower(-value, exponent)
+        end
+        return powerMath:RaiseToPower(value, exponent)
+    end
+
+    action Invert(number value) returns number
+        if value < 0
+            return -powerMath:RaiseToPower(-value, 1.0 / exponent)
+        end
+        return powerMath:RaiseToPower(value, 1.0 / exponent)
+    end
+
+    action IsLinear returns boolean
+        return exponent = 1
+    end
+
+    action GetName returns text
+        return "power"
+    end
+end

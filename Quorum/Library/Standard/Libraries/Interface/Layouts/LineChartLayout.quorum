@@ -1,11 +1,12 @@
 package Libraries.Interface.Layouts
 
+use Libraries.Interface.Controls.Charts.Scales.AxisScale
 use Libraries.Interface.Controls.Control
 use Libraries.Interface.Controls.Charts.Chart
 use Libraries.Interface.Controls.Charts.LineChart
-use Libraries.Interface.Controls.Charts.ChartPoint
-use Libraries.Interface.Controls.Charts.ChartLine
-use Libraries.Interface.Controls.Charts.LineSegment
+use Libraries.Interface.Controls.Charts.Graphics.ChartPoint
+use Libraries.Interface.Controls.Charts.Graphics.ChartLine
+use Libraries.Interface.Controls.Charts.Graphics.LineSegment
 use Libraries.Interface.Controls.Icon
 use Libraries.Game.Graphics.Color
 use Libraries.Game.Graphics.Drawable
@@ -39,6 +40,8 @@ class LineChartLayout is TwoVariableChartLayout
         number xMax = chart:GetXAxisMaximum()
         number yMin = chart:GetYAxisMinimum()
         number yMax = chart:GetYAxisMaximum()
+        AxisScale xScale = chart:GetXAxisScale()
+        AxisScale yScale = chart:GetYAxisScale()
 
         // Set default point density
         integer pointRadius = chart:GetPointDensity()
@@ -73,8 +76,15 @@ class LineChartLayout is TwoVariableChartLayout
                 if not chart:GetPointsFlag()
                     point:Hide()
                 end
-                point:SetPercentX((point:GetValueX() - xMin) / (xMax - xMin))
-                point:SetPercentY((point:GetValueY() - yMin) / (yMax - yMin))
+                // A value the scale has no place for (0 on a log axis), or one past the
+                // end of a clamped axis, is left out of the drawing.
+                if xScale:HidesValue(point:GetValueX()) or yScale:HidesValue(point:GetValueY())
+                    point:Hide()
+                end
+                // Past a clamped axis's end the point is hidden, but keeps its true place,
+                // which its description is read from.
+                point:SetPercentX(xScale:ToFractionPastEnds(point:GetValueX()))
+                point:SetPercentY(yScale:ToFractionPastEnds(point:GetValueY()))
                 number x = cast(integer, point:GetPercentX() * width - pointRadius) + xAxisPaddingOffset + point:GetBorderThickness()
                 number y = cast(integer, point:GetPercentY() * height - pointRadius) + yAxisPaddingOffset + point:GetBorderThickness()
                 point:SetPosition(x, y)
@@ -101,33 +111,37 @@ class LineChartLayout is TwoVariableChartLayout
                 LineSegment line = lines:Get(i):GetLines():Get(j)
                 ChartPoint a = lines:Get(i):GetPoints():Get(j)
                 ChartPoint b = lines:Get(i):GetPoints():Get(j + 1)
-                Math math
 
-                integer x1 = cast(integer, a:GetX())
-                integer y1 = cast(integer, a:GetY())
-                integer x2 = cast(integer, b:GetX())
-                integer y2 = cast(integer, b:GetY())
+                // The points are placed by their lower left corners, so the line runs between their centers.
+                number x1 = a:GetX() + pointRadius
+                number y1 = a:GetY() + pointRadius
+                number x2 = b:GetX() + pointRadius
+                number y2 = b:GetY() + pointRadius
+                // On a clamped axis the segment is cut where it crosses the edge.
+                boolean outside = false
+                if xScale:IsClamped() or yScale:IsClamped()
+                    Array<number> ends
+                    ends:Add(xScale:ToFractionPastEnds(a:GetValueX()))
+                    ends:Add(yScale:ToFractionPastEnds(a:GetValueY()))
+                    ends:Add(xScale:ToFractionPastEnds(b:GetValueX()))
+                    ends:Add(yScale:ToFractionPastEnds(b:GetValueY()))
+                    if ClipToAxes(ends, xScale:IsClamped(), yScale:IsClamped())
+                        x1 = cast(integer, ends:Get(0) * width - pointRadius) + xAxisPaddingOffset + a:GetBorderThickness() + pointRadius
+                        y1 = cast(integer, ends:Get(1) * height - pointRadius) + yAxisPaddingOffset + a:GetBorderThickness() + pointRadius
+                        x2 = cast(integer, ends:Get(2) * width - pointRadius) + xAxisPaddingOffset + b:GetBorderThickness() + pointRadius
+                        y2 = cast(integer, ends:Get(3) * height - pointRadius) + yAxisPaddingOffset + b:GetBorderThickness() + pointRadius
+                    else
+                        outside = true
+                    end
+                end
+                line:SetEnds(x1, y1, x2, y2, lineDensity, lines:Get(i):GetColor())
+                // The line skips values left out of the drawing, leaving a gap.
+                // Segments are only hidden here, never shown: the chart hides
+                // the ones that would join one panel to the next.
+                if not CanShow(xScale, yScale, a) or not CanShow(xScale, yScale, b) or outside
+                    line:Hide()
+                end
 
-                // Pythagorean Theorem
-                number sideA = math:AbsoluteValue(x2 - x1) * math:AbsoluteValue(x2 - x1)
-                number sideB = math:AbsoluteValue(y2 - y1) * math:AbsoluteValue(y2 - y1)
-                number sideC = math:SquareRoot((sideA + sideB))
-                number slope = math:Round(cast(number, (y2 - y1)) / cast(number, (x2 - x1)), 2)
-                number tanInverse = math:Round(math:RadiansToDegrees(math:InverseTangent(slope)), 2)
-
-                line:LoadFilledRectangle(cast(integer, sideC)+2, lineDensity, lines:Get(i):GetColor())
-
-                number angle = -1.0*tanInverse
-
-                line:SetPosition(x1+pointRadius, y1+pointRadius)
-                line:SetCenterX(x1+pointRadius + (cast(number, x2 - x1) / 2.0)) 
-                line:SetCenterY(y1+pointRadius + (cast(number, y2 - y1) / 2.0))
-                line:SetRotation(angle)
-                number offX = math:Cosine(math:DegreesToRadians(angle))
-                number offY = math:Sine(math:DegreesToRadians(angle))
-                line:SetCenterY(line:GetCenterY() + offY)
-                line:SetCenterX(line:GetCenterX() - offX)
-     
                 line:SetPoint1(a)
                 line:SetPoint2(b)
                 line:SetName("Line segment between " + a:GetName() + " and " + b:GetName())
@@ -148,5 +162,72 @@ class LineChartLayout is TwoVariableChartLayout
         if chart:IsShowingLinearRegression()
             LayoutRegressionLines(chart, chartAreaContainer)
         end
+    end
+
+    private action CanShow(AxisScale xScale, AxisScale yScale, ChartPoint point) returns boolean
+        return xScale:CanShow(point:GetValueX()) and yScale:CanShow(point:GetValueY())
+    end
+
+    /*
+        Cuts a segment to the part inside the axes, using the Liang-Barsky
+        method (Liang and Barsky, "A New Concept and Method for Line
+        Clipping", ACM Transactions on Graphics 3(1), 1984). The ends are x1,
+        y1, x2, y2 as fractions of the axes, changed in place; only the
+        clamped axes cut. Returns false when no part is inside.
+    */
+    private action ClipToAxes(Array<number> ends, boolean cutX, boolean cutY) returns boolean
+        number x1 = ends:Get(0)
+        number y1 = ends:Get(1)
+        number dx = ends:Get(2) - x1
+        number dy = ends:Get(3) - y1
+        Array<number> along
+        Array<number> room
+        if cutX
+            along:Add(-dx)
+            room:Add(x1)
+            along:Add(dx)
+            room:Add(1 - x1)
+        end
+        if cutY
+            along:Add(-dy)
+            room:Add(y1)
+            along:Add(dy)
+            room:Add(1 - y1)
+        end
+        number enter = 0
+        number leave = 1
+        integer i = 0
+        repeat while i < along:GetSize()
+            number p = along:Get(i)
+            number q = room:Get(i)
+            if p = 0
+                if q < 0
+                    return false
+                end
+            else
+                number r = q / p
+                if p < 0
+                    if r > leave
+                        return false
+                    end
+                    if r > enter
+                        enter = r
+                    end
+                else
+                    if r < enter
+                        return false
+                    end
+                    if r < leave
+                        leave = r
+                    end
+                end
+            end
+            i = i + 1
+        end
+        ends:Set(0, x1 + enter * dx)
+        ends:Set(1, y1 + enter * dy)
+        ends:Set(2, x1 + leave * dx)
+        ends:Set(3, y1 + leave * dy)
+        return true
     end
 end

@@ -7,7 +7,17 @@ use Libraries.System.File
 use Libraries.Game.Layer3D
 use Libraries.Game.BoundingBox
 use Libraries.Compute.Vector3
+use Libraries.Compute.Math
 use Libraries.Game.Graphics.Trees.RenderTree3D
+use Libraries.Game.Graphics.Trees.CullingVolume3D
+use Libraries.Game.Graphics.Camera
+use Libraries.Game.Graphics.Texture
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Iterator
+use Libraries.Game.Graphics.Models.Data.ModelData
+use Libraries.Fabrication.SliceJob
+use Libraries.Fabrication.Profiles.Profile
 
 /*
 A TerrainItem is a terrain as an item: it holds a WorldTerrain loaded from a
@@ -61,10 +71,10 @@ class TerrainItem is Item3D
 
     // How the terrain can be collided with: WorldTerrain's COLLISION_FULL
     // (every region), COLLISION_DYNAMIC (only near moving bodies) or
-    // COLLISION_DISABLED (step 13).
+    // COLLISION_DISABLED.
     integer collisionMode = 2
 
-    // Streaming (step 13): the terrain loads and draws only the regions near
+    // Streaming: the terrain loads and draws only the regions near
     // the camera, or near an item it follows, instead of every region. It
     // starts on the item's first update in a layer.
     boolean streaming = false
@@ -72,10 +82,50 @@ class TerrainItem is Item3D
     number drawRadius = 100
     Item3D followItem = undefined
 
-    // The ground's look (step 9): undefined for plain ground, and the
+    // The ground's look: undefined for plain ground, and the
     // terrain material file's path, as the scene names it.
     TerrainMaterial material = undefined
     text materialFile = ""
+
+    // Foliage: the list of assets, its file's path as the
+    // scene names it, and where every copy stands, saved per region beside
+    // the heights.
+    FoliageList foliageList = undefined
+    text foliageFile = ""
+    TerrainFoliage foliage
+
+    // The foliage's drawing: one FoliageCellItem per
+    // cell, as the item's children, by "asset/cellX/cellZ", and each card
+    // asset's picture, shared by its cells. They are made again on the next
+    // update after the foliage or its list changes.
+    HashTable<text, FoliageCellItem> foliageItems
+    HashTable<text, Texture> cardTextures
+    boolean foliageChanged = false
+    // For a streaming terrain: the regions drawn in full whose foliage is
+    // worked out, by "x/z" and as two lists of locations, so the foliage
+    // follows regions as they stream in and out (FollowStreamedRegions).
+    HashTable<text, text> foliageRegionKeys
+    Array<integer> foliageRegionX
+    Array<integer> foliageRegionZ
+    // How tall the tallest foliage reaches, for the render box.
+    number foliageReach = 0
+    // Cells are shown or hidden by their asset's draw distance a few times a
+    // second, not every frame.
+    number foliageCheckTime = 0
+    // How the terrain prints (GetPrintChoices); saved in the scene.
+    TerrainPrintMesh printChoices
+    constant number FOLIAGE_CHECK_SECONDS = 0.25
+    // For the cells' distances from the camera.
+    Math foliageMath
+
+    // For hiding cells outside the camera's view,
+    // kept so nothing is made each frame.
+    CullingVolume3D foliageView
+    BoundingBox foliageBox
+
+    // Water: a sea and lakes, saved beside the heights in
+    // water.json, and drawn as the item's children.
+    TerrainWater water
 
     // How far above the highest ground and below the lowest the box the
     // layer culls the terrain by reaches, in world units, so small edits
@@ -114,12 +164,21 @@ class TerrainItem is Item3D
             return now
         end
         missing = false
+        // The water is small, so it loads whether the terrain streams or
+        // not.
+        water:SetTerrainData(terrain:GetData())
+        water:Load(GetFolder(file))
         // A streaming terrain loads its regions as it starts, on its first
-        // update in a layer (step 13).
+        // update in a layer. Its foliage follows them as they come and go
+        // (FollowStreamedRegions), so it only needs the terrain's data now.
         if streaming
+            foliage:SetTerrainData(terrain:GetData())
             return now
         end
         terrain:GetData():Load(GetFolder(file))
+        foliage:SetTerrainData(terrain:GetData())
+        foliage:Load(GetFolder(file))
+        foliageChanged = true
         BuildModels()
     end
 
@@ -166,6 +225,8 @@ class TerrainItem is Item3D
             x = x + 1
         end
         data:Save(GetFolder(file))
+        foliage:SetTerrainData(data)
+        water:SetTerrainData(data)
         BuildModels()
     end
 
@@ -191,8 +252,8 @@ class TerrainItem is Item3D
             file = plainFile
         end
         // Regions removed in a scene editor are left out of terrain.json, so
-        // they don't load again; their files stay in the folder, unused
-        // (step 11). The item holds every region, so a saved region that
+        // they don't load again; their files stay in the folder, unused.
+        // The item holds every region, so a saved region that
         // isn't in memory was removed.
         // A streaming terrain has only some regions in memory, so the others
         // stay listed.
@@ -200,11 +261,93 @@ class TerrainItem is Item3D
             integer forgotten = terrain:GetData():ForgetRegionsNotLoaded()
         end
         terrain:GetData():Save(GetFolder(file))
+        // Each region with foliage coverage, or that had a coverage file,
+        // writes it beside its heights, with each asset's name.
+        foliage:Save(GetFolder(file), foliageList)
+        // The sea and lakes, if there are any, in water.json.
+        water:Save(GetFolder(file))
+    end
+
+    /*
+    This action returns the terrain's water: its sea and lakes, and their
+    look. After changing it, call WaterChanged so it is
+    drawn again. It is loaded and saved with the terrain.
+
+    Attribute: Returns The water.
+    */
+    action GetWater returns TerrainWater
+        return water
+    end
+
+    /*
+    This action draws the water again on the next update, after its sea,
+    lakes or look were changed.
+    */
+    action WaterChanged
+        water:Changed()
+    end
+
+    /*
+    This action puts a sea around the terrain at a height:
+    water reaching the horizon, hidden wherever the ground is higher.
+
+    Attribute: Parameter level The sea's height.
+    */
+    action SetSeaLevel(number level)
+        water:SetSeaLevel(level)
+    end
+
+    /*
+    This action takes the sea away.
+    */
+    action RemoveSea
+        water:RemoveSea()
+    end
+
+    /*
+    This action adds a lake: a rectangle of water centered on a point, at a
+    level. It can be larger than its hollow, since the ground hides the
+    water wherever it rises above it.
+
+    Attribute: Parameter x The lake's middle along x.
+    Attribute: Parameter z The lake's middle along z.
+    Attribute: Parameter width Its size along x.
+    Attribute: Parameter depth Its size along z.
+    Attribute: Parameter level The water's height.
+    Attribute: Returns The lake.
+    */
+    action AddLake(number x, number z, number width, number depth, number level) returns TerrainLake
+        return water:AddLake(x, z, width, depth, level)
+    end
+
+    /*
+    This action returns the height of the water over a point, or
+    TerrainWater's NO_WATER where there is none.
+
+    Attribute: Parameter x The point along x.
+    Attribute: Parameter z The point along z.
+    Attribute: Returns The water's height.
+    */
+    action GetWaterLevelAt(number x, number z) returns number
+        return water:GetWaterLevelAt(x, z)
+    end
+
+    /*
+    This action returns true if a point is in the water: below the water
+    there, and above the ground.
+
+    Attribute: Parameter x The point along x.
+    Attribute: Parameter y The point's height.
+    Attribute: Parameter z The point along z.
+    Attribute: Returns True if the point is under water.
+    */
+    action IsUnderWater(number x, number y, number z) returns boolean
+        return water:IsUnderWater(x, y, z)
     end
 
     /*
     This action makes the region models again after regions were added or
-    removed, such as by a scene editor's region tools (step 11).
+    removed, such as by a scene editor's region tools.
     */
     action RebuildRegionModels
         RebuildModels()
@@ -255,8 +398,7 @@ class TerrainItem is Item3D
 
     /*
     This action gives the terrain one layer of its material again, after a
-    map of that layer's Material changed, and makes the region models again
-    (step 14).
+    map of that layer's Material changed, and makes the region models again.
 
     Attribute: Parameter layer The layer, from 0.
     */
@@ -302,6 +444,482 @@ class TerrainItem is Item3D
     end
 
     /*
+    This action gives the terrain its foliage list: the assets its copies
+    are of. The copies themselves are in
+    GetTerrainFoliage, by each asset's number in the list.
+
+    Attribute: Parameter list The foliage list, or undefined for none.
+    */
+    action SetFoliageList(FoliageList list)
+        foliageList = list
+        cardTextures:Empty()
+        foliageChanged = true
+    end
+
+    /*
+    This action returns the terrain's foliage list.
+
+    Attribute: Returns The list, or undefined if it has none.
+    */
+    action GetFoliageList returns FoliageList
+        return foliageList
+    end
+
+    /*
+    This action loads a foliage list file and gives it to the terrain.
+
+    Attribute: Parameter file The foliage list file.
+    */
+    action LoadFoliageList(File file)
+        FoliageList loaded
+        loaded:Load(file)
+        foliageFile = file:GetPath()
+        foliageList = loaded
+        cardTextures:Empty()
+        foliageChanged = true
+    end
+
+    /*
+    This action makes the foliage's drawing again on the next update, after
+    copies were added or removed by code, or the foliage list's assets
+    changed. The foliage brush in a scene editor calls
+    RefreshFoliage with the area it changed instead, which is quicker.
+    */
+    action FoliageChanged
+        foliageChanged = true
+    end
+
+    /*
+    This action works out the foliage's copies in an area again from its
+    coverage, and makes their drawing again now, such as after a brush
+    stroke painted coverage there, or one was undone.
+
+    Attribute: Parameter x The area's middle along x, in world units.
+    Attribute: Parameter z The area's middle along z, in world units.
+    Attribute: Parameter radius How far the area reaches from its middle.
+    */
+    action RefreshFoliage(number x, number z, number radius)
+        if foliageList = undefined or GetLayer() = undefined
+            foliageChanged = true
+            return now
+        end
+        foliage:GenerateArea(foliageList, x, z, radius)
+        integer i = 0
+        repeat while i < foliage:GetCellCount()
+            FoliageCell cell = foliage:GetCellAtIndex(i)
+            number size = cell:GetCellSize()
+            number lowX = cell:GetCellX() * size
+            number lowZ = cell:GetCellZ() * size
+            if lowX <= x + radius and lowX + size >= x - radius and lowZ <= z + radius and lowZ + size >= z - radius
+                RefreshFoliageCell(cell)
+            end
+            i = i + 1
+        end
+        RefreshRenderBounds()
+    end
+
+    /*
+    This action keeps the foliage in an area on the ground under it, after
+    the ground there was sculpted: placed copies move onto the ground,
+    keeping each asset's height offset, and the copies worked out from
+    coverage are worked out again, since the slopes changed too. A scene
+    editor calls it as the ground changes.
+
+    Attribute: Parameter x The area's middle along x, in world units.
+    Attribute: Parameter z The area's middle along z, in world units.
+    Attribute: Parameter radius How far the area reaches from its middle; a negative radius is the whole terrain.
+    Attribute: Returns How many cells of foliage moved.
+    */
+    action FollowGround(number x, number z, number radius) returns integer
+        Array<FoliageCell> moved = foliage:FollowGround(foliageList, x, z, radius)
+        if foliageList = undefined or GetLayer() = undefined
+            foliageChanged = true
+            return moved:GetSize()
+        end
+        integer i = 0
+        repeat while i < moved:GetSize()
+            FoliageCell cell = moved:Get(i)
+            if radius < 0
+                // Worked out again: the copies may have changed, so the
+                // cell's drawing is made again.
+                RefreshFoliageCell(cell)
+            else
+                text key = "" + cell:GetAsset() + "/" + cell:GetCellX() + "/" + cell:GetCellZ()
+                if foliageItems:HasKey(key)
+                    foliageItems:GetValue(key):PlaceAgain()
+                end
+            end
+            i = i + 1
+        end
+        RefreshRenderBounds()
+        return moved:GetSize()
+    end
+
+    /*
+    This action works out every foliage cell's copies again from the
+    coverage and the assets' settings, and makes their drawing again: the
+    old cell items are taken out, and one made for each cell with copies
+    whose asset is in the foliage list.
+    */
+    private action BuildFoliage
+        foliageChanged = false
+        if foliageList not= undefined
+            foliage:Generate(foliageList)
+        end
+        Array<text> keys
+        Iterator<text> iterator = foliageItems:GetKeyIterator()
+        repeat while iterator:HasNext()
+            keys:Add(iterator:Next())
+        end
+        integer k = 0
+        repeat while k < keys:GetSize()
+            FoliageCellItem old = foliageItems:RemoveKey(keys:Get(k))
+            old:Clear()
+            boolean removed = Remove(old)
+            k = k + 1
+        end
+        foliageReach = 0
+        if foliageList not= undefined
+            integer i = 0
+            repeat while i < foliage:GetCellCount()
+                RefreshFoliageCell(foliage:GetCellAtIndex(i))
+                i = i + 1
+            end
+        end
+        foliageCheckTime = FOLIAGE_CHECK_SECONDS
+        RefreshRenderBounds()
+    end
+
+    /*
+    For a streaming terrain: each region that came to be drawn in full gets
+    its foliage's coverage read and its copies worked out and drawn, and
+    each region that left, or is now drawn by a far model, lets go of its
+    foliage. A far model's ground has fewer heights, so foliage on it would
+    float or sink. The editor never streams, so this is only for games.
+    */
+    private action FollowStreamedRegions
+        if foliageList = undefined or terrainLocation = undefined
+            return now
+        end
+        TerrainData data = terrain:GetData()
+        File folder = GetFolder(terrainLocation)
+        boolean any = false
+        // The regions in memory and drawn in full now; those not seen
+        // before arrived.
+        HashTable<text, text> present
+        integer i = 0
+        repeat while i < data:GetRegionCount()
+            TerrainRegion region = data:GetRegionAtIndex(i)
+            integer regionX = region:GetLocationX()
+            integer regionZ = region:GetLocationZ()
+            // Foliage grows only where the ground is drawn in full. A far
+            // region's ground has fewer heights, so foliage there would
+            // float or sink.
+            if terrain:IsRegionDrawnInFull(regionX, regionZ)
+                text key = "" + regionX + "/" + regionZ
+                present:Add(key, "")
+                if not foliageRegionKeys:HasKey(key)
+                    foliageRegionKeys:Add(key, "")
+                    foliageRegionX:Add(regionX)
+                    foliageRegionZ:Add(regionZ)
+                    foliage:LoadRegion(folder, regionX, regionZ)
+                    Array<FoliageCell> made = foliage:GenerateRegion(foliageList, regionX, regionZ)
+                    integer cellIndex = 0
+                    repeat while cellIndex < made:GetSize()
+                        RefreshFoliageCell(made:Get(cellIndex))
+                        cellIndex = cellIndex + 1
+                    end
+                    any = true
+                end
+            end
+            i = i + 1
+        end
+        // The regions that left: their foliage and its drawing go.
+        i = foliageRegionX:GetSize() - 1
+        repeat while i >= 0
+            integer goneX = foliageRegionX:Get(i)
+            integer goneZ = foliageRegionZ:Get(i)
+            text goneKey = "" + goneX + "/" + goneZ
+            if not present:HasKey(goneKey)
+                Array<text> cellKeys = foliage:UnloadRegion(goneX, goneZ)
+                integer k = 0
+                repeat while k < cellKeys:GetSize()
+                    if foliageItems:HasKey(cellKeys:Get(k))
+                        FoliageCellItem old = foliageItems:RemoveKey(cellKeys:Get(k))
+                        old:Clear()
+                        boolean removed = Remove(old)
+                    end
+                    k = k + 1
+                end
+                text removedKey = foliageRegionKeys:RemoveKey(goneKey)
+                integer removedX = foliageRegionX:RemoveAt(i)
+                integer removedZ = foliageRegionZ:RemoveAt(i)
+                any = true
+            end
+            i = i - 1
+        end
+        if any
+            RefreshRenderBounds()
+        end
+    end
+
+    /*
+    This action makes one cell's drawing again, adding its item the first
+    time, and taking it out if the cell is now empty.
+
+    Attribute: Parameter cell The cell.
+    */
+    private action RefreshFoliageCell(FoliageCell cell)
+        text key = "" + cell:GetAsset() + "/" + cell:GetCellX() + "/" + cell:GetCellZ()
+        FoliageCellItem item = undefined
+        if foliageItems:HasKey(key)
+            item = foliageItems:GetValue(key)
+        end
+        boolean usable = not cell:IsEmpty() and cell:GetAsset() >= 0 and cell:GetAsset() < foliageList:GetAssetCount()
+        if not usable
+            if item not= undefined
+                FoliageCellItem old = foliageItems:RemoveKey(key)
+                old:Clear()
+                boolean removed = Remove(old)
+            end
+            return now
+        end
+        FoliageAsset asset = foliageList:GetAsset(cell:GetAsset())
+        if item = undefined
+            FoliageCellItem made
+            made:SetAcceptsMouseInput(IsAcceptingMouseInput())
+            Add(made)
+            foliageItems:Add(key, made)
+            item = made
+        end
+        File assetFile = GetFoliageAssetFile(asset)
+        item:Set(cell, asset, assetFile)
+        // For copies that lean with the slope.
+        item:SetGround(terrain:GetData())
+        if asset:IsCard() and assetFile:Exists()
+            text textureKey = assetFile:GetAbsolutePath()
+            if not cardTextures:HasKey(textureKey)
+                cardTextures:Add(textureKey, LoadCardTexture(assetFile))
+            end
+            item:SetCardTexture(cardTextures:GetValue(textureKey))
+        end
+        // Levels of detail: their files, and a card
+        // level's picture, shared like the asset's own.
+        integer level = 1
+        repeat while level <= asset:MAXIMUM_LEVELS
+            File levelFile = undefined
+            Texture levelTexture = undefined
+            if asset:HasLevel(level)
+                levelFile = GetFoliagePathFile(asset:GetLevelPath(level))
+                if asset:IsLevelCard(level) and levelFile:Exists()
+                    levelTexture = GetCardTexture(levelFile)
+                end
+            end
+            item:SetLevelSource(level, levelFile, levelTexture)
+            level = level + 1
+        end
+        item:Build()
+        if item:GetReach() > foliageReach
+            foliageReach = item:GetReach()
+        end
+    end
+
+    /*
+    This action returns an asset's model file, or its card picture, whose
+    path is relative to the foliage list's file.
+
+    Attribute: Parameter asset The asset.
+    Attribute: Returns The file.
+    */
+    action GetFoliageAssetFile(FoliageAsset asset) returns File
+        text path = asset:GetModelPath()
+        if asset:IsCard()
+            path = asset:GetCardPicturePath()
+        end
+        return GetFoliagePathFile(path)
+    end
+
+    /*
+    This action returns a card picture's texture, loading it the first time
+    and sharing it with every cell after. Card levels of detail use it.
+
+    Attribute: Parameter file The picture.
+    Attribute: Returns The texture.
+    */
+    private action GetCardTexture(File file) returns Texture
+        text textureKey = file:GetAbsolutePath()
+        if not cardTextures:HasKey(textureKey)
+            cardTextures:Add(textureKey, LoadCardTexture(file))
+        end
+        return cardTextures:GetValue(textureKey)
+    end
+
+    /*
+    This action loads a card's picture with mipmaps, as a cut-out picture:
+without mipmaps, distant cards are read from the
+    full-size picture and flicker; with plain mipmaps, thin blades fade
+    below the cut and the grass thins out far away. A cut-out picture's
+    smaller levels keep the same share of pixels past the cut (a half, the
+    cut a card's plane uses).
+
+    Attribute: Parameter file The picture.
+    Attribute: Returns The texture.
+    */
+    action LoadCardTexture(File file) returns Texture
+        Texture texture
+        texture:SetCutoutMipMaps(0.5)
+        texture:LoadFromFile(file:GetAbsolutePath(), true)
+        return texture
+    end
+
+    /*
+    This action returns the file for a path in the foliage list, such as an
+    asset's model or a level of detail's picture: a full path as it is,
+    and any other relative to the foliage list's file.
+
+    Attribute: Parameter path The path.
+    Attribute: Returns The file.
+    */
+    action GetFoliagePathFile(text path) returns File
+        File file
+        File listFile = undefined
+        if foliageList not= undefined
+            listFile = foliageList:GetFile()
+        end
+        if listFile = undefined or path:StartsWith("/") or path:Contains(":")
+            file:SetPath(path)
+            return file
+        end
+        file:SetWorkingDirectory(listFile:GetWorkingDirectory())
+        text listPath = listFile:GetPath()
+        // The list's folder: everything up to its last slash.
+        integer slash = -1
+        integer found = listPath:IndexOf("/")
+        repeat while found >= 0
+            slash = found
+            found = listPath:IndexOf("/", found + 1)
+        end
+        if slash < 0
+            file:SetPath(path)
+        else
+            file:SetPath(listPath:GetSubtext(0, slash + 1) + path)
+        end
+        return file
+    end
+
+    /*
+    This action shows the foliage cells within their asset's draw distance
+    of a place, and hides the others.
+
+    Attribute: Parameter x The place along x, such as the camera's.
+    Attribute: Parameter z The place along z.
+    */
+    private action ShowFoliageNear(number x, number z)
+        Iterator<FoliageCellItem> items = foliageItems:GetValueIterator()
+        repeat while items:HasNext()
+            FoliageCellItem item = items:Next()
+            number offsetX = item:GetCellMiddleX() - x
+            number offsetZ = item:GetCellMiddleZ() - z
+            // Measured to the cell's nearest side, about: its middle less
+            // half its diagonal.
+            number reachOut = item:GetAsset():GetDrawDistance() + item:GetCell():GetCellSize() * 0.71
+            boolean near = offsetX * offsetX + offsetZ * offsetZ <= reachOut * reachOut
+            // Shown when near and in the camera's view; the view is checked every frame by CullFoliageByView.
+            item:SetNearCamera(near)
+            // A shown cell picks its level of detail and thins its copies
+            // near the draw distance; it only
+            // draws again when either changes.
+            if near
+                number distance = foliageMath:SquareRoot(offsetX * offsetX + offsetZ * offsetZ) - item:GetCell():GetCellSize() * 0.71
+                if distance < 0
+                    distance = 0
+                end
+                boolean changed = item:UpdateForDistance(distance)
+                if changed and item:GetReach() > foliageReach
+                    foliageReach = item:GetReach()
+                    RefreshRenderBounds()
+                end
+            end
+        end
+    end
+
+    /*
+    This action returns how many foliage cells the terrain draws from:
+    one per cell and asset with copies.
+
+    Attribute: Returns The number of cells.
+    */
+    action GetFoliageCellCount returns integer
+        return foliageItems:GetSize()
+    end
+
+    /*
+    This action returns how many foliage cells are shown now: within their
+    asset's draw distance of the camera and, for assets that cast no
+    shadows, in its view.
+
+    Attribute: Returns The number of cells shown.
+    */
+    action GetShownFoliageCellCount returns integer
+        integer shown = 0
+        Iterator<FoliageCellItem> items = foliageItems:GetValueIterator()
+        repeat while items:HasNext()
+            FoliageCellItem item = items:Next()
+            if item:IsShowing()
+                shown = shown + 1
+            end
+        end
+        return shown
+    end
+
+    /*
+    This action returns how many foliage instances the shown cells draw
+    now, after thinning: a card's planes count as
+    one each, so a two-plane card counts twice.
+
+    Attribute: Returns The number of instances drawn.
+    */
+    action GetDrawnFoliageCount returns integer
+        integer drawn = 0
+        Iterator<FoliageCellItem> items = foliageItems:GetValueIterator()
+        repeat while items:HasNext()
+            FoliageCellItem item = items:Next()
+            if item:IsShowing()
+                drawn = drawn + item:GetDrawnCopyCount()
+            end
+        end
+        return drawn
+    end
+
+    /*
+    This action returns the foliage list file's path, as a scene names it.
+
+    Attribute: Returns The path, or an empty text for no foliage list.
+    */
+    action GetFoliageFile returns text
+        return foliageFile
+    end
+
+    /*
+    This action sets the foliage list file's path, as a scene names it.
+
+    Attribute: Parameter path The path, or an empty text for none.
+    */
+    action SetFoliageFile(text path)
+        foliageFile = path
+    end
+
+    /*
+    This action returns where every copy of the terrain's foliage stands.
+    It is loaded and saved with the terrain.
+
+    Attribute: Returns The terrain's foliage.
+    */
+    action GetTerrainFoliage returns TerrainFoliage
+        return foliage
+    end
+
+    /*
     This action returns the terrain.json file's path, as given to Load or
     CreateFlat.
 
@@ -322,13 +940,211 @@ class TerrainItem is Item3D
     end
 
     /*
+    This action makes a 3D printer file (G-code) of the terrain's ground,
+    for a generic printer: a 220 by 220 millimeter bed, a 0.4 millimeter
+    nozzle, and PLA plastic. The ground is made into a solid block with
+    straight sides and a flat 2 millimeter base, as large as fits on the
+    bed (its longer side is 80% of the bed), with hills in true proportion.
+    To print for a particular printer, pass a Profile too.
+
+    Attribute: Parameter file Where to write the G-code.
+
+    Attribute: Example
+
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Worlds.TerrainItem
+    use Libraries.System.File
+
+    class Main is Game
+        TerrainItem ground
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            ground:Load("Terrains/Terrain1/terrain.json")
+            Add(ground)
+            File file
+            file:SetPath("Prints/ground.gcode")
+            ground:Print(file)
+        end
+    end
+    */
+    action Print(File file)
+        Profile generic
+        generic:SetName("generic")
+        generic:Set("startGcodeFile", "")
+        generic:Set("endGcodeFile", "")
+        Print(file, generic)
+    end
+
+    /*
+    This action makes a 3D printer file (G-code) of the terrain's ground,
+    for a generic printer, at a path relative to the folder the program
+    runs in. See Print(File) for the printer and the size.
+
+    Attribute: Parameter path Where to write the G-code.
+
+    Attribute: Example
+
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Worlds.TerrainItem
+
+    class Main is Game
+        TerrainItem ground
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            ground:Load("Terrains/Terrain1/terrain.json")
+            Add(ground)
+            ground:Print("Prints/ground.gcode")
+        end
+    end
+    */
+    action Print(text path)
+        File file
+        file:SetPath(path)
+        Print(file)
+    end
+
+    /*
+    This action returns how the terrain prints: its size (as large as fits
+    on the bed, or a longest side in millimeters), how many times their
+    true height the hills print, and the base under them. Change them on
+    the object returned; Print uses them, and a scene saves them with the
+    terrain.
+
+    Attribute: Returns The terrain's print choices.
+
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Worlds.TerrainItem
+    use Libraries.Game.Graphics.Worlds.TerrainPrintMesh
+
+    TerrainItem ground
+    TerrainPrintMesh choices = ground:GetPrintChoices()
+    choices:SetLongestSide(150)
+    choices:SetHillScale(2)
+    */
+    action GetPrintChoices returns TerrainPrintMesh
+        return printChoices
+    end
+
+    /*
+    This action makes a 3D printer file (G-code) of the terrain's ground,
+    with the printer, filament and settings in the profile. Load profiles
+    with a ProfileManager. The ground is made into a solid block with
+    straight sides and a flat base, sized by the terrain's print choices
+    (GetPrintChoices): unless they are changed, as large as fits on the
+    profile's bed (its longer side is 80% of the bed), with hills in true
+    proportion, on a 2 millimeter base. If the profile packages for Bambu printers (write3mf), a
+    .gcode.3mf file is also written beside the G-code, with the same name.
+
+    Attribute: Parameter file Where to write the G-code.
+    Attribute: Parameter profile The printer settings to slice with.
+
+    Attribute: Example
+
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Worlds.TerrainItem
+    use Libraries.System.File
+    use Libraries.Fabrication.Profiles.ProfileManager
+
+    class Main is Game
+        TerrainItem ground
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            ground:Load("Terrains/Terrain1/terrain.json")
+            Add(ground)
+            ProfileManager profiles
+            profiles:Load("Profiles/profiles.json")
+            File file
+            file:SetPath("Prints/ground.gcode")
+            ground:Print(file, profiles:Require("ender3-v2"))
+        end
+    end
+    */
+    action Print(File file, Profile profile)
+        if file = undefined
+            alert("TerrainItem:Print was given no file (undefined).")
+        end
+        if profile = undefined
+            alert("TerrainItem:Print was given no profile (undefined). To print for a generic printer, leave the profile out.")
+        end
+        if IsMissing()
+            alert("This terrain's files weren't found, so it has no ground to print.")
+        end
+        ModelData solid = printChoices:Build(terrain:GetData(), profile)
+        Profile settings
+        settings:SetName(profile:GetName())
+        settings:SetParent(profile)
+        settings:SetNumber("unitScale", 1)
+        SliceJob job
+        job:SetQuiet(true)
+        job:Run(solid, settings, file)
+    end
+
+    /*
+    This action makes a 3D printer file (G-code) of the terrain's ground,
+    with the settings in the profile, at a path relative to the folder the
+    program runs in. See Print(File, Profile).
+
+    Attribute: Parameter path Where to write the G-code.
+    Attribute: Parameter profile The printer settings to slice with.
+
+    Attribute: Example
+
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Worlds.TerrainItem
+    use Libraries.Fabrication.Profiles.ProfileManager
+
+    class Main is Game
+        TerrainItem ground
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            ground:Load("Terrains/Terrain1/terrain.json")
+            Add(ground)
+            ProfileManager profiles
+            profiles:Load("Profiles/profiles.json")
+            ground:Print("Prints/ground.gcode", profiles:Require("ender3-v2"))
+        end
+    end
+    */
+    action Print(text path, Profile profile)
+        File file
+        file:SetPath(path)
+        Print(file, profile)
+    end
+
+    /*
     This action gives back the places the terrain's ground textures hold in
     the renderer, once the terrain is no longer used, such as when its scene
     is closed. Remove the terrain from its layer first. If it is added and
     drawn again, it takes new places on its next update.
     */
     action Dispose
+        // The region models are freed too. Otherwise their meshes stay in
+        // the renderer for as long as the program runs, which wastes
+        // graphics memory each time a scene with terrain is closed.
+        terrain:DisposeModels()
         terrain:ReleaseTexturePlaces()
+        water:Clear(me)
+        Iterator<FoliageCellItem> items = foliageItems:GetValueIterator()
+        repeat while items:HasNext()
+            items:Next():Clear()
+        end
     end
 
     /*
@@ -467,6 +1283,71 @@ class TerrainItem is Item3D
             return now
         end
         boolean changed = terrain:Update(layer, x, z)
+        UpdateWaterAndFoliage(layer, x, z, secondsSinceUpdate)
+    end
+
+    /*
+    This action keeps the water and foliage drawn: the water after it
+    changed, with the sea following a place, and the
+    foliage after it changed, with its cells shown within their draw
+    distance of the camera.
+
+    Attribute: Parameter layer The layer the terrain is in.
+    Attribute: Parameter x The place the sea follows, along x.
+    Attribute: Parameter z The place the sea follows, along z.
+    Attribute: Parameter seconds The time since this was last called.
+    */
+    private action UpdateWaterAndFoliage(Layer3D layer, number x, number z, number seconds)
+        if streaming and streamingStarted
+            FollowStreamedRegions()
+        end
+        if water:Update(me, layer, x, z)
+            RefreshRenderBounds()
+        end
+        if foliageChanged
+            BuildFoliage()
+        end
+        foliageCheckTime = foliageCheckTime + seconds
+        if foliageCheckTime >= FOLIAGE_CHECK_SECONDS and not foliageItems:IsEmpty()
+            foliageCheckTime = 0
+            ShowFoliageNear(layer:GetCamera():GetPosition():GetX(), layer:GetCamera():GetPosition():GetZ())
+        end
+        if not foliageItems:IsEmpty()
+            CullFoliageByView(layer)
+        end
+    end
+
+    /*
+    This action hides the foliage cells outside the camera's view, every
+    frame, so grass behind the camera isn't drawn.
+    The layer only culls the terrain as a whole, and the cells are its
+    children. Cells of assets that cast shadows stay shown while near,
+    since a tree just out of view can still throw its shadow into it.
+    The test treats the terrain item as standing at the origin, as foliage
+    cells' boxes are in world units.
+
+    Attribute: Parameter layer The layer whose camera is used.
+    */
+    private action CullFoliageByView(Layer3D layer)
+        Camera camera = layer:GetCamera()
+        if camera = undefined
+            return now
+        end
+        foliageView:Set(camera:GetCombinedMatrix())
+        integer outside = foliageView:OUTSIDE
+        Iterator<FoliageCellItem> items = foliageItems:GetValueIterator()
+        repeat while items:HasNext()
+            FoliageCellItem item = items:Next()
+            if item:IsNearCamera()
+                boolean visible = true
+                if not item:GetAsset():CastsShadows()
+                    if item:GetRenderBounds(foliageBox)
+                        visible = foliageView:Test(foliageBox) not= outside
+                    end
+                end
+                item:SetInView(visible)
+            end
+        end
     end
 
     /*
@@ -502,7 +1383,14 @@ class TerrainItem is Item3D
     Attribute: Returns True if anything about the terrain changed.
     */
     action Update(Layer3D layer, number x, number z) returns boolean
-        return terrain:Update(layer, x, z)
+        boolean changed = terrain:Update(layer, x, z)
+        // Its water and foliage too, as the frame update does. This may be
+        // called without the time, so the foliage's distances are checked
+        // each call.
+        if GetLayer() not= undefined and not missing
+            UpdateWaterAndFoliage(layer, x, z, FOLIAGE_CHECK_SECONDS)
+        end
+        return changed
     end
 
     /*
@@ -564,10 +1452,66 @@ class TerrainItem is Item3D
             i = i + 1
         end
         number regionWidth = data:GetRegionSize() * data:GetVertexSpacing()
+        number minimumX = lowX * regionWidth
+        number minimumZ = lowZ * regionWidth
+        number maximumX = (highX + 1) * regionWidth
+        number maximumZ = (highZ + 1) * regionWidth
+        number lowest = data:GetLowestHeight()
+        number highest = data:GetHighestHeight()
+        // The water: the sea's sheet reaches far past the
+        // regions, and water can stand above or below the ground.
+        if water:HasWater()
+            number waterLow = water:GetLowestLevel()
+            number waterHigh = water:GetHighestLevel()
+            if waterLow < lowest
+                lowest = waterLow
+            end
+            if waterHigh > highest
+                highest = waterHigh
+            end
+            WaterSurface sea = water:GetSea()
+            if sea not= undefined
+                number half = water:GetSeaSize() / 2
+                if sea:GetX() - half < minimumX
+                    minimumX = sea:GetX() - half
+                end
+                if sea:GetZ() - half < minimumZ
+                    minimumZ = sea:GetZ() - half
+                end
+                if sea:GetX() + half > maximumX
+                    maximumX = sea:GetX() + half
+                end
+                if sea:GetZ() + half > maximumZ
+                    maximumZ = sea:GetZ() + half
+                end
+            end
+            integer lakeIndex = 0
+            repeat while lakeIndex < water:GetLakeCount()
+                TerrainLake lake = water:GetLake(lakeIndex)
+                if lake:GetX() - lake:GetWidth() / 2 < minimumX
+                    minimumX = lake:GetX() - lake:GetWidth() / 2
+                end
+                if lake:GetZ() - lake:GetDepth() / 2 < minimumZ
+                    minimumZ = lake:GetZ() - lake:GetDepth() / 2
+                end
+                if lake:GetX() + lake:GetWidth() / 2 > maximumX
+                    maximumX = lake:GetX() + lake:GetWidth() / 2
+                end
+                if lake:GetZ() + lake:GetDepth() / 2 > maximumZ
+                    maximumZ = lake:GetZ() + lake:GetDepth() / 2
+                end
+                lakeIndex = lakeIndex + 1
+            end
+        end
         Vector3 minimum
-        minimum:Set(lowX * regionWidth, data:GetLowestHeight() - BOUNDS_PADDING, lowZ * regionWidth)
+        minimum:Set(minimumX, lowest - BOUNDS_PADDING, minimumZ)
         Vector3 maximum
-        maximum:Set((highX + 1) * regionWidth, data:GetHighestHeight() + BOUNDS_PADDING, (highZ + 1) * regionWidth)
+        // The foliage can stand taller than the padding.
+        number top = BOUNDS_PADDING
+        if foliageReach > top
+            top = foliageReach + BOUNDS_PADDING
+        end
+        maximum:Set(maximumX, highest + top, maximumZ)
         local:Set(minimum, maximum)
         return true
     end

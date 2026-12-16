@@ -104,8 +104,7 @@ class TerrainRegionModel is TerrainPatch
 
     Building again updates the mesh in place when the region's grid size and
     splat setting are unchanged. Otherwise it makes a new mesh, and the
-    renderer cannot yet free the old one, so its memory stays in use. See
-    VulkanChanges.md.
+    renderer cannot yet free the old one, so its memory stays in use.
 
     Attribute: Parameter data The heights of the whole terrain.
     Attribute: Parameter region The region this model draws.
@@ -460,7 +459,12 @@ class TerrainRegionModel is TerrainPatch
         materials:Add(material)
 
         ModelData modelData
-        modelData:SetID(GetName() + " region " + locationX + ", " + locationZ + " build " + buildCount)
+        // The renderer keeps meshes by name for as long as the program runs,
+        // so the name is this model's own. A new model for the same region,
+        // such as after adding a region or opening the scene again, must
+        // never get an older model's mesh, which was built for the old
+        // paint texture and without its new neighbors.
+        modelData:SetID(GetName() + " region " + locationX + ", " + locationZ + " model " + GetHashCode() + " build " + buildCount)
         modelData:SetMeshes(meshes)
         modelData:SetMaterials(materials)
 

@@ -1,0 +1,634 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Data.Documents.Document
+use Libraries.Data.Documents.DocumentNode
+use Libraries.Data.Documents.Heading
+use Libraries.Data.Documents.Paragraph
+use Libraries.Data.Documents.PlainText
+use Libraries.Data.Documents.Code
+use Libraries.Data.Documents.Image
+use Libraries.Data.Formats.Vector.VectorDrawing
+use Libraries.Data.Formats.Vector.VectorStructureElement
+use Libraries.Data.Formats.Vector.VectorItem
+use Libraries.Data.Formats.Vector.VectorPath
+use Libraries.Containers.HashTable
+use Libraries.Compute.Math
+
+/*
+    PortableDocumentStructureDocumentBuilder turns a tagged PDF file's
+    structure tree into a Document, to show the file's text and its tags
+    together, such as in a RichTextBox.
+
+    Each element that holds text becomes a block: a heading for H1 to H6
+    (and H, as level 1), and a paragraph for the rest. A block begins with
+    its tags in code style: the element's type, after the types of the
+    elements opened since the last block. For example, the first item of a
+    list begins "L LI Lbl", and the paragraph after it "LBody P". Inline
+    elements, such as Link, are labeled where they begin, inside the text.
+    A figure becomes a picture whose description is the figure's alternate
+    description, holding the image the figure draws (as PNG or JPEG), if
+    the tree was read with its content; GetFigure finds the figure for a
+    picture, to change it.
+
+    A grouping element (Sect, Div, Art, Part, Aside or NonStruct) that is
+    drawn rather than written, such as a chart's Sect whose bars are
+    paths, also becomes a picture, at the size of its
+    layout bounding box, if the tree was read with its content: the
+    element's tags begin a block of their own that holds the picture,
+    before the blocks of its children. GetDrawing gives the shapes and text
+    drawn in the box, for a RichTextBox to draw (see
+    RichTextBox:SetDrawing). A figure with no image, drawn with paths,
+    gets its drawing the same way. The drawing's structure is the
+    element's: each element under it, with its type, title, alternate
+    description, actual text and bounding box, and each drawn item
+    belongs to the element whose marked content drew it, as
+    ChartDrawingReader built it before the file was written. An element
+    with no bounding box gets the region its children and paths cover.
+    Without tags shown, the elements under a drawn element don't become
+    blocks of their own as well: their words are in the drawing, either
+    drawn or hidden, as in other PDF readers.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentFigureEditor
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureDocumentBuilder
+    use Libraries.Data.Documents.Document
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentFigureEditor editor
+    editor:SetContentRead(true)
+    if editor:Read(file)
+        PortableDocumentStructureDocumentBuilder builder
+        Document document = builder:Build(editor:GetTree(), editor:GetReader())
+        output document:GetText()
+    end
+*/
+class PortableDocumentStructureDocumentBuilder is PortableDocumentStructureListener
+    Document document = undefined
+    DocumentNode block = undefined
+    PortableDocumentStructureElement blockElement = undefined
+    text blockText = ""
+    text openedTypes = ""
+    PortableDocumentConstants pdf
+
+    Array<DocumentNode> pictures
+    Array<PortableDocumentFigure> pictureFigures
+    PortableDocumentReader reader = undefined
+    boolean tagsShown = true
+    PortableDocumentStructureTree structureTree = undefined
+    /*
+        Pictures standing for drawn elements, and their drawings.
+    */
+    Array<DocumentNode> drawingPictures
+    Array<VectorDrawing> drawings
+    /*
+        The element whose drawing was taken, so its children don't take
+        parts of it again.
+    */
+    PortableDocumentStructureElement drawnElement = undefined
+    /*
+        While a drawing's structure is rebuilt: the top left of the area it
+        was copied from, in page coordinates, its page, and the element
+        each marked-content identifier on that page belongs to.
+    */
+    number areaLeft = 0
+    number areaTop = 0
+    integer drawingPage = 0
+    HashTable<integer, VectorStructureElement> elementsByIdentifier
+    /*
+        A region being grown from the boxes and paths inside an element.
+    */
+    number boundsLeft = 0
+    number boundsTop = 0
+    number boundsRight = 0
+    number boundsBottom = 0
+    boolean boundsEmpty = true
+    Math math
+    /*
+        A VectorPath keeps its points as one list of numbers, x then y.
+    */
+    constant integer NUMBERS_PER_POINT = 2
+    constant integer Y_AFTER_X = 1
+
+    /*
+        The size of a figure's picture when the file does not say.
+    */
+    constant number PICTURE_WIDTH = 240
+    constant number PICTURE_HEIGHT = 120
+
+    /*
+        Sets whether each block begins with its tags in code style. They are
+        shown by default; without them, the document holds only the file's
+        text and pictures.
+
+        Attribute: Parameter value True to show the tags.
+    */
+    action SetTagsShown(boolean value)
+        tagsShown = value
+    end
+
+    /*
+        Returns whether each block begins with its tags in code style.
+
+        Attribute: Returns True if the tags are shown.
+    */
+    action IsTagsShown returns boolean
+        return tagsShown
+    end
+
+    /*
+        Builds a document from a structure tree.
+
+        Attribute: Parameter tree The tree.
+        Attribute: Parameter fileReader The reader the tree was read from, for the figures' images, or undefined to leave them out.
+        Attribute: Returns The document.
+    */
+    action Build(PortableDocumentStructureTree tree, PortableDocumentReader fileReader) returns Document
+        reader = fileReader
+        structureTree = tree
+        drawingPictures:Empty()
+        drawings:Empty()
+        drawnElement = undefined
+        Document fresh
+        document = fresh
+        block = undefined
+        blockElement = undefined
+        blockText = ""
+        openedTypes = ""
+        pictures:Empty()
+        pictureFigures:Empty()
+        if tree not= undefined
+            tree:Walk(me)
+        end
+        return document
+    end
+
+    /*
+        Returns the figure a picture in the last document stands for, or
+        undefined if it is not one of them.
+
+        Attribute: Parameter picture A picture.
+        Attribute: Returns The figure.
+    */
+    action GetFigure(DocumentNode picture) returns PortableDocumentFigure
+        integer i = 0
+        repeat while i < pictures:GetSize()
+            if pictures:Get(i) = picture
+                return pictureFigures:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Returns the drawing a picture in the last document stands for: the
+        shapes and text an element draws, such as a chart.
+
+        Attribute: Parameter picture A picture.
+        Attribute: Returns The drawing, or undefined if the picture has none.
+    */
+    action GetDrawing(DocumentNode picture) returns VectorDrawing
+        integer i = 0
+        repeat while i < drawingPictures:GetSize()
+            if drawingPictures:Get(i) = picture
+                return drawings:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Labels an element inside an open block with its type. Otherwise starts
+        a block for a heading or an element that holds text, or notes the type
+        to begin the next block. A grouping element that is drawn becomes a
+        picture of its drawing.
+
+        Attribute: Parameter element The element.
+        Attribute: Returns True to walk the element's children: always, unless
+            it became a drawing and tags aren't shown.
+    */
+    action EnterElement(PortableDocumentStructureElement element) returns boolean
+        if block not= undefined
+            AddLabel(element:GetType())
+        elseif element:IsHeading() or HoldsText(element)
+            StartBlock(element)
+        elseif drawnElement = undefined and element:HasBoundingBox() and IsGrouping(element)
+            VectorDrawing drawing = DrawingOf(element)
+            if drawing = undefined
+                openedTypes = openedTypes + element:GetType() + " "
+            else
+                /*
+                    A block of its own: the tags, then the picture.
+                */
+                StartBlock(element)
+                Image picture
+                picture:SetDescription(element:GetTitle())
+                AddDrawing(picture, drawing)
+                block:Add(picture)
+                block = undefined
+                blockElement = undefined
+                drawnElement = element
+                /*
+                    Its words are in the drawing, drawn or hidden, so
+                    without tags they aren't repeated as blocks.
+                */
+                return tagsShown
+            end
+        else
+            openedTypes = openedTypes + element:GetType() + " "
+        end
+        return true
+    end
+
+    /*
+        Ends the open block if this element started it.
+
+        Attribute: Parameter element The element.
+    */
+    action ExitElement(PortableDocumentStructureElement element)
+        if element = blockElement
+            block = undefined
+            blockElement = undefined
+        end
+        if element = drawnElement
+            drawnElement = undefined
+        end
+    end
+
+    /*
+        Adds a picture for the figure, described by its alternate description,
+        starting a block if none is open.
+
+        Attribute: Parameter figure The figure.
+        Attribute: Returns Always true, to walk the figure's children.
+    */
+    action EnterFigure(PortableDocumentFigure figure) returns boolean
+        if block = undefined
+            StartBlock(figure)
+        else
+            AddLabel(figure:GetType())
+        end
+        Image picture
+        picture:SetDescription(figure:GetAlternateDescription())
+        picture:SetWidth(PICTURE_WIDTH)
+        picture:SetHeight(PICTURE_HEIGHT)
+        AddImage(picture, figure)
+        block:Add(picture)
+        pictures:Add(picture)
+        pictureFigures:Add(figure)
+        return true
+    end
+
+    /*
+        Adds the content's text to the open block, if there is one.
+
+        Attribute: Parameter content The marked content.
+        Attribute: Returns Always true.
+    */
+    action EnterMarkedContent(PortableDocumentMarkedContent content) returns boolean
+        if block not= undefined
+            AddText(content:GetContentText())
+        end
+        return true
+    end
+
+    /*
+        Gives a picture the first image its figure draws, at the size it is
+        drawn. A figure that draws no image but has a bounding box gets the
+        shapes and text drawn in that box instead. Without a file reader the
+        picture is left as it is.
+
+        Attribute: Parameter picture The picture for the figure.
+        Attribute: Parameter figure The figure.
+    */
+    private action AddImage(Image picture, PortableDocumentFigure figure)
+        if reader = undefined
+            return now
+        end
+        Array<PortableDocumentPlacedImage> images = figure:GetImages()
+        if images:IsEmpty()
+            if figure:HasBoundingBox()
+                VectorDrawing drawing = DrawingOf(figure)
+                if drawing not= undefined
+                    AddDrawing(picture, drawing)
+                end
+            end
+            return now
+        end
+        PortableDocumentPlacedImage placed = images:Get(0)
+        PortableDocumentImageDecoder decoder
+        if decoder:Decode(reader, placed:GetImage())
+            picture:SetData(decoder:GetPictureBytes())
+            picture:SetMediaType(decoder:GetMediaType())
+        end
+        if placed:GetWidth() >= 1 and placed:GetHeight() >= 1
+            picture:SetWidth(placed:GetWidth())
+            picture:SetHeight(placed:GetHeight())
+        end
+    end
+
+    /*
+        The shapes and text drawn in an element's bounding box, or undefined
+        if the page's content wasn't read or draws nothing there.
+
+        Attribute: Parameter element The element, which has a bounding box.
+        Attribute: Returns The drawing, or undefined.
+    */
+    private action DrawingOf(PortableDocumentStructureElement element) returns VectorDrawing
+        if structureTree = undefined
+            return undefined
+        end
+        PortableDocumentContentReader content = structureTree:GetPageContent(element:GetPageNumber())
+        if content = undefined
+            return undefined
+        end
+        PortableDocumentDrawingCopier copier = content:CopyArea(element:GetBoxLeft(), element:GetBoxBottom(), element:GetBoxRight(), element:GetBoxTop())
+        VectorDrawing drawing = copier:GetDrawing()
+        if drawing:GetItemCount() = 0
+            return undefined
+        end
+        RebuildStructure(element, copier)
+        return drawing
+    end
+
+    /*
+        Gives a copied drawing the structure of the element it was copied
+        from: the element becomes the drawing's root, each element under it
+        an element of the drawing, and each item belongs to the element
+        whose marked content drew it. Items drawn outside the element's
+        marked content stay decoration.
+
+        Attribute: Parameter element The element, which has a bounding box.
+        Attribute: Parameter copier The copier holding the drawing.
+    */
+    private action RebuildStructure(PortableDocumentStructureElement element, PortableDocumentDrawingCopier copier)
+        VectorDrawing drawing = copier:GetDrawing()
+        areaLeft = element:GetBoxLeft()
+        areaTop = element:GetBoxTop()
+        drawingPage = element:GetPageNumber()
+        elementsByIdentifier:Empty()
+        CopyElement(element, drawing:GetStructure())
+        integer i = 0
+        repeat while i < drawing:GetItemCount()
+            integer identifier = copier:GetIdentifier(i)
+            if elementsByIdentifier:HasKey(identifier)
+                drawing:GetItem(i):SetElement(elementsByIdentifier:GetValue(identifier))
+            end
+            i = i + 1
+        end
+        FillBox(drawing:GetStructure(), drawing)
+    end
+
+    /*
+        Copies a PDF element into a drawing's element: its standard type as
+        the tag, its title, alternate description, actual text and bounding
+        box (moved into the drawing, y down from the area's top), and its
+        children. Its marked content on the drawing's page is noted, so the
+        items it drew can join it.
+
+        Attribute: Parameter source The PDF element.
+        Attribute: Parameter target The drawing's element.
+    */
+    private action CopyElement(PortableDocumentStructureElement source, VectorStructureElement target)
+        target:SetTag(source:GetStandardType())
+        target:SetTitle(source:GetTitle())
+        if source:HasAlternateDescription()
+            target:SetAlternateDescription(source:GetAlternateDescription())
+        end
+        if source:HasActualText()
+            target:SetActualText(source:GetActualText())
+        end
+        if source:HasBoundingBox()
+            target:SetBox(source:GetBoxLeft() - areaLeft, areaTop - source:GetBoxTop(), source:GetBoxRight() - source:GetBoxLeft(), source:GetBoxTop() - source:GetBoxBottom())
+        end
+        integer i = 0
+        repeat while i < source:GetChildCount()
+            PortableDocumentStructureNode child = source:GetChild(i)
+            if child:IsMarkedContent()
+                if child:GetPageNumber() = drawingPage
+                    PortableDocumentMarkedContent content = cast(PortableDocumentMarkedContent, child)
+                    elementsByIdentifier:Set(content:GetIdentifier(), target)
+                end
+            elseif child is PortableDocumentStructureElement
+                PortableDocumentStructureElement inner = cast(PortableDocumentStructureElement, child)
+                VectorStructureElement copy = target:AddElement(inner:GetStandardType())
+                CopyElement(inner, copy)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Gives each element with no box of its own the region its children's
+        boxes and its own paths cover, children first. Text doesn't count:
+        the file doesn't say how wide it is drawn. An element that covers
+        nothing is left with no box.
+
+        Attribute: Parameter element The element.
+        Attribute: Parameter drawing The drawing it belongs to.
+    */
+    private action FillBox(VectorStructureElement element, VectorDrawing drawing)
+        integer i = 0
+        repeat while i < element:GetChildCount()
+            FillBox(element:GetChild(i), drawing)
+            i = i + 1
+        end
+        if element:HasBox()
+            return now
+        end
+        boundsEmpty = true
+        i = 0
+        repeat while i < element:GetChildCount()
+            VectorStructureElement child = element:GetChild(i)
+            if child:HasBox()
+                Grow(child:GetBoxLeft(), child:GetBoxTop())
+                Grow(child:GetBoxLeft() + child:GetBoxWidth(), child:GetBoxTop() + child:GetBoxHeight())
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < drawing:GetItemCount()
+            VectorItem item = drawing:GetItem(i)
+            if item:GetElement() = element and item is VectorPath
+                VectorPath path = cast(VectorPath, item)
+                Array<number> points = path:GetPoints()
+                integer p = 0
+                repeat while p + Y_AFTER_X < points:GetSize()
+                    Grow(points:Get(p), points:Get(p + Y_AFTER_X))
+                    p = p + NUMBERS_PER_POINT
+                end
+            end
+            i = i + 1
+        end
+        if not boundsEmpty
+            element:SetBox(boundsLeft, boundsTop, boundsRight - boundsLeft, boundsBottom - boundsTop)
+        end
+    end
+
+    /*
+        Grows the region being built to hold a point.
+
+        Attribute: Parameter x The point's x.
+        Attribute: Parameter y The point's y.
+    */
+    private action Grow(number x, number y)
+        if boundsEmpty
+            boundsLeft = x
+            boundsRight = x
+            boundsTop = y
+            boundsBottom = y
+            boundsEmpty = false
+        else
+            boundsLeft = math:MinimumOf(boundsLeft, x)
+            boundsRight = math:MaximumOf(boundsRight, x)
+            boundsTop = math:MinimumOf(boundsTop, y)
+            boundsBottom = math:MaximumOf(boundsBottom, y)
+        end
+    end
+
+    /*
+        Grouping elements may stand for a drawing; tables and lists with a
+        bounding box are left as text, since their lines are only borders.
+
+        Attribute: Parameter element The element.
+        Attribute: Returns True for Sect, Div, Art, Part, Aside and NonStruct
+            elements.
+    */
+    private action IsGrouping(PortableDocumentStructureElement element) returns boolean
+        text kind = element:GetStandardType()
+        return kind = pdf:NAME_SECTION or kind = pdf:NAME_DIVISION or kind = pdf:NAME_ARTICLE or kind = pdf:NAME_PART or kind = pdf:NAME_ASIDE or kind = pdf:NAME_NONSTRUCTURAL
+    end
+
+    /*
+        Gives a picture a drawing's size and keeps the drawing for it.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Parameter drawing The drawing it shows.
+    */
+    private action AddDrawing(Image picture, VectorDrawing drawing)
+        picture:SetWidth(drawing:GetWidth())
+        picture:SetHeight(drawing:GetHeight())
+        drawingPictures:Add(picture)
+        drawings:Add(drawing)
+    end
+
+    /*
+        An element is a block of text if it has marked content of its own,
+        or if all its children are inline and some hold text, such as a P
+        holding only a Link.
+
+        Attribute: Parameter node The element or other node.
+        Attribute: Returns True if it is a block of text.
+    */
+    private action HoldsText(PortableDocumentStructureNode node) returns boolean
+        integer i = 0
+        repeat while i < node:GetChildCount()
+            if node:GetChild(i):IsMarkedContent()
+                return true
+            end
+            i = i + 1
+        end
+        boolean inlineText = false
+        i = 0
+        repeat while i < node:GetChildCount()
+            PortableDocumentStructureNode child = node:GetChild(i)
+            if not child:IsInline()
+                return false
+            elseif HoldsText(child)
+                inlineText = true
+            end
+            i = i + 1
+        end
+        return inlineText
+    end
+
+    /*
+        Starts a block for an element and adds it to the document: a heading
+        for a heading element, at level 1 if it has none, or else a
+        paragraph. The block begins with the element's type, after the types
+        of the elements noted as opened above it.
+
+        Attribute: Parameter element The element the block is for.
+    */
+    private action StartBlock(PortableDocumentStructureElement element)
+        if element:IsHeading()
+            Heading heading
+            integer level = element:GetHeadingLevel()
+            if level = 0
+                level = 1
+            end
+            heading:SetLevel(level)
+            block = heading
+        else
+            Paragraph paragraph
+            block = paragraph
+        end
+        blockElement = element
+        blockText = ""
+        document:Add(block)
+        AddLabel(openedTypes + element:GetType())
+        openedTypes = ""
+    end
+
+    /*
+        Adds tags to the open block in code style, with a space before them
+        if needed. Nothing is added if tags are not shown.
+
+        Attribute: Parameter tags The tags, such as P or Sect Div P.
+    */
+    private action AddLabel(text tags)
+        if not tagsShown
+            return now
+        end
+        if NeedsSpace(blockText, tags)
+            AddPlain(" ")
+        end
+        Code label
+        label:SetValue(tags)
+        block:Add(label)
+        blockText = blockText + tags
+    end
+
+    /*
+        Adds text to the open block, with a space before it if needed.
+
+        Attribute: Parameter value The text; nothing is added if it is empty.
+    */
+    private action AddText(text value)
+        if value:IsEmpty()
+            return now
+        end
+        if NeedsSpace(blockText, value)
+            AddPlain(" ")
+        end
+        AddPlain(value)
+    end
+
+    /*
+        Adds plain text to the open block as it is.
+
+        Attribute: Parameter value The text.
+    */
+    private action AddPlain(text value)
+        PlainText plain
+        plain:SetValue(value)
+        block:Add(plain)
+        blockText = blockText + value
+    end
+
+    /*
+        The same spacing rule as the tree's own text.
+
+        Attribute: Parameter before The block's text so far.
+        Attribute: Parameter piece The text to add.
+        Attribute: Returns True if a space goes between them.
+    */
+    private action NeedsSpace(text before, text piece) returns boolean
+        PortableDocumentStructureNode rule
+        return rule:NeedsSpace(before, piece)
+    end
+end

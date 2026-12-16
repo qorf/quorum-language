@@ -1,0 +1,255 @@
+package Libraries.Data.Documents
+
+use Libraries.Containers.Array
+
+/*
+    InlineBuilder turns a flat list of TextRun objects back into nested
+    inline nodes, the opposite of InlineFlattener. Readers for formats that
+    store runs, such as Word and Pages, use it.
+
+    Styles always nest in the same order, from outside to inside: Link,
+    StrongText, EmphasizedText, UnderlineText, StrikeThrough, SuperscriptText,
+    SubscriptText, Highlight, StyledSpan, and then the text or Code. The
+    same runs therefore always give the same nodes, which keeps every
+    writer's output the same from one run to the next.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+    use Libraries.Containers.Array
+
+    TextRun run
+    run:SetValue("Hello")
+    run:GetStyle():SetStrong(true)
+    Array<TextRun> runs
+    runs:Add(run)
+    Paragraph paragraph
+    InlineBuilder builder
+    builder:Build(runs, paragraph)
+*/
+class InlineBuilder
+    constant integer LINK_LEVEL = 0
+    constant integer STRONG_LEVEL = 1
+    constant integer EMPHASIS_LEVEL = 2
+    constant integer UNDERLINE_LEVEL = 3
+    constant integer STRIKE_LEVEL = 4
+    constant integer SUPERSCRIPT_LEVEL = 5
+    constant integer SUBSCRIPT_LEVEL = 6
+    constant integer HIGHLIGHT_LEVEL = 7
+    constant integer SPAN_LEVEL = 8
+    constant integer LEAF_LEVEL = 9
+
+    /*
+        Adds nodes for the runs to the end of a container.
+
+        Attribute: Parameter runs The runs, in order.
+        Attribute: Parameter container The block to add to, such as a Paragraph.
+    */
+    action Build(Array<TextRun> runs, DocumentNode container)
+        BuildLevel(runs, 0, runs:GetSize(), 0, container)
+    end
+
+    /*
+        Returns true if the runs hold no words: only spaces, or nothing at
+        all. A run that isn't text, such as a picture, counts as words.
+        Readers use this to tell an empty paragraph from one with content.
+
+        Attribute: Parameter runs The runs.
+        Attribute: Returns Whether the runs are blank.
+    */
+    action IsBlank(Array<TextRun> runs) returns boolean
+        integer i = 0
+        repeat while i < runs:GetSize()
+            TextRun run = runs:Get(i)
+            if not run:IsText()
+                return false
+            end
+            text value = run:GetValue()
+            if not value:Trim():IsEmpty()
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        Returns true if a run's style has the style for a level, such as
+        strong text at the strong level.
+
+        Attribute: Parameter style The run's style.
+        Attribute: Parameter level The level, from LINK_LEVEL to SPAN_LEVEL.
+        Attribute: Returns Whether the style is on at the level.
+    */
+    private action IsActive(RunStyle style, integer level) returns boolean
+        if level = LINK_LEVEL
+            return style:IsLink()
+        elseif level = STRONG_LEVEL
+            return style:IsStrong()
+        elseif level = EMPHASIS_LEVEL
+            return style:IsEmphasis()
+        elseif level = UNDERLINE_LEVEL
+            return style:IsUnderline()
+        elseif level = STRIKE_LEVEL
+            return style:IsStrikeThrough()
+        elseif level = SUPERSCRIPT_LEVEL
+            return style:IsSuperscript()
+        elseif level = SUBSCRIPT_LEVEL
+            return style:IsSubscript()
+        elseif level = HIGHLIGHT_LEVEL
+            return style:IsHighlight()
+        elseif level = SPAN_LEVEL
+            return style:HasSpanStyle()
+        end
+        return false
+    end
+
+    /*
+        Returns true if a second run can share the first run's node at a
+        level. The style must be on in the second run, and for links,
+        highlights and styled spans the details must match too, such as the
+        link's address and title.
+
+        Attribute: Parameter first The style of the run that starts the
+        node.
+        Attribute: Parameter second The style of the next run.
+        Attribute: Parameter level The level being built.
+        Attribute: Returns Whether the second run belongs in the same node.
+    */
+    private action IsSame(RunStyle first, RunStyle second, integer level) returns boolean
+        if not IsActive(second, level)
+            return false
+        end
+        if level = LINK_LEVEL
+            return first:GetLinkAddress() = second:GetLinkAddress() and first:GetLinkTitle() = second:GetLinkTitle()
+        elseif level = SPAN_LEVEL
+            return first:HasSameSpanStyle(second)
+        elseif level = HIGHLIGHT_LEVEL
+            return first:GetHighlightColor() = second:GetHighlightColor()
+        end
+        return true
+    end
+
+    /*
+        Makes the node for a level's style, such as a StrongText or a Link
+        with the run's address and title. The span level makes a StyledSpan
+        with the run's font, colors and language.
+
+        Attribute: Parameter style The style of the first run in the node.
+        Attribute: Parameter level The level, from LINK_LEVEL to SPAN_LEVEL.
+        Attribute: Returns The new, empty node.
+    */
+    private action MakeWrapper(RunStyle style, integer level) returns DocumentNode
+        if level = LINK_LEVEL
+            Link link
+            link:SetAddress(style:GetLinkAddress())
+            link:SetTitle(style:GetLinkTitle())
+            return link
+        elseif level = STRONG_LEVEL
+            StrongText strong
+            return strong
+        elseif level = EMPHASIS_LEVEL
+            EmphasizedText emphasis
+            return emphasis
+        elseif level = UNDERLINE_LEVEL
+            UnderlineText underline
+            return underline
+        elseif level = STRIKE_LEVEL
+            StrikeThrough strike
+            return strike
+        elseif level = SUPERSCRIPT_LEVEL
+            SuperscriptText superscript
+            return superscript
+        elseif level = SUBSCRIPT_LEVEL
+            SubscriptText subscript
+            return subscript
+        elseif level = HIGHLIGHT_LEVEL
+            Highlight highlight
+            highlight:SetColor(style:GetHighlightColor())
+            return highlight
+        end
+        StyledSpan span
+        span:SetFontFamily(style:GetFontFamily())
+        span:SetFontSize(style:GetFontSize())
+        span:SetColor(style:GetColor())
+        span:SetBackgroundColor(style:GetBackgroundColor())
+        span:SetLanguage(style:GetLanguage())
+        return span
+    end
+
+    /*
+        Adds nodes for some of the runs, one level at a time. Runs next to
+        each other that share the level's style go in one node, and the next
+        level is built inside it. Runs without the style go straight to the
+        next level. At the last level, the text and other leaves are added.
+
+        Attribute: Parameter runs All the runs.
+        Attribute: Parameter start The first run to add.
+        Attribute: Parameter finish The place just past the last run to add.
+        Attribute: Parameter level The level to build, from LINK_LEVEL to
+        LEAF_LEVEL.
+        Attribute: Parameter container The node to add to.
+    */
+    private action BuildLevel(Array<TextRun> runs, integer start, integer finish, integer level, DocumentNode container)
+        if level = LEAF_LEVEL
+            AddLeaves(runs, start, finish, container)
+            return now
+        end
+        integer i = start
+        repeat while i < finish
+            TextRun run = runs:Get(i)
+            RunStyle style = run:GetStyle()
+            integer j = i + 1
+            if not IsActive(style, level)
+                repeat while j < finish and not IsActive(runs:Get(j):GetStyle(), level)
+                    j = j + 1
+                end
+                BuildLevel(runs, i, j, level + 1, container)
+            else
+                repeat while j < finish and IsSame(style, runs:Get(j):GetStyle(), level)
+                    j = j + 1
+                end
+                DocumentNode wrapper = MakeWrapper(style, level)
+                container:Add(wrapper)
+                BuildLevel(runs, i, j, level + 1, wrapper)
+            end
+            i = j
+        end
+    end
+
+    /*
+        Adds the leaves for some runs. A run that isn't text adds a copy of
+        its node, a code run adds a Code node, and plain text runs next to
+        each other are joined into one PlainText.
+
+        Attribute: Parameter runs All the runs.
+        Attribute: Parameter start The first run to add.
+        Attribute: Parameter finish The place just past the last run to add.
+        Attribute: Parameter container The node to add to.
+    */
+    private action AddLeaves(Array<TextRun> runs, integer start, integer finish, DocumentNode container)
+        integer i = start
+        repeat while i < finish
+            TextRun run = runs:Get(i)
+            if not run:IsText()
+                DocumentNode node = run:GetNode()
+                container:Add(node:Copy())
+            elseif run:GetStyle():IsCode()
+                Code code
+                code:SetValue(run:GetValue())
+                container:Add(code)
+            else
+                text value = run:GetValue()
+                integer j = i + 1
+                repeat while j < finish and runs:Get(j):IsText() and not runs:Get(j):GetStyle():IsCode()
+                    value = value + runs:Get(j):GetValue()
+                    j = j + 1
+                end
+                PlainText plain
+                plain:SetValue(value)
+                container:Add(plain)
+                i = j - 1
+            end
+            i = i + 1
+        end
+    end
+end

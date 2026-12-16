@@ -1,0 +1,3079 @@
+package Libraries.Fabrication.Slicing
+
+use Libraries.Containers.Array
+use Libraries.Compute.Math
+use Libraries.Fabrication.ArgumentChecker
+use Libraries.Fabrication.Geometry.Contour
+use Libraries.Fabrication.Geometry.ContourLayers
+use Libraries.Fabrication.Geometry.ContourSimplifier
+use Libraries.Fabrication.Geometry.GeometryUtilities
+use Libraries.Fabrication.Geometry.LineFill
+use Libraries.Fabrication.Geometry.PolygonOffsetter
+use Libraries.Fabrication.Geometry.PolygonOperations
+use Libraries.Data.Containers.NumberBuffer
+use Libraries.Data.Containers.IntegerBuffer
+
+/*
+The TreeSupport class grows tree supports under a model's overhangs. Thin
+tines are seeded on a triangular grid wherever the model's underside is too
+steep to print on its own (and along overhanging edges), then grown down
+layer by layer: each branch leans toward its nearest neighbour and merges
+with it, so a trunk forks into branches that fork again, like a real tree.
+A trunk carries at most maxBranches tines; trunks that are full are held
+branchGap apart, so a wide overhang gets several separate trees that come
+off one at a time instead of one fused clump. Branches thicken with the
+load they carry (only a full trunk reaches the maximum radius), keep clear
+of the model, and route around it toward the bed.
+A branch with no way down rests on the model, preferably where the model is
+wide enough to hold it.
+
+GetAreas returns the support's outline on each layer (for a brim to go
+around), and GetPaths the walls and fill lines to print, for
+PathOrderer:SetSupport.
+
+PolygonOffsetter's sign convention is used throughout: Offset(loops, d)
+grows the loops for d < 0 and shrinks them for d > 0.
+
+Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Fabrication.Geometry.Contour
+    use Libraries.Fabrication.Slicing.TreeSupport
+
+    class Main
+        action Main
+            Array<Contour> outlines     // from ContourGenerator:Build
+            TreeSupport trees
+            trees:SetLayerHeight(0.2)
+            trees:SetLineWidth(0.4)
+            trees:SetOverhangAngle(50)
+            trees:Generate(outlines, 100)
+            output trees:GetTipCount() + " tines, " + trees:GetReachedBed() + " reach the bed"
+        end
+    end
+*/
+class TreeSupport
+    // support settings
+    number layerHeight = 0.2
+    number lineWidth = 0.4
+    number supportAngle = 50.0
+    number branchAngle = 40.0
+    number tipSpacing = 3.0
+    number tipDiameter = 1.0
+    number tineLength = 1.0
+    number growthAngle = 5.0
+    number maxRadius = 4.0
+    number xyGap = 0.8
+    number tineXYGap = 0.3
+    integer topGapLayers = 1
+    number lookDown = 1.0
+    number density = 0.15
+    // fill density of the support's first layer, on the bed; 0 = density.
+    // A sparse first layer leaves a wide support base held to the bed by its
+    // wall and a few lines, and a brim around it holds on to almost nothing.
+    number firstLayerDensity = 0.0
+    number baseFlare = 1.0
+    integer baseLayers = 5
+
+    // Branches merge pairwise into trunks carrying at most maxBranches tines
+    // (0 = no limit). Trunks that can't take each other any more keep
+    // branchGap mm between them, so each tree stays separate.
+    integer maxBranches = 8
+    number branchGap = 1.0
+
+    // Branches may only come to rest on the model where they land at least
+    // minRestWidth / 2 inside its edge (a plinth, shoulders), never on a spear
+    // shaft, tail or spike. Branches look avoidDistance mm ahead (down) and
+    // steer off thin parts early. 0 = rest anywhere (no steering).
+    number minRestWidth = 3.0
+    number avoidDistance = 3.0
+    integer avoidLayers = 15
+
+    // Route branches to the bed: each layer knows the region from which the
+    // bed can no longer be reached at branchAngle, and branches stay clear of
+    // it. Only branches with no way down rest on the model (and then use the
+    // rest rules above). false = old behavior (every branch uses the rest rules).
+    boolean bedRouting = true
+    // branches routed to the bed stay this far (mm) outside the model's
+    // first-layer outline, leaving a ring free for a brim; 0 = off
+    number bedKeepOut = 0.0
+
+    // the avoidance outlines are simplified to this tolerance (mm) each layer,
+    // and coarsened further while a layer has more than avoidMaxPoints points
+    number avoidTolerance = 0.1
+    integer avoidMaxPoints = 20000
+
+    // dense lines in the support just under the model (only where the support
+    // is wide enough to hold lines, i.e. larger tips or merged areas)
+    integer roofLayers = 2
+    number roofDensity = 0.8
+
+    // empty layers between support and a model surface it rests on
+    integer bottomGapLayers = 1
+    // walls around each branch; a 2nd or later wall is only added where it
+    // fits from both sides, so thin tips keep a single wall
+    integer wallCount = 1
+
+    // flat overhangs anchored on two opposite sides within this span (mm)
+    // are left to bridge. 0 = support everything
+    number maxBridge = 0.0
+
+    // overhang islands smaller than this (mm^2) get no tines. 0 = off
+    number minOverhangArea = 0.5
+
+    // overhangs whose underside is closer to the bed than this (mm) get no
+    // tines: they would only need stubby posts, and sag onto the bed instead.
+    // 0 = off
+    number minHeight = 0.0
+
+    number allowed = 0.0
+    number maxMove = 0.0
+    number growth = 0.0
+    number tipRadius = 0.5
+    number mergeSearch = 12.0
+    integer tineLayers = 5
+    integer lookLayers = 5
+    integer spacingLayers = 3
+
+    // model by layer
+    ContourLayers modelLayers
+    integer planeTotal = 0
+    IntegerBuffer hasBox
+    NumberBuffer boxMinX
+    NumberBuffer boxMinY
+    NumberBuffer boxMaxX
+    NumberBuffer boxMaxY
+
+    // Edge index. Slot p (0 <= p < planeTotal) is the model on layer p,
+    // slot planeTotal + p is the bed avoidance region on layer p.
+    // Each slot has a uniform cell grid (for Nearest) and horizontal bands
+    // (for Inside / row crossings), both stored as offset tables.
+    NumberBuffer segAx
+    NumberBuffer segAy
+    NumberBuffer segBx
+    NumberBuffer segBy
+    IntegerBuffer slotHas
+    NumberBuffer slotMinX
+    NumberBuffer slotMinY
+    NumberBuffer slotMaxX
+    NumberBuffer slotMaxY
+    NumberBuffer slotCell
+    IntegerBuffer slotCols
+    IntegerBuffer slotRows
+    IntegerBuffer slotCellBase
+    NumberBuffer slotBandH
+    IntegerBuffer slotBands
+    IntegerBuffer slotBandBase
+    IntegerBuffer cellStart
+    IntegerBuffer cellSegs
+    IntegerBuffer bandStart
+    IntegerBuffer bandSegs
+
+    // grid over the live branches of one layer
+    IntegerBuffer ngStart
+    IntegerBuffer ngItems
+    number ngMinX = 0.0
+    number ngMinY = 0.0
+    number ngCell = 1.0
+    integer ngCols = 0
+    integer ngRows = 0
+
+    // tines, with a grid of linked lists for the spacing check
+    NumberBuffer tipX
+    NumberBuffer tipY
+    IntegerBuffer tipLayer
+    IntegerBuffer firstTipOfSurface
+    IntegerBuffer tgHead
+    IntegerBuffer tipNext
+    number tgMinX = 0.0
+    number tgMinY = 0.0
+    number tgCell = 1.0
+    integer tgCols = 0
+    integer tgRows = 0
+
+    // overhang islands of the layer being seeded
+    Array<Contour> ovLoops
+    NumberBuffer ovArea
+
+    Array<Contour> areas
+    Array<Contour> paths
+    integer reachedBed = 0
+    integer restedOnModel = 0
+    integer droppedTips = 0
+    integer skippedBridges = 0
+    integer skippedSmall = 0
+    integer skippedLow = 0
+    integer maxLoad = 0
+    number travelX = 0.0
+    number travelY = 0.0
+
+    boolean nearInside = false
+    number nearDistance = 0.0
+    number nearX = 0.0
+    number nearY = 0.0
+    number placeX = 0.0
+    number placeY = 0.0
+    boolean placeOverlap = false
+
+    Math math
+    GeometryUtilities util
+    PolygonOffsetter offsetter
+    PolygonOperations ops
+    LineFill lineFill
+    ContourSimplifier simplifier
+    ArgumentChecker checker
+
+    /*
+    The layer height (mm), which turns the angles into per-layer steps.
+
+    Attribute: Parameter height The layer height (mm), greater than 0.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetLayerHeight(0.16)
+        trees:Generate(outlines, 125)
+    */
+    action SetLayerHeight(number height)
+        checker:RequirePositive("TreeSupport:SetLayerHeight height", height)
+        layerHeight = height
+    end
+
+    /*
+    The extrusion width (mm), for the support walls and fill.
+
+    Attribute: Parameter width The width (mm), greater than 0.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetLineWidth(0.42)
+        trees:Generate(outlines, 100)
+    */
+    action SetLineWidth(number width)
+        checker:RequirePositive("TreeSupport:SetLineWidth width", width)
+        lineWidth = width
+    end
+
+    /*
+    Overhangs leaning further than this from vertical get supports (degrees, 0 to 90).
+
+    Attribute: Parameter degrees The angle (degrees, 0 to 90).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetOverhangAngle(50)
+        trees:Generate(outlines, 100)
+    */
+    action SetOverhangAngle(number degrees)
+        checker:RequireRange("TreeSupport:SetOverhangAngle degrees", degrees, 0, 90)
+        supportAngle = degrees
+    end
+
+    /*
+    The distance between neighbouring tines (mm).
+
+    Attribute: Parameter spacing The spacing (mm), greater than 0.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetTipSpacing(4.0)
+        trees:Generate(outlines, 100)
+    */
+    action SetTipSpacing(number spacing)
+        checker:RequirePositive("TreeSupport:SetTipSpacing spacing", spacing)
+        tipSpacing = spacing
+    end
+
+    /*
+    The steepest lean a branch may take from vertical (degrees, 0 to 89; default 40).
+
+    Attribute: Parameter degrees The angle (degrees, 0 to 89).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetBranchAngle(40)
+        trees:Generate(outlines, 100)
+    */
+    action SetBranchAngle(number degrees)
+        checker:RequireRange("TreeSupport:SetBranchAngle degrees", degrees, 0, 89)
+        branchAngle = degrees
+    end
+
+    /*
+    How fast branches thicken going down, and the thickest they may get.
+    Only a full trunk (the SetBranching limit of tines) may reach maxR; a
+    branch carrying fewer stays thinner however tall it is.
+
+    Attribute: Parameter degrees The growth angle (degrees, 0 to 89).
+    Attribute: Parameter maxR The largest radius of a full trunk (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetBranchGrowth(5, 4.0)      // thicken 5 degrees, at most 4 mm radius
+        trees:Generate(outlines, 100)
+    */
+    action SetBranchGrowth(number degrees, number maxR)
+        checker:RequireRange("TreeSupport:SetBranchGrowth degrees", degrees, 0, 89)
+        checker:RequirePositive("TreeSupport:SetBranchGrowth maxR", maxR)
+        growthAngle = degrees
+        maxRadius = maxR
+    end
+
+    /*
+    The gaps between the support and the model.
+
+    Attribute: Parameter branchGap Sideways gap for branches (mm).
+    Attribute: Parameter tineGap Sideways gap for tines, which hold up edges (mm).
+    Attribute: Parameter topLayers Empty layers between a tip and the model above it.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetGaps(0.8, 0.4, 1)
+        trees:Generate(outlines, 100)
+    */
+    action SetGaps(number branchGap, number tineGap, integer topLayers)
+        checker:RequireAtLeast("TreeSupport:SetGaps branchGap", branchGap, 0)
+        checker:RequireAtLeast("TreeSupport:SetGaps tineGap", tineGap, 0)
+        checker:RequireAtLeast("TreeSupport:SetGaps topLayers", topLayers, 0)
+        xyGap = branchGap
+        tineXYGap = tineGap
+        topGapLayers = topLayers
+    end
+
+    /*
+    Empty layers between a branch and the model surface it rests on.
+
+    Attribute: Parameter layers The number of layers (0 or more).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetBottomGap(1)
+        trees:Generate(outlines, 100)
+    */
+    action SetBottomGap(integer layers)
+        checker:RequireAtLeast("TreeSupport:SetBottomGap layers", layers, 0)
+        bottomGapLayers = layers
+    end
+
+    /*
+    Walls around each branch. Extra walls go only where they fit from both
+    sides, so tips too thin for them keep one wall.
+
+    Attribute: Parameter count The number of walls (1 or more).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetWallCount(2)
+        trees:Generate(outlines, 100)
+    */
+    action SetWallCount(integer count)
+        checker:RequireAtLeast("TreeSupport:SetWallCount count", count, 1)
+        wallCount = count
+    end
+
+    /*
+    The fill density inside branches (0 for walls only, up to 1).
+
+    Attribute: Parameter value The density, 0 to 1.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetDensity(0.15)
+        trees:Generate(outlines, 100)
+    */
+    action SetDensity(number value)
+        checker:RequireRange("TreeSupport:SetDensity value", value, 0, 1)
+        density = value
+    end
+
+    /*
+    The fill density of the support's first layer, on the bed (0 to 1; 0 =
+    the same as SetDensity). 1 prints it solid, in continuous zigzags, so a
+    wide support base sticks to the bed as well as the model does, and a
+    brim around it has something to hold on to.
+
+    Attribute: Parameter value The density, 0 to 1; 0 uses the ordinary support density.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetFirstLayerDensity(1.0)     // solid on the bed
+        trees:Generate(outlines, 100)
+    */
+    action SetFirstLayerDensity(number value)
+        checker:RequireRange("TreeSupport:SetFirstLayerDensity value", value, 0, 1)
+        firstLayerDensity = value
+    end
+
+    /*
+    Dense roof layers at the top of each tip.
+
+    Attribute: Parameter layers How many (0 for none).
+    Attribute: Parameter value Their fill density (0 to 1).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetRoof(2, 0.8)      // two dense layers under the model
+        trees:Generate(outlines, 100)
+    */
+    action SetRoof(integer layers, number value)
+        checker:RequireAtLeast("TreeSupport:SetRoof layers", layers, 0)
+        checker:RequireRange("TreeSupport:SetRoof value", value, 0, 1)
+        roofLayers = layers
+        roofDensity = value
+    end
+
+    /*
+    Extra width where branches meet the bed.
+
+    Attribute: Parameter flare The extra radius on the first layer (mm).
+    Attribute: Parameter layers How many layers it narrows over.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetBase(1.5, 3)      // 1.5 mm wider on the bed, narrowing over 3 layers
+        trees:Generate(outlines, 100)
+    */
+    action SetBase(number flare, integer layers)
+        checker:RequireAtLeast("TreeSupport:SetBase flare", flare, 0)
+        checker:RequireAtLeast("TreeSupport:SetBase layers", layers, 0)
+        baseFlare = flare
+        baseLayers = layers
+    end
+
+    /*
+    Contact tip diameter (mm) and how far it runs straight down before it
+    may lean (mm). Smaller tips break off cleaner and mark less.
+
+    Attribute: Parameter diameter The tip diameter (mm), greater than 0.
+    Attribute: Parameter length The straight length (mm), 0 or more.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetTip(0.8, 1.0)
+        trees:Generate(outlines, 100)
+    */
+    action SetTip(number diameter, number length)
+        checker:RequirePositive("TreeSupport:SetTip diameter", diameter)
+        checker:RequireAtLeast("TreeSupport:SetTip length", length, 0)
+        tipDiameter = diameter
+        tineLength = length
+    end
+
+    /*
+    Branches rest on the model only where it's at least `width` mm wide
+    under them; they look `lookAhead` mm down to steer off narrower parts in
+    time. width 0 = rest anywhere.
+
+    Attribute: Parameter width The narrowest place a branch may rest (mm); 0 lets it rest anywhere.
+    Attribute: Parameter lookAhead How far below to look for narrow parts (mm).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetRestRules(3.0, 5.0)
+        trees:Generate(outlines, 100)
+    */
+    action SetRestRules(number width, number lookAhead)
+        checker:RequireAtLeast("TreeSupport:SetRestRules width", width, 0)
+        checker:RequireAtLeast("TreeSupport:SetRestRules lookAhead", lookAhead, 0)
+        minRestWidth = width
+        avoidDistance = lookAhead
+    end
+
+    /*
+    Keeps a ring around the model's footprint free of supports, so a brim can
+    go around the model without touching them. Branches routed to the bed
+    (SetBedRouting) lean away in time to land at least this far from the
+    model's first-layer outline, plus their usual xyGap. A branch that can't
+    get out in time rests on the model, as it would anywhere else; one that
+    still reaches the bed inside the ring keeps its foot, and the brim goes
+    around it.
+
+    Attribute: Parameter distance How wide the free ring is (mm); 0 turns this off.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetBedKeepOut(5.8)    // a 4.8 mm brim and 1 mm to spare
+        trees:Generate(outlines, 100)
+    */
+    action SetBedKeepOut(number distance)
+        checker:RequireAtLeast("TreeSupport:SetBedKeepOut distance", distance, 0)
+        bedKeepOut = distance
+    end
+
+    /*
+    true (the default): route branches around the model to the bed where possible.
+
+    Attribute: Parameter enabled True to route branches to the bed.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetBedRouting(false)      // branches may rest on the model
+        trees:Generate(outlines, 100)
+    */
+    action SetBedRouting(boolean enabled)
+        bedRouting = enabled
+    end
+
+    /*
+    How the branches join up. Each branch leans toward its nearest neighbour
+    and merges with it, as long as the trunk they make carries at most
+    maxTines tines; a trunk that is full stops taking branches. Branches that
+    can't merge are kept `gap` mm apart (edge to edge), so each tree prints
+    separately and comes off on its own. More tines per trunk: fewer,
+    thicker trunks. Fewer: more, lighter ones.
+
+    Attribute: Parameter maxTines The most tines one trunk may carry; 0 = no limit.
+    Attribute: Parameter gap The space kept between trunks that can't merge (mm); 0 = none.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetBranching(8, 1.0)      // up to 8 tines per trunk, trunks 1 mm apart
+        trees:Generate(outlines, 100)
+    */
+    action SetBranching(integer maxTines, number gap)
+        checker:RequireAtLeast("TreeSupport:SetBranching maxTines", maxTines, 0)
+        checker:RequireAtLeast("TreeSupport:SetBranching gap", gap, 0)
+        maxBranches = maxTines
+        branchGap = gap
+    end
+
+    /*
+    The longest span (mm) left to bridge instead of supported; 0 = off.
+
+    Attribute: Parameter maxLength The longest bridge (mm); 0 turns bridging off.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetBridging(5.0)      // spans up to 5 mm bridge unsupported
+        trees:Generate(outlines, 100)
+    */
+    action SetBridging(number maxLength)
+        checker:RequireAtLeast("TreeSupport:SetBridging maxLength", maxLength, 0)
+        maxBridge = maxLength
+    end
+
+    /*
+    Overhang islands smaller than this (mm^2) get no tines; 0 = off.
+
+    Attribute: Parameter area The smallest overhang island supported (mm^2); 0 supports all.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetMinOverhangArea(1.0)
+        trees:Generate(outlines, 100)
+    */
+    action SetMinOverhangArea(number area)
+        checker:RequireAtLeast("TreeSupport:SetMinOverhangArea area", area, 0)
+        minOverhangArea = area
+    end
+
+    /*
+    Overhangs whose underside is closer to the bed than this (mm) get no
+    tines; 0 = off. Near the bed a tine is only a stub of a post, which adds
+    a retraction and a string per post. A low overhang that isn't supported
+    sags at most this far, onto the bed.
+
+    Attribute: Parameter height The lowest overhang supported, above the bed (mm); 0 supports all.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetMinHeight(2.0)     // nothing under overhangs lower than 2 mm
+        trees:Generate(outlines, 100)
+    */
+    action SetMinHeight(number height)
+        checker:RequireAtLeast("TreeSupport:SetMinHeight height", height, 0)
+        minHeight = height
+    end
+
+    /*
+    The support's outline on each layer from the last Generate (for a brim to go around).
+
+    Attribute: Returns The support's outline on each layer from the last Generate (for a brim to go around).
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:Generate(outlines, 100)
+        Array<Contour> areas = trees:GetAreas()
+        output areas:GetSize() + " support outlines"
+    */
+    action GetAreas returns Array<Contour>
+        return areas
+    end
+
+    /*
+    The support walls (closed) and fill lines (open) to print, for PathOrderer:SetSupport.
+
+    Attribute: Returns The support walls (closed) and fill lines (open) to print, for PathOrderer:SetSupport.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:Generate(outlines, 100)
+        Array<Contour> paths = trees:GetPaths()
+        output paths:GetSize() + " support paths to print"
+    */
+    action GetPaths returns Array<Contour>
+        return paths
+    end
+
+    /*
+    How many tines the last Generate seeded.
+
+    Attribute: Returns How many tines the last Generate seeded.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:Generate(outlines, 100)
+        output trees:GetTipCount() + " tines"
+    */
+    action GetTipCount returns integer
+        return tipX:GetSize()
+    end
+
+    /*
+    How many tines had no room next to the model and were dropped.
+
+    Attribute: Returns How many tines had no room next to the model and were dropped.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:Generate(outlines, 100)
+        output trees:GetDroppedTips() + " tines had no room"
+    */
+    action GetDroppedTips returns integer
+        return droppedTips
+    end
+
+    /*
+    How many trunks reached the bed.
+
+    Attribute: Returns How many trunks reached the bed.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:Generate(outlines, 100)
+        output trees:GetReachedBed() + " trunks reach the bed"
+    */
+    action GetReachedBed returns integer
+        return reachedBed
+    end
+
+    /*
+    The most tines any one trunk carried in the last Generate (at most the
+    SetBranching limit, unless that is 0).
+
+    Attribute: Returns The heaviest trunk's load, in tines; 0 with no supports.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:Generate(outlines, 100)
+        output "the heaviest trunk carries " + trees:GetMaxTrunkLoad() + " tines"
+    */
+    action GetMaxTrunkLoad returns integer
+        return maxLoad
+    end
+
+    /*
+    How many branches came to rest on the model instead.
+
+    Attribute: Returns How many branches came to rest on the model instead.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:Generate(outlines, 100)
+        output trees:GetRestedOnModel() + " branches rest on the model"
+    */
+    action GetRestedOnModel returns integer
+        return restedOnModel
+    end
+
+    /*
+    How many tine spots the last Generate skipped because the overhang could bridge.
+
+    Attribute: Returns How many tine spots the last Generate skipped because the overhang could bridge.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:Generate(outlines, 100)
+        output trees:GetSkippedBridgeCount() + " spots left to bridge"
+    */
+    action GetSkippedBridgeCount returns integer
+        return skippedBridges
+    end
+
+    /*
+    How many tine spots the last Generate skipped for lying in a tiny overhang island.
+
+    Attribute: Returns How many tine spots the last Generate skipped for lying in a tiny overhang island.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:Generate(outlines, 100)
+        output trees:GetSkippedSmallCount() + " spots in tiny islands"
+    */
+    action GetSkippedSmallCount returns integer
+        return skippedSmall
+    end
+
+    /*
+    How many tine spots the last Generate skipped for being closer to the bed than SetMinHeight allows.
+
+    Attribute: Returns How many tine spots the last Generate skipped for being closer to the bed than SetMinHeight allows.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetMinHeight(2.0)
+        trees:Generate(outlines, 100)
+        output trees:GetSkippedLowCount() + " spots too close to the bed"
+    */
+    action GetSkippedLowCount returns integer
+        return skippedLow
+    end
+
+    /*
+    Grows the supports for a sliced model, replacing the results of an
+    earlier call.
+
+    Attribute: Parameter contours The oriented outlines from ContourGenerator:Build.
+    Attribute: Parameter planeCount The number of planes sliced.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Contour
+        use Libraries.Fabrication.Slicing.TreeSupport
+
+        Array<Contour> outlines     // from ContourGenerator:Build
+        TreeSupport trees
+        trees:SetLayerHeight(0.2)
+        trees:SetOverhangAngle(50)
+        trees:Generate(outlines, 100)
+        output trees:GetTipCount() + " tines, " + trees:GetReachedBed() + " reach the bed"
+    */
+    action Generate(Array<Contour> contours, integer planeCount)
+        areas:Empty()
+        paths:Empty()
+        reachedBed = 0
+        restedOnModel = 0
+        droppedTips = 0
+        skippedBridges = 0
+        skippedSmall = 0
+        skippedLow = 0
+        maxLoad = 0
+        travelX = 0.0
+        travelY = 0.0
+        planeTotal = planeCount
+
+        allowed = layerHeight * Tan(supportAngle)
+        maxMove = layerHeight * Tan(branchAngle)
+        growth = layerHeight * Tan(growthAngle)
+        tipRadius = tipDiameter / 2.0
+        mergeSearch = 4.0 * tipSpacing
+        tineLayers = util:FloorToInt(tineLength / layerHeight + 0.5)
+        if tineLayers < 1
+            tineLayers = 1
+        end
+        lookLayers = util:FloorToInt(lookDown / layerHeight + 0.5)
+        if lookLayers < 1
+            lookLayers = 1
+        end
+        spacingLayers = util:FloorToInt(0.6 / layerHeight + 0.5)
+        if spacingLayers < 1
+            spacingLayers = 1
+        end
+        avoidLayers = util:FloorToInt(avoidDistance / layerHeight + 0.5)
+        if avoidLayers < 1
+            avoidLayers = 1
+        end
+
+        modelLayers:Index(contours, planeCount, true)
+        ComputeBoxes()
+        ClearIndex()
+        integer p = 0
+        repeat while p < planeTotal
+            IndexLoops(modelLayers:GetLayer(p))
+            p = p + 1
+        end
+        if bedRouting
+            ComputeBedAvoidance()
+        end
+        SeedTips()
+        Grow()
+    end
+
+    // ------------------------------------------------------------------
+    // Tine seeding
+    // ------------------------------------------------------------------
+
+    private action SeedTips
+        tipX:Empty()
+        tipY:Empty()
+        tipLayer:Empty()
+        firstTipOfSurface:Empty()
+        integer p = 0
+        repeat while p <= planeTotal
+            firstTipOfSurface:Add(0)
+            p = p + 1
+        end
+
+        // bounding box of the whole model
+        boolean any = false
+        number minX = 0.0
+        number minY = 0.0
+        number maxX = 0.0
+        number maxY = 0.0
+        p = 0
+        repeat while p < planeTotal
+            if hasBox:Get(p) = 1
+                if not any
+                    minX = boxMinX:Get(p)
+                    minY = boxMinY:Get(p)
+                    maxX = boxMaxX:Get(p)
+                    maxY = boxMaxY:Get(p)
+                    any = true
+                end
+                minX = util:Min2(minX, boxMinX:Get(p))
+                minY = util:Min2(minY, boxMinY:Get(p))
+                maxX = util:Max2(maxX, boxMaxX:Get(p))
+                maxY = util:Max2(maxY, boxMaxY:Get(p))
+            end
+            p = p + 1
+        end
+        if not any
+            return now
+        end
+
+        // grid for AddTip's spacing check: one cell >= the spacing limit,
+        // so a 3x3 neighborhood covers it
+        tgCell = util:Max2(0.75 * tipSpacing, 0.05)
+        tgMinX = minX
+        tgMinY = minY
+        tgCols = util:FloorToInt((maxX - minX) / tgCell) + 1
+        tgRows = util:FloorToInt((maxY - minY) / tgCell) + 1
+        repeat while tgCols * tgRows > 4000000
+            tgCell = tgCell * 2.0
+            tgCols = util:FloorToInt((maxX - minX) / tgCell) + 1
+            tgRows = util:FloorToInt((maxY - minY) / tgCell) + 1
+        end
+        tgHead:Empty()
+        tipNext:Empty()
+        integer tk = 0
+        repeat while tk < tgCols * tgRows
+            tgHead:Add(-1)
+            tk = tk + 1
+        end
+
+        // triangular grid: rows rowStep apart, odd rows shifted half a spacing
+        number sp = tipSpacing
+        number rowStep = sp * 0.8660254037844386
+        integer r0 = util:FloorToInt(minY / rowStep)
+        integer r1 = util:CeilingToInt(maxY / rowStep)
+        integer c0 = util:FloorToInt(minX / sp) - 1
+        integer c1 = util:CeilingToInt(maxX / sp) + 1
+        integer rows = r1 - r0 + 1
+        integer cols = c1 - c0 + 1
+
+        IntegerBuffer prev
+        IntegerBuffer cur
+        integer i = 0
+        repeat while i < rows * cols
+            prev:Add(0)
+            cur:Add(0)
+            i = i + 1
+        end
+        NumberBuffer hits
+
+        integer layer = 0
+        repeat while layer < planeTotal
+            firstTipOfSurface:Set(layer, tipX:GetSize())
+            cur:Fill(0, rows * cols, 0)
+            if hasBox:Get(layer) = 1
+                if layer > 0
+                    ComputeOverhangIslands(layer)
+                end
+                integer r = 0
+                repeat while r < rows
+                    number gy = cast(number, r0 + r) * rowStep
+                    number shift = 0.0
+                    if (r0 + r) mod 2 not= 0
+                        shift = 0.5 * sp
+                    end
+                    hits:Empty()
+                    RowHits(layer, gy, hits)
+                    util:SortNumbers(hits)
+
+                    integer h = 0
+                    integer c = 0
+                    repeat while c < cols
+                        number gx = cast(number, c0 + c) * sp + shift
+                        // count the crossings left of gx: odd = inside
+                        boolean counting = true
+                        repeat while counting
+                            if h >= hits:GetSize()
+                                counting = false
+                            elseif hits:Get(h) < gx
+                                h = h + 1
+                            else
+                                counting = false
+                            end
+                        end
+                        integer idx = r * cols + c
+                        boolean isIn = false
+                        if h mod 2 = 1
+                            isIn = true
+                        end
+                        cur:Set(idx, Flag(isIn))
+                        if isIn and layer > 0
+                            if prev:Get(idx) = 0
+                                // the model's underside passes this grid point here
+                                if WantsTip(gx, gy, layer)
+                                    AddTip(gx, gy, layer)
+                                end
+                            end
+                        end
+                        c = c + 1
+                    end
+                    r = r + 1
+                end
+
+                if layer > 0
+                    OutlineTips(layer)
+                end
+            end
+
+            i = 0
+            repeat while i < rows * cols
+                prev:Set(i, cur:Get(i))
+                i = i + 1
+            end
+            layer = layer + 1
+        end
+        firstTipOfSurface:Set(planeTotal, tipX:GetSize())
+    end
+
+    // x positions where the given layer's outlines cross the line y = gy
+    private action RowHits(integer layer, number gy, NumberBuffer hits)
+        if layer < 0 or layer >= planeTotal
+            return now
+        end
+        if slotHas:Get(layer) = 0
+            return now
+        end
+        if gy < slotMinY:Get(layer) or gy > slotMaxY:Get(layer)
+            return now
+        end
+        integer band = Bin(gy, slotMinY:Get(layer), slotBandH:Get(layer), slotBands:Get(layer))
+        integer base = slotBandBase:Get(layer)
+        integer k = bandStart:Get(base + band)
+        integer kEnd = bandStart:Get(base + band + 1)
+        repeat while k < kEnd
+            integer s = bandSegs:Get(k)
+            number ay = segAy:Get(s)
+            number by = segBy:Get(s)
+            boolean aAbove = ay > gy
+            boolean bAbove = by > gy
+            if aAbove not= bAbove
+                number ax = segAx:Get(s)
+                number bx = segBx:Get(s)
+                hits:Add(ax + (gy - ay) * (bx - ax) / (by - ay))
+            end
+            k = k + 1
+        end
+    end
+
+    // candidate tines every tipSpacing along the given layer's outlines
+    private action OutlineTips(integer layer)
+        Array<Contour> outlines = modelLayers:GetLayer(layer)
+        integer k = 0
+        repeat while k < outlines:GetSize()
+            Contour con = outlines:Get(k)
+            integer n = con:GetSize()
+            number carry = 0.0
+            integer i = 0
+            repeat while i < n
+                integer i2 = i + 1
+                if i2 = n
+                    i2 = 0
+                end
+                number ex = con:xs:Get(i2) - con:xs:Get(i)
+                number ey = con:ys:Get(i2) - con:ys:Get(i)
+                number el = math:SquareRoot(ex * ex + ey * ey)
+                if el > 0
+                    // material is on the left of every outline
+                    number nx = -ey / el
+                    number ny = ex / el
+                    number t = carry
+                    repeat while t < el
+                        TryOutlineTip(layer, con:xs:Get(i) + ex * t / el, con:ys:Get(i) + ey * t / el, nx, ny)
+                        t = t + tipSpacing
+                    end
+                    carry = t - el
+                end
+                i = i + 1
+            end
+            k = k + 1
+        end
+    end
+
+    // The tine's center goes a tip radius in from the edge. On a gentle
+    // slope that spot is already held up by the layer below, so it falls
+    // back to just inside the edge.
+    private action TryOutlineTip(integer layer, number px, number py, number nx, number ny)
+        integer attempt = 0
+        repeat while attempt < 2
+            number inset = tipRadius
+            if attempt = 1
+                inset = 0.05
+            end
+            number qx = px + nx * inset
+            number qy = py + ny * inset
+            if Inside(layer, qx, qy)
+                if not Inside(layer - 1, qx, qy)
+                    if WantsTip(qx, qy, layer)
+                        AddTip(qx, qy, layer)
+                    end
+                    return now
+                end
+            end
+            attempt = attempt + 1
+        end
+    end
+
+    // a spot needs a tine if it's too steep, high enough above the bed,
+    // not part of a tiny island, and not a short bridge
+    private action WantsTip(number x, number y, integer layer) returns boolean
+        if not NeedsSupport(x, y, layer)
+            return false
+        end
+        // the underside of layer p is p layers above the bed
+        if minHeight > 0 and cast(number, layer) * layerHeight < minHeight
+            skippedLow = skippedLow + 1
+            return false
+        end
+        if not BigEnoughOverhang(x, y)
+            skippedSmall = skippedSmall + 1
+            return false
+        end
+        if Bridgeable(x, y, layer)
+            skippedBridges = skippedBridges + 1
+            return false
+        end
+        return true
+    end
+
+    // checks if (x, y), the underside of the given layer, is too steep to
+    // print without support
+    private action NeedsSupport(number x, number y, integer layer) returns boolean
+        integer k = lookLayers
+        if layer < k
+            k = layer
+        end
+        if k <= 0
+            return false
+        end
+        number limit = cast(number, k) * allowed
+        Nearest(layer - k, x, y, limit + 1.0)
+        if nearInside
+            return false
+        end
+        return nearDistance > limit
+    end
+
+    // The parts of this layer that NeedsSupport would flag (the model minus
+    // what the layer lookLayers below holds up), kept as loops with areas.
+    private action ComputeOverhangIslands(integer layer)
+        ovLoops:Empty()
+        ovArea:Empty()
+        if minOverhangArea <= 0 or layer < 1
+            return now
+        end
+        Array<Contour> here = modelLayers:GetLayer(layer)
+        if here:GetSize() = 0
+            return now
+        end
+        integer k = lookLayers
+        if layer < k
+            k = layer
+        end
+        Array<Contour> region = here
+        Array<Contour> below = modelLayers:GetLayer(layer - k)
+        if below:GetSize() > 0
+            number reach = cast(number, k) * allowed
+            Array<Contour> held = offsetter:Offset(below, -reach)
+            if held:GetSize() > 0
+                region = ops:Difference(here, held, layer)
+            end
+        end
+        integer i = 0
+        repeat while i < region:GetSize()
+            Contour loop = region:Get(i)
+            ovLoops:Add(loop)
+            ovArea:Add(loop:SignedArea2() / 2.0)
+            i = i + 1
+        end
+    end
+
+    // false if (x, y) lies only in overhang islands smaller than
+    // minOverhangArea. Outer loops have positive area; if none contain the
+    // point (rounding, or a different orientation), it is let through.
+    private action BigEnoughOverhang(number x, number y) returns boolean
+        if minOverhangArea <= 0
+            return true
+        end
+        boolean found = false
+        integer i = 0
+        repeat while i < ovLoops:GetSize()
+            if ovArea:Get(i) > 0
+                Contour loop = ovLoops:Get(i)
+                if loop:ContainsPoint(x, y)
+                    found = true
+                    if ovArea:Get(i) >= minOverhangArea
+                        return true
+                    end
+                end
+            end
+            i = i + 1
+        end
+        return not found
+    end
+
+    // true if, along one of four directions, the overhang at (x, y) reaches
+    // model on the layer below on both sides within maxBridge
+    private action Bridgeable(number x, number y, integer layer) returns boolean
+        if maxBridge <= 0 or layer < 1
+            return false
+        end
+        integer dir = 0
+        repeat while dir < 4
+            number dx = 1.0
+            number dy = 0.0
+            if dir = 1
+                dx = 0.7071067811865476
+                dy = 0.7071067811865476
+            elseif dir = 2
+                dx = 0.0
+                dy = 1.0
+            elseif dir = 3
+                dx = -0.7071067811865476
+                dy = 0.7071067811865476
+            end
+            number ahead = AnchorDistance(layer, x, y, dx, dy)
+            if ahead >= 0
+                number behind = AnchorDistance(layer, x, y, -dx, -dy)
+                if behind >= 0 and ahead + behind <= maxBridge
+                    return true
+                end
+            end
+            dir = dir + 1
+        end
+        return false
+    end
+
+    // distance along (dx, dy) to model on the layer below, staying inside the
+    // overhang; -1 if the overhang ends first or nothing is within maxBridge
+    private action AnchorDistance(integer layer, number x, number y, number dx, number dy) returns number
+        number step = util:Max2(lineWidth, 0.2)
+        number t = step
+        repeat while t <= maxBridge
+            number px = x + dx * t
+            number py = y + dy * t
+            if not Inside(layer, px, py)
+                return -1.0
+            end
+            if Inside(layer - 1, px, py)
+                return t
+            end
+            t = t + step
+        end
+        return -1.0
+    end
+
+    private action AddTip(number x, number y, integer layer)
+        integer top = layer - 1 - topGapLayers
+        if top < 0
+            return now
+        end
+
+        integer from = layer - spacingLayers
+        if from < 0
+            from = 0
+        end
+        integer oldest = firstTipOfSurface:Get(from)
+
+        // tines of the last few layers near (x, y): each cell lists its
+        // tines newest first, so stop at the first one older than `from`
+        number limit = 0.75 * tipSpacing
+        number limit2 = limit * limit
+        integer gx = Bin(x, tgMinX, tgCell, tgCols)
+        integer gy = Bin(y, tgMinY, tgCell, tgRows)
+        integer row = gy - 1
+        repeat while row <= gy + 1
+            if row >= 0 and row < tgRows
+                integer col = gx - 1
+                repeat while col <= gx + 1
+                    if col >= 0 and col < tgCols
+                        integer t = tgHead:Get(row * tgCols + col)
+                        repeat while t >= oldest
+                            number dx = tipX:Get(t) - x
+                            number dy = tipY:Get(t) - y
+                            if dx * dx + dy * dy < limit2
+                                return now
+                            end
+                            t = tipNext:Get(t)
+                        end
+                    end
+                    col = col + 1
+                end
+            end
+            row = row + 1
+        end
+
+        integer cell = gy * tgCols + gx
+        tipNext:Add(tgHead:Get(cell))
+        tgHead:Set(cell, tipX:GetSize())
+        tipX:Add(x)
+        tipY:Add(y)
+        tipLayer:Add(top)
+    end
+
+    // ------------------------------------------------------------------
+    // Growing the trees
+    // ------------------------------------------------------------------
+
+    private action Grow
+        integer tipCount = tipX:GetSize()
+        if tipCount = 0
+            return now
+        end
+
+        NumberBuffer nodeX
+        NumberBuffer nodeY
+        IntegerBuffer nodeDist      // layers below its tine's top
+        IntegerBuffer nodeWeight    // how many tines it carries
+        NumberBuffer nodeR          // radius on its current layer
+        IntegerBuffer nodeSq        // last placement still overlapped the model
+
+        // tines were added bottom-up, so tipLayer never decreases
+        integer cursor = tipCount - 1
+        integer layer = tipLayer:Get(cursor)
+        repeat while layer >= 0
+            // tines whose top is on this layer start here
+            boolean adding = true
+            repeat while adding
+                if cursor < 0
+                    adding = false
+                elseif tipLayer:Get(cursor) = layer
+                    number sx = tipX:Get(cursor)
+                    number sy = tipY:Get(cursor)
+                    if Place(layer, sx, sy, tipRadius, tineXYGap, sx, sy, tipRadius)
+                        nodeX:Add(placeX)
+                        nodeY:Add(placeY)
+                        nodeDist:Add(0)
+                        nodeWeight:Add(1)
+                        nodeR:Add(tipRadius)
+                        nodeSq:Add(0)
+                        if maxLoad < 1
+                            maxLoad = 1
+                        end
+                    else
+                        droppedTips = droppedTips + 1
+                    end
+                    cursor = cursor - 1
+                else
+                    adding = false
+                end
+            end
+
+            integer n = nodeX:GetSize()
+            NumberBuffer circleX
+            NumberBuffer circleY
+            NumberBuffer circleR
+
+            if layer = 0
+                // on the bed: done
+                integer b = 0
+                repeat while b < n
+                    circleX:Add(nodeX:Get(b))
+                    circleY:Add(nodeY:Get(b))
+                    circleR:Add(nodeR:Get(b))
+                    b = b + 1
+                end
+                reachedBed = reachedBed + n
+                BuildLayer(0, circleX, circleY, circleR)
+            else
+                // 1. where each branch heads on the layer below (tines go straight down)
+                NumberBuffer newX
+                NumberBuffer newY
+                IntegerBuffer near
+                integer i = 0
+                repeat while i < n
+                    newX:Add(nodeX:Get(i))
+                    newY:Add(nodeY:Get(i))
+                    i = i + 1
+                end
+                BuildNodeGrid(nodeX, nodeY, mergeSearch)
+                i = 0
+                repeat while i < n
+                    if nodeDist:Get(i) >= tineLayers
+                        number px = nodeX:Get(i)
+                        number py = nodeY:Get(i)
+                        number rNext = NextRadius(nodeR:Get(i), nodeDist:Get(i) + 1, nodeWeight:Get(i))
+                        number need = rNext + xyGap
+                        integer status = 2
+                        if bedRouting
+                            status = AvoidStatus(layer - 1, px, py, need)
+                        end
+                        if status = 1
+                            // close to where the bed can't be reached: step clear first
+                            newX:Set(i, placeX)
+                            newY:Set(i, placeY)
+                        elseif status = 0
+                            // on course for the bed: join neighbours unless that leads off course
+                            if LeanTarget(i, nodeX, nodeY, nodeWeight, nodeR, near)
+                                number tx = placeX
+                                number ty = placeY
+                                if AvoidClearance(layer - 1, tx, ty, need + 1.0) >= need
+                                    newX:Set(i, tx)
+                                    newY:Set(i, ty)
+                                else
+                                    number hx = (px + tx) / 2.0
+                                    number hy = (py + ty) / 2.0
+                                    if AvoidClearance(layer - 1, hx, hy, need + 1.0) >= need
+                                        newX:Set(i, hx)
+                                        newY:Set(i, hy)
+                                    end
+                                end
+                            end
+                        else
+                            // no way to the bed (or routing off): it will rest on the
+                            // model, so head off thin parts (a spear shaft, a tail) now,
+                            // while there are layers left to do it gently
+                            boolean steered = false
+                            if minRestWidth > 0
+                                steered = SteerAway(layer, px, py, nodeR:Get(i))
+                            end
+                            if not steered and nodeSq:Get(i) = 1
+                                steered = SteerClear(layer - 1, px, py, need)
+                            end
+                            if not steered
+                                steered = LeanTarget(i, nodeX, nodeY, nodeWeight, nodeR, near)
+                            end
+                            if steered
+                                newX:Set(i, placeX)
+                                newY:Set(i, placeY)
+                            end
+                        end
+                    end
+                    i = i + 1
+                end
+
+                // 2. merge branches that now meet: within one step of each
+                // other, one wholly inside the other, or one's centre inside
+                // the other (they'd only print as one fused blob otherwise),
+                // unless the trunk would carry more than maxBranches tines
+                IntegerBuffer alive
+                IntegerBuffer into
+                NumberBuffer mergedR
+                i = 0
+                repeat while i < n
+                    alive:Add(1)
+                    into:Add(i)
+                    mergedR:Add(nodeR:Get(i))
+                    i = i + 1
+                end
+                BuildNodeGrid(newX, newY, mergeSearch)
+                number merge2 = maxMove * maxMove
+                number mergeReach = util:Max2(maxMove, maxRadius) + maxMove
+                i = 0
+                repeat while i < n
+                    if alive:Get(i) = 1 and nodeDist:Get(i) >= tineLayers
+                        near:Empty()
+                        NodeCandidates(newX:Get(i), newY:Get(i), mergeReach, near)
+                        integer k = 0
+                        repeat while k < near:GetSize()
+                            integer m = near:Get(k)
+                            if m > i and alive:Get(m) = 1 and nodeDist:Get(m) >= tineLayers
+                                number mdx = newX:Get(i) - newX:Get(m)
+                                number mdy = newY:Get(i) - newY:Get(m)
+                                number md2 = mdx * mdx + mdy * mdy
+                                number ri = mergedR:Get(i)
+                                number rm = mergedR:Get(m)
+                                // 1 weighted average, 2 keep i's spot, 3 take m's spot,
+                                // 4 the smallest circle holding both
+                                integer how = 0
+                                if md2 <= merge2
+                                    how = 1
+                                else
+                                    number md = math:SquareRoot(md2)
+                                    if md + rm <= ri
+                                        how = 2
+                                    elseif md + ri <= rm
+                                        how = 3
+                                    elseif md <= util:Max2(ri, rm)
+                                        how = 4
+                                    end
+                                end
+                                if how > 0 and maxBranches > 0
+                                    if nodeWeight:Get(i) + nodeWeight:Get(m) > maxBranches
+                                        how = 0     // trunk full: LeanTarget holds them apart
+                                    end
+                                end
+                                if how > 0
+                                    number wi = cast(number, nodeWeight:Get(i))
+                                    number wm = cast(number, nodeWeight:Get(m))
+                                    if how = 1
+                                        newX:Set(i, (newX:Get(i) * wi + newX:Get(m) * wm) / (wi + wm))
+                                        newY:Set(i, (newY:Get(i) * wi + newY:Get(m) * wm) / (wi + wm))
+                                    elseif how = 3
+                                        newX:Set(i, newX:Get(m))
+                                        newY:Set(i, newY:Get(m))
+                                    end
+                                    number mergedRadius = util:Max2(ri, rm)
+                                    if how = 4
+                                        // the smallest circle holding both branches, so
+                                        // neither is left overhanging the layer below
+                                        number pairD = math:SquareRoot(md2)
+                                        mergedRadius = (pairD + ri + rm) / 2.0
+                                        number bigX = newX:Get(i)
+                                        number bigY = newY:Get(i)
+                                        number smallX = newX:Get(m)
+                                        number smallY = newY:Get(m)
+                                        number bigR = ri
+                                        if rm > ri
+                                            bigX = newX:Get(m)
+                                            bigY = newY:Get(m)
+                                            smallX = newX:Get(i)
+                                            smallY = newY:Get(i)
+                                            bigR = rm
+                                        end
+                                        number shiftT = (mergedRadius - bigR) / pairD
+                                        newX:Set(i, bigX + (smallX - bigX) * shiftT)
+                                        newY:Set(i, bigY + (smallY - bigY) * shiftT)
+                                    end
+                                    nodeWeight:Set(i, nodeWeight:Get(i) + nodeWeight:Get(m))
+                                    if nodeWeight:Get(i) > maxLoad
+                                        maxLoad = nodeWeight:Get(i)
+                                    end
+                                    if nodeDist:Get(m) > nodeDist:Get(i)
+                                        nodeDist:Set(i, nodeDist:Get(m))
+                                    end
+                                    mergedR:Set(i, mergedRadius)
+                                    if nodeSq:Get(m) = 1
+                                        nodeSq:Set(i, 1)
+                                    end
+                                    alive:Set(m, 0)
+                                    into:Set(m, i)
+                                end
+                            end
+                            k = k + 1
+                        end
+                    end
+                    i = i + 1
+                end
+
+                // 3. keep clear of the model on the layer below
+                NumberBuffer outX
+                NumberBuffer outY
+                IntegerBuffer outDist
+                IntegerBuffer outWeight
+                NumberBuffer outR
+                IntegerBuffer outSq
+                IntegerBuffer kept
+                i = 0
+                repeat while i < n
+                    kept:Add(0)
+                    i = i + 1
+                end
+                i = 0
+                repeat while i < n
+                    if alive:Get(i) = 1
+                        integer dist = nodeDist:Get(i)
+                        number gap = xyGap
+                        if dist + 1 < tineLayers
+                            gap = tineXYGap
+                        end
+                        number budget = tipRadius
+                        if dist >= tineLayers
+                            budget = 2.0 * maxMove
+                        end
+                        number rn = NextRadius(mergedR:Get(i), dist + 1, nodeWeight:Get(i))
+                        boolean ok = Place(layer - 1, newX:Get(i), newY:Get(i), rn, gap, nodeX:Get(i), nodeY:Get(i), budget)
+                        if not ok
+                            if newX:Get(i) not= nodeX:Get(i) or newY:Get(i) not= nodeY:Get(i)
+                                // the lean ran into the model, try straight down
+                                ok = Place(layer - 1, nodeX:Get(i), nodeY:Get(i), rn, gap, nodeX:Get(i), nodeY:Get(i), budget)
+                            end
+                        end
+                        if ok
+                            outX:Add(placeX)
+                            outY:Add(placeY)
+                            outDist:Add(dist + 1)
+                            outWeight:Add(nodeWeight:Get(i))
+                            outR:Add(rn)
+                            outSq:Add(Flag(placeOverlap))
+                            kept:Set(i, 1)
+                            circleX:Add(nodeX:Get(i))
+                            circleY:Add(nodeY:Get(i))
+                            circleR:Add(nodeR:Get(i))
+                        else
+                            // model right underneath: the branch rests on it.
+                            // This layer is left out: a gap above the model
+                            restedOnModel = restedOnModel + 1
+                            CatchEdge(layer, nodeX:Get(i), nodeY:Get(i), nodeR:Get(i), circleX, circleY, circleR,
+                                      outX, outY, outDist, outWeight, outR, outSq)
+                        end
+                    end
+                    i = i + 1
+                end
+                // branches merged away this layer still print here
+                i = 0
+                repeat while i < n
+                    if alive:Get(i) = 0
+                        if kept:Get(into:Get(i)) = 1
+                            circleX:Add(nodeX:Get(i))
+                            circleY:Add(nodeY:Get(i))
+                            circleR:Add(nodeR:Get(i))
+                        end
+                    end
+                    i = i + 1
+                end
+
+                BuildLayer(layer, circleX, circleY, circleR)
+                nodeX = outX
+                nodeY = outY
+                nodeDist = outDist
+                nodeWeight = outWeight
+                nodeR = outR
+                nodeSq = outSq
+            end
+            layer = layer - 1
+        end
+    end
+
+    // Radius on the next layer. It grows with height (growthAngle, for a tall
+    // branch's stiffness) and with the tines carried (cross-section roughly
+    // proportional to load), up to LoadCeiling: how thick a branch carrying
+    // this many tines may get. Only a full trunk (maxBranches tines) may reach
+    // maxRadius, so a lone tip under a wing doesn't become a 10 mm pillar just
+    // because it is tall. Load-driven growth is limited so that growth plus a
+    // full lean never overhangs more than the support angle allows.
+    //
+    // A branch wider than that (merged on contact, or caught on an edge)
+    // narrows going down, by what the support angle leaves after a full
+    // lean, so it is never wider than the layer below can hold.
+    private action NextRadius(number r, integer dist, integer weight) returns number
+        if dist < tineLayers
+            return tipRadius
+        end
+        number byLoad = tipRadius * math:SquareRoot(cast(number, weight))
+        number target = util:Min2(LoadCeiling(weight), util:Max2(Radius(dist), byLoad))
+        if r > target
+            return util:Max2(target, r - util:Max2(0.0, allowed - maxMove))
+        end
+        number rate = util:Max2(growth, allowed - maxMove)
+        return util:Min2(target, r + rate)
+    end
+
+    // The thickest a branch carrying `weight` tines may get: tipRadius for
+    // none, maxRadius for a full trunk (maxBranches tines, or 8 with no
+    // limit), between them by the square root of the share of a full load.
+    private action LoadCeiling(integer weight) returns number
+        integer full = maxBranches
+        if full <= 0
+            full = 8
+        end
+        integer carried = weight
+        if carried > full
+            carried = full
+        end
+        number share = cast(number, carried) / cast(number, full)
+        return util:Min2(maxRadius, tipRadius + (maxRadius - tipRadius) * math:SquareRoot(share))
+    end
+
+    // One step (at most maxMove) for branch i, in placeX / placeY:
+    // - toward its partner, the nearest branch within mergeSearch that it may
+    //   still merge with (their tines together within maxBranches). Pairs that
+    //   choose each other meet and merge; seen from the bed up, each trunk
+    //   forks into a few branches that fork again. Of the two, the heavier
+    //   one moves less.
+    // - away from branches it may not merge with (the trunk would be over
+    //   maxBranches) that are closer than branchGap, edge to edge, harder the
+    //   closer they are, so full trunks stay separate trees.
+    // (Leaning toward the centroid of every branch within mergeSearch, as
+    // before, pulled a whole overhang's tines into one fused clump.)
+    // Returns false if the branch should go straight down.
+    private action LeanTarget(integer i, NumberBuffer xs, NumberBuffer ys, IntegerBuffer ws, NumberBuffer rs,
+                              IntegerBuffer found) returns boolean
+        number x = xs:Get(i)
+        number y = ys:Get(i)
+        integer wi = ws:Get(i)
+        number ri = rs:Get(i)
+        found:Empty()
+        NodeCandidates(x, y, mergeSearch, found)
+        number lim2 = mergeSearch * mergeSearch
+        integer best = -1
+        number bestD2 = lim2
+        number pushX = 0.0
+        number pushY = 0.0
+        integer k = 0
+        repeat while k < found:GetSize()
+            integer j = found:Get(k)
+            if j not= i
+                number ax = xs:Get(j) - x
+                number ay = ys:Get(j) - y
+                number d2 = ax * ax + ay * ay
+                if d2 < lim2
+                    boolean fits = maxBranches <= 0 or wi + ws:Get(j) <= maxBranches
+                    if fits
+                        if d2 < bestD2
+                            best = j
+                            bestD2 = d2
+                        end
+                    elseif branchGap > 0
+                        number d = math:SquareRoot(d2)
+                        number shortfall = branchGap - (d - ri - rs:Get(j))
+                        if shortfall > 0
+                            if d < 0.000001
+                                // on top of each other: split along x, by index
+                                ax = 1.0
+                                if i > j
+                                    ax = -1.0
+                                end
+                                ay = 0.0
+                                d = 1.0
+                            end
+                            pushX = pushX - ax / d * shortfall
+                            pushY = pushY - ay / d * shortfall
+                        end
+                    end
+                end
+            end
+            k = k + 1
+        end
+
+        number moveX = 0.0
+        number moveY = 0.0
+        if best >= 0
+            number bd = math:SquareRoot(bestD2)
+            if bd > 0.000001
+                number wb = cast(number, ws:Get(best))
+                number step = util:Min2(maxMove, bd * wb / (cast(number, wi) + wb))
+                moveX = (xs:Get(best) - x) / bd * step
+                moveY = (ys:Get(best) - y) / bd * step
+            end
+        end
+        moveX = moveX + pushX
+        moveY = moveY + pushY
+        number len = math:SquareRoot(moveX * moveX + moveY * moveY)
+        if len < 0.000001
+            return false
+        end
+        if len > maxMove
+            moveX = moveX / len * maxMove
+            moveY = moveY / len * maxMove
+        end
+        placeX = x + moveX
+        placeY = y + moveY
+        return true
+    end
+
+    // Where a branch at (x, y) stands against the bed avoidance region of
+    // the given layer, wanting `need` clearance from it:
+    // 0 = clear, 1 = step to placeX / placeY to get clearer,
+    // 2 = trapped (deeper inside than one step can leave: no way to the bed)
+    private action AvoidStatus(integer layer, number x, number y, number need) returns integer
+        if layer < 0 or layer >= planeTotal
+            return 0
+        end
+        NearestSlot(planeTotal + layer, x, y, need + maxMove + 1.0)
+        if not nearInside and nearDistance >= need
+            return 0
+        end
+        number dx = x - nearX
+        number dy = y - nearY
+        number d = math:SquareRoot(dx * dx + dy * dy)
+        if d < 0.000000001
+            if nearInside
+                return 2
+            end
+            return 0
+        end
+        number push = need - d
+        if nearInside
+            if d > maxMove
+                return 2
+            end
+            dx = -dx
+            dy = -dy
+            push = need + d
+        end
+        number step = util:Min2(push, maxMove)
+        placeX = x + dx / d * step
+        placeY = y + dy / d * step
+        return 1
+    end
+
+    // distance from (x, y) to the bed avoidance region of the layer,
+    // negative inside it
+    private action AvoidClearance(integer layer, number x, number y, number reach) returns number
+        if layer < 0 or layer >= planeTotal
+            return reach
+        end
+        NearestSlot(planeTotal + layer, x, y, reach)
+        if nearInside
+            return -nearDistance
+        end
+        return nearDistance
+    end
+
+    // one step away from the model if a branch is closer than `need`
+    private action SteerClear(integer layer, number x, number y, number need) returns boolean
+        Nearest(layer, x, y, need + 1.0)
+        if nearInside or nearDistance >= need
+            return false
+        end
+        number dx = x - nearX
+        number dy = y - nearY
+        number d = math:SquareRoot(dx * dx + dy * dy)
+        if d < 0.000001
+            return false
+        end
+        number step = util:Min2(maxMove, need - d)
+        placeX = x + dx / d * step
+        placeY = y + dy / d * step
+        return true
+    end
+
+    // Tries to place a branch of radius r at (x, y) on the given layer,
+    // pushing it off the model (up to three times, in case a push off one
+    // wall lands near another) without going further than `budget` from
+    // (fromX, fromY). The result is in placeX / placeY. placeOverlap is true
+    // when the best spot found is still closer than gap + r; BuildLayer clips
+    // such a branch and the next layer steers it clear.
+    private action Place(integer layer, number x, number y, number r, number gap,
+                         number fromX, number fromY, number budget) returns boolean
+        placeX = x
+        placeY = y
+        placeOverlap = false
+        number need = gap + r
+        number cx = x
+        number cy = y
+        boolean startInside = false
+        boolean haveBest = false
+        number bestX = x
+        number bestY = y
+        number bestClear = -1.0
+        boolean pushing = true
+        integer tries = 0
+        repeat while pushing and tries < 3
+            Nearest(layer, cx, cy, need + budget + 1.0)
+            boolean inside = nearInside
+            if tries = 0
+                startInside = inside
+            end
+            if not inside
+                if nearDistance >= need
+                    placeX = cx
+                    placeY = cy
+                    return true
+                end
+                if nearDistance > bestClear
+                    bestClear = nearDistance
+                    bestX = cx
+                    bestY = cy
+                    haveBest = true
+                end
+            end
+            number dx = cx - nearX
+            number dy = cy - nearY
+            number d = math:SquareRoot(dx * dx + dy * dy)
+            if d < 0.000000001
+                pushing = false
+            else
+                number push = need - d
+                if inside
+                    // inside the model: cross its edge to the outside
+                    dx = -dx
+                    dy = -dy
+                    push = need + d
+                end
+                dx = dx / d
+                dy = dy / d
+                number qx = cx + dx * push
+                number qy = cy + dy * push
+                number mx = qx - fromX
+                number my = qy - fromY
+                if mx * mx + my * my > budget * budget
+                    if startInside
+                        // can't get out of the model within budget
+                        pushing = false
+                    else
+                        // go as far as the budget allows
+                        mx = cx - fromX
+                        my = cy - fromY
+                        number left = budget - math:SquareRoot(mx * mx + my * my)
+                        number step = util:Min2(push, util:Max2(left, 0.0))
+                        if step <= 0
+                            pushing = false
+                        else
+                            qx = cx + dx * step
+                            qy = cy + dy * step
+                        end
+                    end
+                end
+                if pushing
+                    cx = qx
+                    cy = qy
+                end
+            end
+            tries = tries + 1
+        end
+
+        // where the pushes ended up
+        Nearest(layer, cx, cy, need + 1.0)
+        if not nearInside
+            if nearDistance >= need
+                placeX = cx
+                placeY = cy
+                return true
+            end
+            if nearDistance > bestClear
+                bestX = cx
+                bestY = cy
+                haveBest = true
+            end
+        end
+        if haveBest
+            placeX = bestX
+            placeY = bestY
+            placeOverlap = true
+            return true
+        end
+        return false
+    end
+
+    private action CatchEdge(integer layer, number x, number y, number branchR,
+                             NumberBuffer circleX, NumberBuffer circleY, NumberBuffer circleR,
+                             NumberBuffer outX, NumberBuffer outY,
+                             IntegerBuffer outDist, IntegerBuffer outWeight,
+                             NumberBuffer outR, IntegerBuffer outSq)
+        number r = branchR
+        if layer + 1 < baseLayers
+            r = r + baseFlare * cast(number, baseLayers - layer - 1) / cast(number, baseLayers)
+        end
+        Nearest(layer - 1, x, y, r + 1.0)
+        if not nearInside
+            return now
+        end
+        number d = nearDistance
+        if d >= r
+            return now // fully on the model
+        end
+        number dx = nearX - x
+        number dy = nearY - y
+        number len = math:SquareRoot(dx * dx + dy * dy)
+        if len < 0.000001
+            return now
+        end
+        dx = dx / len
+        dy = dy / len
+
+        // as wide as the part that hangs over, but not wider than the branch
+        number overhang = r - d
+        number cr = util:Max2(tipRadius, util:Min2(r, overhang))
+        number cx = nearX + dx * (tineXYGap + cr)
+        number cy = nearY + dy * (tineXYGap + cr)
+        if not Place(layer, cx, cy, cr, tineXYGap, cx, cy, cr)
+            return now
+        end
+        cx = placeX
+        cy = placeY
+
+        // a branch whose radius is cr: dist chosen so Radius(dist) is about cr
+        integer childDist = tineLayers
+        if growth > 0
+            childDist = tineLayers + util:FloorToInt((cr - tipRadius) / growth + 0.5)
+        end
+        circleX:Add(cx)
+        circleY:Add(cy)
+        circleR:Add(cr)
+        if Place(layer - 1, cx, cy, cr, tineXYGap, cx, cy, 2.0 * maxMove)
+            outX:Add(placeX)
+            outY:Add(placeY)
+            outDist:Add(childDist + 1)
+            outWeight:Add(1)
+            outR:Add(cr)
+            outSq:Add(Flag(placeOverlap))
+        end
+    end
+
+    // Looks up to avoidLayers ahead (down, every other layer) for model that
+    // a branch of radius r at (x, y) would hit. If that model is too narrow
+    // to rest on there (closer than minRestWidth / 2 to its edge, or the
+    // branch is only beside it), returns true with placeX / placeY one
+    // maxMove step toward the nearest way off it. Model that is wide enough
+    // under the branch is fine to rest on: returns false.
+    private action SteerAway(integer layer, number x, number y, number r) returns boolean
+        number half = minRestWidth / 2.0
+        integer ahead = 1
+        repeat while ahead <= avoidLayers and layer - ahead >= 0
+            Nearest(layer - ahead, x, y, xyGap + r + half + 1.0)
+            boolean overModel = nearInside
+            number edge = nearDistance
+            if overModel or edge < xyGap + r
+                if overModel and edge >= half
+                    return false
+                end
+                number sx = x - nearX
+                number sy = y - nearY
+                number slen = math:SquareRoot(sx * sx + sy * sy)
+                if slen < 0.000001
+                    return false
+                end
+                if overModel
+                    // leave through the nearest edge
+                    sx = -sx
+                    sy = -sy
+                end
+                placeX = x + sx / slen * maxMove
+                placeY = y + sy / slen * maxMove
+                return true
+            end
+            ahead = ahead + 2
+        end
+        return false
+    end
+
+    private action Radius(integer dist) returns number
+        if dist < tineLayers
+            return tipRadius
+        end
+        return util:Min2(tipRadius + cast(number, dist - tineLayers) * growth, maxRadius)
+    end
+
+    // grid over one layer's branches, for neighbour and merge searches
+    private action BuildNodeGrid(NumberBuffer xs, NumberBuffer ys, number cell)
+        ngStart:Empty()
+        ngItems:Empty()
+        ngCols = 0
+        ngRows = 0
+        integer n = xs:GetSize()
+        if n = 0
+            return now
+        end
+        number lowX = xs:Get(0)
+        number lowY = ys:Get(0)
+        number highX = lowX
+        number highY = lowY
+        integer i = 0
+        repeat while i < n
+            lowX = util:Min2(lowX, xs:Get(i))
+            lowY = util:Min2(lowY, ys:Get(i))
+            highX = util:Max2(highX, xs:Get(i))
+            highY = util:Max2(highY, ys:Get(i))
+            i = i + 1
+        end
+        number size = util:Max2(cell, 0.5)
+        integer cols = util:FloorToInt((highX - lowX) / size) + 1
+        integer rows = util:FloorToInt((highY - lowY) / size) + 1
+        repeat while cols * rows > 4 * n + 64
+            size = size * 2.0
+            cols = util:FloorToInt((highX - lowX) / size) + 1
+            rows = util:FloorToInt((highY - lowY) / size) + 1
+        end
+        ngMinX = lowX
+        ngMinY = lowY
+        ngCell = size
+        ngCols = cols
+        ngRows = rows
+
+        integer total = cols * rows
+        integer k = 0
+        repeat while k <= total
+            ngStart:Add(0)
+            k = k + 1
+        end
+        i = 0
+        repeat while i < n
+            integer c = Bin(ys:Get(i), lowY, size, rows) * cols + Bin(xs:Get(i), lowX, size, cols) + 1
+            ngStart:Set(c, ngStart:Get(c) + 1)
+            ngItems:Add(0)
+            i = i + 1
+        end
+        k = 1
+        repeat while k <= total
+            ngStart:Set(k, ngStart:Get(k) + ngStart:Get(k - 1))
+            k = k + 1
+        end
+        IntegerBuffer fill
+        k = 0
+        repeat while k < total
+            fill:Add(ngStart:Get(k))
+            k = k + 1
+        end
+        i = 0
+        repeat while i < n
+            integer e = Bin(ys:Get(i), lowY, size, rows) * cols + Bin(xs:Get(i), lowX, size, cols)
+            ngItems:Set(fill:Get(e), i)
+            fill:Set(e, fill:Get(e) + 1)
+            i = i + 1
+        end
+    end
+
+    // indices of branches in the grid cells within `reach` of (x, y)
+    private action NodeCandidates(number x, number y, number reach, IntegerBuffer result)
+        if ngCols = 0
+            return now
+        end
+        integer c0 = Bin(x - reach, ngMinX, ngCell, ngCols)
+        integer c1 = Bin(x + reach, ngMinX, ngCell, ngCols)
+        integer r0 = Bin(y - reach, ngMinY, ngCell, ngRows)
+        integer r1 = Bin(y + reach, ngMinY, ngCell, ngRows)
+        integer row = r0
+        repeat while row <= r1
+            integer col = c0
+            repeat while col <= c1
+                integer idx = row * ngCols + col
+                integer k = ngStart:Get(idx)
+                integer kEnd = ngStart:Get(idx + 1)
+                repeat while k < kEnd
+                    result:Add(ngItems:Get(k))
+                    k = k + 1
+                end
+                col = col + 1
+            end
+            row = row + 1
+        end
+    end
+
+    // ------------------------------------------------------------------
+    // Building a layer's support
+    // ------------------------------------------------------------------
+
+    private action BuildLayer(integer layer, NumberBuffer cx, NumberBuffer cy, NumberBuffer cr)
+        if cx:GetSize() = 0
+            return now
+        end
+
+        // each circle's radius (the base flares out on the lowest layers) and the box around all of them
+        NumberBuffer radii
+        number allMinX = 0
+        number allMinY = 0
+        number allMaxX = 0
+        number allMaxY = 0
+        integer i = 0
+        repeat while i < cx:GetSize()
+            number r = cr:Get(i)
+            if layer < baseLayers
+                r = r + baseFlare * cast(number, baseLayers - layer) / cast(number, baseLayers)
+            end
+            radii:Add(r)
+            if i = 0 or cx:Get(i) - r < allMinX
+                allMinX = cx:Get(i) - r
+            end
+            if i = 0 or cy:Get(i) - r < allMinY
+                allMinY = cy:Get(i) - r
+            end
+            if i = 0 or cx:Get(i) + r > allMaxX
+                allMaxX = cx:Get(i) + r
+            end
+            if i = 0 or cy:Get(i) + r > allMaxY
+                allMaxY = cy:Get(i) + r
+            end
+            i = i + 1
+        end
+
+        // Clearance from the model on this layer. Tines (still tip-sized)
+        // may come within tineXYGap of it, since they hold up its edges.
+        // Thicker branches keep xyGap away, so they don't hug thin parts all
+        // the way down and fuse to them, unless that would cut away most of
+        // the branch (one squeezed between two parts). Only the clearance
+        // inside the circles' boxes is used, so only the model near them is
+        // offset: clipped to their box grown well past what an offset can
+        // reach (a mitred corner moves at most twice the distance), so the
+        // clip's own edges and corners stay far outside the boxes. The wider
+        // clearance is only made once a branch needs it.
+        Array<Contour> model = modelLayers:GetLayer(layer)
+        Array<Contour> nearModel
+        Array<Contour> nearClear
+        Array<Contour> farClear
+        boolean farMade = false
+        if model:GetSize() > 0
+            number margin = 4.0 * util:Max2(xyGap, tineXYGap) + 1.0
+            nearModel = ops:ClipToBox(model, allMinX - margin, allMinY - margin, allMaxX + margin, allMaxY + margin)
+            if nearModel:GetSize() > 0
+                nearClear = offsetter:Offset(nearModel, -tineXYGap)
+            end
+        end
+
+        // the layer's support: every circle, less the clearance where it reaches
+        // one, unioned in one pass (a union keeps winding 1 and up)
+        Array<Contour> loops
+        NumberBuffer qx
+        NumberBuffer qy
+        i = 0
+        repeat while i < cx:GetSize()
+            number r2 = radii:Get(i)
+            qx:Empty()
+            qy:Empty()
+            CirclePoints(cx:Get(i), cy:Get(i), r2, qx, qy)
+            Contour circle
+            circle:Reserve(qx:GetSize(), false)
+            integer q = 0
+            repeat while q < qx:GetSize()
+                circle:AddPoint(qx:Get(q), qy:Get(q))
+                q = q + 1
+            end
+            circle:closed = true
+            circle:planeIndex = layer
+            Array<Contour> piece
+            piece:Add(circle)
+            if nearClear:GetSize() > 0
+                // only the clearance around the circle can cut it
+                number cMinX = cx:Get(i) - r2 - 0.01
+                number cMinY = cy:Get(i) - r2 - 0.01
+                number cMaxX = cx:Get(i) + r2 + 0.01
+                number cMaxY = cy:Get(i) + r2 + 0.01
+                Array<Contour> nearHere = ops:ClipToBox(nearClear, cMinX, cMinY, cMaxX, cMaxY)
+                Array<Contour> nearPiece = piece
+                if nearHere:GetSize() > 0
+                    nearPiece = ops:Difference(piece, nearHere, layer)
+                end
+                if cr:Get(i) > tipRadius + 0.001
+                    if not farMade
+                        farClear = offsetter:Offset(nearModel, -xyGap)
+                        farMade = true
+                    end
+                    if farClear:GetSize() > 0
+                        Array<Contour> farHere = ops:ClipToBox(farClear, cMinX, cMinY, cMaxX, cMaxY)
+                        if farHere:GetSize() > 0
+                            Array<Contour> farPiece = ops:Difference(piece, farHere, layer)
+                            if TotalArea(farPiece) >= 0.5 * TotalArea(nearPiece)
+                                nearPiece = farPiece
+                            end
+                        end
+                    end
+                end
+                piece = nearPiece
+            end
+            integer k = 0
+            repeat while k < piece:GetSize()
+                loops:Add(piece:Get(k))
+                k = k + 1
+            end
+            i = i + 1
+        end
+        Array<Contour> support
+        if loops:GetSize() > 0
+            ops:Clear()
+            ops:AddContours(loops, false)
+            support = ops:Resolve(1, layer)
+        end
+        if support:GetSize() = 0
+            return now
+        end
+
+        // Z gaps, whatever placed the circles: nothing under the model's
+        // next topGapLayers layers (tine tops, branches leaning in under an
+        // overhang), and nothing within bottomGapLayers above a model surface.
+        // The model layers are clipped to a box around the support first
+        // (the same result, from fewer edges).
+        integer above = 1
+        repeat while above <= topGapLayers and support:GetSize() > 0
+            if layer + above < planeTotal
+                Array<Contour> over = modelLayers:GetLayer(layer + above)
+                if over:GetSize() > 0
+                    support = ops:Difference(support, ClipAround(over, support), layer)
+                end
+            end
+            above = above + 1
+        end
+        integer below = 1
+        repeat while below <= bottomGapLayers and support:GetSize() > 0
+            if layer - below >= 0
+                Array<Contour> under = modelLayers:GetLayer(layer - below)
+                if under:GetSize() > 0
+                    support = ops:Difference(support, ClipAround(under, support), layer)
+                end
+            end
+            below = below + 1
+        end
+        if support:GetSize() = 0
+            return now
+        end
+        i = 0
+        repeat while i < support:GetSize()
+            areas:Add(support:Get(i))
+            i = i + 1
+        end
+
+        // wallCount walls; the outer wall's outside edge is on the support
+        // outline. Wall w's centre line sits (w + 0.5) line widths inside it,
+        // and is only added where it fits from both sides (shrink past its far
+        // edge, then grow back to its centre), so thin tips keep one wall.
+        Array<Contour> layerWalls
+        Array<Contour> layerLines
+        integer w = 0
+        repeat while w < wallCount
+            Array<Contour> walls
+            if w = 0
+                walls = offsetter:Offset(support, lineWidth * 0.5)
+            else
+                Array<Contour> deeper = offsetter:Offset(support, lineWidth * cast(number, w + 1))
+                if deeper:GetSize() > 0
+                    walls = offsetter:Offset(deeper, -lineWidth * 0.5)
+                end
+            end
+            i = 0
+            repeat while i < walls:GetSize()
+                Contour wall = walls:Get(i)
+                wall:wallIndex = w
+                layerWalls:Add(wall)
+                i = i + 1
+            end
+            w = w + 1
+        end
+
+        // lines inside thick parts, reaching a quarter line into the innermost
+        // wall: dense (roof) right under the model, sparse elsewhere
+        Array<Contour> inner = offsetter:Offset(support, lineWidth * (cast(number, wallCount) + 0.25))
+        if inner:GetSize() > 0
+            Array<Contour> roofCover
+            if roofLayers > 0 and roofDensity > 0
+                integer up = topGapLayers + 1
+                repeat while up <= topGapLayers + roofLayers
+                    if layer + up < planeTotal
+                        Array<Contour> cover = modelLayers:GetLayer(layer + up)
+                        if cover:GetSize() > 0
+                            if roofCover:GetSize() = 0
+                                roofCover = cover
+                            else
+                                roofCover = ops:Union(roofCover, cover, layer)
+                            end
+                        end
+                    end
+                    up = up + 1
+                end
+            end
+            Array<Contour> sparse = inner
+            if roofCover:GetSize() > 0
+                sparse = ops:Difference(inner, roofCover, layer)
+                Array<Contour> roof = inner
+                if sparse:GetSize() > 0
+                    roof = ops:Difference(inner, sparse, layer)
+                end
+                if roof:GetSize() > 0
+                    lineFill:Fill(roof, layer, lineWidth / util:Min2(roofDensity, 1.0), lineWidth, layerLines)
+                end
+            end
+            // the first layer may be denser (solid), so the base sticks to the bed
+            number fillDensity = density
+            if layer = 0 and firstLayerDensity > 0
+                fillDensity = firstLayerDensity
+            end
+            if fillDensity > 0 and sparse:GetSize() > 0
+                number spacing = lineWidth / util:Min2(fillDensity, 1.0)
+                if layer = 0 and firstLayerDensity > 0
+                    // continuous zigzags: no loose line ends to lift off the bed
+                    lineFill:FillJoined(sparse, layer, spacing, lineWidth, layerLines)
+                else
+                    lineFill:Fill(sparse, layer, spacing, lineWidth, layerLines)
+                end
+            end
+        end
+
+        AppendInTravelOrder(layerWalls)
+        AppendInTravelOrder(layerLines)
+    end
+
+    // The loops clipped to a box 0.01 mm around the area's loops: all that
+    // can cut the area when subtracted from it.
+    private action ClipAround(Array<Contour> loops, Array<Contour> area) returns Array<Contour>
+        Contour first = area:Get(0)
+        number minX = first:xs:Get(0)
+        number maxX = minX
+        number minY = first:ys:Get(0)
+        number maxY = minY
+        integer a = 0
+        repeat while a < area:GetSize()
+            Contour con = area:Get(a)
+            integer i = 0
+            repeat while i < con:GetSize()
+                minX = util:Min2(minX, con:xs:Get(i))
+                maxX = util:Max2(maxX, con:xs:Get(i))
+                minY = util:Min2(minY, con:ys:Get(i))
+                maxY = util:Max2(maxY, con:ys:Get(i))
+                i = i + 1
+            end
+            a = a + 1
+        end
+        return ops:ClipToBox(loops, minX - 0.01, minY - 0.01, maxX + 0.01, maxY + 0.01)
+    end
+
+    // adds paths nearest-first from where the nozzle last stopped;
+    // open lines may be printed backwards
+    private action AppendInTravelOrder(Array<Contour> list)
+        integer n = list:GetSize()
+        IntegerBuffer used
+        integer i = 0
+        repeat while i < n
+            used:Add(0)
+            i = i + 1
+        end
+        integer done = 0
+        repeat while done < n
+            integer best = -1
+            boolean bestFlip = false
+            number bestD2 = 0.0
+            i = 0
+            repeat while i < n
+                if used:Get(i) = 0
+                    Contour con = list:Get(i)
+                    if con:GetSize() = 0
+                        used:Set(i, 1)
+                        done = done + 1
+                    else
+                        number ax = con:xs:Get(0) - travelX
+                        number ay = con:ys:Get(0) - travelY
+                        number da = ax * ax + ay * ay
+                        if best < 0 or da < bestD2
+                            best = i
+                            bestD2 = da
+                            bestFlip = false
+                        end
+                        if not con:closed
+                            integer last = con:GetSize() - 1
+                            number ex = con:xs:Get(last) - travelX
+                            number ey = con:ys:Get(last) - travelY
+                            number de = ex * ex + ey * ey
+                            if de < bestD2
+                                best = i
+                                bestD2 = de
+                                bestFlip = true
+                            end
+                        end
+                    end
+                end
+                i = i + 1
+            end
+            if best >= 0
+                used:Set(best, 1)
+                done = done + 1
+                Contour chosen = list:Get(best)
+                if bestFlip
+                    chosen = chosen:Copy()
+                    chosen:Reverse()
+                end
+                paths:Add(chosen)
+                integer endAt = chosen:GetSize() - 1
+                if chosen:closed
+                    endAt = 0
+                end
+                travelX = chosen:xs:Get(endAt)
+                travelY = chosen:ys:Get(endAt)
+            end
+        end
+    end
+
+    // makes a ccw polygon around (x, y): 8 sides when thin, 16 when thick
+    private action CirclePoints(number x, number y, number r, NumberBuffer qx, NumberBuffer qy)
+       integer sides = 8
+       number cs = 0.7071067811865476 // cos 45
+       number sn = 0.7071067811865476 // sin 45
+       if r >= 1.0
+           sides = 16
+           cs = 0.9238795325112867 // cos 22.5
+           sn = 0.3826834323650898 // sin 22.5
+       end
+       number vx = r
+       number vy = 0.0
+       integer k = 0
+       repeat while k < sides
+           qx:Add(x + vx)
+           qy:Add(y + vy)
+           number wx = vx * cs - vy * sn
+           vy = vx * sn + vy * cs
+           vx = wx
+           k = k + 1
+       end
+    end
+
+    // ------------------------------------------------------------------
+    // Bed avoidance and the edge index
+    // ------------------------------------------------------------------
+
+    // avoid(0) = model(0) (grown by bedKeepOut); avoid(p) = model(p) + avoid(p - 1) shrunk by maxMove.
+    // A point deeper than maxMove inside avoid(p - 1) can't get out of it in
+    // one layer's lean, so outside avoid(p) the bed is still reachable.
+    // Clearance (gap + radius) is applied when it is queried.
+    private action ComputeBedAvoidance
+        Array<Contour> previous
+        integer p = 0
+        repeat while p < planeTotal
+            Array<Contour> here = modelLayers:GetLayer(p)
+            // the ring kept free for a brim counts as model on the bed, so
+            // branches above it lean out before they get there
+            if p = 0 and bedKeepOut > 0 and here:GetSize() > 0
+                here = offsetter:Offset(here, -bedKeepOut)
+            end
+            if previous:GetSize() > 0
+                Array<Contour> shrunk = offsetter:Offset(previous, maxMove)
+                if shrunk:GetSize() > 0
+                    if here:GetSize() = 0
+                        here = shrunk
+                    else
+                        here = ops:Union(here, shrunk, p)
+                    end
+                end
+            end
+            // Every inset rounds each concave corner again, so without this
+            // the point count roughly doubles per layer. Simplify, and coarsen
+            // further if a layer is still too big.
+            number tol = avoidTolerance
+            here = Simplify(here, tol)
+            repeat while PointCount(here) > avoidMaxPoints and tol < 1.0
+                tol = tol * 2.0
+                here = Simplify(here, tol)
+            end
+            IndexLoops(here)
+            previous = here
+            p = p + 1
+        end
+    end
+
+    // Ramer-Douglas-Peucker on each closed loop: drops vertices within tol
+    // of the outline, keeps order (and so orientation), drops specks.
+    private action Simplify(Array<Contour> loops, number tol) returns Array<Contour>
+        Array<Contour> result
+        integer c = 0
+        repeat while c < loops:GetSize()
+            Contour out = simplifier:SimplifiedLoop(loops:Get(c), tol)
+            if out not= undefined
+                result:Add(out)
+            end
+            c = c + 1
+        end
+        return result
+    end
+
+    private action PointCount(Array<Contour> loops) returns integer
+        integer total = 0
+        integer i = 0
+        repeat while i < loops:GetSize()
+            Contour con = loops:Get(i)
+            total = total + con:GetSize()
+            i = i + 1
+        end
+        return total
+    end
+
+    private action ClearIndex
+        segAx:Empty()
+        segAy:Empty()
+        segBx:Empty()
+        segBy:Empty()
+        slotHas:Empty()
+        slotMinX:Empty()
+        slotMinY:Empty()
+        slotMaxX:Empty()
+        slotMaxY:Empty()
+        slotCell:Empty()
+        slotCols:Empty()
+        slotRows:Empty()
+        slotCellBase:Empty()
+        slotBandH:Empty()
+        slotBands:Empty()
+        slotBandBase:Empty()
+        cellStart:Empty()
+        cellSegs:Empty()
+        bandStart:Empty()
+        bandSegs:Empty()
+    end
+
+    // adds one slot to the edge index holding the edges of these loops
+    private action IndexLoops(Array<Contour> loops)
+        integer first = segAx:GetSize()
+        integer c = 0
+        repeat while c < loops:GetSize()
+            Contour con = loops:Get(c)
+            integer n = con:GetSize()
+            if n >= 2
+                integer j = n - 1
+                integer i = 0
+                repeat while i < n
+                    segAx:Add(con:xs:Get(j))
+                    segAy:Add(con:ys:Get(j))
+                    segBx:Add(con:xs:Get(i))
+                    segBy:Add(con:ys:Get(i))
+                    j = i
+                    i = i + 1
+                end
+            end
+            c = c + 1
+        end
+
+        integer count = segAx:GetSize() - first
+        slotCellBase:Add(cellStart:GetSize())
+        slotBandBase:Add(bandStart:GetSize())
+        if count = 0
+            slotHas:Add(0)
+            slotMinX:Add(0.0)
+            slotMinY:Add(0.0)
+            slotMaxX:Add(0.0)
+            slotMaxY:Add(0.0)
+            slotCell:Add(1.0)
+            slotCols:Add(0)
+            slotRows:Add(0)
+            slotBandH:Add(1.0)
+            slotBands:Add(0)
+            return now
+        end
+
+        number lowX = segAx:Get(first)
+        number lowY = segAy:Get(first)
+        number highX = lowX
+        number highY = lowY
+        integer s = first
+        repeat while s < first + count
+            lowX = util:Min2(lowX, util:Min2(segAx:Get(s), segBx:Get(s)))
+            lowY = util:Min2(lowY, util:Min2(segAy:Get(s), segBy:Get(s)))
+            highX = util:Max2(highX, util:Max2(segAx:Get(s), segBx:Get(s)))
+            highY = util:Max2(highY, util:Max2(segAy:Get(s), segBy:Get(s)))
+            s = s + 1
+        end
+        number w = util:Max2(highX - lowX, 0.001)
+        number h = util:Max2(highY - lowY, 0.001)
+        // about one edge per cell
+        number cell = math:SquareRoot(w * h / cast(number, count))
+        if cell < 0.25
+            cell = 0.25
+        end
+        integer cols = util:FloorToInt(w / cell) + 1
+        integer rows = util:FloorToInt(h / cell) + 1
+        integer bands = util:FloorToInt(math:SquareRoot(cast(number, count))) + 1
+        number bandH = h / cast(number, bands)
+
+        slotHas:Add(1)
+        slotMinX:Add(lowX)
+        slotMinY:Add(lowY)
+        slotMaxX:Add(highX)
+        slotMaxY:Add(highY)
+        slotCell:Add(cell)
+        slotCols:Add(cols)
+        slotRows:Add(rows)
+        slotBandH:Add(bandH)
+        slotBands:Add(bands)
+
+        // cells: count, prefix sums, fill. An edge goes in every cell its box touches.
+        integer cellBase = cellStart:GetSize()
+        integer cellTotal = cols * rows
+        integer k = 0
+        repeat while k <= cellTotal
+            cellStart:Add(0)
+            k = k + 1
+        end
+        s = first
+        repeat while s < first + count
+            integer a0 = Bin(util:Min2(segAx:Get(s), segBx:Get(s)), lowX, cell, cols)
+            integer a1 = Bin(util:Max2(segAx:Get(s), segBx:Get(s)), lowX, cell, cols)
+            integer b0 = Bin(util:Min2(segAy:Get(s), segBy:Get(s)), lowY, cell, rows)
+            integer b1 = Bin(util:Max2(segAy:Get(s), segBy:Get(s)), lowY, cell, rows)
+            integer rr = b0
+            repeat while rr <= b1
+                integer cc = a0
+                repeat while cc <= a1
+                    integer slotIdx = cellBase + rr * cols + cc + 1
+                    cellStart:Set(slotIdx, cellStart:Get(slotIdx) + 1)
+                    cc = cc + 1
+                end
+                rr = rr + 1
+            end
+            s = s + 1
+        end
+        integer running = cellSegs:GetSize()
+        k = 0
+        repeat while k <= cellTotal
+            running = running + cellStart:Get(cellBase + k)
+            cellStart:Set(cellBase + k, running)
+            k = k + 1
+        end
+        IntegerBuffer fillAt
+        k = 0
+        repeat while k < cellTotal
+            fillAt:Add(cellStart:Get(cellBase + k))
+            k = k + 1
+        end
+        repeat while cellSegs:GetSize() < running
+            cellSegs:Add(0)
+        end
+        s = first
+        repeat while s < first + count
+            integer e0 = Bin(util:Min2(segAx:Get(s), segBx:Get(s)), lowX, cell, cols)
+            integer e1 = Bin(util:Max2(segAx:Get(s), segBx:Get(s)), lowX, cell, cols)
+            integer f0 = Bin(util:Min2(segAy:Get(s), segBy:Get(s)), lowY, cell, rows)
+            integer f1 = Bin(util:Max2(segAy:Get(s), segBy:Get(s)), lowY, cell, rows)
+            integer fr = f0
+            repeat while fr <= f1
+                integer fc = e0
+                repeat while fc <= e1
+                    integer spot = fr * cols + fc
+                    cellSegs:Set(fillAt:Get(spot), s)
+                    fillAt:Set(spot, fillAt:Get(spot) + 1)
+                    fc = fc + 1
+                end
+                fr = fr + 1
+            end
+            s = s + 1
+        end
+
+        // bands: each non-horizontal edge goes in every band its y range touches,
+        // so a horizontal ray only needs the edges of one band
+        integer bandBase = bandStart:GetSize()
+        k = 0
+        repeat while k <= bands
+            bandStart:Add(0)
+            k = k + 1
+        end
+        s = first
+        repeat while s < first + count
+            if segAy:Get(s) not= segBy:Get(s)
+                integer g0 = Bin(util:Min2(segAy:Get(s), segBy:Get(s)), lowY, bandH, bands)
+                integer g1 = Bin(util:Max2(segAy:Get(s), segBy:Get(s)), lowY, bandH, bands)
+                integer gb = g0
+                repeat while gb <= g1
+                    bandStart:Set(bandBase + gb + 1, bandStart:Get(bandBase + gb + 1) + 1)
+                    gb = gb + 1
+                end
+            end
+            s = s + 1
+        end
+        integer runningBands = bandSegs:GetSize()
+        k = 0
+        repeat while k <= bands
+            runningBands = runningBands + bandStart:Get(bandBase + k)
+            bandStart:Set(bandBase + k, runningBands)
+            k = k + 1
+        end
+        IntegerBuffer bandAt
+        k = 0
+        repeat while k < bands
+            bandAt:Add(bandStart:Get(bandBase + k))
+            k = k + 1
+        end
+        repeat while bandSegs:GetSize() < runningBands
+            bandSegs:Add(0)
+        end
+        s = first
+        repeat while s < first + count
+            if segAy:Get(s) not= segBy:Get(s)
+                integer h0 = Bin(util:Min2(segAy:Get(s), segBy:Get(s)), lowY, bandH, bands)
+                integer h1 = Bin(util:Max2(segAy:Get(s), segBy:Get(s)), lowY, bandH, bands)
+                integer hb = h0
+                repeat while hb <= h1
+                    bandSegs:Set(bandAt:Get(hb), s)
+                    bandAt:Set(hb, bandAt:Get(hb) + 1)
+                    hb = hb + 1
+                end
+            end
+            s = s + 1
+        end
+    end
+
+    // grid cell of v along one axis, clamped to [0, count - 1]
+    private action Bin(number v, number origin, number size, integer count) returns integer
+        integer b = util:FloorToInt((v - origin) / size)
+        if b < 0
+            b = 0
+        elseif b > count - 1
+            b = count - 1
+        end
+        return b
+    end
+
+    private action Nearest(integer layer, number x, number y, number reach)
+        if layer < 0 or layer >= planeTotal
+            nearInside = false
+            nearDistance = reach
+            nearX = x
+            nearY = y
+            return now
+        end
+        NearestSlot(layer, x, y, reach)
+    end
+
+    private action Inside(integer layer, number x, number y) returns boolean
+        if layer < 0 or layer >= planeTotal
+            return false
+        end
+        return InsideSlot(layer, x, y)
+    end
+
+    // nearest edge point of a slot within `reach`, and whether (x, y) is inside
+    private action NearestSlot(integer slot, number x, number y, number reach)
+        nearInside = false
+        nearDistance = reach
+        nearX = x
+        nearY = y
+        if slot < 0 or slot >= slotHas:GetSize()
+            return now
+        end
+        if slotHas:Get(slot) = 0
+            return now
+        end
+        if x < slotMinX:Get(slot) - reach or x > slotMaxX:Get(slot) + reach
+            return now
+        end
+        if y < slotMinY:Get(slot) - reach or y > slotMaxY:Get(slot) + reach
+            return now
+        end
+
+        nearInside = InsideSlot(slot, x, y)
+        number best = reach * reach
+        number ox = slotMinX:Get(slot)
+        number oy = slotMinY:Get(slot)
+        number size = slotCell:Get(slot)
+        integer cols = slotCols:Get(slot)
+        integer rows = slotRows:Get(slot)
+        integer base = slotCellBase:Get(slot)
+        integer c0 = Bin(x - reach, ox, size, cols)
+        integer c1 = Bin(x + reach, ox, size, cols)
+        integer r0 = Bin(y - reach, oy, size, rows)
+        integer r1 = Bin(y + reach, oy, size, rows)
+        integer row = r0
+        repeat while row <= r1
+            integer col = c0
+            repeat while col <= c1
+                integer cellIdx = base + row * cols + col
+                integer k = cellStart:Get(cellIdx)
+                integer kEnd = cellStart:Get(cellIdx + 1)
+                repeat while k < kEnd
+                    integer s = cellSegs:Get(k)
+                    number ax = segAx:Get(s)
+                    number ay = segAy:Get(s)
+                    number vx = segBx:Get(s) - ax
+                    number vy = segBy:Get(s) - ay
+                    number wx = x - ax
+                    number wy = y - ay
+                    number len2 = vx * vx + vy * vy
+                    number t = 0.0
+                    if len2 > 0
+                        t = (wx * vx + wy * vy) / len2
+                        if t < 0
+                            t = 0.0
+                        elseif t > 1
+                            t = 1.0
+                        end
+                    end
+                    number qx = ax + t * vx
+                    number qy = ay + t * vy
+                    number d2 = (x - qx) * (x - qx) + (y - qy) * (y - qy)
+                    if d2 < best
+                        best = d2
+                        nearX = qx
+                        nearY = qy
+                    end
+                    k = k + 1
+                end
+                col = col + 1
+            end
+            row = row + 1
+        end
+        nearDistance = math:SquareRoot(best)
+    end
+
+    // even-odd test against all loops of a slot, using one band of edges
+    private action InsideSlot(integer slot, number x, number y) returns boolean
+        if slot < 0 or slot >= slotHas:GetSize()
+            return false
+        end
+        if slotHas:Get(slot) = 0
+            return false
+        end
+        if x < slotMinX:Get(slot) or x > slotMaxX:Get(slot)
+            return false
+        end
+        if y < slotMinY:Get(slot) or y > slotMaxY:Get(slot)
+            return false
+        end
+        integer band = Bin(y, slotMinY:Get(slot), slotBandH:Get(slot), slotBands:Get(slot))
+        integer base = slotBandBase:Get(slot)
+        integer k = bandStart:Get(base + band)
+        integer kEnd = bandStart:Get(base + band + 1)
+        boolean inside = false
+        repeat while k < kEnd
+            integer s = bandSegs:Get(k)
+            number ay = segAy:Get(s)
+            number by = segBy:Get(s)
+            boolean aAbove = ay > y
+            boolean bAbove = by > y
+            if aAbove not= bAbove
+                number ax = segAx:Get(s)
+                number bx = segBx:Get(s)
+                number xc = ax + (y - ay) * (bx - ax) / (by - ay)
+                if xc > x
+                    inside = not inside
+                end
+            end
+            k = k + 1
+        end
+        return inside
+    end
+
+    private action ComputeBoxes
+        hasBox:Empty()
+        boxMinX:Empty()
+        boxMinY:Empty()
+        boxMaxX:Empty()
+        boxMaxY:Empty()
+
+        integer p = 0
+        repeat while p < planeTotal
+            boolean found = false
+            number lowX = 0.0
+            number lowY = 0.0
+            number highX = 0.0
+            number highY = 0.0
+            Array<Contour> outlines = modelLayers:GetLayer(p)
+            integer k = 0
+            repeat while k < outlines:GetSize()
+                Contour con = outlines:Get(k)
+                integer i = 0
+                repeat while i < con:GetSize()
+                    number x = con:xs:Get(i)
+                    number y = con:ys:Get(i)
+                    if not found
+                        lowX = x
+                        highX = x
+                        lowY = y
+                        highY = y
+                        found = true
+                    end
+                    lowX = util:Min2(lowX, x)
+                    lowY = util:Min2(lowY, y)
+                    highX = util:Max2(highX, x)
+                    highY = util:Max2(highY, y)
+                    i = i + 1
+                end
+                k = k + 1
+            end
+            hasBox:Add(Flag(found))
+            boxMinX:Add(lowX)
+            boxMinY:Add(lowY)
+            boxMaxX:Add(highX)
+            boxMaxY:Add(highY)
+            p = p + 1
+        end
+    end
+
+    // Net area of a set of loops (holes subtract).
+    /* 1 for true, 0 for false: the flags are kept in IntegerBuffers, not Array<boolean>, which boxes every value. */
+    private action Flag(boolean value) returns integer
+        if value
+            return 1
+        end
+        return 0
+    end
+
+    private action TotalArea(Array<Contour> loops) returns number
+        number twice = 0.0
+        integer i = 0
+        repeat while i < loops:GetSize()
+            Contour loop = loops:Get(i)
+            twice = twice + loop:SignedArea2()
+            i = i + 1
+        end
+        if twice < 0
+            twice = -twice
+        end
+        return twice / 2.0
+    end
+
+    private action Tan(number deg) returns number
+        return math:Tangent(deg * 3.141592653589793 / 180.0)
+    end
+
+end

@@ -1,4 +1,4 @@
-package Libraries.Interface.Controls.Charts
+package Libraries.Interface.Controls.Charts.Writers
 
 use Libraries.Data.Formats.ScalableVectorGraphics.Group
 use Libraries.Data.Formats.ScalableVectorGraphics.Line
@@ -26,6 +26,13 @@ use Libraries.Data.Formats.ScalableVectorGraphics.Pattern
 use Libraries.Compute.Math
 use Libraries.Interface.Controls.Control
 use Libraries.Web.Page.Style
+use Libraries.Interface.Controls.Charts.Legend
+use Libraries.Interface.Controls.Charts.ChartAreaPanel
+use Libraries.Interface.Controls.Charts.Chart
+use Libraries.Interface.Controls.Charts.VerticalAxisPanel
+use Libraries.Interface.Controls.Charts.ChartLabel
+use Libraries.Interface.Controls.Charts.HorizontalAxisPanel
+use Libraries.Interface.Controls.Charts.Series
 
 class ChartWriter
     private number axisPointX = 105
@@ -85,7 +92,7 @@ class ChartWriter
     
         use Libraries.Compute.Statistics.DataFrame
         use Libraries.Interface.Controls.Charts.BarChart
-        use Libraries.Interface.Controls.Charts.BarChartWriter
+        use Libraries.Interface.Controls.Charts.Writers.BarChartWriter
         
         DataFrame frame
         frame:Load("Data.csv")
@@ -115,7 +122,7 @@ class ChartWriter
     
         use Libraries.Compute.Statistics.DataFrame
         use Libraries.Interface.Controls.Charts.BarChart
-        use Libraries.Interface.Controls.Charts.BarChartWriter
+        use Libraries.Interface.Controls.Charts.Writers.BarChartWriter
         
         DataFrame frame
         frame:Load("Data.csv")
@@ -144,7 +151,7 @@ class ChartWriter
     
         use Libraries.Compute.Statistics.DataFrame
         use Libraries.Interface.Controls.Charts.BarChart
-        use Libraries.Interface.Controls.Charts.BarChartWriter
+        use Libraries.Interface.Controls.Charts.Writers.BarChartWriter
         
         DataFrame frame
         frame:Load("Data.csv")
@@ -348,7 +355,7 @@ AddOrderingList(chartCanvas, chart)
     
         use Libraries.Compute.Statistics.DataFrame
         use Libraries.Interface.Controls.Charts.BarChart
-        use Libraries.Interface.Controls.Charts.BarChartWriter
+        use Libraries.Interface.Controls.Charts.Writers.BarChartWriter
         
         DataFrame frame
         frame:Load("Data.csv")
@@ -1217,6 +1224,21 @@ number descent = chart:GetSubtitleLabel():GetFont():GetMaximumDescent()
     */
     private action AddSubChartTitle(ScalableVectorGraphics canvas, ChartAreaPanel subChartArea)
         Label subChartTitle
+        Drawable titleStrip = subChartArea:GetTitleStrip()
+        if titleStrip not= undefined and subChartArea:GetLabel() not= undefined
+            if titleStrip:IsShowing() and titleStrip:GetWidth() > 0
+                Color stripColor = titleStrip:GetColor()
+                Rectangle strip
+                strip:SetSize(titleStrip:GetWidth(), titleStrip:GetHeight())
+                strip:SetPosition(titleStrip:GetGlobalX(), TranslatePositionY(titleStrip) - titleStrip:GetHeight())
+                strip:SetFill(stripColor)
+                strip:SetFillOpacity(stripColor)
+                if HasAccessibility()
+                    strip:SetAriaHidden("true")
+                end
+                canvas:Add(strip)
+            end
+        end
         if subChartArea:GetLabel() not= undefined
             subChartTitle:SetText(subChartArea:GetLabel():GetText())
             subChartTitle:SetTextAnchor("left")
@@ -2086,7 +2108,8 @@ Group legendGroup
         integer i = 0
         repeat while i < chart:GetSeriesList():GetSize()
             RegressionLine line = chart:GetSeriesList():Get(i):GetRegressionLine()
-            if line not= undefined
+            // A hidden line (on a log axis, for example) has no place to be drawn.
+            if line not= undefined and line:IsShowing()
                 text x1 = NumberToText(line:GetX1())
                 text y1 = NumberToText(line:GetY1())
                 text x2 = NumberToText(line:GetX2())

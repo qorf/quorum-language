@@ -1,5 +1,6 @@
 package Libraries.Game.Graphics.Shaders.Vulkan.Vertex
 
+use Libraries.Game.Graphics.Shaders.Vulkan.Vertex.SwayVertexShaderPartVulkan
 use Libraries.Game.GameStateManager
 use Libraries.Game.Graphics.Shaders.Shader
 use Libraries.Game.Graphics.Shaders.ShaderManager
@@ -11,6 +12,9 @@ class DefaultVertexShader3DVulkan is Shader
         GameStateManager gameState
         ShaderManager manager = gameState:GetShaderManager()
         SetName(manager:DEFAULT_3D_VERTEX_SHADER)
+        // The material and the wind's sway, shared with the shadow vertex
+        // shaders.
+        SwayVertexShaderPartVulkan sway
 
         SetCode(GetVersionHeader() +
 "
@@ -29,9 +33,16 @@ layout(location = 5) flat out uint v_textureOverrideIndex;
 layout(location = 6) out vec4 v_position;
 layout(location = 7) out mat3 v_tangentBitangentNormal;
 
+// The 3D camera uniform. Only the matrix is used here; the rest
+// is for shaders that need time or the camera's position, such as water.
 layout(set = 0, binding = 0) uniform Camera
 {
     mat4 projectionViewMatrix;
+    vec3 cameraPosition;
+    float time;
+    vec2 screenSize;
+    float nearPlane;
+    float farPlane;
 } camera;
 
 struct Vertex {
@@ -50,11 +61,11 @@ layout(std430, buffer_reference, buffer_reference_align=4) buffer IndexBuffer {
 	uint[] indices;
 };
 
+" + sway:GetMaterialCode() + sway:GetSwayFunction() + "
 struct InstanceData {
    VertexBuffer vertexBuffer;
    IndexBuffer indexBuffer;
-   uint padding1;
-   uint padding2;
+   Materials materials;
    uint textureOverride;
    uint textureIndex;
    uint diffuseColorOverride;
@@ -75,7 +86,10 @@ void main()
 	uint entityID = gl_InstanceIndex;
 	v_entityID = entityID;
 	Instances instances = pushConstants.instances;
-	InstanceData instanceData = instances.data[entityID];
+	// Read the instance's fields straight from the buffer: some drivers (AMD's
+	// Windows driver, 2.0.279) drop the upper 32 bits of buffer references when
+	// a struct holding them is copied into a local, so its reads go nowhere.
+#define instanceData (instances.data[entityID])
 	
 	mat4 modelTransform = instanceData.modelTransform;
 	
@@ -87,6 +101,8 @@ void main()
 	
 	vec3 inPos = vertex.position;
 	vec4 worldPosition = modelTransform * vec4(inPos, 1.0);
+	// A swaying material moves in the wind.
+	worldPosition.xyz += swayOffset(instanceData.materials, modelTransform[3].xyz, worldPosition.xyz, camera.time);
 
 	v_textureCoords = vertex.textureCoordinates;
 	v_hasDiffuseOverride = instanceData.diffuseColorOverride;

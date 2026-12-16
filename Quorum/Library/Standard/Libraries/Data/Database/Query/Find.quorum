@@ -1,4 +1,4 @@
-package Libraries.Data.Database
+package Libraries.Data.Database.Query
 use Libraries.Containers.HashTable
 use Libraries.Containers.Iterator
 use Libraries.Containers.Array
@@ -6,6 +6,10 @@ use Libraries.Data.Database.Support.Join
 use Libraries.Data.Database.Support.ColumnTarget
 use Libraries.Language.Compile.Symbol.Type
 use Libraries.Data.Database.Support.TableTarget
+use Libraries.Data.Database.DatabaseColumn
+use Libraries.Data.Database.DatabaseTable
+use Libraries.Data.Database.QueryFilterConverter
+use Libraries.Data.Database.DatabaseMetaData
 
 
 /*
@@ -17,7 +21,7 @@ use Libraries.Data.Database.Support.TableTarget
     Attribute: Example
 
 use Libraries.Data.Database.Database
-use Libraries.Data.Database.Find
+use Libraries.Data.Database.Query.Find
 
 Database database
 database:Connect("localhost", "myDatabase", "user", "SuperSecret456")
@@ -52,7 +56,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -70,7 +74,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -96,7 +100,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -124,7 +128,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -149,7 +153,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -172,7 +176,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -197,7 +201,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find derived
         derived:SetTable("payments")
@@ -225,7 +229,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -250,7 +254,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -275,7 +279,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -295,7 +299,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -315,7 +319,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -334,7 +338,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -355,7 +359,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -377,7 +381,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -400,7 +404,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -423,7 +427,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -444,7 +448,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -467,7 +471,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("products")
@@ -491,7 +495,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("products")
@@ -515,7 +519,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("products")
@@ -539,7 +543,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -563,7 +567,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("offices")
@@ -583,7 +587,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("products")
@@ -606,7 +610,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("products")
@@ -625,7 +629,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("products")
@@ -649,7 +653,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("products")
@@ -668,7 +672,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("products")
@@ -691,7 +695,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("products")
@@ -722,7 +726,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("members")
@@ -754,7 +758,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("members")
@@ -785,7 +789,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("members")
@@ -814,7 +818,7 @@ class Find is Query
 
         Attribute: Example
 
-        use Libraries.Data.Database.Find
+        use Libraries.Data.Database.Query.Find
 
         Find query
         query:SetTable("members")

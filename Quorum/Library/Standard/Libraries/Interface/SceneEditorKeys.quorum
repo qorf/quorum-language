@@ -52,6 +52,20 @@ class SceneEditorKeys
         return WithModifiers(keys:NUM_3, false, true, false, true)
     end
 
+    /*
+        On a view cue (what a screen reader reads after the camera or the
+        arrow keys move), steps to the next item in view, left to right.
+        Default: Tab.
+    */
+    action GetViewNextItemKey returns InputSet
+        return Plain(keys:TAB)
+    end
+
+    /* On a view cue, steps to the item in view before, right to left. Default: Shift+Tab. */
+    action GetViewPreviousItemKey returns InputSet
+        return WithModifiers(keys:TAB, false, false, false, true)
+    end
+
     // ------------------------------------------------------ moving, in 3D
 
     /* Moves the 3D cursor or selection left. Default: Left. */
@@ -216,6 +230,15 @@ class SceneEditorKeys
         return Plain(keys:ENTER)
     end
 
+    /*
+        Adds the items at the cursor to the selection, keeping the focus on
+        the cursor so more can be added; Enter then confirms the selection.
+        Default: Shift+Enter.
+    */
+    action GetCursorAddItemsKey returns InputSet
+        return WithModifiers(keys:ENTER, false, false, false, true)
+    end
+
     /* Deletes the selection. Default: Forward Delete. */
     action GetSelectionDeleteKey returns InputSet
         return Plain(keys:FORWARD_DELETE)
@@ -246,6 +269,93 @@ class SceneEditorKeys
         return WithModifiers(keys:F, false, false, true, false)
     end
 
+    // ------------------------------------------------------- camera keys
+    /*
+        The 3D camera's keys (the same moves as the mouse): Shift and the
+        arrows look around; Cmd (Ctrl elsewhere), Shift and the arrows slide;
+        Shift and Home, End, Page Up and Page Down orbit; Page Up and Page
+        Down zoom. A Mac laptop has no Home, End, Page Up or Page Down keys:
+        Fn and the arrows give them.
+    */
+
+    /* Turns the 3D camera to look left, while held. Default: Shift+Left. */
+    action GetCameraLookLeftKey returns InputSet
+        return WithModifiers(keys:LEFT, false, false, false, true)
+    end
+
+    /* Turns the 3D camera to look right, while held. Default: Shift+Right. */
+    action GetCameraLookRightKey returns InputSet
+        return WithModifiers(keys:RIGHT, false, false, false, true)
+    end
+
+    /* Turns the 3D camera to look up, while held. Default: Shift+Up. */
+    action GetCameraLookUpKey returns InputSet
+        return WithModifiers(keys:UP, false, false, false, true)
+    end
+
+    /* Turns the 3D camera to look down, while held. Default: Shift+Down. */
+    action GetCameraLookDownKey returns InputSet
+        return WithModifiers(keys:DOWN, false, false, false, true)
+    end
+
+    /* Slides the 3D camera left across its view, while held. Default: Cmd+Shift+Left on Mac, Ctrl+Shift+Left elsewhere. */
+    action GetCameraSlideLeftKey returns InputSet
+        InputSet set = WithCommand(keys:LEFT)
+        set:AddModifier(set:SHIFT)
+        return set
+    end
+
+    /* Slides the 3D camera right across its view, while held. Default: Cmd+Shift+Right on Mac, Ctrl+Shift+Right elsewhere. */
+    action GetCameraSlideRightKey returns InputSet
+        InputSet set = WithCommand(keys:RIGHT)
+        set:AddModifier(set:SHIFT)
+        return set
+    end
+
+    /* Slides the 3D camera up across its view, while held. Default: Cmd+Shift+Up on Mac, Ctrl+Shift+Up elsewhere. */
+    action GetCameraSlideUpKey returns InputSet
+        InputSet set = WithCommand(keys:UP)
+        set:AddModifier(set:SHIFT)
+        return set
+    end
+
+    /* Slides the 3D camera down across its view, while held. Default: Cmd+Shift+Down on Mac, Ctrl+Shift+Down elsewhere. */
+    action GetCameraSlideDownKey returns InputSet
+        InputSet set = WithCommand(keys:DOWN)
+        set:AddModifier(set:SHIFT)
+        return set
+    end
+
+    /* Circles the 3D camera left around what it looks at, while held. Default: Shift+Home (Shift+Fn+Left on a Mac laptop). */
+    action GetCameraOrbitLeftKey returns InputSet
+        return WithModifiers(keys:HOME, false, false, false, true)
+    end
+
+    /* Circles the 3D camera right around what it looks at, while held. Default: Shift+End (Shift+Fn+Right on a Mac laptop). */
+    action GetCameraOrbitRightKey returns InputSet
+        return WithModifiers(keys:END, false, false, false, true)
+    end
+
+    /* Circles the 3D camera up over what it looks at, while held. Default: Shift+Page Up (Shift+Fn+Up on a Mac laptop). */
+    action GetCameraOrbitUpKey returns InputSet
+        return WithModifiers(keys:PAGE_UP, false, false, false, true)
+    end
+
+    /* Circles the 3D camera down under what it looks at, while held. Default: Shift+Page Down (Shift+Fn+Down on a Mac laptop). */
+    action GetCameraOrbitDownKey returns InputSet
+        return WithModifiers(keys:PAGE_DOWN, false, false, false, true)
+    end
+
+    /* Moves the 3D camera toward what it looks at, while held. Default: Page Up (Fn+Up on a Mac laptop). */
+    action GetCameraZoomInKey returns InputSet
+        return Plain(keys:PAGE_UP)
+    end
+
+    /* Moves the 3D camera away from what it looks at, while held. Default: Page Down (Fn+Down on a Mac laptop). */
+    action GetCameraZoomOutKey returns InputSet
+        return Plain(keys:PAGE_DOWN)
+    end
+
     // ------------------------------------------------------------- grid
 
     /* Turns the grid on or off. Default: Cmd+G on Mac, Ctrl+G elsewhere. */
@@ -260,10 +370,16 @@ class SceneEditorKeys
         return set
     end
 
-    /* Makes the grid's squares smaller. Default: Cmd+Alt+G on Mac, Ctrl+Alt+G elsewhere. */
+    /* Makes the grid's squares smaller. Default: Cmd+Ctrl+G on Mac (other
+       apps, such as Google Drive, often take Cmd+Alt+G for the whole
+       system), Ctrl+Alt+G elsewhere. */
     action GetDecreaseGridUnitKey returns InputSet
         InputSet set = WithCommand(keys:G)
-        set:AddModifier(set:ALT)
+        if ShouldUseMacKeys()
+            set:AddModifier(set:CONTROL)
+        else
+            set:AddModifier(set:ALT)
+        end
         return set
     end
 
@@ -286,7 +402,7 @@ class SceneEditorKeys
 
     /*
         Closes the Properties panel section the focus is in, and moves the
-        focus to its header (step 15). Default: Alt+Shift+Up.
+        focus to its header. Default: Alt+Shift+Up.
     */
     action GetPropertiesSectionCloseKey returns InputSet
         return WithModifiers(keys:UP, false, false, true, true)
@@ -294,7 +410,7 @@ class SceneEditorKeys
 
     /*
         Opens the Properties panel section the focus is in, and moves the
-        focus to its first control (step 15). Default: Alt+Shift+Down.
+        focus to its first control. Default: Alt+Shift+Down.
     */
     action GetPropertiesSectionOpenKey returns InputSet
         return WithModifiers(keys:DOWN, false, false, true, true)
@@ -315,22 +431,23 @@ class SceneEditorKeys
         return Plain(keys:ENTER)
     end
 
-    // ------------------------------------------------- terrain (step 6, B)
+    // ------------------------------------------------- terrain
 
     /*
         Chooses one of a terrain's tools, when a terrain is selected. The
         tools are numbered as in the in-game terrain editor: 1 raise, 2 lower,
         3 smooth, 4 flatten, 5 ramp, 6 paint, 7 blend paint, 8 add region,
         9 remove region; then the scene editor's own: 10 stamp, 11 erode,
-        12 auto paint. Default: Alt+1 to Alt+9, then Shift+Alt+1 to
-        Shift+Alt+3.
+        12 auto paint, 13 foliage, 14 fill water and 15
+        paint water, and 16 river. Default:
+        Alt+1 to Alt+9, then Shift+Alt+1 to Shift+Alt+7.
 
-        Attribute: Parameter tool The tool's number, from 1 to 12.
+        Attribute: Parameter tool The tool's number, from 1 to 16.
         Attribute: Returns The key that chooses it.
     */
     action GetTerrainToolKey(integer tool) returns InputSet
-        if tool < 1 or tool > 12
-            alert("A terrain tool's number is from 1 to 12, but was given " + tool + ".")
+        if tool < 1 or tool > 16
+            alert("A terrain tool's number is from 1 to 16, but was given " + tool + ".")
         end
         if tool > 9
             return WithModifiers(keys:NUM_1 + tool - 10, false, false, true, true)
@@ -353,14 +470,14 @@ class SceneEditorKeys
         return WithModifiers(keys:LEFT_BRACKET, false, false, true, false)
     end
 
-    /* Paints the next of a terrain's ground layers (step 9). Default: Alt+L. */
+    /* Paints the next of a terrain's ground layers. Default: Alt+L. */
     action GetTerrainNextLayerKey returns InputSet
         return WithModifiers(keys:L, false, false, true, false)
     end
 
     /*
         Sets the next end of a terrain's ramp at the brush: its start, then
-        its end (step 8). Default: Alt+G, for grade. Alt+R is Studio's Run
+        its end. Default: Alt+G, for grade. Alt+R is Studio's Run
         menu.
     */
     action GetTerrainRampPointKey returns InputSet
@@ -369,7 +486,7 @@ class SceneEditorKeys
 
     /*
         Takes the ground's height under a terrain's brush as the height
-        flatten evens to (step 8). Default: Alt+M, for match. Alt+T is
+        flatten evens to. Default: Alt+M, for match. Alt+T is
         Studio's Team menu.
     */
     action GetTerrainTakeHeightKey returns InputSet
@@ -378,7 +495,7 @@ class SceneEditorKeys
 
     /*
         Drops the focused item, or a new item's preview, onto the terrain
-        under the middle of its base, once (Items on terrain, phase 1).
+        under the middle of its base, once.
         Default: Shift+Alt+B (Shift+Option+B on a Mac). Cmd/Ctrl+B is
         Studio's Build.
     */

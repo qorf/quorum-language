@@ -1,0 +1,87 @@
+package Libraries.Compute.Statistics.Decisions.Models
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+
+/*
+    The LikelihoodRatioTest class compares two nested models fitted to the
+    same rows, as anova() does for two lme4 models in R: the chi-squared
+    statistic is twice the difference of their log-likelihoods, with as
+    many degrees of freedom as the larger model has extra parameters.
+    Models compared this way should be fitted by maximum likelihood
+    (PreparedTest:UseMaximumLikelihood), since REML likelihoods of models
+    with different fixed effects can't be compared. When the extra
+    parameters are variances, which can't be below 0, the p-value is
+    conservative (too large).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.PreparedTest
+    use Libraries.Compute.Statistics.Decisions.Results.Models.MixedModelResult
+    use Libraries.Compute.Statistics.Decisions.Models.LikelihoodRatioTest
+
+    DataFrame frame
+    frame:Load("Data.csv")
+    ModelDesign design
+    design:AddNumericalInput("time")
+    design:AddCategoricalRandom("subject")
+    design:AddNumericalOutput("score")
+
+    PreparedTest intercepts = design:GetPreparedTest(frame)
+    intercepts:UseMaximumLikelihood(true)
+    MixedModelResult smaller = cast(MixedModelResult, intercepts:Run())
+
+    PreparedTest slopes = design:GetPreparedTest(frame)
+    slopes:UseMaximumLikelihood(true)
+    slopes:SetRandomSlope("time")
+    MixedModelResult larger = cast(MixedModelResult, slopes:Run())
+
+    LikelihoodRatioTest test = larger:Compare(smaller)
+    output test:ToText()
+*/
+class LikelihoodRatioTest
+    number chiSquared = 0
+    integer degreesOfFreedom = 0
+    number probability = 0
+
+    /*
+        This action sets the test. MixedModelResult:Compare calls this.
+
+        Attribute: Parameter statistic The chi-squared statistic.
+
+        Attribute: Parameter df The degrees of freedom.
+
+        Attribute: Parameter p The p-value.
+    */
+    action Set(number statistic, integer df, number p)
+        chiSquared = statistic
+        degreesOfFreedom = df
+        probability = p
+    end
+
+    /* This action returns the chi-squared statistic. */
+    action GetChiSquared returns number
+        return chiSquared
+    end
+
+    /* This action returns the degrees of freedom. */
+    action GetDegreesOfFreedom returns integer
+        return degreesOfFreedom
+    end
+
+    /* This action returns the p-value. */
+    action GetProbability returns number
+        return probability
+    end
+
+    /*
+        This action returns the test in words, such as
+        "chi-squared(2) = 0.454, p = 0.797".
+
+        Attribute: Returns The test in words.
+    */
+    action ToText returns text
+        PsychologyFormatting apa
+        return "chi-squared(" + degreesOfFreedom + ") = " + apa:Fixed(chiSquared, 3) + ", " + apa:Probability(probability)
+    end
+end

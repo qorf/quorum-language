@@ -1,0 +1,139 @@
+package Libraries.Compute.Statistics.Decisions.Results.Checks
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareSeveralCovariancesResult class is the result of Box's M test
+    of equal covariance matrices.
+
+    Box's M test: whether several numerical outputs' covariance matrices
+    differ across groups. From CompareVariances with several outputs.
+
+    The model's significance: the chi-squared approximation of M and its
+    p-value.
+
+    A TestResultListener receives it in VisitCompareSeveralCovariances.
+
+    How a design leads here:
+        - the kind: GetVarianceCheck (PreparedTest's CHECK_VARIANCES),
+          or the step before a MANOVA (its GetBefore), unless
+          IncludeAssumptionChecks(false);
+        - the design: categorical inputs and two or more numerical
+          outputs: the outputs' covariance matrices are compared.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Checks.CompareSeveralCovariancesResult
+
+    // an imaginary study's data: Group is categorical, Score and Hours are numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    design:AddNumericalOutput("Hours")
+    TestResult result = design:GetVarianceCheck(frame):Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareSeveralCovariancesResult box = cast(CompareSeveralCovariancesResult, result)
+    output "M = " + box:GetM() + ", p = " + box:GetModelSignificance()
+*/
+class CompareSeveralCovariancesResult is TestResult
+    text factor = ""
+    number m = 0
+    number fStatistic = 0
+    number fNumeratorDegreesOfFreedom = 0
+    number fDenominatorDegreesOfFreedom = 0
+    number fProbability = 0
+
+    /* Sets the grouping factor, such as "Species". TestRunner calls this. */
+    action SetFactor(text value)
+        factor = value
+    end
+
+    /* Returns the grouping factor, such as "Species". */
+    action GetFactor returns text
+        return factor
+    end
+
+    on create
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        m = notANumber
+        fStatistic = notANumber
+        fNumeratorDegreesOfFreedom = notANumber
+        fDenominatorDegreesOfFreedom = notANumber
+        fProbability = notANumber
+    end
+
+    action SetM(number value)
+        m = value
+    end
+
+    /* Returns Box's M. */
+    action GetM returns number
+        return m
+    end
+
+    action SetFStatistic(number value)
+        fStatistic = value
+    end
+
+    /* Returns the F approximation (Box 1949). */
+    action GetFStatistic returns number
+        return fStatistic
+    end
+
+    action SetFNumeratorDegreesOfFreedom(number value)
+        fNumeratorDegreesOfFreedom = value
+    end
+
+    /* Returns the F approximation's numerator degrees of freedom. */
+    action GetFNumeratorDegreesOfFreedom returns number
+        return fNumeratorDegreesOfFreedom
+    end
+
+    action SetFDenominatorDegreesOfFreedom(number value)
+        fDenominatorDegreesOfFreedom = value
+    end
+
+    /* Returns the F approximation's denominator degrees of freedom. */
+    action GetFDenominatorDegreesOfFreedom returns number
+        return fDenominatorDegreesOfFreedom
+    end
+
+    action SetFProbability(number value)
+        fProbability = value
+    end
+
+    /* Returns the F approximation's p-value. */
+    action GetFProbability returns number
+        return fProbability
+    end
+
+    /* Returns Box's M test in APA style. */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if not HasModelSignificance()
+            return ""
+        end
+        text verdict = "Box's M test found that the covariance matrices did not differ significantly across the groups"
+        if apa:IsSignificant(GetModelSignificance())
+            verdict = "Box's M test found that the covariance matrices differed significantly across the groups"
+        end
+        if GetFactor() not= ""
+            verdict = verdict + " of " + GetFactor()
+        end
+        return verdict + ", M = " + apa:Fixed(GetM(), 2) + ", χ²(" + apa:Whole(GetDegreesOfFreedom()) + ") = " + apa:Fixed(GetStatistic(), 2) + ", " +
+            apa:Probability(GetModelSignificance()) + "."
+    end
+
+    /* Calls the listener's VisitCompareSeveralCovariances. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareSeveralCovariances(me)
+    end
+end

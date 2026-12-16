@@ -1,0 +1,119 @@
+package Libraries.Compute.Statistics.Decisions.Results.Parts
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+
+/*
+    The AdjustedMeanDifference class is a pairwise comparison of estimated
+    marginal (adjusted) means in an analysis of covariance (ANCOVA): the
+    difference, its standard error, a t test on the residual degrees of
+    freedom, and the p-value with Bonferroni's correction (the p-value times
+    the number of pairs, at most 1).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.AdjustedMeanDifference
+
+    AdjustedMeanDifference difference
+    difference:Set("group", "grp1", "grp2", 0.5, 0.12, 4.24, 41, 0.000126, 0.000377)
+    output difference:ToText()
+*/
+class AdjustedMeanDifference
+    text factor = ""
+    text first = ""
+    text second = ""
+    number difference = 0
+    number standardError = 0
+    number tValue = 0
+    integer degreesOfFreedom = 0
+    number probability = 0
+    number adjustedProbability = 0
+
+    /*
+        This action sets the comparison. GeneralLinearModel calls this.
+
+        Attribute: Parameter factorHeader The categorical variable.
+
+        Attribute: Parameter firstLevel The first group.
+
+        Attribute: Parameter secondLevel The second group.
+
+        Attribute: Parameter value The first group's adjusted mean minus the second's.
+
+        Attribute: Parameter se The difference's standard error.
+
+        Attribute: Parameter t The t value.
+
+        Attribute: Parameter df The residual degrees of freedom.
+
+        Attribute: Parameter p The two-sided p-value.
+
+        Attribute: Parameter adjusted The p-value with Bonferroni's correction.
+    */
+    action Set(text factorHeader, text firstLevel, text secondLevel, number value, number se, number t, integer df, number p, number adjusted)
+        factor = factorHeader
+        first = firstLevel
+        second = secondLevel
+        difference = value
+        standardError = se
+        tValue = t
+        degreesOfFreedom = df
+        probability = p
+        adjustedProbability = adjusted
+    end
+
+    /* This action returns the categorical variable's header. */
+    action GetFactor returns text
+        return factor
+    end
+
+    /* This action returns the first group. */
+    action GetFirst returns text
+        return first
+    end
+
+    /* This action returns the second group. */
+    action GetSecond returns text
+        return second
+    end
+
+    /* This action returns the first group's adjusted mean minus the second's. */
+    action GetDifference returns number
+        return difference
+    end
+
+    /* This action returns the difference's standard error. */
+    action GetStandardError returns number
+        return standardError
+    end
+
+    /* This action returns the t value. */
+    action GetT returns number
+        return tValue
+    end
+
+    /* This action returns the degrees of freedom. */
+    action GetDegreesOfFreedom returns integer
+        return degreesOfFreedom
+    end
+
+    /* This action returns the two-sided p-value. */
+    action GetProbability returns number
+        return probability
+    end
+
+    /* This action returns the p-value with Bonferroni's correction. */
+    action GetAdjustedProbability returns number
+        return adjustedProbability
+    end
+
+    /*
+        This action returns the comparison in words, such as
+        "grp1 - grp2: 0.5, t(41) = 4.24, adjusted p < 0.001".
+
+        Attribute: Returns The comparison in words.
+    */
+    action ToText returns text
+        PsychologyFormatting apa
+        return first + " - " + second + ": " + apa:Fixed(difference, 3) + ", t(" + degreesOfFreedom + ") = " +
+            apa:Fixed(tValue, 3) + ", adjusted " + apa:Probability(adjustedProbability)
+    end
+end

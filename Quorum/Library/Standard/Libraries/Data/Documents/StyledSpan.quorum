@@ -1,0 +1,186 @@
+package Libraries.Data.Documents
+
+/*
+    StyledSpan gives its children a look that Markdown can't say but Word
+    and Pages can: a font, a size, a color, a background color or a
+    language. Settings left empty don't change anything.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    StyledSpan span
+    span:SetFontFamily("Georgia")
+    span:SetFontSize(14)
+*/
+class StyledSpan is DocumentNode
+    text fontFamily = ""
+    number fontSize = 0
+    text color = ""
+    text backgroundColor = ""
+    text language = ""
+
+    /*
+        Returns the font's name, or an empty text.
+
+        Attribute: Returns The value.
+    */
+    action GetFontFamily returns text
+        return fontFamily
+    end
+
+    /*
+        Sets the font's name, or an empty text.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetFontFamily(text newValue)
+        fontFamily = newValue
+    end
+
+    /*
+        Returns the font's size in points, or 0 if not set.
+
+        Attribute: Returns The value.
+    */
+    action GetFontSize returns number
+        return fontSize
+    end
+
+    /*
+        Sets the font's size in points, or 0 if not set.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetFontSize(number newValue)
+        fontSize = newValue
+    end
+
+    /*
+        Returns the text color as six hexadecimal digits, such as 1F4E79, or an empty text.
+
+        Attribute: Returns The value.
+    */
+    action GetColor returns text
+        return color
+    end
+
+    /*
+        Sets the text color as six hexadecimal digits, such as 1F4E79, or an empty text.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetColor(text newValue)
+        color = newValue
+    end
+
+    /*
+        Returns the background color as six hexadecimal digits, or an empty text.
+
+        Attribute: Returns The value.
+    */
+    action GetBackgroundColor returns text
+        return backgroundColor
+    end
+
+    /*
+        Sets the background color as six hexadecimal digits, or an empty text.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetBackgroundColor(text newValue)
+        backgroundColor = newValue
+    end
+
+    /*
+        Returns the language of the text, such as fr, or an empty text.
+
+        Attribute: Returns The value.
+    */
+    action GetLanguage returns text
+        return language
+    end
+
+    /*
+        Sets the language of the text, such as fr, or an empty text.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetLanguage(text newValue)
+        language = newValue
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterStyledSpan(me)
+            WalkChildren(listener)
+        end
+        listener:ExitStyledSpan(me)
+    end
+
+    /*
+        Returns STYLED_SPAN from RichTextConstants, the kind of every StyledSpan.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:STYLED_SPAN
+    end
+
+    /*
+        Returns "StyledSpan", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "StyledSpan"
+    end
+
+    /*
+        Returns StyledSpan, followed by each setting that is set: font
+        family, font size, color, background color and language.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "StyledSpan"
+        if not fontFamily:IsEmpty()
+            result = result + " fontFamily=" + EscapeText(fontFamily)
+        end
+        if fontSize not= 0
+            result = result + " fontSize=" + fontSize
+        end
+        if not color:IsEmpty()
+            result = result + " color=" + EscapeText(color)
+        end
+        if not backgroundColor:IsEmpty()
+            result = result + " backgroundColor=" + EscapeText(backgroundColor)
+        end
+        if not language:IsEmpty()
+            result = result + " language=" + EscapeText(language)
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this StyledSpan and everything inside it: a new StyledSpan
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        StyledSpan copy
+        copy:SetFontFamily(fontFamily)
+        copy:SetFontSize(fontSize)
+        copy:SetColor(color)
+        copy:SetBackgroundColor(backgroundColor)
+        copy:SetLanguage(language)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

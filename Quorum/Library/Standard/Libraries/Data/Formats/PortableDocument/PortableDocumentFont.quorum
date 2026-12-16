@@ -1,0 +1,653 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.Integer32BitArray
+use Libraries.Containers.HashTable
+use Libraries.Containers.ByteArray
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Formats.IntegerArrayBuilder
+use Libraries.Game.Graphics.Fonts.FontFileReader
+use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+use Libraries.Game.Graphics.Fonts.TrueTypeSubsetter
+
+/*
+    PortableDocumentFont is one font used in a PDF file. It remembers
+    which glyphs the document draws, and the text each glyph stands for,
+    then writes the font as a composite (Type0) font with Identity-H
+    encoding: the font program, the widths of the used glyphs, and a
+    ToUnicode map so the text can be copied, searched and read aloud.
+
+    A font with TrueType outlines, including one face of a TrueType
+    collection, is embedded as a subset holding only the used glyphs. A
+    font with Compact Font Format outlines, as most .otf fonts have, is
+    embedded whole as an OpenType font program.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentFont
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        PortableDocumentFont font
+        font:SetReader(reader)
+        font:Use(reader:GetGlyph(65), "A")
+        output font:GetWidth(reader:GetGlyph(65))
+    end
+*/
+class PortableDocumentFont
+    /*
+        PDF measures glyphs in thousandths of the font size (ISO 32000-1,
+        section 9.2.4).
+    */
+    constant number GLYPH_SPACE_UNITS = 1000.0
+
+    /*
+        Font descriptor flags (ISO 32000-1, section 9.8.2).
+    */
+    constant integer FIXED_PITCH_FLAG = 1
+    constant integer SYMBOLIC_FLAG = 4
+    constant integer ITALIC_FLAG = 64
+    /*
+        The descriptor needs a stem width; TrueType fonts don't give one, so
+        these are estimates for regular and bold text, from weight 600 up.
+    */
+    constant integer REGULAR_STEM_WIDTH = 80
+    constant integer BOLD_STEM_WIDTH = 140
+    constant integer BOLD_WEIGHT = 600
+
+    /*
+        A subset's name starts with a tag of six capital letters (ISO
+        32000-1, section 9.6.4), made here from a hash of the glyphs used.
+    */
+    constant integer SUBSET_TAG_SIZE = 6
+    constant text TAG_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    constant integer TAG_HASH_START = 7
+    constant integer TAG_HASH_MULTIPLIER = 31
+    constant integer TAG_HASH_MODULUS = 1000003
+
+    /*
+        A CMap block holds at most 100 mappings (Adobe's "CMap and CIDFont Files
+        Specification", Technical Note 5014).
+    */
+    constant integer MAPPINGS_PER_BLOCK = 100
+
+    /* ----- Words of the font dictionaries (ISO 32000-1, 9.6 to 9.10) ----- */
+
+    /*
+        The Type of every font dictionary, the value of its Type key
+        (ISO 32000-1, 9.6.2).
+    */
+    constant text NAME_FONT = "Font"
+
+    /*
+        The Type of a font descriptor, the dictionary of a font's metrics
+        and flags (ISO 32000-1, 9.8.1).
+    */
+    constant text NAME_FONT_DESCRIPTOR = "FontDescriptor"
+
+    /*
+        The Subtype of a CIDFont whose glyphs come from a TrueType font
+        program (ISO 32000-1, 9.7.4).
+    */
+    constant text NAME_TRUE_TYPE_CID_FONT = "CIDFontType2"
+
+    /*
+        The Subtype of a CIDFont whose glyphs come from a font program in
+        Compact Font Format, the PostScript outlines of most .otf fonts
+        (ISO 32000-1, 9.7.4). When that program isn't CID-keyed, as an
+        ordinary .otf font's isn't, the CIDs are used directly as glyph
+        numbers, so the Identity-H encoding's codes are glyph numbers here
+        as for TrueType.
+    */
+    constant text NAME_COMPACT_CID_FONT = "CIDFontType0"
+
+    /*
+        The font descriptor key of a font program stream given in a format
+        named by the stream's Subtype, used here for a whole OpenType font
+        (ISO 32000-1, 9.9, Table 126).
+    */
+    constant text KEY_FORMATTED_PROGRAM = "FontFile3"
+
+    /*
+        The Subtype of a FontFile3 stream holding a whole OpenType font file
+        (PDF 1.6; ISO 32000-1, 9.9, Table 126). Every standard the writer
+        offers is PDF 1.7 or 2.0, so it may be used. A font with Compact
+        Font Format outlines is embedded whole this way: subsetting those
+        outlines isn't supported yet.
+    */
+    constant text NAME_OPEN_TYPE_PROGRAM = "OpenType"
+
+    /*
+        The key of a Type0 font's encoding, the CMap from character codes to
+        CIDs (ISO 32000-1, 9.7.6.1).
+    */
+    constant text KEY_ENCODING = "Encoding"
+
+    /*
+        The predefined CMap that maps each two-byte code to the same CID,
+        written horizontally (ISO 32000-1, 9.7.5.2, Table 118).
+    */
+    constant text NAME_IDENTITY_HORIZONTAL = "Identity-H"
+
+    /*
+        The key of a Type0 font's one-element array holding its CIDFont
+        (ISO 32000-1, 9.7.6.1).
+    */
+    constant text KEY_DESCENDANT_FONTS = "DescendantFonts"
+
+    /*
+        The key of a font's font descriptor (ISO 32000-1, 9.7.4.1).
+    */
+    constant text KEY_FONT_DESCRIPTOR = "FontDescriptor"
+
+    /*
+        The key of a CIDFont's default glyph width, in thousandths of the
+        font size (ISO 32000-1, 9.7.4.1).
+    */
+    constant text KEY_DEFAULT_WIDTH = "DW"
+
+    /*
+        The key of a CIDFont's glyph widths, an array of first CID and the
+        widths from there (ISO 32000-1, 9.7.4.3). This is not the W of a
+        cross-reference stream.
+    */
+    constant text KEY_GLYPH_WIDTHS = "W"
+
+    /*
+        The key of a TrueType CIDFont's map from CIDs to glyph numbers
+        (ISO 32000-1, 9.7.4.2).
+    */
+    constant text KEY_CID_TO_GLYPH_MAP = "CIDToGIDMap"
+
+    /*
+        The value of CIDToGIDMap saying each CID is the glyph of the same
+        number (ISO 32000-1, 9.7.4.2).
+    */
+    constant text NAME_IDENTITY = "Identity"
+
+    /*
+        The registry of the character collection, Adobe for the Identity
+        and UCS orderings (ISO 32000-1, 9.7.3).
+    */
+    constant text REGISTRY_ADOBE = "Adobe"
+
+    /*
+        The ordering of the character collection of a CIDFont whose CIDs
+        are glyph numbers (ISO 32000-1, 9.7.3).
+    */
+    constant text ORDERING_IDENTITY = "Identity"
+
+    /*
+        The ordering of a ToUnicode CMap's collection, Unicode values in
+        UTF-16 (ISO 32000-1, 9.10.3).
+    */
+    constant text ORDERING_UNICODE = "UCS"
+
+    /*
+        The name of the ToUnicode CMap, Adobe's usual name for a map from
+        Identity CIDs to Unicode (ISO 32000-1, 9.10.3).
+    */
+    constant text TO_UNICODE_MAP_NAME = "Adobe-Identity-UCS"
+
+    /*
+        The CMapType of a ToUnicode CMap (Adobe Technical Note 5099,
+        section 1.4).
+    */
+    constant text TO_UNICODE_MAP_TYPE = "2"
+
+    /*
+        Font descriptor keys (ISO 32000-1, 9.8.1, Table 122): the font's
+        PostScript name, its flags, its bounding box, the angle of its
+        italic, its height above and below the baseline, the height of its
+        capitals, the thickness of its vertical stems, and the TrueType
+        font program.
+    */
+    constant text KEY_FONT_NAME = "FontName"
+    constant text KEY_FLAGS = "Flags"
+    constant text KEY_FONT_BOUNDING_BOX = "FontBBox"
+    constant text KEY_ITALIC_ANGLE = "ItalicAngle"
+    constant text KEY_ASCENT = "Ascent"
+    constant text KEY_DESCENT = "Descent"
+    constant text KEY_CAPITAL_HEIGHT = "CapHeight"
+    constant text KEY_STEM_WIDTH = "StemV"
+    constant text KEY_TRUE_TYPE_PROGRAM = "FontFile2"
+
+    /*
+        The key of a TrueType font program stream's length before any
+        filter, in bytes (ISO 32000-1, 9.9, Table 126).
+    */
+    constant text KEY_PROGRAM_LENGTH = "Length1"
+
+    /*
+        The name used when a font's PostScript name has no letters or
+        digits left.
+    */
+    constant text DEFAULT_FONT_NAME = "Font"
+
+    /*
+        The plus sign between a subset's six letter tag and the font name
+        (ISO 32000-1, 9.6.4).
+    */
+    constant text SUBSET_TAG_SEPARATOR = "+"
+
+    /*
+        The characters a PDF name made from a PostScript name may keep.
+    */
+    constant text NAME_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
+
+    /*
+        The one code space range of a ToUnicode map for two-byte codes
+        (ISO 32000-1, 9.7.6.2).
+    */
+    constant text TWO_BYTE_CODE_SPACE = "<0000> <FFFF>"
+
+    /*
+        The supplement number of the character collection; 0 is the first
+        (ISO 32000-1, 9.7.3).
+    */
+    constant integer SUPPLEMENT = 0
+
+    /*
+        The size of the PostScript dictionary a CMap file makes to hold its
+        definitions, the 12 of 12 dict begin in Adobe's CMap files
+        (Adobe Technical Note 5014, section 7).
+    */
+    constant integer DICTIONARY_SIZE = 12
+
+    /*
+        How many code space ranges the ToUnicode map lists: one, the
+        two-byte range TWO_BYTE_CODE_SPACE.
+    */
+    constant integer CODE_SPACE_RANGE_COUNT = 1
+
+    /*
+        Glyph 0 of every TrueType font is the .notdef glyph, drawn for a
+        character the font has no glyph for (OpenType specification,
+        "Recommendations for OpenType Fonts", glyph 0). Its width is the
+        CIDFont's default width.
+    */
+    constant integer MISSING_GLYPH = 0
+
+    /*
+        The places of the font's bounding box in the array GetBoundingBox
+        gives: the smallest x and y, then the largest, the order of the
+        TrueType head table (xMin, yMin, xMax, yMax) and of a PDF rectangle
+        (ISO 32000-1, 7.9.5).
+    */
+    constant integer BOX_LEFT = 0
+    constant integer BOX_BOTTOM = 1
+    constant integer BOX_RIGHT = 2
+    constant integer BOX_TOP = 3
+
+    /*
+        Adding half before cutting the fraction off rounds a positive number
+        to the nearest whole number.
+    */
+    constant number ROUNDING_HALF = 0.5
+
+    /*
+        The marks around a hexadecimal string in a CMap, such as <0041>
+        (ISO 32000-1, 7.3.4.3).
+    */
+    constant text HEXADECIMAL_START = "<"
+    constant text HEXADECIMAL_END = ">"
+
+    PortableDocumentConstants pdf
+    FontFileReader reader = undefined
+    text resourceName = ""
+    integer objectNumber = -1
+    HashTable<integer, text> glyphText
+    IntegerArrayBuilder glyphOrder
+
+    /*
+        Sets the reader that holds the TrueType font this PDF font writes.
+
+        Attribute: Parameter newReader The reader, after a successful Read.
+    */
+    action SetReader(FontFileReader newReader)
+        reader = newReader
+    end
+
+    /*
+        Returns the reader that holds the TrueType font.
+
+        Attribute: Returns The reader, or undefined if none is set.
+    */
+    action GetReader returns FontFileReader
+        return reader
+    end
+
+    /*
+        Sets the name pages use for the font in their resources, without the
+        slash.
+
+        Attribute: Parameter name The resource name.
+    */
+    action SetResourceName(text name)
+        resourceName = name
+    end
+
+    /*
+        Returns the name pages use for the font in their resources, without the
+        slash.
+
+        Attribute: Returns The resource name.
+    */
+    action GetResourceName returns text
+        return resourceName
+    end
+
+    /*
+        Returns true if any glyph of the font has been noted as drawn, so the
+        font must be written.
+
+        Attribute: Returns Whether the font is used.
+    */
+    action IsUsed returns boolean
+        return not glyphOrder:IsEmpty()
+    end
+
+    /*
+        The object number of the Type0 font, given when it is first used.
+
+        Attribute: Parameter objects The object list that gives out a new number
+        the first time.
+        Attribute: Returns The object number of the Type0 font.
+    */
+    action GetObjectNumber(PortableDocumentObjects objects) returns integer
+        if objectNumber < 0
+            objectNumber = objects:Allocate()
+        end
+        return objectNumber
+    end
+
+    /*
+        Notes that a glyph is drawn for some text.
+
+        Attribute: Parameter glyph The glyph number.
+        Attribute: Parameter value The text it stands for.
+    */
+    action Use(integer glyph, text value)
+        if not glyphText:HasKey(glyph)
+            glyphText:Set(glyph, value)
+            glyphOrder:Add(glyph)
+        end
+    end
+
+    /*
+        A width in thousandths of the font size.
+
+        Attribute: Parameter glyph The glyph number.
+        Attribute: Returns The glyph's advance width in thousandths of the font
+        size, rounded to the nearest whole number.
+    */
+    action GetWidth(integer glyph) returns integer
+        number width = reader:GetAdvance(glyph) * GLYPH_SPACE_UNITS / reader:GetFileInformation():GetUnitsPerEm()
+        return cast(integer, width + ROUNDING_HALF)
+    end
+
+    /*
+        Converts a distance in the font's own units (units per em) to
+        thousandths of the font size, rounding to the nearest whole number.
+        Negative values round away from zero, like positive ones.
+
+        Attribute: Parameter value The distance in font units.
+        Attribute: Returns The distance in thousandths of the font size.
+    */
+    private action Scaled(integer value) returns integer
+        number result = value * GLYPH_SPACE_UNITS / reader:GetFileInformation():GetUnitsPerEm()
+        if result < 0
+            return cast(integer, result - ROUNDING_HALF)
+        end
+        return cast(integer, result + ROUNDING_HALF)
+    end
+
+    /*
+        Letters and digits only, as a PDF name.
+
+        If nothing is left, the name is "Font".
+
+        Attribute: Parameter value The font's PostScript name.
+        Attribute: Returns The name with only letters, digits and hyphens kept.
+    */
+    private action SafeName(text value) returns text
+        text allowed = NAME_CHARACTERS
+        text result = ""
+        integer i = 0
+        repeat while i < value:GetSize()
+            text character = value:GetCharacter(i)
+            if allowed:Contains(character)
+                result = result + character
+            end
+            i = i + 1
+        end
+        if result:IsEmpty()
+            return DEFAULT_FONT_NAME
+        end
+        return result
+    end
+
+    /*
+        A subset's name begins with six capital letters and a plus sign.
+        They come from the glyphs used, so the same document gives the same
+        name.
+
+        Attribute: Returns The six letter tag, without the plus sign.
+    */
+    private action SubsetTag returns text
+        integer hash = TAG_HASH_START
+        integer i = 0
+        repeat while i < glyphOrder:GetSize()
+            hash = (hash * TAG_HASH_MULTIPLIER + glyphOrder:Get(i)) mod TAG_HASH_MODULUS
+            i = i + 1
+        end
+        hash = (hash * TAG_HASH_MULTIPLIER + resourceName:GetSize()) mod TAG_HASH_MODULUS
+        text tag = ""
+        integer k = 0
+        repeat while k < SUBSET_TAG_SIZE
+            tag = tag + TAG_LETTERS:GetCharacter(hash mod TAG_LETTERS:GetSize())
+            hash = hash / TAG_LETTERS:GetSize() + k * TAG_HASH_START
+            k = k + 1
+        end
+        return tag
+    end
+
+    /*
+        Writes the font's objects. Call it once, after every page is drawn.
+
+        Attribute: Parameter objects Where the objects go.
+    */
+    action WriteObjects(PortableDocumentObjects objects)
+        integer type0 = GetObjectNumber(objects)
+        integer descendant = objects:Allocate()
+        integer descriptor = objects:Allocate()
+        integer program = objects:Allocate()
+        integer toUnicode = objects:Allocate()
+        /*
+            A subset's name starts with a tag naming the subset (ISO 32000-1,
+            9.6.4); a font embedded whole, as a Compact Font Format font
+            is, has its own name only.
+        */
+        boolean compact = not reader:HasTrueTypeOutlines()
+        text name = SafeName(reader:GetPostScriptName())
+        if not compact
+            name = SubsetTag() + SUBSET_TAG_SEPARATOR + name
+        end
+
+        text fontType = objects:Entry(pdf:KEY_TYPE, objects:Name(NAME_FONT))
+        text baseFont = objects:Entry(pdf:KEY_BASE_FONT, objects:Name(name))
+        objects:Set(type0, "<< " + fontType
+            + " " + objects:Entry(pdf:KEY_SUBTYPE, objects:Name(pdf:NAME_TYPE_0_FONT))
+            + " " + baseFont
+            + " " + objects:Entry(KEY_ENCODING, objects:Name(NAME_IDENTITY_HORIZONTAL))
+            + " " + objects:Entry(KEY_DESCENDANT_FONTS, "[" + objects:Reference(descendant) + "]")
+            + " " + objects:Entry(pdf:KEY_TO_UNICODE, objects:Reference(toUnicode)) + " >>")
+
+        Integer32BitArray sorted = Sorted()
+        TextBuilder widths
+        integer i = 0
+        repeat while i < sorted:GetSize()
+            integer glyph = sorted:Get(i)
+            widths:Append(glyph + " [" + GetWidth(glyph) + "] ")
+            i = i + 1
+        end
+        /*
+            A TrueType CIDFont maps CIDs to glyphs with CIDToGIDMap; a
+            Compact Font Format CIDFont has no such entry (ISO 32000-1,
+            9.7.4.2).
+        */
+        text cidFontType = NAME_TRUE_TYPE_CID_FONT
+        text glyphMap = " " + objects:Entry(KEY_CID_TO_GLYPH_MAP, objects:Name(NAME_IDENTITY))
+        if compact
+            cidFontType = NAME_COMPACT_CID_FONT
+            glyphMap = ""
+        end
+        objects:Set(descendant, "<< " + fontType
+            + " " + objects:Entry(pdf:KEY_SUBTYPE, objects:Name(cidFontType))
+            + " " + baseFont
+            + " " + objects:Entry(pdf:CMAP_CID_SYSTEM_INFO, SystemInformation(objects, ORDERING_IDENTITY))
+            + " " + objects:Entry(KEY_FONT_DESCRIPTOR, objects:Reference(descriptor))
+            + " " + objects:Entry(KEY_DEFAULT_WIDTH, "" + GetWidth(MISSING_GLYPH))
+            + " " + objects:Entry(KEY_GLYPH_WIDTHS, "[" + widths:ToText() + "]")
+            + glyphMap + " >>")
+
+        TrueTypeFileInformation information = reader:GetFileInformation()
+        integer flags = SYMBOLIC_FLAG
+        if information:IsFixedPitch()
+            flags = flags + FIXED_PITCH_FLAG
+        end
+        if information:GetItalicAngle() not= 0
+            flags = flags + ITALIC_FLAG
+        end
+        Integer32BitArray box = reader:GetBoundingBox()
+        integer stem = REGULAR_STEM_WIDTH
+        if information:GetWeightClass() >= BOLD_WEIGHT
+            stem = BOLD_STEM_WIDTH
+        end
+        text boundingBox = "[" + Scaled(box:Get(BOX_LEFT)) + " " + Scaled(box:Get(BOX_BOTTOM)) + " " + Scaled(box:Get(BOX_RIGHT)) + " " + Scaled(box:Get(BOX_TOP)) + "]"
+        integer italicAngle = cast(integer, information:GetItalicAngle())
+        text programKey = KEY_TRUE_TYPE_PROGRAM
+        if compact
+            programKey = KEY_FORMATTED_PROGRAM
+        end
+        objects:Set(descriptor, "<< " + objects:Entry(pdf:KEY_TYPE, objects:Name(NAME_FONT_DESCRIPTOR))
+            + " " + objects:Entry(KEY_FONT_NAME, objects:Name(name))
+            + " " + objects:Entry(KEY_FLAGS, "" + flags)
+            + " " + objects:Entry(KEY_FONT_BOUNDING_BOX, boundingBox)
+            + " " + objects:Entry(KEY_ITALIC_ANGLE, "" + italicAngle)
+            + " " + objects:Entry(KEY_ASCENT, "" + Scaled(information:GetMaximumAscent()))
+            + " " + objects:Entry(KEY_DESCENT, "" + Scaled(information:GetMaximumDescent()))
+            + " " + objects:Entry(KEY_CAPITAL_HEIGHT, "" + Scaled(information:GetCapHeight()))
+            + " " + objects:Entry(KEY_STEM_WIDTH, "" + stem)
+            + " " + objects:Entry(programKey, objects:Reference(program)) + " >>")
+
+        if compact
+            objects:SetBinaryStream(program, objects:Entry(pdf:KEY_SUBTYPE, objects:Name(NAME_OPEN_TYPE_PROGRAM)), "", reader:GetBytes())
+        else
+            TrueTypeSubsetter subsetter
+            ByteArray subset = subsetter:Subset(reader, sorted)
+            objects:SetBinaryStream(program, objects:Entry(KEY_PROGRAM_LENGTH, "" + subset:GetSize()), "", subset)
+        end
+        objects:SetStream(toUnicode, "", ToUnicodeMap(objects, sorted))
+    end
+
+    /*
+        The value of a CIDSystemInfo entry, the dictionary that names a
+        character collection: the Adobe registry, an ordering and supplement
+        0 (ISO 32000-1, 9.7.3). The CIDFont and the ToUnicode map both write
+        one, with different orderings.
+
+        Attribute: Parameter objects The object list, whose Entry writes
+        each entry.
+        Attribute: Parameter ordering The collection's ordering, such as
+        Identity or UCS.
+        Attribute: Returns The dictionary, as in
+        << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >>.
+    */
+    private action SystemInformation(PortableDocumentObjects objects, text ordering) returns text
+        return "<< " + objects:Entry(pdf:CMAP_REGISTRY, "(" + REGISTRY_ADOBE + ")")
+            + " " + objects:Entry(pdf:CMAP_ORDERING, "(" + ordering + ")")
+            + " " + objects:Entry(pdf:CMAP_SUPPLEMENT, "" + SUPPLEMENT) + " >>"
+    end
+
+    /*
+        Copies the glyphs the document uses and sorts them by glyph number, as
+        the width array and the ToUnicode map list them. Each glyph is
+        inserted in its place, found by a binary search.
+
+        Attribute: Returns A new sorted array of the used glyph numbers.
+    */
+    private action Sorted returns Integer32BitArray
+        IntegerArrayBuilder sorted
+        integer i = 0
+        repeat while i < glyphOrder:GetSize()
+            integer glyph = glyphOrder:Get(i)
+            integer low = 0
+            integer high = sorted:GetSize()
+            repeat while low < high
+                integer middle = (low + high) / 2
+                if sorted:Get(middle) < glyph
+                    low = middle + 1
+                else
+                    high = middle
+                end
+            end
+            sorted:Add(low, glyph)
+            i = i + 1
+        end
+        return sorted:ToInteger32BitArray()
+    end
+
+    /*
+        The CMap that maps each glyph back to its text, in UTF-16.
+
+        Glyphs are written in blocks of at most MAPPINGS_PER_BLOCK (100)
+        mappings.
+
+        Attribute: Parameter objects The object list, used to write numbers as
+        four hexadecimal digits.
+        Attribute: Parameter sorted The used glyph numbers, in order.
+        Attribute: Returns The text of the CMap stream.
+    */
+    private action ToUnicodeMap(PortableDocumentObjects objects, Integer32BitArray sorted) returns text
+        text lf = ""
+        lf = lf:GetLineFeed()
+        TextBuilder builder
+        builder:Append(objects:Name(pdf:CMAP_CID_INIT) + " " + objects:Name(pdf:CMAP_PROCEDURE_SET) + " " + pdf:CMAP_FIND_RESOURCE + " " + pdf:CMAP_BEGIN + lf)
+        builder:Append(DICTIONARY_SIZE + " " + pdf:CMAP_DICTIONARY + " " + pdf:CMAP_BEGIN + lf + pdf:CMAP_BEGIN_CMAP + lf)
+        builder:Append(objects:Entry(pdf:CMAP_CID_SYSTEM_INFO, SystemInformation(objects, ORDERING_UNICODE)) + " " + pdf:CMAP_DEFINE + lf)
+        builder:Append(objects:Entry(pdf:CMAP_CMAP_NAME, objects:Name(TO_UNICODE_MAP_NAME)) + " " + pdf:CMAP_DEFINE + lf)
+        builder:Append(objects:Entry(pdf:CMAP_CMAP_TYPE, TO_UNICODE_MAP_TYPE) + " " + pdf:CMAP_DEFINE + lf)
+        builder:Append(CODE_SPACE_RANGE_COUNT + " " + pdf:CMAP_BEGIN_CODE_SPACE_RANGE + lf + TWO_BYTE_CODE_SPACE + lf + pdf:CMAP_END_CODE_SPACE_RANGE + lf)
+        integer i = 0
+        repeat while i < sorted:GetSize()
+            integer count = sorted:GetSize() - i
+            if count > MAPPINGS_PER_BLOCK
+                count = MAPPINGS_PER_BLOCK
+            end
+            builder:Append(count + " " + pdf:CMAP_BEGIN_BASE_FONT_CHARACTER + lf)
+            integer k = 0
+            repeat while k < count
+                integer glyph = sorted:Get(i + k)
+                text value = glyphText:GetValue(glyph)
+                text units = ""
+                integer c = 0
+                repeat while c < value:GetSize()
+                    units = units + objects:HexadecimalWord(value:GetUnicodeInteger(c))
+                    c = c + 1
+                end
+                builder:Append(HEXADECIMAL_START + objects:HexadecimalWord(glyph) + HEXADECIMAL_END + " " + HEXADECIMAL_START + units + HEXADECIMAL_END + lf)
+                k = k + 1
+            end
+            builder:Append(pdf:CMAP_END_BASE_FONT_CHARACTER + lf)
+            i = i + count
+        end
+        builder:Append(pdf:CMAP_END_CMAP + lf)
+        builder:Append(pdf:CMAP_CMAP_NAME + " " + pdf:CMAP_CURRENT_DICTIONARY + " /" + pdf:CMAP_RESOURCE_CATEGORY + " " + pdf:CMAP_DEFINE_RESOURCE + " " + pdf:CMAP_POP + lf)
+        builder:Append(pdf:CMAP_END + lf + pdf:CMAP_END)
+        return builder:ToText()
+    end
+end

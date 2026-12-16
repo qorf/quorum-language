@@ -1,0 +1,52 @@
+package Libraries.Compute.Statistics.Decisions.Results
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The NoTestResult class is the result when no test fits the design.
+
+    What running a design no test fits gives: no statistics, and the
+    reason in the choice (GetChoice():GetReason()) and the summaries.
+
+    The model's significance: none, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitNoTest.
+
+    How a design leads here:
+        - the variables: no test fits them, so Choose gives NO_TEST with
+          the reason (here, a ranked control variable, which an ANCOVA
+          can't use yet);
+        - the run: nothing runs; the result's summaries and GetReason say
+          why.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.NoTestResult
+
+    // an imaginary study's data: Group is categorical, Rating is ranked, Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddRankedControl("Rating")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    NoTestResult none = cast(NoTestResult, result)
+    output none:GetReason()
+*/
+class NoTestResult is TestResult
+    /* Returns why no test fits. */
+    action GetReason returns text
+        if GetChoice() = undefined
+            return ""
+        end
+        return GetChoice():GetReason()
+    end
+
+    /* Calls the listener's VisitNoTest. */
+    action Visit(TestResultListener listener)
+        listener:VisitNoTest(me)
+    end
+end

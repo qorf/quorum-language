@@ -26,7 +26,14 @@ public class QuorumFile {
      * paths. This path always represents an existing directory.
      */
     protected String workingDirectory = defaultWorkingDirectory;
-    
+
+    /*
+     * The path and working directory as the program gave them, before any
+     * \ is read as / (see Resolve).
+     */
+    private String givenPath = "";
+    private String givenWorkingDirectory = defaultWorkingDirectory;
+
     /*
      * The "File" object we are representing here on the Java side.
      */
@@ -58,20 +65,26 @@ public class QuorumFile {
      * a newline.
      */
     public String GetDirectoryListingNative() {
-        String listing = "";
         String newline = System.getProperty("line.separator");
         String[] list = file.list();
-        
+        // The folder was deleted (or can't be read) after the caller checked
+        // it was one, such as while a build or git changes files: an empty
+        // listing. File.list returns null then.
+        if (list == null) {
+            return "";
+        }
+
         // Add our current path onto the end of each file name.
         String prefix = file.getAbsolutePath();
         if (!path.endsWith(File.separator))
             prefix = prefix + File.separator;
-        
+
+        StringBuilder listing = new StringBuilder();
         for (int x = 0; x < list.length; x++) {
-            listing = listing + prefix + list[x] + newline;
+            listing.append(prefix).append(list[x]).append(newline);
         }
-        
-        return listing;
+
+        return listing.toString();
     }
 
 
@@ -100,8 +113,8 @@ public class QuorumFile {
      * Set the path on the native side.
      */
     public void SetPathNative(String path) {
-        this.path = path;
-        this.file = new File(workingDirectory, path);
+        givenPath = path;
+        Resolve();
     }
     
     /**
@@ -132,10 +145,44 @@ public class QuorumFile {
      * @param path
      * @return false if the path does not exist or does not refer to a directory.
      */
-    public boolean SetWorkingDirectoryNative(String path) {        
-        this.workingDirectory = path;
-        this.file = new File(workingDirectory, this.path);
+    public boolean SetWorkingDirectoryNative(String path) {
+        givenWorkingDirectory = path;
+        Resolve();
         return true;
+    }
+
+    /*
+        Works out which file the path names. A path saved on Windows may use
+        \ between folders, which Mac, Linux, Android and iOS read as part of
+        a file name. There, a path with a \ is first tried as written, since
+        a file may really have \ in its name; if no such file exists, each \
+        is read as /, as Windows would. Windows reads both, so there the path
+        is always used as given.
+    */
+    private void Resolve() {
+        workingDirectory = givenWorkingDirectory;
+        path = givenPath;
+        file = new File(workingDirectory, path);
+
+        if (File.separatorChar == '\\') {
+            return;
+        }
+        boolean folderHasBackslash = workingDirectory != null && workingDirectory.indexOf('\\') >= 0;
+        boolean pathHasBackslash = path != null && path.indexOf('\\') >= 0;
+        if (!folderHasBackslash && !pathHasBackslash) {
+            return;
+        }
+        // A real file or folder with \ in its name.
+        if (file.exists()) {
+            return;
+        }
+        if (folderHasBackslash) {
+            workingDirectory = workingDirectory.replace('\\', '/');
+        }
+        if (pathHasBackslash) {
+            path = path.replace('\\', '/');
+        }
+        file = new File(workingDirectory, path);
     }
    
     /*
@@ -210,6 +257,7 @@ public class QuorumFile {
         File newFile = new File(newPath);
         
         if (file.renameTo(newFile)) {
+            givenPath = newPath;
             this.path = newPath;
             this.file = new File(this.path);
 

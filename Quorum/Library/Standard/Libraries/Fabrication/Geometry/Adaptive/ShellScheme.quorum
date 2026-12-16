@@ -1,0 +1,218 @@
+package Libraries.Fabrication.Geometry.Adaptive
+
+use Libraries.Containers.Array
+use Libraries.Fabrication.Geometry.Adaptive.Bead
+use Libraries.Fabrication.Geometry.Adaptive.BeadingScheme
+use Libraries.Data.Containers.NumberBuffer
+
+/*
+The ShellScheme class limits another beading scheme to at most maxBeads
+beads across a feature: twice the wall count, one set of walls on each
+side. Narrow features get the base scheme's beads; wider ones get maxBeads
+beads that blend from their widths at the transition to the preferred
+width, laid against the two sides with the middle left for infill.
+
+Attribute: Example
+
+    use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+    use Libraries.Fabrication.Geometry.Adaptive.ShellScheme
+
+    class Main
+        action Main
+            InwardDistributed plain
+            plain:SetWidth(0.4)
+            ShellScheme shell
+            shell:SetWidth(0.4)
+            shell:SetBase(plain)
+            shell:maxBeads = 4                  // 2 walls on each side
+            output shell:QuantizeCount(5.0)     // 4, not 13
+        end
+    end
+*/
+class ShellScheme is BeadingScheme
+    // scheme being wrapped (e.g. inward distributed)
+    BeadingScheme base
+    // most beads across a feaure (2x the wall count)
+    public integer maxBeads = 4
+
+    /*
+    Sets the scheme whose beads this one limits.
+
+    Attribute: Parameter scheme The base scheme, such as an InwardDistributed.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+        use Libraries.Fabrication.Geometry.Adaptive.ShellScheme
+
+        InwardDistributed plain
+        ShellScheme shell
+        shell:SetBase(plain)
+    */
+    action SetBase(BeadingScheme scheme)
+        base = scheme
+    end
+
+    /*
+    The base scheme's bead count, but never more than maxBeads.
+
+    Attribute: Parameter diameter The feature's width (mm).
+
+    Attribute: Returns The number of beads.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+        use Libraries.Fabrication.Geometry.Adaptive.ShellScheme
+
+        InwardDistributed plain
+        ShellScheme shell
+        shell:SetBase(plain)
+        integer count = shell:QuantizeCount(3.0)
+    */
+    action QuantizeCount(number diameter) returns integer
+        integer q = base:QuantizeCount(diameter)
+        if q > maxBeads
+            return maxBeads
+        end
+        return q
+    end
+
+    /*
+    The beads across a feature of radius r. Below maxBeads beads, or below the
+    width where the base scheme would add one more, they are the base scheme's.
+    Above it there are maxBeads beads whose widths go from their widths at that
+    transition to the preferred width over the next half preferred width;
+    half of them lie against each side and the middle is left empty.
+
+    Attribute: Parameter n The number of beads.
+
+    Attribute: Parameter r The feature's radius (mm).
+
+    Attribute: Returns The beads, from the outline inward.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Adaptive.Bead
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+        use Libraries.Fabrication.Geometry.Adaptive.ShellScheme
+
+        InwardDistributed plain
+        ShellScheme shell
+        shell:SetBase(plain)
+        Array<Bead> beads = shell:Beads(4, 2.5)
+    */
+    action Beads(integer n, number r) returns Array<Bead>
+        // determining diameter of where the base scheme increases by one bead (the 'switch' diameter)
+        number w = parent:BeadingScheme:preferredWidth
+        number d = 2.0 * r
+        number dSwitch = (cast(number, maxBeads) + 0.5) * w
+
+        // below the 'switch' (diameter where base scheme would add a bead), the beads are the base scheme's
+        if n < maxBeads or d <= dSwitch
+            return base:Beads(n, r)
+        end
+
+        // above the 'switch,' base scheme uses more beads than maxBeads allows, so shell handles setting the widths instead
+
+        // the ends of a blend
+        Array<Bead> atSwitch = base:Beads(maxBeads, dSwitch / 2.0)
+        Array<Bead> preferred = base:Beads(maxBeads, cast(number, maxBeads) * w / 2.0)
+
+        // finding how far past the switch (t)
+        // 0 is at the switch, 1 is at switch + w*/2 and anything wider
+        number t = (d - dSwitch) / (0.5 * w)
+        if t > 1.0
+            t = 1.0
+        end
+
+        // the widths are fraction t from its width at the switch to its preferred width
+        Array<Bead> beads
+        integer i = 0
+        repeat while i < maxBeads
+            Bead a = atSwitch:Get(i)
+            Bead p = preferred:Get(i)
+            Bead b
+            b:width = (1.0 - t) * a:width + t * p:width
+            beads:Add(b)
+            i = i + 1
+        end
+
+        // the walls are narrower than the feature, hug sides and leave middle empty
+        number edge = 0.0
+        integer k = 0
+        repeat while k < maxBeads / 2
+            // first half of beads are laid side by side from this side of the outline
+            Bead near = beads:Get(k)
+            near:location = edge + near:width / 2.0
+            edge = edge + near:width
+
+            // the second half of the beads mirrors the first half (which are on the other side)
+            // i.e. last bead b mirrors bead 0, second to last bead (b-1) mirrors bead 1, etc.
+            Bead far = beads:Get(maxBeads - 1 - k)
+            far:location = d - near:location
+            k = k + 1
+        end
+        return beads
+    end
+
+    /*
+    The width at which the count goes from n to n + 1 beads: the base scheme's,
+    since the count never goes past maxBeads.
+
+    Attribute: Parameter n The bead count below the transition.
+
+    Attribute: Returns The width (mm) where the count becomes n + 1.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+        use Libraries.Fabrication.Geometry.Adaptive.ShellScheme
+
+        InwardDistributed plain
+        ShellScheme shell
+        shell:SetBase(plain)
+        number width = shell:TransitionDiameter(1)
+    */
+    action TransitionDiameter(integer n) returns number
+        return base:TransitionDiameter(n)
+    end
+
+    /*
+    The base scheme's widths where the beads change non-linearly, plus three
+    of this scheme's own: maxBeads preferred widths, where the blend begins
+    (maxBeads + 1/2 widths) and where it ends (maxBeads + 1 widths).
+
+    Attribute: Returns The widths (mm).
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+        use Libraries.Fabrication.Geometry.Adaptive.ShellScheme
+
+        InwardDistributed plain
+        ShellScheme shell
+        shell:SetBase(plain)
+        NumberBuffer widths = shell:NonlinearDiameters()
+    */
+    action NonlinearDiameters returns NumberBuffer
+        number w = parent:BeadingScheme:preferredWidth
+        number m = cast(number, maxBeads)
+        NumberBuffer diameters = base:NonlinearDiameters()
+
+        // add skeleton node at M beads at nozzle width
+        // M * w*
+        diameters:Add(m * w)
+
+        // add skeleton node where blend begins
+        // q^-1(M) = (M + 1/2) w*
+        diameters:Add((m + 0.5) * w)
+
+        // add skeleton node where blend ends
+        // q^-1(M) + w*/2 = (M + 1) w*
+        diameters:Add((m + 1.0) * w)
+        return diameters
+    end
+end

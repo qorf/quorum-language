@@ -1,0 +1,57 @@
+package Libraries.Compute.Statistics.Decisions.Results.Multivariate
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareRelatedMeansOfSeveralOutputsAcrossFactorsResult class is the
+    result of the factorial multivariate repeated measures analysis of
+    variance (factorial repeated measures MANOVA).
+
+    The multivariate repeated measures analysis with two or more within-
+    subjects factors. From CompareMeans:CompareSeveralRelatedMeans.
+
+    The model's significance: none: it has no single overall test, so
+    HasModelSignificance is false (one test for each effect).
+
+    A TestResultListener receives it in
+    VisitCompareRelatedMeansOfSeveralOutputsAcrossFactors.
+
+    How a design leads here:
+        - the variables: repeated inputs (with SetSubjectIdentifier) and
+          two or more numerical outputs, so Choose picks a comparison of
+          means of the outputs together (COMPARE_MEANS, multivariate);
+        - the design: two or more repeated inputs and no categorical input.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareRelatedMeansOfSeveralOutputsAcrossFactorsResult
+
+    // an imaginary study's data: each Person measured in every Session for every Task; Score and Hours are numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddRepeatedInput("Task")
+    design:AddNumericalOutput("Score")
+    design:AddNumericalOutput("Hours")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareRelatedMeansOfSeveralOutputsAcrossFactorsResult manova = cast(CompareRelatedMeansOfSeveralOutputsAcrossFactorsResult, result)
+    output manova:GetRows():GetSize() + " effects tested"
+*/
+class CompareRelatedMeansOfSeveralOutputsAcrossFactorsResult is CompareMultivariateMeansResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "multivariate repeated measures analysis of variance"
+    end
+
+    /* Calls the listener's VisitCompareRelatedMeansOfSeveralOutputsAcrossFactors. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareRelatedMeansOfSeveralOutputsAcrossFactors(me)
+    end
+end

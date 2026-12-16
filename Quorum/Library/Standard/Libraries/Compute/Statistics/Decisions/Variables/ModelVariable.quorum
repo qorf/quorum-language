@@ -1,0 +1,370 @@
+package Libraries.Compute.Statistics.Decisions.Variables
+
+use Libraries.Containers.Array
+
+/*
+    A ModelVariable is one column of a data frame, as a statistical design
+    uses it: what kind of values it holds, and what part it plays in the
+    study. The kind is the class: NumericalVariable, CategoricalVariable or
+    RankedVariable. The part is the role:
+
+        INPUT             something that may explain the output (a
+                          predictor, an independent variable, a
+                          between-subjects factor)
+        OUTPUT            what is measured (an outcome, a dependent
+                          variable)
+        REPEATED          an input measured more than once on each subject
+                          (a within-subjects factor), such as the session
+        CONTROL           something to hold constant while comparing (a
+                          covariate)
+        REPEATED_CONTROL  a covariate measured more than once on each
+                          subject
+        RANDOM            a random effect, such as the place a sample came
+                          from, when the places are a sample of many
+
+    A categorical or ranked variable can have a level order, such as
+    "Low,Medium,High", for its levels from first to last.
+
+    A design (ModelDesign) uses the kinds and roles of its variables to
+    choose a test. Variables are usually made by the design, as in
+    design:AddCategoricalInput("Group").
+
+    Based on the stats-report branch's
+    experiment (its DesignVariable, by commit authors Hannah Williams and
+    GabeContra) and "Statistical Test Heirarchy.docx".
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Variables.ModelVariable
+
+    ModelDesign design
+    ModelVariable level = design:AddRankedInput("Level")
+    level:SetLevelOrder("Low,Medium,High")
+    output level:ToText()
+*/
+class ModelVariable
+    public constant integer NO_ROLE = 0
+    public constant integer INPUT = 1
+    public constant integer OUTPUT = 2
+    public constant integer REPEATED = 3
+    public constant integer CONTROL = 4
+    public constant integer REPEATED_CONTROL = 5
+    public constant integer RANDOM = 6
+
+    // What GetLevelPosition returns for a value that isn't one of the levels.
+    public constant integer NOT_A_LEVEL = -1
+
+    text header = ""
+    integer role = 0
+    Array<text> levelOrder
+    text referenceLevel = ""
+
+    /*
+        Sets the header of the data frame column this variable stands for.
+
+        Attribute: Parameter value The column's header.
+    */
+    action SetHeader(text value)
+        header = value
+    end
+
+    /*
+        Returns the header of the data frame column this variable stands for.
+
+        Attribute: Returns The column's header.
+    */
+    action GetHeader returns text
+        return header
+    end
+
+    /*
+        Sets the variable's role, as one of the role constants.
+
+        Attribute: Parameter value The role.
+    */
+    action SetRole(integer value)
+        role = value
+    end
+
+    /*
+        Returns the variable's role, as one of the role constants.
+
+        Attribute: Returns The role.
+    */
+    action GetRole returns integer
+        return role
+    end
+
+    /* Makes this variable an input. */
+    action SetToInput
+        role = INPUT
+    end
+
+    /* Makes this variable an output. */
+    action SetToOutput
+        role = OUTPUT
+    end
+
+    /* Makes this variable an input measured more than once on each subject. */
+    action SetToRepeated
+        role = REPEATED
+    end
+
+    /* Makes this variable a control variable (a covariate). */
+    action SetToControl
+        role = CONTROL
+    end
+
+    /* Makes this variable a control variable measured more than once on each subject. */
+    action SetToRepeatedControl
+        role = REPEATED_CONTROL
+    end
+
+    /* Makes this variable a random effect. */
+    action SetToRandom
+        role = RANDOM
+    end
+
+    /* Returns true if this variable is an input measured once per subject. */
+    action IsInput returns boolean
+        return role = INPUT
+    end
+
+    /* Returns true if this variable is an output. */
+    action IsOutput returns boolean
+        return role = OUTPUT
+    end
+
+    /* Returns true if this variable is an input measured more than once on each subject. */
+    action IsRepeated returns boolean
+        return role = REPEATED
+    end
+
+    /* Returns true if this variable is a control variable measured once per subject. */
+    action IsControl returns boolean
+        return role = CONTROL
+    end
+
+    /* Returns true if this variable is a control variable measured more than once on each subject. */
+    action IsRepeatedControl returns boolean
+        return role = REPEATED_CONTROL
+    end
+
+    /* Returns true if this variable is a random effect. */
+    action IsRandom returns boolean
+        return role = RANDOM
+    end
+
+    /* Returns true if this variable holds numbers on a scale, such as a score. */
+    action IsNumerical returns boolean
+        return false
+    end
+
+    /* Returns true if this variable holds groups with no order, such as a treatment. */
+    action IsCategorical returns boolean
+        return false
+    end
+
+    /*
+        Returns true if this variable holds values with an order but no
+        fixed distance between them, such as a rating from 1 to 5.
+    */
+    action IsRanked returns boolean
+        return false
+    end
+
+    /*
+        Sets the order of the variable's levels, first to last, separated by
+        commas, such as "Low,Medium,High". Spaces around each level are
+        removed. Setting it again replaces the order.
+
+        Attribute: Parameter levels The levels, separated by commas.
+    */
+    action SetLevelOrder(text levels)
+        levelOrder:Empty()
+        Array<text> parts = levels:Split(",")
+        integer i = 0
+        repeat while i < parts:GetSize()
+            text level = parts:Get(i):Trim()
+            if level not= ""
+                levelOrder:Add(level)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns the levels, first to last, or an empty array if no order was set.
+
+        Attribute: Returns The levels.
+    */
+    action GetLevelOrder returns Array<text>
+        return levelOrder
+    end
+
+    /* Returns true if a level order was set. */
+    action HasLevelOrder returns boolean
+        return not levelOrder:IsEmpty()
+    end
+
+    /*
+        Returns where a level falls in the level order, from 0, or NOT_A_LEVEL if it
+        isn't one of the levels.
+
+        Attribute: Parameter level The level.
+        Attribute: Returns Its place in the order, or NOT_A_LEVEL.
+    */
+    action GetLevelPosition(text level) returns integer
+        integer i = 0
+        repeat while i < levelOrder:GetSize()
+            if levelOrder:Get(i) = level
+                return i
+            end
+            i = i + 1
+        end
+        return NOT_A_LEVEL
+    end
+
+    /*
+        Returns the kind of values, in words: "numerical", "categorical" or
+        "ranked".
+    */
+    action GetKindName returns text
+        return "unknown"
+    end
+
+    /*
+        Returns the role, in words, such as "input" or "repeated control".
+    */
+    action GetRoleName returns text
+        if role = INPUT
+            return "input"
+        elseif role = OUTPUT
+            return "output"
+        elseif role = REPEATED
+            return "repeated input"
+        elseif role = CONTROL
+            return "control"
+        elseif role = REPEATED_CONTROL
+            return "repeated control"
+        elseif role = RANDOM
+            return "random effect"
+        end
+        return "no role"
+    end
+
+    /*
+        Returns the variable in words, such as "Score, a numerical output",
+        with its level order if it has one.
+    */
+    action ToText returns text
+        text kind = GetKindName()
+        text article = "a "
+        if kind:StartsWith("u")
+            article = "an "
+        end
+        text result = header + ", " + article + kind + " " + GetRoleName()
+        if HasLevelOrder()
+            text order = ""
+            integer i = 0
+            repeat while i < levelOrder:GetSize()
+                if i > 0
+                    order = order + ", "
+                end
+                order = order + levelOrder:Get(i)
+                i = i + 1
+            end
+            result = result + " (levels in order: " + order + ")"
+        end
+        if HasReferenceLevel()
+            result = result + " (reference level: " + referenceLevel + ")"
+        end
+        return result
+    end
+
+    /*
+        Sets the reference level of a categorical variable: the level the
+        others are compared with where a result reports one number per level,
+        such as a mixed model's fixed effects. In dummy coding, it is the level
+        with no column of its own. It must be one of the variable's levels: a
+        value in its column, matched exactly as text (a column coded 1, 2, 3
+        takes "1", "2" or "3"), and one of its level order if it has one;
+        otherwise the test stops when it runs, naming the levels there are.
+        It doesn't change F tests, adjusted means or pairwise comparisons,
+        which are the same with any reference.
+
+        Attribute: Parameter level The reference level.
+
+        Attribute: Example
+        use Libraries.Compute.Statistics.Decisions.ModelDesign
+        use Libraries.Compute.Statistics.Decisions.Variables.CategoricalVariable
+
+        ModelDesign design
+        CategoricalVariable program = design:AddCategoricalInput("program")
+        program:SetReferenceLevel("Standard")
+        output program:GetReferenceLevel()
+    */
+    action SetReferenceLevel(text level)
+        referenceLevel = level:Trim()
+    end
+
+    /*
+        Returns the reference level: the one set with SetReferenceLevel,
+        otherwise the first level of the level order, otherwise an empty
+        text, in which case the tests use the first level in the data.
+
+        Attribute: Returns The reference level, or an empty text.
+    */
+    action GetReferenceLevel returns text
+        if referenceLevel not= ""
+            return referenceLevel
+        end
+        if not levelOrder:IsEmpty()
+            return levelOrder:Get(0)
+        end
+        return ""
+    end
+
+    /*
+        Returns true if SetReferenceLevel was called, so a summary can tell a
+        chosen reference level from the default.
+    */
+    action HasReferenceLevel returns boolean
+        return referenceLevel not= ""
+    end
+
+    /*
+        Returns a copy of this variable: the same kind, header, role, level
+        order and reference level. ModelDesign's Copy uses this.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns ModelVariable
+        ModelVariable copy
+        CopyTo(copy)
+        return copy
+    end
+
+    /*
+        Gives another variable this one's header, role, level order and
+        reference level. The kinds' Copy actions call this.
+
+        Attribute: Parameter target The variable to set.
+    */
+    action CopyTo(ModelVariable target)
+        target:SetHeader(header)
+        target:SetRole(role)
+        text order = ""
+        integer i = 0
+        repeat while i < levelOrder:GetSize()
+            if i > 0
+                order = order + ","
+            end
+            order = order + levelOrder:Get(i)
+            i = i + 1
+        end
+        target:SetLevelOrder(order)
+        target:SetReferenceLevel(referenceLevel)
+    end
+
+end

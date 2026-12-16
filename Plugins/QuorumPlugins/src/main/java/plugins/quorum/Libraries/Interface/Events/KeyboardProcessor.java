@@ -6,7 +6,11 @@
 package plugins.quorum.Libraries.Interface.Events;
 
 import org.lwjgl.glfw.GLFW;
+import java.util.HashSet;
 import java.util.LinkedList;
+import java.util.Set;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import plugins.quorum.Libraries.Game.InputMonitor;
 import quorum.Libraries.Containers.Array_;
 
@@ -21,6 +25,10 @@ public class KeyboardProcessor {
     // Events are provided to this queue from the DesktopDisplay. See the
     // KeyboardEvent method in plugins.quorum.Libraries.Game.DesktopDisplay
     public static LinkedList<quorum.Libraries.Interface.Events.KeyboardEvent> keyboardEvents = new LinkedList<>();
+
+    // The Shift, Control, Alt and Command (Super) keys pressed and not yet
+    // released, as GLFW keys. See ReleaseMissedModifiers.
+    private static final Set<Integer> heldModifiers = new HashSet<>();
 
     public void Update(Array_ events)
     {
@@ -281,7 +289,56 @@ public class KeyboardProcessor {
                 return;
         }
 
+        if (IsModifierKey(key)) {
+            if (action == GLFW.GLFW_PRESS) {
+                heldModifiers.add(key);
+            } else {
+                heldModifiers.remove(key);
+            }
+        } else if (action == GLFW.GLFW_PRESS) {
+            ReleaseMissedModifiers(modifiers);
+        }
+
         keyboardEvents.add(event);
+    }
+
+    private static boolean IsModifierKey(int key) {
+        return key == GLFW.GLFW_KEY_LEFT_SHIFT || key == GLFW.GLFW_KEY_RIGHT_SHIFT
+            || key == GLFW.GLFW_KEY_LEFT_CONTROL || key == GLFW.GLFW_KEY_RIGHT_CONTROL
+            || key == GLFW.GLFW_KEY_LEFT_ALT || key == GLFW.GLFW_KEY_RIGHT_ALT
+            || key == GLFW.GLFW_KEY_LEFT_SUPER || key == GLFW.GLFW_KEY_RIGHT_SUPER;
+    }
+
+    /*
+        A modifier's release can be missed, such as when it is let go while
+        something else has the keys. Quorum then goes on as if it were held,
+        and a plain arrow acts as Shift and an arrow, which turns the scene
+        editor's camera instead of moving the selection. Each key press
+        carries the modifiers really held, so a modifier Quorum thinks is
+        down that isn't is released here, before the key.
+    */
+    private static void ReleaseMissedModifiers(int modifiers) {
+        ReleaseIfUp(GLFW.GLFW_KEY_LEFT_SHIFT, GLFW.GLFW_MOD_SHIFT, modifiers);
+        ReleaseIfUp(GLFW.GLFW_KEY_RIGHT_SHIFT, GLFW.GLFW_MOD_SHIFT, modifiers);
+        ReleaseIfUp(GLFW.GLFW_KEY_LEFT_CONTROL, GLFW.GLFW_MOD_CONTROL, modifiers);
+        ReleaseIfUp(GLFW.GLFW_KEY_RIGHT_CONTROL, GLFW.GLFW_MOD_CONTROL, modifiers);
+        ReleaseIfUp(GLFW.GLFW_KEY_LEFT_ALT, GLFW.GLFW_MOD_ALT, modifiers);
+        ReleaseIfUp(GLFW.GLFW_KEY_RIGHT_ALT, GLFW.GLFW_MOD_ALT, modifiers);
+        ReleaseIfUp(GLFW.GLFW_KEY_LEFT_SUPER, GLFW.GLFW_MOD_SUPER, modifiers);
+        ReleaseIfUp(GLFW.GLFW_KEY_RIGHT_SUPER, GLFW.GLFW_MOD_SUPER, modifiers);
+    }
+
+    private static void ReleaseIfUp(int key, int mask, int modifiers) {
+        if (!heldModifiers.contains(key) || (modifiers & mask) != 0) {
+            return;
+        }
+        heldModifiers.remove(key);
+        quorum.Libraries.Interface.Events.KeyboardEvent release = new quorum.Libraries.Interface.Events.KeyboardEvent();
+        release.keyCode = GetGameKeyCode(key);
+        release.eventType = release.RELEASED_KEY;
+        keyboardEvents.add(release);
+        Logger.getLogger(KeyboardProcessor.class.getName()).log(Level.INFO,
+            "A modifier's release was missed; released it: GLFW key " + key);
     }
 
     /*

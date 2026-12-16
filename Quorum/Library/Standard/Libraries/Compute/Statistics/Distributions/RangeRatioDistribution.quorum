@@ -1,0 +1,457 @@
+package Libraries.Compute.Statistics.Distributions
+
+use Libraries.Compute.Math
+use Libraries.Compute.Statistics.Distributions.NumberDistribution
+use Libraries.Compute.Statistics.Distributions.NormalDistribution
+use Libraries.Compute.Statistics.Distributions.Gamma
+
+/*
+    The RangeRatioDistribution class is the distribution of the
+    studentized range: the range of k independent standard normal values
+    divided by an independent estimate of their standard deviation on f
+    degrees of freedom. Tukey's test compares each pair of k group means
+    with it.
+
+    It follows Copenhaver and Holland (1988), "Computation of the
+    distribution of the maximum studentized range statistic with
+    application to multiple significance testing of simple effects",
+    Journal of Statistical Computation and Simulation 30(1), 1-15. Their Q
+    is the largest of r independent studentized ranges sharing one
+    standard deviation estimate; r = 1 (the default) is Tukey's case, and
+    Setup(means, df, groups) sets r:
+        - P(Q <= q) is the integral over u of H(q sqrt(u))^r times the
+          density of u = chi-squared(f) / f (their equation 1.3);
+        - H, the distribution of the range of k standard normals, is
+          Hartley's (1942) [2F(w/2) - 1]^k plus 2k / sqrt(2 pi) times the
+          integral from w/2 of e^(-v^2/2) [F(v) - F(v - w)]^(k-1)
+          (2.1-2.2), split at w/2, the points
+          [(m - i)(w/2) + 8i] / m and 8 (m = 3 pieces for w <= 3, 2 above),
+          each by 12-point Gauss-Legendre (2.3);
+        - the integral over u is split into intervals of length L (1 up to
+          100 degrees of freedom, 1/2 to 800, 1/4 to 5000, 1/8 to 25000),
+          each by 16-point Gauss-Legendre (2.6); above 25000 degrees of
+          freedom, and for infinite degrees of freedom, H(q)^r. Like R's
+          ptukey, which does the same, this is off by up to about 1.3e-5
+          just above 25000 degrees of freedom (0.9644430 for 0.9644300 at
+          30000, with 3.5 and 3 means), less as they grow.
+
+    Where the paper leaves a choice, or where double precision allows more
+    accuracy than its 6 decimal places, this class makes these
+    (2026-11-28):
+        - the intervals over u are half the paper's lengths (1/2, 1/4, 1/8
+          and 1/16): at the top of each of the paper's degrees of freedom
+          ranges its lengths leave errors up to about 1e-6 (8.9e-7 at 100,
+          7e-9 at 800 and 5000, 5e-7 at 25000), and half lengths about
+          1e-12, for twice the work;
+        - the sum over intervals stops once an interval, past the largest,
+          adds less than STOPPING_FRACTION (1e-12) of the total; the paper
+          says only that two to four intervals typically contribute;
+        - the first interval, [0, L], is taken with u = L s^2, which
+          removes the density's u^(f/2 - 1) singularity at 0 when f < 2
+          (the paper's table starts at 2 degrees of freedom), and in four
+          pieces of s ([0, 1/8], [1/8, 1/4], [1/4, 1/2], [1/2, 1]), since
+          for small degrees of freedom and large q, H(q sqrt(u)) rises from
+          0 to 1 close to u = 0: in one piece, P(Q <= 60) with 10 means and
+          2 df was 7.5e-5 low, in four about 1e-12; the other intervals
+          are the paper's;
+        - for w of 8 or more, H uses the 2-piece split too (the paper
+          defines it for w < 8);
+        - the inverse uses the secant method, as the paper does, from the
+          initial estimate in FastRangeRatioDistribution (after Lund and
+          Lund's AS 190), but stops when two
+          iterates differ by less than INVERSE_TOLERANCE (1e-10), where the
+          paper used 1e-4.
+
+    Checked against R 4.6.2's ptukey and qtukey and SciPy 1.18.1's
+    studentized_range (quorum-test: Science/Distributions/
+    RangeRatioDistributionTest): the cumulative values agree to about
+    1e-11, the inverse to about 1e-9. FastRangeRatioDistribution
+    (Algorithm AS 190) is about 1e-4 low, but 25 to 100 times faster.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Distributions.RangeRatioDistribution
+
+    RangeRatioDistribution distribution
+    distribution:Setup(3, 20)
+    output distribution:CumulativeDistribution(3.5)
+    output distribution:InverseCumulativeDistribution(0.95)
+*/
+class RangeRatioDistribution is NumberDistribution
+    // The Gauss-Legendre points for the range (H) and for the integral over u.
+    private constant integer RANGE_POINTS = 12
+    private constant integer OUTER_POINTS = 16
+    // H's last split point: the integral past it is left out, as in the paper.
+    private constant number RANGE_LIMIT = 8
+    // Where H uses 3 pieces instead of 2.
+    private constant number THREE_PIECES_BELOW = 3
+    // The interval lengths for the integral over u, by degrees of freedom.
+    // Half the paper's lengths (1, 1/2, 1/4 and 1/8): see the class description.
+    private constant number LENGTH_UP_TO_100 = 0.5
+    private constant number LENGTH_UP_TO_800 = 0.25
+    private constant number LENGTH_UP_TO_5000 = 0.125
+    private constant number LENGTH_UP_TO_25000 = 0.0625
+    private constant number FIRST_LIMIT = 100
+    private constant number SECOND_LIMIT = 800
+    private constant number THIRD_LIMIT = 5000
+    private constant number FOURTH_LIMIT = 25000
+    // Our choices, where the paper gives none.
+    private constant number STOPPING_FRACTION = 0.000000000001
+    private constant integer MAXIMUM_INTERVALS = 100000
+    // The first interval's pieces, in s (u = L s^2): [0, 1/8], then doubling to 1.
+    private constant number FIRST_PIECE = 0.125
+    private constant number INVERSE_TOLERANCE = 0.0000000001
+    private constant integer MAXIMUM_SECANT_STEPS = 100
+    // The fewest degrees of freedom and means this class accepts.
+    private constant number FEWEST_DEGREES_OF_FREEDOM = 1
+    private constant number FEWEST_MEANS = 2
+    // FastRangeRatioDistribution's estimate for the inverse switches its corrections off at this many degrees of freedom.
+    private constant number ESTIMATE_DEGREES_LIMIT = 120
+
+    number numberOfMeans = 0
+    number degreesOfFreedom = 0
+    number groups = 1
+    // the logarithm of the constant in the density of u: f^(f/2) / (Gamma(f/2) 2^(f/2))
+    number logConstant = 0
+    IntegrationPoints rangeRule
+    IntegrationPoints outerRule
+    NormalDistribution normal
+    Gamma gamma
+    Math math
+
+    on create
+        rangeRule:Setup(RANGE_POINTS)
+        outerRule:Setup(OUTER_POINTS)
+    end
+
+    /*
+        This action sets the distribution's parameters.
+
+        Attribute: Parameter means The number of means compared (k), 2 or more.
+
+        Attribute: Parameter df The degrees of freedom of the standard deviation's estimate (f), 1 or more.
+    */
+    action Setup(number means, number df)
+        Setup(means, df, 1)
+    end
+
+    /*
+        This action sets the parameters of the distribution of the largest
+        of several studentized ranges, as in Copenhaver and Holland's tables
+        for simple effects.
+
+        Attribute: Parameter means The number of means in each group (their c), 2 or more.
+
+        Attribute: Parameter df The degrees of freedom of the shared standard deviation's estimate (f), 1 or more; positive infinity for a known standard deviation.
+
+        Attribute: Parameter groupCount The number of groups (r), 1 or more; 1 is the studentized range itself.
+    */
+    action Setup(number means, number df, number groupCount)
+        if groupCount < 1
+            alert("The number of groups must be at least 1, not " + groupCount + ".")
+        end
+        groups = groupCount
+        if means < FEWEST_MEANS
+            alert("A studentized range distribution needs at least 2 means, not " + means + ".")
+        end
+        if df < FEWEST_DEGREES_OF_FREEDOM
+            alert("A studentized range distribution needs at least 1 degree of freedom, not " + df + ".")
+        end
+        numberOfMeans = means
+        degreesOfFreedom = df
+        logConstant = 0
+        if df <= FOURTH_LIMIT
+            logConstant = 0.5 * df * math:NaturalLogarithm(df) - gamma:LogGamma(0.5 * df) - 0.5 * df * math:NaturalLogarithm(2)
+        end
+    end
+
+    /* This action returns the number of groups (r); 1 is the studentized range itself. */
+    action GetGroups returns number
+        return groups
+    end
+
+    /* This action returns the number of means (k). */
+    action GetNumberOfMeans returns number
+        return numberOfMeans
+    end
+
+    /* This action returns the degrees of freedom (f). */
+    action GetDegreesOfFreedom returns number
+        return degreesOfFreedom
+    end
+
+    /*
+        This action returns P(Q <= q), the probability that the studentized
+        range is at most q.
+
+        Attribute: Parameter q The studentized range.
+
+        Attribute: Returns The probability.
+    */
+    action CumulativeDistribution(number q) returns number
+        if q <= 0
+            return 0
+        end
+        if degreesOfFreedom > FOURTH_LIMIT
+            return Clamp(Power(RangeDistribution(q)))
+        end
+        number length = IntervalLength()
+
+        // the first interval, [0, L], with u = L s^2, in four pieces of s:
+        // [0, 1/8], [1/8, 1/4], [1/4, 1/2] and [1/2, 1]. With s = (high -
+        // low) / 2 y + (high + low) / 2, du = 2 L s ds and ds = (high -
+        // low) / 2 dy, so the weight is density(u) 2 L s (high - low) / 2
+        number total = 0
+        // the density's own mass, the most any part can be, since H^r <= 1
+        number massTotal = 0
+        number low = 0
+        number high = FIRST_PIECE
+        repeat while low < 1
+            integer i = 0
+            repeat while i < outerRule:GetSize()
+                number s = (high - low) / 2 * outerRule:GetNode(i) + (high + low) / 2
+                number u = length * s * s
+                number weight = outerRule:GetWeight(i) * Density(u) * length * s * (high - low)
+                total = total + weight * Power(RangeDistribution(q * math:SquareRoot(u)))
+                massTotal = massTotal + weight
+                i = i + 1
+            end
+            low = high
+            high = high * 2
+        end
+
+        // the paper's intervals [aL, aL + L], with u = (L y + 2aL + L) / 2 and du = L / 2 dy
+        number previous = 0
+        number previousMass = 0
+        integer interval = 1
+        boolean adding = true
+        repeat while adding
+            number part = 0
+            number mass = 0
+            integer i = 0
+            repeat while i < outerRule:GetSize()
+                number v = (length * outerRule:GetNode(i) + 2 * interval * length + length) / 2
+                number weight = outerRule:GetWeight(i) * Density(v) * length / 2
+                part = part + weight * Power(RangeDistribution(q * math:SquareRoot(v)))
+                mass = mass + weight
+                i = i + 1
+            end
+            total = total + part
+            massTotal = massTotal + mass
+            if part < STOPPING_FRACTION * total and part < previous
+                adding = false
+            elseif total = 0 and mass < STOPPING_FRACTION * massTotal and mass < previousMass
+                // The probability underflowed (many means and a q near 0): every
+                // part is at most its interval's mass, and the mass left is
+                // negligible, so the probability is 0 to double precision.
+                adding = false
+            end
+            previous = part
+            previousMass = mass
+            interval = interval + 1
+            if interval > MAXIMUM_INTERVALS
+                alert("The studentized range distribution's integral didn't converge in " + MAXIMUM_INTERVALS + " intervals.")
+            end
+        end
+        return Clamp(total)
+    end
+
+    /*
+        This action returns H(w), the probability that the range of k
+        independent standard normal values is at most w (Hartley, 1942, as
+        Copenhaver and Holland write it).
+
+        Attribute: Parameter w The range.
+
+        Attribute: Returns The probability.
+    */
+    action RangeDistribution(number w) returns number
+        if w <= 0
+            return 0
+        end
+        number k = numberOfMeans
+        number first = math:RaiseToPower(2 * normal:CumulativeDistribution(w / 2) - 1, k)
+        integer pieces = 2
+        if w <= THREE_PIECES_BELOW
+            pieces = 3
+        end
+        number total = 0
+        number low = w / 2
+        integer piece = 1
+        repeat while piece <= pieces
+            number high = RANGE_LIMIT
+            if piece < pieces
+                high = ((pieces - piece) * (w / 2) + RANGE_LIMIT * piece) / pieces
+            end
+            if high > low
+                number sum = 0
+                integer i = 0
+                repeat while i < rangeRule:GetSize()
+                    number x = (high - low) * rangeRule:GetNode(i) + high + low
+                    number difference = normal:CumulativeDistribution(x / 2) - normal:CumulativeDistribution((x - 2 * w) / 2)
+                    if difference > 0
+                        sum = sum + rangeRule:GetWeight(i) * math:RaiseNaturalNumberToPower(0 - x * x / 8) * math:RaiseToPower(difference, k - 1)
+                    end
+                    i = i + 1
+                end
+                total = total + (high - low) / 2 * sum
+            end
+            low = high
+            piece = piece + 1
+        end
+        return first + 2 * k / math:SquareRoot(2 * math:pi) * total
+    end
+
+    /*
+        This action returns the studentized range q with P(Q <= q) = p, by
+        the secant method.
+
+        Attribute: Parameter p The probability.
+
+        Attribute: Returns The studentized range.
+    */
+    action InverseCumulativeDistribution(number p) returns number
+        if p < 0 or p > 1
+            alert("Cannot have a probability greater than 1 or less than 0")
+        end
+        if p = 0
+            return 0
+        end
+        if p = 1
+            return GetUpperBound()
+        end
+        number q1 = InitialEstimate(p)
+        if q1 <= 0
+            q1 = 1
+        end
+        number p1 = CumulativeDistribution(q1) - p
+        number q2 = q1 + 1
+        if p1 > 0
+            q2 = q1 / 2
+        end
+        number p2 = CumulativeDistribution(q2) - p
+        integer steps = 0
+        repeat while steps < MAXIMUM_SECANT_STEPS
+            if p2 = p1
+                return q2
+            end
+            number q3 = q2 - p2 * (q2 - q1) / (p2 - p1)
+            if q3 <= 0
+                q3 = q2 / 2
+            end
+            q1 = q2
+            p1 = p2
+            q2 = q3
+            p2 = CumulativeDistribution(q2) - p
+            if math:AbsoluteValue(q2 - q1) < INVERSE_TOLERANCE
+                return q2
+            end
+            steps = steps + 1
+        end
+        alert("The studentized range distribution's inverse didn't converge in " + MAXIMUM_SECANT_STEPS + " steps.")
+        return q2
+    end
+
+    /* The lower bound of the studentized range: 0. */
+    action GetLowerBound returns number
+        return 0
+    end
+
+    /* The upper bound of the studentized range: infinity. */
+    action GetUpperBound returns number
+        number infinity = 0
+        return infinity:GetPositiveInfinityValue()
+    end
+
+    /* The mean, which has no simple form: not a number, as in FastRangeRatioDistribution. */
+    action GetMean returns number
+        number result = 0
+        return result:GetNotANumberValue()
+    end
+
+    /* The variance, which has no simple form: not a number, as in FastRangeRatioDistribution. */
+    action GetVariance returns number
+        number result = 0
+        return result:GetNotANumberValue()
+    end
+
+    action IsSupportConnected returns boolean
+        return true
+    end
+
+    /* The inverse's tolerance: two iterates closer than this end the search. */
+    action GetSolverAbsoluteAccuracy returns number
+        return INVERSE_TOLERANCE
+    end
+
+    // The density of u = chi-squared(f) / f.
+    private action Density(number u) returns number
+        return math:RaiseNaturalNumberToPower(logConstant + (0.5 * degreesOfFreedom - 1) * math:NaturalLogarithm(u) - 0.5 * degreesOfFreedom * u)
+    end
+
+    // The interval length L for the integral over u (the paper's table).
+    private action IntervalLength returns number
+        if degreesOfFreedom <= FIRST_LIMIT
+            return LENGTH_UP_TO_100
+        elseif degreesOfFreedom <= SECOND_LIMIT
+            return LENGTH_UP_TO_800
+        elseif degreesOfFreedom <= THIRD_LIMIT
+            return LENGTH_UP_TO_5000
+        end
+        return LENGTH_UP_TO_25000
+    end
+
+    // H to the power of the number of groups.
+    private action Power(number value) returns number
+        if groups = 1
+            return value
+        end
+        return math:RaiseToPower(value, groups)
+    end
+
+    // Keeps a probability between 0 and 1.
+    private action Clamp(number value) returns number
+        if value < 0
+            return 0
+        elseif value > 1
+            return 1
+        end
+        return value
+    end
+
+    /*
+        FastRangeRatioDistribution's initial estimate for the inverse
+        (its InitialInverseCumulativeDistribution, after AS 190.2, AS 70
+        and AS 111), copied because it is private there.
+    */
+    private action InitialEstimate(number p) returns number
+        number p0 = 0.322232421088
+        number q0 = 0.993484626060e-1
+        number p1 = -1.0
+        number q1 = 0.588581570495
+        number p2 = -0.342242088547
+        number q2 = 0.531103462366
+        number p3 = -0.204231210125
+        number q3 = 0.103537752850
+        number p4 = -0.453642210148e-4
+        number q4 = 0.38560700634e-2
+        number c1 = 0.8832
+        number c2 = 0.2368
+        number c3 = 1.214
+        number c4 = 1.208
+        number c5 = 1.4142
+
+        number v = degreesOfFreedom
+        number r = numberOfMeans
+        number ps = 0.5 - 0.5 * p
+        number yi = math:SquareRoot(math:NaturalLogarithm(1.0 / (ps * ps)))
+        number t = yi + ((((yi * p4 + p3) * yi + p2) * yi + p1) * yi + p0) / ((((yi * q4 + q3) * yi + q2) * yi + q1) * yi + q0)
+        if v < ESTIMATE_DEGREES_LIMIT
+            t = t + (t * t * t + t) / v / 4.0
+        end
+        number estimate = c1 - c2 * t
+        if v < ESTIMATE_DEGREES_LIMIT
+            estimate = estimate + (0 - c3 / v + c4 * t / v)
+        end
+        return t * (estimate * math:NaturalLogarithm(r - 1.0) + c5)
+    end
+end

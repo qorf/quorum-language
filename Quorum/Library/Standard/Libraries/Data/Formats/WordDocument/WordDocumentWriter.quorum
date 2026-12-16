@@ -1,0 +1,309 @@
+package Libraries.Data.Formats.WordDocument
+
+use Libraries.Containers.Array
+use Libraries.System.File
+use Libraries.Data.Compression.ZipArchiveWriter
+use Libraries.System.BinaryFileWriter
+use Libraries.Data.Documents.Document
+use Libraries.Data.Documents.DocumentProblem
+use Libraries.Data.Documents.FootnoteNumbering
+use Libraries.Data.Documents.ProblemList
+use Libraries.Data.Documents.DocumentWriter
+use Libraries.Data.Formats.Images.ImageSource
+use Libraries.Data.Formats.Markup.XmlText
+use Libraries.Data.Compression.ZipArchiveReader
+use Libraries.Containers.ByteArray
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.DocumentNode
+
+/*
+    WordDocumentWriter writes a Document as a Word file (.docx). Headings
+    use Word's heading styles, so they appear in Word's navigation pane and
+    become tagged headings in exported PDFs. Lists use Word's numbering,
+    block quotes the Quote style and code the Source Code style. Tables
+    mark their header rows to repeat, pictures keep their descriptions as
+    alternative text, and the title, author, description and language are
+    written to the file's properties.
+
+    Pictures are stored as they are, in PNG, JPEG or GIF. A picture's
+    bytes come from the document (as read from a Word or Pages file) or
+    from its source file, found from the folder given to SetSourceFolder.
+    Pictures in other formats are left out and reported in GetProblems.
+
+    The file is built in memory with ZipArchiveWriter, written in Quorum,
+    so GetBytes works wherever Quorum runs, including web pages, where
+    there's no file to write.
+
+    A document read from a Word file keeps that file's origin
+    (WordOrigin). Writing it then keeps what the document doesn't hold:
+    unchanged paragraphs and tables are written from their original XML,
+    with their indents, spacing, fields, equations and drawings, and the
+    file's headers, footers, page setup, comments, charts and own styles
+    are written again too, byte for byte: pictures, embedded files and
+    fonts included.
+
+    Word has no task lists, so a task's list item begins with a ballot box
+    character, which WordDocumentReader reads back as a task. Code
+    languages, captions on pictures and underline-free links are other
+    things Word keeps differently; see GetProblems after writing.
+
+    The writing is done by WordBlockWriter, a DocumentListener for the
+    paragraphs and tables, and WordRunWriter for the text inside them.
+    WordFileParts writes the styles, numbering and properties, and
+    WordRelations the links between the file's parts.
+
+    Attribute: Example
+    use Libraries.System.File
+    use Libraries.Data.Documents.Document
+    use Libraries.Data.Formats.WordDocument.WordDocumentWriter
+
+    Document document
+    document:Title("Notes")
+    document:Paragraph("Hello.")
+    File file
+    file:SetPath("Notes.docx")
+    WordDocumentWriter writer
+    writer:Write(document, file)
+*/
+class WordDocumentWriter is DocumentWriter
+    XmlText xml
+    WordprocessingConstants word
+    WordPartPaths paths
+    ProblemList problems
+    FootnoteNumbering numbering
+    ImageSource pictures
+    WordRelations relations
+    WordFileParts parts
+
+    /*
+        New relationships and pictures in a file written back with its
+        origin start with these, so they don't clash with the kept ones.
+    */
+    constant text KEPT_IDENTIFIER_START = "rIdQ"
+    constant text KEPT_MEDIA_NAME = "quorum-image"
+
+    /*
+        The root element of the main document part, which holds its body
+        (ECMA-376 Part 1, 17.2.3).
+    */
+    constant text ELEMENT_DOCUMENT = "w:document"
+
+    /*
+        The part name of the package's own relationships, the part with no
+        folder and no name: _rels/.rels (ECMA-376 Part 2, 9.3).
+    */
+    constant text PACKAGE = ""
+
+    /*
+        Sets the folder that pictures' source addresses are relative to.
+
+        Attribute: Parameter folder The folder.
+    */
+    action SetSourceFolder(File folder)
+        pictures:SetFolder(folder)
+    end
+
+    /*
+        Returns the problems found by the last Write or GetBytes.
+
+        Attribute: Returns The problems.
+    */
+    action GetProblems returns Array<DocumentProblem>
+        return problems:GetProblems()
+    end
+
+    /*
+        Writes a document to a Word file.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter file The .docx file to write.
+        Attribute: Returns True, once the file is written.
+    */
+    action Write(Document document, File file) returns boolean
+        ByteArray bytes = GetBytes(document)
+        BinaryFileWriter writer
+        writer:OpenForWrite(file)
+        writer:WriteBytes(bytes)
+        writer:Close()
+        return true
+    end
+
+    /*
+        Returns the bytes of a Word file (.docx) holding a document, for
+        saving or sending without a file, as a web page must.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns The bytes of the .docx file.
+    */
+    action GetBytes(Document document) returns ByteArray
+        problems:Empty()
+        relations:Empty()
+        numbering:Number(document)
+        problems:CheckFootnotes(numbering)
+        WordOrigin origin = undefined
+        if document:GetOrigin() not= undefined and document:GetOrigin() is WordOrigin
+            Object kept = document:GetOrigin()
+            origin = cast(WordOrigin, kept)
+            relations:SetIdentifierStart(KEPT_IDENTIFIER_START)
+        end
+
+        ZipArchiveWriter zip
+        WordRunWriter runs
+        runs:Begin(problems, numbering, relations, zip, pictures)
+        WordBlockWriter blocks
+        blocks:Begin(runs, problems)
+        text body = ""
+        if origin = undefined
+            body = blocks:Write(document)
+        else
+            runs:AvoidKeptNames(KEPT_MEDIA_NAME, origin:GetNextDrawing())
+            blocks:SetFirstBookmark(origin:GetNextBookmark())
+            body = WriteKeepingSources(document, blocks)
+        end
+        relations:SetWritingNotes(true)
+        text notes = blocks:WriteNotes(numbering)
+        relations:SetWritingNotes(false)
+
+        text contentTypes = parts:GetContentTypes()
+        text rootAttributes = parts:GetNamespaces()
+        text section = parts:GetSectionProperties()
+        text styles = parts:GetStyles(document)
+        if origin not= undefined
+            contentTypes = contentTypes:Replace(word:CONTENT_TYPES_END, KeptContentTypes(origin) + word:CONTENT_TYPES_END)
+            rootAttributes = rootAttributes + parts:GetKeptNamespaces() + origin:GetRootAttributes()
+            if not origin:GetSectionProperties():IsEmpty()
+                section = origin:GetSectionProperties()
+            end
+            styles = MergeStyles(styles, origin)
+            Array<text> lines = origin:GetRelationLines()
+            integer i = 0
+            repeat while i < lines:GetSize()
+                relations:AddKept(lines:Get(i))
+                i = i + 1
+            end
+            CopyParts(origin, zip)
+        end
+
+        zip:AddText(word:PART_CONTENT_TYPES, contentTypes)
+        zip:AddText(paths:RelationsOf(PACKAGE), relations:GetPackageRelations())
+        zip:AddText(word:PART_CORE_PROPERTIES, parts:GetCoreProperties(document))
+        text documentBody = xml:StartTag(word:ELEMENT_BODY) + body + section + xml:EndTag(word:ELEMENT_BODY)
+        zip:AddText(word:PART_DOCUMENT, xml:Declaration() + xml:StartTag(ELEMENT_DOCUMENT, rootAttributes) + documentBody + xml:EndTag(ELEMENT_DOCUMENT))
+        zip:AddText(word:PART_STYLES, styles)
+        zip:AddText(word:PART_NUMBERING, parts:GetNumbering(blocks:GetNumberings()))
+        zip:AddText(word:PART_SETTINGS, parts:GetSettings())
+        zip:AddText(word:PART_FOOTNOTES, notes)
+        zip:AddText(paths:RelationsOf(word:PART_DOCUMENT), relations:GetDocumentRelations())
+        zip:AddText(paths:RelationsOf(word:PART_FOOTNOTES), relations:GetNoteRelations())
+        return zip:GetBytes()
+    end
+
+    /*
+        Writes each top-level block's kept XML if the block is unchanged,
+        and the block itself if not. Blocks covered by the kept XML before
+        them, such as a text box's paragraphs, are left out with it; if one
+        of them was changed, the block before them is written itself.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter blocks The writer for blocks that are written
+        themselves.
+        Attribute: Returns The XML of the body's blocks.
+    */
+    private action WriteKeepingSources(Document document, WordBlockWriter blocks) returns text
+        TextBuilder builder
+        integer count = document:GetChildCount()
+        integer i = 0
+        repeat while i < count
+            DocumentNode block = document:GetChild(i)
+            integer next = i + 1
+            boolean coveredSame = true
+            repeat while next < count and document:GetChild(next):IsSourceCovered()
+                if not document:GetChild(next):IsUnchangedSinceSource()
+                    coveredSame = false
+                end
+                next = next + 1
+            end
+            if block:IsSameAsSource() and coveredSame
+                builder:Append(block:GetSource())
+                i = next
+            else
+                builder:Append(blocks:WriteBlock(block))
+                i = i + 1
+            end
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Overrides for the kept parts. Relationships parts are covered by the
+        defaults.
+
+        Attribute: Parameter origin The file the document was read from.
+        Attribute: Returns The Override elements for [Content_Types].xml.
+    */
+    private action KeptContentTypes(WordOrigin origin) returns text
+        TextBuilder builder
+        Array<text> names = origin:GetPartNames()
+        integer i = 0
+        repeat while i < names:GetSize()
+            text partName = names:Get(i)
+            if not partName:EndsWith(word:RELATIONSHIPS_EXTENSION)
+                builder:Append(parts:GetOverride(partName, origin:GetContentType(partName)))
+            end
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Adds the file's own styles that the written styles don't have, such
+        as its custom paragraph styles.
+
+        Attribute: Parameter styles The written styles part.
+        Attribute: Parameter origin The file the document was read from.
+        Attribute: Returns The styles part with the file's own styles and
+        namespaces added.
+    */
+    private action MergeStyles(text styles, WordOrigin origin) returns text
+        Array<text> identifiers = origin:GetStyleIdentifiers()
+        Array<text> markup = origin:GetStyleMarkup()
+        TextBuilder added
+        integer i = 0
+        repeat while i < identifiers:GetSize()
+            text identifier = identifiers:Get(i)
+            if not identifier:IsEmpty() and not styles:Contains(xml:Attribute(word:ATTRIBUTE_STYLE_IDENTIFIER, identifier))
+                added:Append(markup:Get(i))
+            end
+            i = i + 1
+        end
+        text start = xml:StartTag(word:ELEMENT_STYLES, parts:GetNamespaces())
+        text keptStart = xml:StartTag(word:ELEMENT_STYLES, parts:GetNamespaces() + parts:GetKeptNamespaces() + origin:GetStylesAttributes())
+        text result = styles:Replace(start, keptStart)
+        return result:Replace(xml:EndTag(word:ELEMENT_STYLES), added:ToText() + xml:EndTag(word:ELEMENT_STYLES))
+    end
+
+    /*
+        Copies the kept parts byte for byte. Pictures are already
+        compressed, so they are stored as they are.
+
+        Attribute: Parameter origin The file the document was read from.
+        Attribute: Parameter zip The archive being written.
+    */
+    private action CopyParts(WordOrigin origin, ZipArchiveWriter zip)
+        ZipArchiveReader archive = origin:GetArchive()
+        Array<text> names = origin:GetPartNames()
+        integer i = 0
+        repeat while i < names:GetSize()
+            text partName = names:Get(i)
+            ByteArray bytes = archive:GetBytes(partName)
+            if bytes = undefined
+                problems:Add("The part " + partName + " couldn't be copied: " + archive:GetProblem())
+            elseif origin:IsPicture(partName)
+                zip:AddStored(partName, bytes)
+            else
+                zip:AddBytes(partName, bytes)
+            end
+            i = i + 1
+        end
+    end
+end

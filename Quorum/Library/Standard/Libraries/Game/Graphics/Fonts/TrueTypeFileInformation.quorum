@@ -106,6 +106,45 @@ class TrueTypeFileInformation
     boolean trueTypeCollection = false
 
     /*
+        The weight of the font from its OS/2 table, from 100 (thin) to 900
+        (black); 400 is regular and 700 is bold (OpenType specification,
+        "OS/2", usWeightClass). Fonts without an OS/2 table are taken as
+        regular.
+    */
+    public constant integer REGULAR_WEIGHT = 400
+    integer weightClass = REGULAR_WEIGHT
+    /*
+        The height of capital letters above the baseline, in font units,
+        from the OS/2 table (sCapHeight). Fonts whose OS/2 table doesn't
+        give it use the ascender.
+    */
+    integer capHeight = 0
+    /*
+        The font's embedding license flags from its OS/2 table (fsType).
+    */
+    integer embeddingFlags = 0
+    /*
+        The angle of the font's upright strokes in degrees, from its post
+        table: 0 for upright fonts, negative for fonts that lean right.
+    */
+    number italicAngle = 0
+    /*
+        Whether every glyph of the font has the same width, from the post
+        table (isFixedPitch).
+    */
+    boolean fixedPitch = false
+    /*
+        How many glyphs the font has, from its maxp table (numGlyphs).
+    */
+    integer glyphCount = 0
+    /*
+        How many glyphs have their own advance width in the hmtx table, from
+        the hhea table (numberOfHMetrics). Glyphs after these share the last
+        width.
+    */
+    integer horizontalMetricCount = 0
+
+    /*
     This action sets the flag which determines if the font file is a TrueTypeCollection
     (.ttc) file or not.
 
@@ -1778,5 +1817,223 @@ class TrueTypeFileInformation
         lowestRecommendedPixelsPerEm = information:GetLowestRecommendedPixelsPerEm()
         fontDirectionHint = information:GetFontDirectionHint()
         indexToLocationTableFormat = information:GetIndexToLocationTableFormat()
+    end
+
+    /*
+    This action sets the weight of the font, as its OS/2 table gives it.
+
+    Attribute: Parameter value The weight, from 100 (thin) to 900 (black).
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    information:SetWeightClass(700)
+    */
+    action SetWeightClass(integer value)
+        weightClass = value
+    end
+
+    /*
+    This action returns the weight of the font from its OS/2 table, such as 400 for regular or
+    700 for bold. It is 400 for a font without an OS/2 table.
+
+    Attribute: Returns The weight, from 100 (thin) to 900 (black).
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    output information:GetWeightClass()
+    */
+    action GetWeightClass returns integer
+        return weightClass
+    end
+
+    /*
+    This action sets the height of capital letters above the baseline.
+
+    Attribute: Parameter value The cap height, in font units.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    information:SetCapHeight(1409)
+    */
+    action SetCapHeight(integer value)
+        capHeight = value
+    end
+
+    /*
+    This action returns the height of capital letters above the baseline, from the OS/2 table.
+    Fonts whose OS/2 table doesn't give it use the ascender.
+
+    Attribute: Returns The cap height, in font units.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    output information:GetCapHeight()
+    */
+    action GetCapHeight returns integer
+        return capHeight
+    end
+
+    /*
+    This action sets the embedding license flags from the font's OS/2 table (fsType).
+
+    Attribute: Parameter value The flags.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    information:SetEmbeddingFlags(8)
+    */
+    action SetEmbeddingFlags(integer value)
+        embeddingFlags = value
+    end
+
+    /*
+    This action returns the embedding license flags from the font's OS/2 table (fsType). Bits 0
+    to 3 give the license; 2 alone means restricted, which forbids embedding
+    the font in a document (OpenType specification, "OS/2", fsType).
+
+    Attribute: Returns The flags.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    output information:GetEmbeddingFlags()
+    */
+    action GetEmbeddingFlags returns integer
+        return embeddingFlags
+    end
+
+    /*
+    This action sets the angle of the font's upright strokes.
+
+    Attribute: Parameter value The angle, in degrees.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    information:SetItalicAngle(-12.0)
+    */
+    action SetItalicAngle(number value)
+        italicAngle = value
+    end
+
+    /*
+    This action returns the angle of the font's upright strokes, from the post table. It is 0
+    for upright fonts and negative for fonts that lean right.
+
+    Attribute: Returns The angle, in degrees.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    output information:GetItalicAngle()
+    */
+    action GetItalicAngle returns number
+        return italicAngle
+    end
+
+    /*
+    This action sets whether every glyph of the font has the same width.
+
+    Attribute: Parameter value True for a fixed pitch font.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    information:SetFixedPitch(true)
+    */
+    action SetFixedPitch(boolean value)
+        fixedPitch = value
+    end
+
+    /*
+    This action returns true if every glyph of the font has the same width, as the post table
+    says.
+
+    Attribute: Returns True for a fixed pitch font.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    output information:IsFixedPitch()
+    */
+    action IsFixedPitch returns boolean
+        return fixedPitch
+    end
+
+    /*
+    This action sets how many glyphs the font has.
+
+    Attribute: Parameter value The number of glyphs.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    information:SetGlyphCount(2000)
+    */
+    action SetGlyphCount(integer value)
+        glyphCount = value
+    end
+
+    /*
+    This action returns how many glyphs the font has, from the maxp table.
+
+    Attribute: Returns The number of glyphs.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    output information:GetGlyphCount()
+    */
+    action GetGlyphCount returns integer
+        return glyphCount
+    end
+
+    /*
+    This action sets how many glyphs have their own advance width in the hmtx table.
+
+    Attribute: Parameter value The number of glyphs with their own width.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    information:SetHorizontalMetricCount(2000)
+    */
+    action SetHorizontalMetricCount(integer value)
+        horizontalMetricCount = value
+    end
+
+    /*
+    This action returns how many glyphs have their own advance width in the hmtx table, from
+    the hhea table. Glyphs numbered from this count up share the last
+    width.
+
+    Attribute: Returns The number of glyphs with their own width.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeFileInformation
+
+    TrueTypeFileInformation information
+    output information:GetHorizontalMetricCount()
+    */
+    action GetHorizontalMetricCount returns integer
+        return horizontalMetricCount
     end
 end

@@ -20,6 +20,7 @@ use Libraries.Interface.Controls.Charts.Graphics.Bar
         2. One or more numerical columns without a factor: Each column will have its own bar using its sum as the value.
         3. One or more numerical columns with a factor: The values associated with each factor will be in one bar group, containing a bar for each column.
         4. One column with two factors: The values associated with both factors will get one bar, they will be grouped by factor1 and colored by factor2.
+        5. One column with three factors: The chart is split into panels, one for each level of factor3 (see Chart:SeparateByPanel). Each panel is a bar chart like case 4, grouped by factor1 and colored by factor2, with the same groups in every panel and one shared scale and legend.
 
     Attribute: Authors Andreas Stefik, Gabriel Contreras, Hannah Williams, Tim Kluthe
 
@@ -75,6 +76,13 @@ class BarChartCreator is DataFrameChartCreator, ColumnInput, FactorInput
             DataFrameColumn factor2 = frame:GetColumn(GetFactor(1))
             DataFrameColumn column = frame:GetColumn(GetColumn(0))
             return CreateChart(factor1, factor2, column)
+
+        elseif columns = 1 and factors = 3
+            DataFrameColumn factor1 = frame:GetColumn(GetFactor(0))
+            DataFrameColumn factor2 = frame:GetColumn(GetFactor(1))
+            DataFrameColumn factor3 = frame:GetColumn(GetFactor(2))
+            DataFrameColumn column = frame:GetColumn(GetColumn(0))
+            return CreateChart(factor1, factor2, factor3, column)
 
         else
             alert("BarChartCreator does not support the number of column/factors that were selected")
@@ -575,6 +583,125 @@ class BarChartCreator is DataFrameChartCreator, ColumnInput, FactorInput
         chart:SetSeriesList(seriesList)
         chart:GetHorizontalPanel():NumericalOverrideLabels(numericalFactor1)
         return chart
+    end
+
+    /*
+        Builds a bar chart with one panel per level of factor3. Each panel holds a
+        group for every level of factor1 and, in each group, a bar for every level
+        of factor2, so every panel has the same slots; a combination with no rows
+        is a bar of 0.
+    */
+    private action CreateChart(DataFrameColumn factor1, DataFrameColumn factor2, DataFrameColumn factor3, DataFrameColumn column) returns BarChart
+        BarChart chart
+        if not column:IsNumberColumn()
+            alert("BarChartCreator does not support nonnumerical columns used with factors.")
+            return undefined
+        end
+
+        chart:SetLegendTitle(factor2:GetHeader())
+        chart:SetXAxisTitle(factor1:GetHeader())
+        chart:SetYAxisTitle(column:GetHeader())
+
+        Array<text> groupNames = GetFactorLevels(factor1)
+        Array<text> seriesNames = GetFactorLevels(factor2)
+        Array<text> panelNames = GetFactorLevels(factor3)
+
+        text separator = ""
+        separator = separator:GetTab()
+
+        HashTable<text, Series> seriesFactor
+        Array<Series> seriesList
+        integer s = 0
+        repeat while s < seriesNames:GetSize()
+            Series series
+            series:SetName(seriesNames:Get(s))
+            seriesFactor:Add(seriesNames:Get(s), series)
+            seriesList:Add(series)
+            s = s + 1
+        end
+
+        // Create every bar, even the empty ones, so each panel has the same slots.
+        HashTable<text, Bar> barFactor
+        Array<BarGroup> allGroups
+        integer p = 0
+        repeat while p < panelNames:GetSize()
+            integer g = 0
+            repeat while g < groupNames:GetSize()
+                BarGroup group
+                group:SetName(groupNames:Get(g))
+                group:SetPanel(panelNames:Get(p))
+                s = 0
+                repeat while s < seriesNames:GetSize()
+                    Bar innerBar
+                    innerBar:SetName(seriesNames:Get(s))
+                    innerBar:SetValue(0)
+                    group:AddBar(innerBar)
+                    Series barSeries = seriesFactor:GetValue(seriesNames:Get(s))
+                    barSeries:AddItem(innerBar)
+                    innerBar:SetSeries(barSeries)
+                    barFactor:Add(panelNames:Get(p) + separator + groupNames:Get(g) + separator + seriesNames:Get(s), innerBar)
+                    s = s + 1
+                end
+                allGroups:Add(group)
+                g = g + 1
+            end
+            p = p + 1
+        end
+
+        number max = 0
+        number min = 0
+        integer row = 0
+        repeat while row < column:GetSize()
+            if not column:IsUndefined(row) and not factor1:IsUndefined(row) and not factor2:IsUndefined(row) and not factor3:IsUndefined(row)
+                text name = factor3:GetAsText(row) + separator + factor1:GetAsText(row) + separator + factor2:GetAsText(row)
+                if barFactor:HasKey(name)
+                    Bar bar = barFactor:GetValue(name)
+                    number newValue = bar:GetValue() + column:GetAsNumber(row)
+                    bar:SetValue(newValue)
+                    if newValue > max
+                        max = newValue
+                    end
+                    if newValue < min
+                        min = newValue
+                    end
+                end
+            end
+            row = row + 1
+        end
+
+        integer k = 0
+        repeat while k < allGroups:GetSize()
+            BarGroup finishedGroup = allGroups:Get(k)
+            finishedGroup:RecalculateGroupValues()
+            chart:AddBarGroup(finishedGroup)
+            k = k + 1
+        end
+
+        SetScale(chart, min, max, 0, groupNames:GetSize())
+        chart:OverrideXLabelsWithText(groupNames)
+        chart:SetSeriesList(seriesList)
+        chart:GetHorizontalPanel():NumericalOverrideLabels(factor1:IsNumberColumn())
+        chart:SeparateByPanel(panelNames, panelNames:GetSize())
+        return chart
+    end
+
+    /*
+        Returns the levels of a factor, once each, in the order the column sorts them.
+    */
+    private action GetFactorLevels(DataFrameColumn factor) returns Array<text>
+        Array<text> levels
+        DataFrameColumn sorted = factor:Copy(true, true)
+        integer i = 0
+        repeat while i < sorted:GetSize()
+            if not sorted:IsUndefined(i)
+                text level = sorted:GetAsText(i)
+                if not levels:Has(level)
+                    levels:Add(level)
+                end
+            end
+            i = i + 1
+        end
+        return levels
     end
 
     private action SetScale(BarChart chart, number ymin, number ymax, number xmin, number xmax)

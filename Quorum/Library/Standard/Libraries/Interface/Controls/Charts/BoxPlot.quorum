@@ -18,6 +18,10 @@ use Libraries.Interface.Controls.Charts.Graphics.ChartDrawable
 use Libraries.Language.Errors.CastError
 use Libraries.System.Properties
 use Libraries.Interface.Controls.Charts.Graphics.PlotItem
+use Libraries.Interface.Controls.Charts.Comparisons.PlotComparison
+use Libraries.Interface.Controls.Charts.Comparisons.PlotGroupComparison
+use Libraries.Interface.Controls.Charts.Writers.BoxPlotWriter
+use Libraries.Interface.Controls.Charts.Graphics.ChartPoint
 
 /*
     The BoxPlot class is Chart object that inherits from Control and like other
@@ -146,7 +150,13 @@ class BoxPlot is Chart
                 Icon plotArea
                 plot:SetPlotArea(plotArea)
     
-                if IsSeparated()
+                if IsSeparatedByPanel()
+                    chartArea = GetSubChartArea(group:GetPanel())
+                    if chartArea = undefined
+                        chartArea = GetChartArea()
+                    end
+                    chartAreaName = chartArea:GetName()
+                elseif IsSeparated()
                     integer j = 0
                     repeat while j < GetNumberOfChartAreas()
                         if IsSeparatedBySeries()
@@ -427,7 +437,9 @@ class BoxPlot is Chart
                 else
                     plotDescription = plotDescription + ", "
                 end
-                if IsSeparated() 
+                if IsSeparatedByPanel()
+                    plotDescription = plotDescription + (k+1) + " of " + group:GetSize() + " plots inside " + groupname + " group in " + chartAreaName + "."
+                elseif IsSeparated() 
                     if IsSeparatedBySeries()
                         plotDescription = plotDescription + (i+1) + " of " + plotGroups:GetSize() + " plots inside " + chartAreaName + " chart area."
                     elseif IsSeparatedByFactor()
@@ -471,6 +483,11 @@ class BoxPlot is Chart
             // Area covering entire group panel
             group:SetName(group:GetName() + " group, ")
             group:SetDescription((i+1) + " of " + plotGroups:GetSize() + " groups, has " + group:GetSize() + " box plots.")
+            if IsSeparatedByPanel() and chartArea not= GetChartArea()
+                integer position = chartArea:GetChartAreaItems():GetSize()
+                group:SetDescription((position+1) + " of " + GetNumberOfPlotGroupsInPanel(group:GetPanel()) + " groups in " + chartAreaName + ", has " + group:GetSize() + " box plots.")
+                chartArea:AddChartAreaItem(group)
+            end
             group:SetInputGroup("Chart")
             group:SetFocusable(true)
             group:SetAccessibilityCode(parent:Item:CHART_SECTION)
@@ -507,6 +524,21 @@ class BoxPlot is Chart
             end
             AddChartAreaInstructions(GetChartArea():GetDescription())
         end
+    end
+
+    /*
+        Returns the number of plot groups whose panel name is the given name.
+    */
+    private action GetNumberOfPlotGroupsInPanel(text panelName) returns integer
+        integer count = 0
+        integer i = 0
+        repeat while i < plotGroups:GetSize()
+            if plotGroups:Get(i):GetPanel() = panelName
+                count = count + 1
+            end
+            i = i + 1
+        end
+        return count
     end
 
     private action CheckIfInteger(number value) returns boolean
@@ -611,14 +643,14 @@ ApplySelectionBoxAroundItem(temp, 5)
             PlotItem plotItem = cast(PlotItem, item)
             ApplySelectionBoxAroundItem(item, 5)
             if not ShowAnnotations()
-                ShowSelectionAnnotation(item," " + plotItem:GetPlotValue()+" ",item:GetWidth() + 2, item:GetHeight()/2-20)
+                ShowSelectionAnnotation(item," " + FormatSelectionValue(GetHorizontalFlag(), plotItem:GetPlotValue(), "" + plotItem:GetPlotValue()) + " ",item:GetWidth() + 2, item:GetHeight()/2-20)
             end
         elseif item is ChartPoint
             // outliers
             ChartPoint outlierPoint = cast(ChartPoint, item)
 ApplySelectionBoxAroundItem(item, 6)
             if not ShowAnnotations()
-                ShowSelectionAnnotation(item," " + outlierPoint:GetOutlierValue()+" ",15,15)
+                ShowSelectionAnnotation(item," " + FormatSelectionValue(GetHorizontalFlag(), outlierPoint:GetOutlierValue(), "" + outlierPoint:GetOutlierValue()) + " ",15,15)
             end
             else
                 parent:Chart:OnSelectionChange(item)
@@ -771,6 +803,9 @@ ApplySelectionBoxAroundItem(item, 6)
         Sets the x axis maximum for the box plot. Max and min value will track the highest 
         and lowest values and limit the axis controls to not pass that value.
 
+        On a clamped axis (call SetXAxisClamped(true) first) the maximum can
+        be inside the data, and the plots are cut there.
+
         Attribute: Parameter max the value of the x axis maximum.
     */ 
     action SetXAxisMaximum(number max)
@@ -781,7 +816,7 @@ ApplySelectionBoxAroundItem(item, 6)
             if showOutliers
                 currXmax = maxOutlierValue
             end
-            if max >= currXmax
+            if max >= currXmax or IsXAxisClamped()
                 parent:Chart:SetXAxisMaximum(max)
             else
                 output "X-axis maximum cannot be below the highest plot value: " + currXmax
@@ -791,6 +826,9 @@ ApplySelectionBoxAroundItem(item, 6)
     /* 
         Sets the x axis minimum for the box plot. Max and min value will track the highest 
         and lowest values and limit the axis controls to not pass that value.
+
+        On a clamped axis (call SetXAxisClamped(true) first) the minimum can
+        be inside the data, and the plots are cut there.
 
         Attribute: Parameter min the value of the x axis minimum.
     */
@@ -802,7 +840,7 @@ ApplySelectionBoxAroundItem(item, 6)
             if showOutliers
                 currXmin = minOutlierValue
             end
-            if min <= currXmin
+            if min <= currXmin or IsXAxisClamped()
                 parent:Chart:SetXAxisMinimum(min)
             else
                 output "X-axis minimum cannot be above the lowest plot value: " + currXmin
@@ -812,6 +850,9 @@ ApplySelectionBoxAroundItem(item, 6)
     /* 
         Sets the y axis maximum for the box plot. Max and min value will track the highest 
         and lowest values and limit the axis controls to not pass that value.
+
+        On a clamped axis (call SetYAxisClamped(true) first) the maximum can
+        be inside the data, and the plots are cut there.
 
         Attribute: Parameter max the value of the y axis maximum.
     */
@@ -823,7 +864,7 @@ ApplySelectionBoxAroundItem(item, 6)
             if showOutliers
                 currYmax = maxOutlierValue
             end
-            if max >= currYmax
+            if max >= currYmax or IsYAxisClamped()
                 parent:Chart:SetYAxisMaximum(max)
             else
                 output "Y-axis maximum cannot be below highest plot maximum value: " + currYmax
@@ -833,6 +874,9 @@ ApplySelectionBoxAroundItem(item, 6)
     /* 
         Sets the y axis minimum for the box plot. Max and min value will track the highest 
         and lowest values and limit the axis controls to not pass that value.
+
+        On a clamped axis (call SetYAxisClamped(true) first) the minimum can
+        be inside the data, and the plots are cut there.
 
         Attribute: Parameter min the value of the y axis minimum.
     */
@@ -844,7 +888,7 @@ ApplySelectionBoxAroundItem(item, 6)
             if showOutliers
                 currYmin = minOutlierValue
             end
-            if min <= currYmin
+            if min <= currYmin or IsYAxisClamped()
                 parent:Chart:SetYAxisMinimum(min)
             else
                 output "Y-axis minimum cannot be above the lowest plot value: " + currYmin
@@ -915,7 +959,16 @@ ApplySelectionBoxAroundItem(item, 6)
             GetLegend():GenerateInfoTree(me, chartArea, yAxis, xAxis)
         end
         
-        if IsSeparated()
+        if IsSeparatedByPanel()
+            LinkPanelNavigation(summary, "groups")
+            integer g = 0
+            repeat while g < plotGroups:GetSize()
+                PlotGroup panelGroup = plotGroups:Get(g)
+                panelGroup:SetDisplayName(panelGroup:GetName())
+                AddPlots(summary, panelGroup, panelGroup:GetPlots())
+                g = g + 1
+            end
+        elseif IsSeparated()
             //Chart Areas
             integer subAreaCount = GetLegend():GetSeriesList():GetSize()
             if GetNumberOfChartAreas() > 0

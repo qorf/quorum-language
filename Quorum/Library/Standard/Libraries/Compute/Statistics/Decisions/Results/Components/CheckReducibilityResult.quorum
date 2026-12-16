@@ -1,0 +1,69 @@
+package Libraries.Compute.Statistics.Decisions.Results.Components
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CheckReducibilityResult class is the result of Bartlett's test of
+    sphericity.
+
+    Bartlett's test of sphericity: whether the variables' correlation matrix
+    differs from the identity, so that principal components can summarize
+    them. From the standard library's CheckReducibility. The first step of a
+    principal component analysis's sequence.
+
+    The model's significance: chi-squared, with p(p - 1)/2 degrees of
+    freedom, and its p-value.
+
+    A TestResultListener receives it in VisitCheckReducibility.
+
+    How a design leads here:
+        - the variables: two or more numerical inputs and no output, so
+          Choose picks a principal component analysis
+          (PRINCIPAL_COMPONENTS);
+        - the sequence: Bartlett's test runs first, before the analysis,
+          unless IncludeAssumptionChecks(false); it is the analysis's
+          first child (GetBefore).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Components.CheckReducibilityResult
+
+    // an imaginary study's data: Reading, Writing, Math and Science are numerical scores
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddNumericalInput("Reading")
+    design:AddNumericalInput("Writing")
+    design:AddNumericalInput("Math")
+    design:AddNumericalInput("Science")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    TestResult first = result:GetBefore():Get(0)
+    CheckReducibilityResult bartlett = cast(CheckReducibilityResult, first)
+    output "chi-squared = " + bartlett:GetStatistic() + ", p = " + bartlett:GetModelSignificance()
+*/
+class CheckReducibilityResult is TestResult
+
+    /* Returns Bartlett's test in APA style, as a step before a principal component analysis. */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if not HasModelSignificance()
+            return ""
+        end
+        text statistics = ", χ²(" + apa:Whole(GetDegreesOfFreedom()) + ") = " + apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance())
+        if apa:IsSignificant(GetModelSignificance())
+            return "Bartlett's test of sphericity was significant" + statistics + ", so the variables were correlated enough to summarize with components."
+        end
+        return "Bartlett's test of sphericity was not significant" + statistics + ", so the variables may not be correlated enough to summarize with components."
+    end
+
+    /* Calls the listener's VisitCheckReducibility. */
+    action Visit(TestResultListener listener)
+        listener:VisitCheckReducibility(me)
+    end
+end

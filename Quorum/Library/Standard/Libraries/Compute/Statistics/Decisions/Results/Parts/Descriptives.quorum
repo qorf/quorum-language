@@ -1,0 +1,150 @@
+package Libraries.Compute.Statistics.Decisions.Results.Parts
+
+use Libraries.Compute.Math
+use Libraries.Compute.Vector
+
+/*
+    The Descriptives class holds the descriptive statistics of one set of
+    values: a group of an input, a cell of a factorial design, a measurement
+    of a repeated input, or a whole variable. It has its name and, where the
+    test computed them, its size, mean, standard deviation, variance, median
+    and first and third quartiles. A value the test didn't compute is NaN.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.Descriptives
+
+    Descriptives group
+    group:SetName("Tutor")
+    group:SetSize(10)
+    group:SetMean(84.2)
+    output group:GetName() + ": " + group:GetMean()
+*/
+class Descriptives
+    text name = ""
+    number size = 0
+    number mean = 0
+    number standardDeviation = 0
+    number variance = 0
+    number median = 0
+    number lowerQuartile = 0
+    number upperQuartile = 0
+
+    on create
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        size = notANumber
+        mean = notANumber
+        standardDeviation = notANumber
+        variance = notANumber
+        lowerQuartile = notANumber
+        upperQuartile = notANumber
+        median = notANumber
+    end
+
+    action SetName(text value)
+        name = value
+    end
+
+    /*
+        This action sets the name and computes the size, mean, variance and
+        standard deviation of some values. The variance divides by n - 1,
+        so it needs two or more values; with one, only the mean is set, and
+        with none, only the size.
+
+        Attribute: Parameter label The name.
+
+        Attribute: Parameter values The values.
+    */
+    action Calculate(text label, Vector values)
+        name = label
+        integer n = values:GetSize()
+        size = n
+        if n = 0
+            return now
+        end
+        mean = values:Mean()
+        if n > 1
+            number squares = 0
+            integer i = 0
+            repeat while i < n
+                number deviation = values:Get(i) - mean
+                squares = squares + deviation * deviation
+                i = i + 1
+            end
+            variance = squares / (n - 1)
+            Math math
+            standardDeviation = math:SquareRoot(variance)
+        end
+    end
+
+    action SetSize(number value)
+        size = value
+    end
+
+    action SetMean(number value)
+        mean = value
+    end
+
+    action SetStandardDeviation(number value)
+        standardDeviation = value
+    end
+
+    action SetVariance(number value)
+        variance = value
+    end
+
+    action SetMedian(number value)
+        median = value
+    end
+
+    /* Returns the group's name (a level, a column or "difference"). */
+    action GetName returns text
+        return name
+    end
+
+    /* Returns how many values the group has, or NaN. */
+    action GetSize returns number
+        return size
+    end
+
+    /* Returns the mean, or NaN. */
+    action GetMean returns number
+        return mean
+    end
+
+    /* Returns the standard deviation, or NaN. */
+    action GetStandardDeviation returns number
+        return standardDeviation
+    end
+
+    /* Returns the variance, or NaN. */
+    action GetVariance returns number
+        return variance
+    end
+
+    /* Returns the median, or NaN. */
+    action GetMedian returns number
+        return median
+    end
+
+    /* Sets the first and third quartiles (R's default, type 7), for the interquartile range. */
+    action SetQuartiles(number lower, number upper)
+        lowerQuartile = lower
+        upperQuartile = upper
+    end
+
+    /* Returns the first quartile, or NaN if not computed. */
+    action GetLowerQuartile returns number
+        return lowerQuartile
+    end
+
+    /* Returns the third quartile, or NaN if not computed. */
+    action GetUpperQuartile returns number
+        return upperQuartile
+    end
+
+    /* Returns the interquartile range, the third quartile minus the first, or NaN. */
+    action GetInterquartileRange returns number
+        return upperQuartile - lowerQuartile
+    end
+end

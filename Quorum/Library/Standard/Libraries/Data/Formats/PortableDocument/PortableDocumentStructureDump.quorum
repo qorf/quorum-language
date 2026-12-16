@@ -1,0 +1,200 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Language.Support.TextBuilder
+
+/*
+    PortableDocumentStructureDump writes a tagged PDF file's structure tree
+    as indented text, one node to a line, to check how a file is tagged:
+    each element's type and the properties a screen reader uses, and each
+    piece of marked content with its text, if the text was read. A figure
+    with no alternate description says "no Alt".
+
+    For example:
+    StructTreeRoot
+      Document
+        H1 page 1
+          MCID 0 page 1 [A Bunny]
+        Figure no Alt page 1
+          MCID 2 page 1
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureReader
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureTree
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureDump
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentReader reader
+    if reader:Read(file)
+        PortableDocumentStructureReader structure
+        structure:SetContentRead(true)
+        PortableDocumentStructureTree tree = structure:Read(reader)
+        if tree not= undefined
+            PortableDocumentStructureDump dump
+            tree:Walk(dump)
+            output dump:GetText()
+        end
+    end
+*/
+class PortableDocumentStructureDump is PortableDocumentStructureListener
+    TextBuilder builder
+    integer depth = 0
+    PortableDocumentConstants pdf
+
+    /*
+        Returns the text written so far.
+
+        Attribute: Returns The dump.
+    */
+    action GetText returns text
+        return builder:ToText()
+    end
+
+    /*
+        Clears the text, to walk another tree.
+    */
+    action Empty
+        TextBuilder fresh
+        builder = fresh
+        depth = 0
+    end
+
+    /*
+        Writes the tree's line and indents what follows.
+
+        Attribute: Parameter tree The structure tree.
+        Attribute: Returns Always true, to walk the top elements.
+    */
+    action EnterStructureTree(PortableDocumentStructureTree tree) returns boolean
+        Line(tree:GetKindName())
+        depth = depth + 1
+        return true
+    end
+
+    /*
+        Ends the indent the tree began.
+
+        Attribute: Parameter tree The structure tree.
+    */
+    action ExitStructureTree(PortableDocumentStructureTree tree)
+        depth = depth - 1
+    end
+
+    /*
+        Writes the element's line, with its type and properties, and indents
+        what follows.
+
+        Attribute: Parameter element The element.
+        Attribute: Returns Always true, to walk the element's children.
+    */
+    action EnterElement(PortableDocumentStructureElement element) returns boolean
+        Line(Describe(element))
+        depth = depth + 1
+        return true
+    end
+
+    /*
+        Ends the indent the element began.
+
+        Attribute: Parameter element The element.
+    */
+    action ExitElement(PortableDocumentStructureElement element)
+        depth = depth - 1
+    end
+
+    /*
+        Writes the content's line: its MCID, its page, the object it is in if
+        it is not in the page's own content, and its text if read.
+
+        Attribute: Parameter content The marked content.
+        Attribute: Returns Always true.
+    */
+    action EnterMarkedContent(PortableDocumentMarkedContent content) returns boolean
+        text line = pdf:KEY_MARKED_CONTENT_IDENTIFIER + " " + content:GetIdentifier() + PageOf(content)
+        if content:GetStreamObjectNumber() >= 0
+            line = line + " in object " + content:GetStreamObjectNumber()
+        end
+        if not content:GetContentText():IsEmpty()
+            line = line + " [" + content:GetContentText() + "]"
+        end
+        Line(line)
+        return true
+    end
+
+    /*
+        Writes the reference's line: OBJR, the object's type if known, its
+        object number and its page.
+
+        Attribute: Parameter reference The object reference.
+        Attribute: Returns Always true.
+    */
+    action EnterObjectReference(PortableDocumentObjectReference reference) returns boolean
+        text line = pdf:NAME_OBJECT_REFERENCE
+        if not reference:GetObjectType():IsEmpty()
+            line = line + " " + reference:GetObjectType()
+        end
+        Line(line + " object " + reference:GetObjectNumber() + PageOf(reference))
+        return true
+    end
+
+    /*
+        An element's line: its type, its standard type if the role map gives
+        a different one, its alternate description (or "no Alt" for a figure
+        without one), its replacement text (ActualText), its language, its
+        title and its page.
+
+        Attribute: Parameter element The element.
+        Attribute: Returns The line, without indenting.
+    */
+    private action Describe(PortableDocumentStructureElement element) returns text
+        text line = element:GetType()
+        if element:GetStandardType() not= element:GetType()
+            line = line + " (" + element:GetStandardType() + ")"
+        end
+        if element:HasAlternateDescription()
+            line = line + " " + pdf:KEY_ALTERNATE_DESCRIPTION + " [" + element:GetAlternateDescription() + "]"
+        elseif element:GetStandardType() = pdf:NAME_FIGURE
+            line = line + " no " + pdf:KEY_ALTERNATE_DESCRIPTION
+        end
+        if element:HasActualText()
+            line = line + " " + pdf:KEY_ACTUAL_TEXT + " [" + element:GetActualText() + "]"
+        end
+        if not element:GetLanguage():IsEmpty()
+            line = line + " " + pdf:KEY_LANGUAGE + " " + element:GetLanguage()
+        end
+        if not element:GetTitle():IsEmpty()
+            line = line + " " + pdf:KEY_TITLE + " [" + element:GetTitle() + "]"
+        end
+        return line + PageOf(element)
+    end
+
+    /*
+        The words that give a node's page, such as " page 2".
+
+        Attribute: Parameter node The node.
+        Attribute: Returns The words, or an empty text if the page is not known.
+    */
+    private action PageOf(PortableDocumentStructureNode node) returns text
+        if node:GetPageNumber() > 0
+            return " page " + node:GetPageNumber()
+        end
+        return ""
+    end
+
+    /*
+        Adds one line, indented two spaces for each level of depth.
+
+        Attribute: Parameter value The line's text.
+    */
+    private action Line(text value)
+        integer i = 0
+        repeat while i < depth
+            builder:Append("  ")
+            i = i + 1
+        end
+        builder:Append(value)
+        builder:Append(value:GetLineFeed())
+    end
+end

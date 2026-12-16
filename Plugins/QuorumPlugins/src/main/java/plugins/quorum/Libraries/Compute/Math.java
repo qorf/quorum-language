@@ -125,6 +125,13 @@ public class Math {
     public double RaiseToPower(double value, double power){ 
         return java.lang.Math.pow(value, power); 
     }
+
+    // e to a power, with exp rather than pow(e, power): e itself is rounded,
+    // and pow(e, power) magnifies that by the power (by 1e-14 or more for
+    // powers in the hundreds, as in the normal distribution's far tails)
+    public double RaiseNaturalNumberToPower(double power){
+        return java.lang.Math.exp(power);
+    }
     
     public double DegreesToRadians(double value){
         return java.lang.Math.toRadians(value);

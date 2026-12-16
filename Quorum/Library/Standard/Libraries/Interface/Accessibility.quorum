@@ -1,5 +1,6 @@
 package Libraries.Interface
 
+use Libraries.Interface.Controls.TextBox
 use Libraries.Interface.Item
 use Libraries.Interface.Events.FocusEvent
 use Libraries.Interface.Events.SelectionEvent
@@ -14,6 +15,13 @@ use Libraries.Interface.Controls.Button
 use Libraries.Interface.Controls.ToggleButton
 use Libraries.Interface.Controls.TextField
 use Libraries.Interface.Events.ProgressBarValueChangedEvent
+use Libraries.Interface.Events.SliderChangedEvent
+use Libraries.Interface.Controls.Tooltip
+use Libraries.Interface.Controls.ComboBox
+use Libraries.Interface.Controls.ColorWell
+use Libraries.Interface.Controls.Calendar
+use Libraries.Interface.Controls.PopupMenu
+use Libraries.Interface.Controls.Tab
 use Libraries.Containers.Iterator
 use Libraries.Containers.Array
 use Libraries.Interface.Selections.ButtonGroupSelection
@@ -22,7 +30,7 @@ use Libraries.Interface.Controls.TreeTableCell
 use Libraries.Interface.Controls.ListItem
 use Libraries.Interface.Selections.ListSelection
 use Libraries.Interface.Selections.SpreadsheetSelection
-use Libraries.Interface.Controls.Cell
+use Libraries.Interface.Controls.Spreadsheet
 use Libraries.Interface.Controls.TreeItem
 use Libraries.Interface.Selections.TreeSelection
 use Libraries.Interface.Controls.MenuItem
@@ -45,6 +53,9 @@ use Libraries.Interface.Selections.TabPaneSelection
 class Accessibility
     GameStateManager manager
     Item lastFocused = undefined
+    // The focused item and its active part the last time they were checked.
+    Item activeOwner = undefined
+    Item lastActive = undefined
 
     /*
         This action indicates that an item had its name changed.
@@ -86,6 +97,70 @@ class Accessibility
             
             lastFocused = focus
         end
+        UpdateActiveDescendant()
+    end
+
+    /*
+        This action checks the active part of the focused item (its
+        GetActiveDescendant, such as a combo box's highlighted row) and calls
+        ActiveDescendantChanged when the part changes. Update calls it each
+        frame, after any focus change, so a platform that overrides Update
+        calls it too. A new focus that has no active part is left to
+        FocusChanged.
+
+        Attribute: Example
+        use Libraries.Interface.Accessibility
+
+        Accessibility accessibility
+        accessibility:UpdateActiveDescendant()
+    */
+    action UpdateActiveDescendant
+        Item focus = manager:GetFocus()
+        Item active = undefined
+        if focus not= undefined
+            active = focus:GetActiveDescendant()
+        end
+
+        boolean changed = false
+        if focus not= activeOwner
+            if active not= undefined
+                changed = true
+            end
+        elseif active not= lastActive
+            changed = true
+        end
+
+        activeOwner = focus
+        lastActive = active
+        if changed and focus not= undefined
+            ActiveDescendantChanged(focus, active)
+        end
+    end
+
+    /*
+        This action indicates that the active part of the focused item changed,
+        such as the row a combo box highlights as the arrow keys move. The
+        keyboard focus stays on the item, but a platform that supports active
+        parts overrides this to point the screen reader at the part, so it
+        reads what the keys just changed, as ARIA's active descendant does. It
+        does nothing here. When the active part is undefined, the item no
+        longer has one, and the screen reader goes back to the item itself.
+
+        Attribute: Parameter focus The focused item.
+        Attribute: Parameter active The item's new active part, or undefined.
+
+        Attribute: Example
+        use Libraries.Interface.Accessibility
+        use Libraries.Interface.Controls.ComboBox
+
+        Accessibility accessibility
+        ComboBox sizes
+        sizes:Add("Small")
+        sizes:Open()
+        sizes:MoveHighlight(1)
+        accessibility:ActiveDescendantChanged(sizes, sizes:GetActiveDescendant())
+    */
+    action ActiveDescendantChanged(Item focus, Item active)
     end
 
     /*
@@ -94,6 +169,116 @@ class Accessibility
         Attribute: Parameter progress the progress bar that had its value updated.
     */
     blueprint action ProgressBarValueChanged(ProgressBarValueChangedEvent progress)
+
+    /*
+        This action indicates that a slider's value changed. It does nothing
+        here, so platforms that don't support sliders yet need no change; a
+        platform that does, such as the Mac, overrides it to send the new
+        value to the screen reader.
+
+        Attribute: Parameter event The slider and its old and new values.
+    */
+    action SliderValueChanged(SliderChangedEvent event)
+    end
+
+    /*
+        This action indicates that a control's tooltip opened. It does nothing
+        here, so platforms that don't support tooltips yet need no change; a
+        platform that does, such as the Mac, overrides it to give the screen
+        reader the tooltip and tie it to its control.
+
+        Attribute: Parameter tooltip The tooltip that opened. Its GetOwner is the control.
+    */
+    action TooltipShown(Tooltip tooltip)
+    end
+
+    /*
+        This action indicates that a control's tooltip is about to close. It does
+        nothing here; a platform that supports tooltips overrides it.
+
+        Attribute: Parameter tooltip The tooltip that is closing. Its GetOwner is still the control.
+    */
+    action TooltipHidden(Tooltip tooltip)
+    end
+
+    /*
+        This action indicates that a combo box's list opened. It does nothing
+        here; a platform that supports combo boxes overrides it, such as to
+        mark the combo box expanded.
+
+        Attribute: Parameter box The combo box whose list opened.
+    */
+    action ComboBoxOpened(ComboBox box)
+    end
+
+    /*
+        This action indicates that a tab pane's selected tab changed. It does
+        nothing here; a platform that marks tabs overrides it.
+
+        Attribute: Parameter tab The tab now selected, or undefined.
+    */
+    action TabSelected(Tab tab)
+    end
+
+    /*
+        This action indicates that a popup menu opened. It does nothing here; a
+        platform that marks the control that opened it overrides it.
+
+        Attribute: Parameter menu The popup menu.
+        Attribute: Parameter opener The item that had the focus when it opened, or undefined.
+    */
+    action PopupMenuOpened(PopupMenu menu, Item opener)
+    end
+
+    /*
+        This action indicates that a popup menu closed. It does nothing here.
+
+        Attribute: Parameter menu The popup menu.
+        Attribute: Parameter opener The item that had the focus when it opened, or undefined.
+    */
+    action PopupMenuClosed(PopupMenu menu, Item opener)
+    end
+
+    /*
+        This action indicates that a combo box's list closed. It does nothing
+        here; a platform that supports combo boxes overrides it.
+
+        Attribute: Parameter box The combo box whose list closed.
+    */
+    action ComboBoxClosed(ComboBox box)
+    end
+
+    /*
+        This action indicates that a color well's color changed. It does nothing
+        here; a platform that supports color wells overrides it to give the
+        screen reader the new color's words.
+
+        Attribute: Parameter well The color well whose color changed.
+    */
+    action ColorWellChanged(ColorWell well)
+    end
+
+    /*
+        This action indicates that a calendar changed: the day the keys are on
+        moved, the month shown changed, or a day was chosen. It does nothing
+        here; a platform that supports calendars overrides it to refresh the
+        days and move its focus to the current day.
+
+        Attribute: Parameter calendar The calendar that changed.
+    */
+    action CalendarChanged(Calendar calendar)
+    end
+
+    /*
+        This action indicates that a spreadsheet changed: its values, its
+        size, what is on screen, or the selection. It does nothing here; a
+        platform that supports spreadsheets overrides it to read the cells
+        on screen again and move its focus to the current cell.
+
+        Attribute: Parameter sheet The spreadsheet that changed.
+    */
+    action SpreadsheetChanged(Spreadsheet sheet)
+    end
 
     blueprint action TextSelectionChanged(TextBoxSelection selection)
 
@@ -116,7 +301,8 @@ class Accessibility
             TextSelectionChanged(textSelection)
 
         elseif selection is TabPaneSelection
-            // Do TabPane things
+            TabPaneSelection tabSelection = cast(TabPaneSelection, selection)
+            TabSelected(tabSelection:GetTab())
         elseif selection is MenuSelection
             
             MenuSelection menuSelection = cast(MenuSelection, selection)
@@ -146,11 +332,12 @@ class Accessibility
             end
 
         elseif selection is SpreadsheetSelection
+            // A spreadsheet's cells aren't items: its platform kit or
+            // provider reads them, and is told the selection moved.
             SpreadsheetSelection tableSelection = cast(SpreadsheetSelection, selection)
-            if not tableSelection:IsEmpty()
-                Cell cell = tableSelection:Get()
-
-                Select(cell)
+            Spreadsheet sheet = tableSelection:GetSpreadsheet()
+            if sheet not= undefined
+                SpreadsheetChanged(sheet)
             end
         elseif selection is ListSelection
             ListSelection listSelection = cast(ListSelection, selection)
@@ -372,4 +559,20 @@ class Accessibility
             dependent.
     */
     blueprint action IsScreenReaderListening returns boolean
+
+    /*
+        This action indicates that the structure or styles of part of a text
+        box's text changed: its headings, lists, links, bold text and so on,
+        which the box gives through GetAccessibleStructure. It does nothing
+        here; a platform that reports text structure to screen readers
+        overrides it to update the part that changed.
+
+        Attribute: Parameter box The text box.
+        Attribute: Parameter startIndex The index of the first character whose
+        structure may have changed.
+        Attribute: Parameter endIndex The index just after the last such
+        character.
+    */
+    action StructureChanged(TextBox box, integer startIndex, integer endIndex)
+    end
 end

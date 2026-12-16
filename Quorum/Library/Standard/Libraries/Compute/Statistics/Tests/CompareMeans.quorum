@@ -9,7 +9,6 @@ use Libraries.Compute.Statistics.Inputs.FactorInput
 use Libraries.Compute.Statistics.Distributions.NormalDistribution
 use Libraries.Compute.Statistics.Distributions.VarianceRatioDistribution
 use Libraries.Compute.Statistics.Distributions.HeavyTailNormalDistribution
-use Libraries.Compute.Statistics.Distributions.StudentizedRangeDistribution
 use Libraries.Compute.Statistics.Distributions.ClassificationDistribution
 use Libraries.Compute.Statistics.Calculations.Summarize
 use Libraries.Compute.Statistics.Calculations.Mean
@@ -237,6 +236,14 @@ class CompareMeans is StatisticalTest
         end
     end
 
+    // A factor's name added to a list of names, separated by " and ".
+    private action AddFactorName(text names, text name) returns text
+        if names = ""
+            return name
+        end
+        return names + " and " + name
+    end
+
     private action RunTest(DataFrame frame)
         needToProcessData = false
         parametric = (assumeNormalDistribution or defaultDistributionAssumption) and not ranked
@@ -244,6 +251,23 @@ class CompareMeans is StatisticalTest
 
         if numberOfSamples < 1
             alert("A CompareMeans calculation must include at least one sample.")
+        end
+        // One sample is a one-sample test only without factors: a factor with one level has nothing to compare
+        if numberOfSamples = 1 and design not= undefined
+            text factorNames = ""
+            integer f = 0
+            repeat while f < design:GetBetweenSubjectsFactors():GetSize()
+                factorNames = AddFactorName(factorNames, design:GetBetweenSubjectsFactors():Get(f))
+                f = f + 1
+            end
+            f = 0
+            repeat while f < design:GetWithinSubjectsFactors():GetSize()
+                factorNames = AddFactorName(factorNames, design:GetWithinSubjectsFactors():Get(f))
+                f = f + 1
+            end
+            if factorNames not= ""
+                alert("Comparing means across " + factorNames + " needs two or more groups, but the data have one (" + groups:CopyToKeyArray():Get(0) + ").")
+            end
         end
 
         if parametric
@@ -513,6 +537,7 @@ class CompareMeans is StatisticalTest
                     result:SetInformation("difference","variance", diffVar)
                     result:SetInformation("difference","sd", math:SquareRoot(diffVar))
                     result:SetInformation("proposed","mean", userMean)
+                    result:SetDifferenceLevels(group1Text, group2Text)
                     result:SetFormalTestName("Paired t-test")
                     result:SetGroupsFrame(groupFrame)
                     result:SetExperimentalDesign(design)
@@ -755,7 +780,7 @@ class CompareMeans is StatisticalTest
                 // compute statistics
                 DataFrame newFrame = designFrame:Copy()
     
-                // Within Subjects ANOVA
+                // The within-subjects design, for Mauchly's test
                 ExperimentalDesign wDesign
                 if design:GetSubjectIdentifier() not= "" // Add Subject Factor
                     wDesign:AddSubjectIdentifier(design:GetSubjectIdentifier())
@@ -770,13 +795,6 @@ class CompareMeans is StatisticalTest
                     wDesign:AddDependentVariable(design:GetDependentVariables():Get(i))
                     i = i + 1
                 end
-                CompareMeans within
-                within:SetExperimentalDesign(wDesign)
-                within:TestVarianceAssumption(false)
-                within:TestPairwise(false)
-                within:CompareSeveralRelatedMeans(newFrame) // force n-sample test even if only 2 measurements
-                CompareMeansResult withinResult = within:GetResult()
-
                 // Mauchly's Test
                 CompareVariancesResult vResult
 
@@ -831,26 +849,34 @@ class CompareMeans is StatisticalTest
                 HashTable<text, number> dfErrors
                 HashTable<text, text> factorToError // Links each factor to the error term to be used in statistic computation
                 
-                Array<text> withinSources = withinResult:GetSources()
                 Array<text> betweenSources = betweenResult:GetSources()
 
-                // Get initial error terms using within anova
-                i = 0 
-                repeat while i < withinSources:GetSize()
-                    text source = withinSources:Get(i)
-                    HashTable<text, number> info = withinResult:GetInformation():GetValue(source)
-                    if info:HasKey("error ss")
-                        ssErrors:Add(source, info:GetValue("error ss")+info:GetValue("ss"))
-                        dfErrors:Add(source, info:GetValue("error df")+info:GetValue("df"))            
-                    end
-                    if source = design:GetSubjectIdentifier()
-                        ssErrors:Add(source, info:GetValue("ss"))
-                        dfErrors:Add(source, info:GetValue("df")) 
+                // The error terms, from the residual cross products Mauchly's test
+                // computes after the between-subjects model (as car and afex do):
+                // the subjects' term, for the between-subjects effects, and each
+                // within-subjects effect's. The effects' sums of squares come from
+                // the between-subjects ANOVA above, which has every factor.
+                Array<text> withinSources
+                withinSources:Add(design:GetSubjectIdentifier())
+                Array<text> sphericitySources = vResult:GetSources()
+                i = 0
+                repeat while i < sphericitySources:GetSize()
+                    text sphericitySource = sphericitySources:Get(i)
+                    if vResult:GetInformation():GetValue(sphericitySource):HasKey("error ss")
+                        withinSources:Add(sphericitySource)
                     end
                     i = i + 1
                 end
+                i = 0
+                repeat while i < withinSources:GetSize()
+                    text source = withinSources:Get(i)
+                    HashTable<text, number> errorInfo = vResult:GetInformation():GetValue(source)
+                    ssErrors:Add(source, errorInfo:GetValue("error ss"))
+                    dfErrors:Add(source, errorInfo:GetValue("error df"))
+                    i = i + 1
+                end
                    
-                // Update error terms using between anova and add to total
+                // Link each effect to its error term and add it to the total
                 number ssTotal = 0
                 number dfTotal = 0 
                 i = 0 
@@ -863,7 +889,7 @@ class CompareMeans is StatisticalTest
                             number df = info:GetValue("df")
                             ssTotal = ssTotal + ss
                             dfTotal = dfTotal + df
-                            factorToError:Add(source, UpdateAndGetErrorTerm(ssErrors, dfErrors, source, ss,  df)) 
+                            factorToError:Add(source, GetErrorTerm(source))
                         end       
                     end
                     i = i + 1
@@ -895,8 +921,8 @@ class CompareMeans is StatisticalTest
                 i = 0 
                 repeat while i < withinSources:GetSize()
                     text source = withinSources:Get(i)
-                    HashTable<text, number> info = withinResult:GetInformation():GetValue(source)
-                    if info:HasKey("error ss") and not dfFactors:HasKey(source)
+                    if source not= design:GetSubjectIdentifier() and betweenResult:GetInformation():HasKey(source) and not dfFactors:HasKey(source)
+                        HashTable<text, number> info = betweenResult:GetInformation():GetValue(source)
                         number ssFactor = info:GetValue("ss")
                         number dfFactor = info:GetValue("df")
                         ssResiduals = ssErrors:GetValue(source)
@@ -906,7 +932,7 @@ class CompareMeans is StatisticalTest
                         number meanSSResiduals = ssResiduals / dfResiduals
                         fDistribution:Setup(dfFactor, dfResiduals)
                         number f = meanSSFactor / meanSSResiduals
-                        number p = 1.0 - fDistribution:CumulativeDistribution(f)
+                        number p = fDistribution:Survival(f)
                         if p <= GetSignificanceLevel()
                             significantWithin = true
                         end
@@ -944,19 +970,22 @@ class CompareMeans is StatisticalTest
                         if vResult:GetInformation():HasKey(source) and vResult:GetInformation():GetValue(source):HasKey("p")
                             number pval = vResult:GetInformation():GetValue(source):GetValue("p")
                             result:SetInformation(source,"sphericity p", pval)
+                            if vResult:GetInformation():GetValue(source):HasKey("W")
+                                result:SetInformation(source, "mauchly w", vResult:GetInformation():GetValue(source):GetValue("W"))
+                            end
         
                             number dfn = result:GetInformation():GetValue(source):GetValue("df")
                             number dfd = result:GetInformation():GetValue(source):GetValue("error df")
         
                             number ggcorrection = vResult:GetInformation():GetValue(source):GetValue("gg")
                             fDistribution:Setup(ggcorrection*dfn, ggcorrection*dfd)
-                            number ggp = 1.0 - fDistribution:CumulativeDistribution(result:GetInformation():GetValue(source):GetValue("F"))
+                            number ggp = fDistribution:Survival(result:GetInformation():GetValue(source):GetValue("F"))
                             result:SetInformation(source,"gg", ggcorrection)
                             result:SetInformation(source,"gg p", ggp)
         
                             number hfcorrection = vResult:GetInformation():GetValue(source):GetValue("hf")
                             fDistribution:Setup(hfcorrection*dfn, hfcorrection*dfd)
-                            number hfp = 1.0 - fDistribution:CumulativeDistribution(result:GetInformation():GetValue(source):GetValue("F"))
+                            number hfp = fDistribution:Survival(result:GetInformation():GetValue(source):GetValue("F"))
                             result:SetInformation(source,"hf", hfcorrection)
                             result:SetInformation(source,"hf p", hfp)
                         end
@@ -973,7 +1002,7 @@ class CompareMeans is StatisticalTest
                 i = 0 
                 repeat while i < betweenSources:GetSize()
                     text source = betweenSources:Get(i)
-                    if not withinResult:GetInformation():HasKey(source)
+                    if not ssErrors:HasKey(source)
                         HashTable<text, number> info = betweenResult:GetInformation():GetValue(source)
                         if info:HasKey("error ss") and not dfFactors:HasKey(source) and factorToError:HasKey(source)
                             number ssFactor = info:GetValue("ss")
@@ -985,7 +1014,7 @@ class CompareMeans is StatisticalTest
                             number meanSSResiduals = ssResiduals / dfResiduals
                             fDistribution:Setup(dfFactor, dfResiduals)
                             number f = meanSSFactor / meanSSResiduals
-                            number p = 1.0 - fDistribution:CumulativeDistribution(f)
+                            number p = fDistribution:Survival(f)
                             if p <= GetSignificanceLevel()
                                 significantBetween = true
                             end
@@ -1024,19 +1053,24 @@ class CompareMeans is StatisticalTest
                             if vResult:GetInformation():HasKey(errorSource) and vResult:GetInformation():GetValue(errorSource):HasKey("p")
                                 number pval = vResult:GetInformation():GetValue(errorSource):GetValue("p")
                                 result:SetInformation(source,"sphericity p", pval)
+                                // Mauchly's W too: an effect shares its error term's sphericity test, so
+                                // group:time has time's W, and the variance result isn't always kept
+                                if vResult:GetInformation():GetValue(errorSource):HasKey("W")
+                                    result:SetInformation(source, "mauchly w", vResult:GetInformation():GetValue(errorSource):GetValue("W"))
+                                end
             
                                 number dfn = result:GetInformation():GetValue(source):GetValue("df")
                                 number dfd = result:GetInformation():GetValue(source):GetValue("error df")
             
                                 number ggcorrection = vResult:GetInformation():GetValue(errorSource):GetValue("gg")
                                 fDistribution:Setup(ggcorrection*dfn, ggcorrection*dfd)
-                                number ggp = 1.0 - fDistribution:CumulativeDistribution(result:GetInformation():GetValue(source):GetValue("F"))
+                                number ggp = fDistribution:Survival(result:GetInformation():GetValue(source):GetValue("F"))
                                 result:SetInformation(source,"gg", ggcorrection)
                                 result:SetInformation(source,"gg p", ggp)
             
                                 number hfcorrection = vResult:GetInformation():GetValue(errorSource):GetValue("hf")
                                 fDistribution:Setup(hfcorrection*dfn, hfcorrection*dfd)
-                                number hfp = 1.0 - fDistribution:CumulativeDistribution(result:GetInformation():GetValue(source):GetValue("F"))
+                                number hfp = fDistribution:Survival(result:GetInformation():GetValue(source):GetValue("F"))
                                 result:SetInformation(source,"hf", hfcorrection)
                                 result:SetInformation(source,"hf p", hfp)
                             end
@@ -1079,7 +1113,7 @@ class CompareMeans is StatisticalTest
                     result:SetDistributionTest(betweenResult:GetDistributionTest())
                     result:SetDistributionResults(betweenResult:GetDistributionResults())
                 end
-                if userRequestedPairwise or significantBetween or significantWithin and not skipPairwiseComparisons
+                if (userRequestedPairwise or significantBetween or significantWithin) and not skipPairwiseComparisons
                     // Pairwise tests are only necessary if the anova is significant
                     CompareMeansPairwise compare
                     compare:SetSignificanceLevel(GetSignificanceLevel())
@@ -1220,7 +1254,7 @@ class CompareMeans is StatisticalTest
 
             number f = numerator / denominator
             fDistribution:Setup(numeratorDegreesOfFreedom, denominatorDegreesOfFreedom)
-            number p = 1.0 - fDistribution:CumulativeDistribution(f)
+            number p = fDistribution:Survival(f)
             number omega_squared = (numeratorDegreesOfFreedom * (f - 1.0)) / (numeratorDegreesOfFreedom * (f - 1.0) + groupSizes:GetTotal())
 
             Array<text> sources
@@ -1250,7 +1284,7 @@ class CompareMeans is StatisticalTest
             result:SetInformation(source, "error df", denominatorDegreesOfFreedom)
             result:SetInformation(source, "omega-squared", omega_squared)
             
-            if userRequestedPairwise or p <= GetSignificanceLevel() and not skipPairwiseComparisons
+            if (userRequestedPairwise or p <= GetSignificanceLevel()) and not skipPairwiseComparisons
                 // Pairwise tests are only necessary if the anova is significant
                 CompareMeansPairwise compare
                 compare:SetSignificanceLevel(GetSignificanceLevel())
@@ -1333,13 +1367,14 @@ class CompareMeans is StatisticalTest
 
             HashTable<text, number> ssFactors   // univariate
             HashTable<text, Matrix> sscpFactors // multivariate
-            HashTable<text, number> dfFactors 
+            HashTable<text, number> dfFactors
+            Array<text> factorOrder // the factors and interactions in the design matrix's order: main effects as chosen, then interactions
 
             Matrix residuals
             Matrix sscpResiduals
             number ssResiduals = 0
             number dfResiduals = 0
-      
+
             // Sum Of Squares Residuals
             if not repeated
                 dfResiduals = totalObservations - 1 // Total degrees of freedom to start.
@@ -1384,6 +1419,7 @@ class CompareMeans is StatisticalTest
                     if not dfFactors:HasKey(factor)
                         number df = GetDegreesOfFreedomFromEncoding(factorEncoding)
                         dfFactors:Add(factor, df)
+                        factorOrder:Add(factor)
                         if not repeated
                             dfResiduals = dfResiduals - df
                         end
@@ -1394,7 +1430,8 @@ class CompareMeans is StatisticalTest
 
             boolean significant = false
             Array<text> sources
-            Array<text> dfFactorArray = dfFactors:CopyToKeyArray()
+            // in the design's order, not the hash table's
+            Array<text> dfFactorArray = factorOrder
             number ssSubjects = 0
             number dfSubjects = 0
             number ssTotal = 0  
@@ -1488,7 +1525,7 @@ class CompareMeans is StatisticalTest
                         end
                         number f = ((1.0 - math:RaiseToPower(wilksLambda, 1.0/t)) / math:RaiseToPower(wilksLambda, 1.0/t)) * (df2 / df1)
                         fDistribution:Setup(df1, df2)
-                        number pvalue = 1.0 - fDistribution:CumulativeDistribution(f)
+                        number pvalue = fDistribution:Survival(f)
                         text statSource = source+"Wilks Lambda"
                         result:SetTestStatistic(source, "Wilks Lambda", wilksLambda)
                         result:SetTestStatistic(statSource, "F", f)
@@ -1518,7 +1555,7 @@ class CompareMeans is StatisticalTest
                         df2 = 2.0 * (s * n + 1.0) 
                         f = (hotellingTrace / s) * (df2 / df1)
                         fDistribution:Setup(df1, df2)
-                        pvalue = 1.0 - fDistribution:CumulativeDistribution(f)
+                        pvalue = fDistribution:Survival(f)
                         statSource = source+"Hotelling Trace"
                         result:SetTestStatistic(source, "Hotelling Trace", hotellingTrace)
                         result:SetTestStatistic(statSource, "F", f)
@@ -1545,7 +1582,7 @@ class CompareMeans is StatisticalTest
                         df2 = s * (2.0 * n + s + 1.0) 
                         f = (pillaiTrace / (s - pillaiTrace)) * (df2 / df1)
                         fDistribution:Setup(df1, df2)
-                        pvalue = 1.0 - fDistribution:CumulativeDistribution(f)
+                        pvalue = fDistribution:Survival(f)
                         statSource = source+"Pillai Trace"
                         result:SetTestStatistic(source, "Pillai Trace", pillaiTrace)
                         result:SetTestStatistic(statSource, "F", f)
@@ -1601,7 +1638,7 @@ class CompareMeans is StatisticalTest
                         number factorVariation = (ssFactor - dfFactor * meanSSResiduals)
                         fDistribution:Setup(dfFactor, dfResiduals)
                         number f = meanSSFactor / meanSSResiduals
-                        number p = 1.0 - fDistribution:CumulativeDistribution(f)
+                        number p = fDistribution:Survival(f)
                         
                         // The generalization calculations assume all factors to be manipulated by default
                         HashTable<text, text> measuredFactors
@@ -1793,19 +1830,22 @@ class CompareMeans is StatisticalTest
                             if mauchlyResult:GetInformation():HasKey(source) and mauchlyResult:GetInformation():GetValue(source):HasKey("p")
                                 number p = mauchlyResult:GetInformation():GetValue(source):GetValue("p")
                                 result:SetInformation(source,"sphericity p", p)
+                                if mauchlyResult:GetInformation():GetValue(source):HasKey("W")
+                                    result:SetInformation(source, "mauchly w", mauchlyResult:GetInformation():GetValue(source):GetValue("W"))
+                                end
     
                                 number dfn = result:GetInformation():GetValue(source):GetValue("df")
                                 number dfd = result:GetInformation():GetValue(source):GetValue("error df")
     
                                 number ggcorrection = mauchlyResult:GetInformation():GetValue(source):GetValue("gg")
                                 fDistribution:Setup(ggcorrection*dfn, ggcorrection*dfd)
-                                number ggp = 1.0 - fDistribution:CumulativeDistribution(result:GetInformation():GetValue(source):GetValue("F"))
+                                number ggp = fDistribution:Survival(result:GetInformation():GetValue(source):GetValue("F"))
                                 result:SetInformation(source,"gg", ggcorrection)
                                 result:SetInformation(source,"gg p", ggp)
     
                                 number hfcorrection = mauchlyResult:GetInformation():GetValue(source):GetValue("hf")
                                 fDistribution:Setup(hfcorrection*dfn, hfcorrection*dfd)
-                                number hfp = 1.0 - fDistribution:CumulativeDistribution(result:GetInformation():GetValue(source):GetValue("F"))
+                                number hfp = fDistribution:Survival(result:GetInformation():GetValue(source):GetValue("F"))
                                 result:SetInformation(source,"hf", hfcorrection)
                                 result:SetInformation(source,"hf p", hfp)
                             end
@@ -1836,7 +1876,7 @@ class CompareMeans is StatisticalTest
                     end
                 end
             end
-            if userRequestedPairwise or significant and not skipPairwiseComparisons
+            if (userRequestedPairwise or significant) and not skipPairwiseComparisons
                 if userRequestedPairwise and multivariate
                     alert("Pairwise post hoc testing for multivariate designs is not supported yet")
                 end
@@ -1907,20 +1947,17 @@ class CompareMeans is StatisticalTest
                 NumberColumn absoluteDifference
                 absoluteDifference:SetHeader("absoluteDifference")
                 boolean zeroRankWarning = false
-                i = 0
-                repeat while i < column:GetSize()
-                    number value = column:GetAsNumber(i)
-                    if value not= 0 // Drop any zero difference from test
-                        if value < 0
-                            absoluteDifference:Add(math:AbsoluteValue(value))
-                        else
-                            absoluteDifference:Add(value)
-                        end
-                        noZerosDifference:Add(value)
+                // Each value's difference from the proposed median; a value equal to it is dropped
+                integer row = 0
+                repeat while row < column:GetSize()
+                    number difference = column:GetAsNumber(row) - userMedian
+                    if difference not= 0
+                        absoluteDifference:Add(math:AbsoluteValue(difference))
+                        noZerosDifference:Add(difference)
                     else
                         zeroRankWarning = true
                     end
-                    i = i + 1
+                    row = row + 1
                 end
 
                 // Sort the data for the difference into ascending order by absolute difference.
@@ -1938,19 +1975,19 @@ class CompareMeans is StatisticalTest
                 HashTable<text, number> sums
                 sums:Add("positive", 0)
                 sums:Add("negative", 0)
-                DataFrameColumn values = sorted:GetColumn(0)
+                DataFrameColumn differences = sorted:GetColumn(0)
                 DataFrameColumn ranksSigned = ranked:GetColumn(0):Copy()
-                i = 0
-                repeat while i < ranksSigned:GetSize()
-                    number value = values:GetAsNumber(i)
-                    number rank = ranksSigned:GetAsNumber(i)
-                    if value < userMedian
-                        ranksSigned:SetAsNumber(i, -1.0 * rank)
+                integer k = 0
+                repeat while k < ranksSigned:GetSize()
+                    number signedDifference = differences:GetAsNumber(k)
+                    number rank = ranksSigned:GetAsNumber(k)
+                    if signedDifference < 0
+                        ranksSigned:SetAsNumber(k, -1.0 * rank)
                         sums:Set("negative", sums:GetValue("negative") + rank)
                     else
                         sums:Set("positive", sums:GetValue("positive") + rank)
                     end
-                    i = i + 1
+                    k = k + 1
                 end
 
                 // Calculate the W Statistic, the smaller of the two sums
@@ -1974,7 +2011,7 @@ class CompareMeans is StatisticalTest
                 number z = (math:AbsoluteValue(W - meanW) - correction) / sdW
         
                 // Calculate two-tailed probability value from normal distribution
-                number p = 2.0 * (1.0 - zdistribution:CumulativeDistribution(z))
+                number p = 2.0 * (zdistribution:Survival(z))
         
                 // Calculate effect size
                 number r = math:AbsoluteValue(z) / math:SquareRoot(n)
@@ -1990,6 +2027,14 @@ class CompareMeans is StatisticalTest
                 result:SetInformation(groupText,"median", groupFrame:Median())
                 result:SetInformation(groupText,"variance", groupFrame:Variance())
                 result:SetInformation("proposed","median", userMedian)
+                // the values used (those equal to the proposed median are dropped) and the rank sums,
+                // whose larger side gives the direction: positive means above the proposed median
+                result:SetInformation("proposed","used", n)
+                result:SetInformation("proposed","positive rank sum", sumPos)
+                result:SetInformation("proposed","negative rank sum", sumNeg)
+                // what a one-sided test needs: the variance is n(n + 1)(2n + 1) / 24 minus this sum / 48
+                result:SetInformation("proposed","tie correction sum", tieCorrectionSum)
+                result:SetInformation("proposed","continuity correction", correction)
                 result:SetFormalTestName("Wilcoxon Signed-Rank Test")
                 result:SetGroupsFrame(groupFrame)
                 result:SetExperimentalDesign(design)
@@ -2118,6 +2163,17 @@ class CompareMeans is StatisticalTest
                     result:SetInformation(group2Text,"size", size2)
                     result:SetInformation("difference","median", diffMedian)
                     result:SetInformation("difference","variance", diffVar)
+                    // the differences used (zeros are dropped) and their rank sums; the differences
+                    // are group1 minus group2 (the groups frame's first column minus its second)
+                    HashTable<text, number> signedRanks = res:GetInformation():GetValue("proposed")
+                    result:SetInformation("difference","used", signedRanks:GetValue("used"))
+                    result:SetInformation("difference","positive rank sum", signedRanks:GetValue("positive rank sum"))
+                    result:SetInformation("difference","negative rank sum", signedRanks:GetValue("negative rank sum"))
+                    // what a one-sided test needs: the ties among the differences' ranks, the continuity
+                    // correction, and which group was subtracted from which
+                    result:SetInformation("difference","tie correction sum", signedRanks:GetValue("tie correction sum"))
+                    result:SetInformation("difference","continuity correction", signedRanks:GetValue("continuity correction"))
+                    result:SetDifferenceLevels(group1Text, group2Text)
                     result:SetInformation("proposed","median", userMedian)
                     result:SetFormalTestName("Paired Wilcoxon Signed-Rank Test")
                     result:SetGroupsFrame(groupFrame)
@@ -2237,9 +2293,9 @@ class CompareMeans is StatisticalTest
             if correction = 0.5
                 p = 2.0 * zdistribution:CumulativeDistribution(z)
             elseif correction = -0.5
-                p = 2.0 * (1.0 - zdistribution:CumulativeDistribution(z))
+                p = 2.0 * (zdistribution:Survival(z))
             else
-                p = 2.0 * (1.0 - zdistribution:CumulativeDistribution(z))
+                p = 2.0 * (zdistribution:Survival(z))
             end
     
             // Calculate effect size
@@ -2257,6 +2313,24 @@ class CompareMeans is StatisticalTest
             result:SetInformation(group1Text,"size", n1)
             result:SetInformation(group2Text,"median", groupSummaries:Get(1):GetMedian())
             result:SetInformation(group2Text,"size", n2)
+            // what a one-sided test needs: each group's rank sum and its own U (the number of pairs in
+            // which its value is the larger, ties counting a half: its rank sum minus n(n + 1) / 2, R's W
+            // when it is the first group; U above is the smaller of the two), the tie correction, and
+            // the continuity correction's size
+            integer rankedColumn = 0
+            repeat while rankedColumn < 2
+                text rankedHeader = rankedGroupsFrame:GetColumn(rankedColumn):GetHeader()
+                number rankSum = rankSummaries:Get(rankedColumn):GetSum()
+                number ownSize = n1
+                if rankedHeader = group2Text
+                    ownSize = n2
+                end
+                result:SetInformation(rankedHeader, "rank sum", rankSum)
+                result:SetInformation(rankedHeader, "U", rankSum - (ownSize * (ownSize + 1) / 2.0))
+                rankedColumn = rankedColumn + 1
+            end
+            result:SetInformation(combo, "tie correction sum", tieCorrectionSum)
+            result:SetInformation(combo, "continuity correction", math:AbsoluteValue(correction))
             result:SetFormalTestName("Mann-Whitney U Test")
             result:SetGroupsFrame(groupFrame)
             result:SetExperimentalDesign(design)
@@ -2414,7 +2488,7 @@ class CompareMeans is StatisticalTest
             // Calculate probability value from chi-squared distribution
             number df = k-1
             x2distribution:Setup(df)
-            number p = 1.0 - x2distribution:CumulativeDistribution(q)
+            number p = x2distribution:Survival(q)
     
             // Calculate effect size
             number kendalls_w = q / (n * (k -1))
@@ -2451,7 +2525,7 @@ class CompareMeans is StatisticalTest
             result:SetColumns(columnHeaders)
             result:SetSources(sources)
             result:SetExperimentalDesign(design)
-            if userRequestedPairwise or p <= GetSignificanceLevel() and not skipPairwiseComparisons
+            if (userRequestedPairwise or p <= GetSignificanceLevel()) and not skipPairwiseComparisons
                 // Pairwise tests are only necessary if the test is significant
                 CompareMeansPairwise compare
                 compare:SetSignificanceLevel(GetSignificanceLevel())
@@ -2575,7 +2649,7 @@ class CompareMeans is StatisticalTest
             // Calculate probability value from chi-squared distribution
             number df = k-1
             x2distribution:Setup(df)
-            number p = 1.0 - x2distribution:CumulativeDistribution(h)
+            number p = x2distribution:Survival(h)
     
             // Calculate effect size
             number eta_sqr = (h - k + 1) / (n - k)
@@ -2613,7 +2687,7 @@ class CompareMeans is StatisticalTest
             result:SetColumns(columnHeaders)
             result:SetSources(sources)
             result:SetExperimentalDesign(design)
-            if userRequestedPairwise or p <= GetSignificanceLevel() and not skipPairwiseComparisons
+            if (userRequestedPairwise or p <= GetSignificanceLevel()) and not skipPairwiseComparisons
                 // Pairwise tests are only necessary if the test is significant
                 CompareMeansPairwise compare
                 compare:SetSignificanceLevel(GetSignificanceLevel())
@@ -2758,7 +2832,7 @@ class CompareMeans is StatisticalTest
     action TestPairwise(boolean test)
         userRequestedPairwise = test
         if not test
-            skipPairwiseComparison = true
+            skipPairwiseComparisons = true
         end
     end
 
@@ -3717,8 +3791,13 @@ class CompareMeans is StatisticalTest
         return newMatrix:GetSubMatrix(0, 0, designMatrix:GetRows(), colIndex)
     end
 
-    /* This is used to update the correct residual ss and df values for mixed design anovas */
-    private action UpdateAndGetErrorTerm(HashTable<text, number> ssErrors, HashTable<text, number> dfErrors, text interactionFactor, number ssInteraction, number dfInteraction) returns text
+    /*
+        Returns the error term an effect of a mixed design is tested
+        against: its within-subjects factors, such as phase:hour for
+        treatment:phase:hour, or the subject identifier for a
+        between-subjects effect.
+    */
+    private action GetErrorTerm(text interactionFactor) returns text
         Array<text> factors = interactionFactor:Split(":")
         Array<text> withinFactors = design:GetWithinSubjectsFactors()
         text errorFactor = ""
@@ -3737,19 +3816,10 @@ class CompareMeans is StatisticalTest
             end
             i = i + 1
         end
-        if ssErrors:HasKey(errorFactor)
-            ssErrors:Set(errorFactor, ssErrors:GetValue(errorFactor) - ssInteraction)
-            dfErrors:Set(errorFactor, dfErrors:GetValue(errorFactor) - dfInteraction)
-            return errorFactor
-        else
-            if ssErrors:HasKey(design:GetSubjectIdentifier())
-                ssErrors:Set(design:GetSubjectIdentifier(), ssErrors:GetValue(design:GetSubjectIdentifier()) - ssInteraction)
-            end
-            if dfErrors:HasKey(design:GetSubjectIdentifier())
-                dfErrors:Set(design:GetSubjectIdentifier(), dfErrors:GetValue(design:GetSubjectIdentifier()) - dfInteraction)
-            end
+        if errorFactor = ""
             return design:GetSubjectIdentifier()
         end
+        return errorFactor
     end
 
     /* Reporting helper actions */

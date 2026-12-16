@@ -1,0 +1,509 @@
+package Libraries.Fabrication.Geometry.Adaptive
+
+use Libraries.Containers.Array
+use Libraries.Compute.Math
+use Libraries.Fabrication.Geometry.GeometryUtilities
+use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+use Libraries.Fabrication.Geometry.Adaptive.BeadTransitions
+use Libraries.Fabrication.Geometry.Adaptive.BeadingScheme
+use Libraries.Fabrication.Geometry.Adaptive.Bead
+use Libraries.Data.Containers.IntegerBuffer
+use Libraries.Data.Containers.NumberBuffer
+
+/*
+The BeadPlacement class gives every node of the adaptive walls' skeleton
+its beads: their widths and their distances from the outline, from the
+bead counts BeadTransitions found (Kuipers et al. 2020, section 3.5). A
+node on a ramp blends the beads of the counts on either side. A node that
+isn't central takes the beads of the central node it belongs to.
+
+Node v's beads are beads[beadStart[v]] onward, beadsAt[v] of them;
+placed[v] is 0 for a node without beads. valid is false if the counts
+didn't match the skeleton.
+
+Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Fabrication.Geometry.Contour
+    use Libraries.Fabrication.Geometry.Adaptive.OutlineEdges
+    use Libraries.Fabrication.Geometry.Adaptive.VoronoiDiagram
+    use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+    use Libraries.Fabrication.Geometry.Adaptive.CenterMarking
+    use Libraries.Fabrication.Geometry.Adaptive.BeadTransitions
+    use Libraries.Fabrication.Geometry.Adaptive.BeadPlacement
+    use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+
+    class Main
+        action Main
+            Array<Contour> outline      // a layer's closed outline loops
+            OutlineEdges edges
+            edges:BuildEdges(outline)
+            VoronoiDiagram voronoi
+            voronoi:Generate(edges)
+            SkeletalTrapezoidation skeleton
+            skeleton:Build(edges, voronoi)
+            CenterMarking marking
+            marking:Build(skeleton)
+            InwardDistributed scheme
+            BeadTransitions transitions
+            transitions:SetScheme(scheme)
+            transitions:Build(skeleton, marking)
+            transitions:SplitRampEnds(skeleton, marking)
+            transitions:SetFractionalCounts(skeleton)
+            BeadPlacement placement
+            placement:Build(skeleton, transitions, scheme)
+            output placement:beads:GetSize() + " beads placed"
+        end
+    end
+*/
+class BeadPlacement
+    // the results
+    public Array<Bead> beads
+    public IntegerBuffer beadStart
+    public IntegerBuffer beadsAt
+    public IntegerBuffer placed    // if node has no beading, is 0
+    public boolean valid = true
+
+    // array for processing
+    Array<Array<Bead>> nodeBeads
+    IntegerBuffer has
+    NumberBuffer toBottom          // if bead came from below, how far up it went
+    NumberBuffer fromTop           // if bead went down, how far it went
+    IntegerBuffer upOnly           // beading came only from below
+
+    // skeleton edges (undirected)
+    // where the beads travel along
+    IntegerBuffer slotLow
+    IntegerBuffer slotHigh
+    NumberBuffer slotLength
+    NumberBuffer slotTop
+    IntegerBuffer slotMarked
+
+    GeometryUtilities util
+    Math math
+
+    /*
+    Places the beads at every node of the skeleton, replacing any earlier
+    placement.
+
+    Attribute: Parameter st The skeleton.
+
+    Attribute: Parameter bt The bead counts, after SetFractionalCounts.
+
+    Attribute: Parameter scheme The beading scheme the counts came from.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.Geometry.Adaptive.SkeletalTrapezoidation
+        use Libraries.Fabrication.Geometry.Adaptive.BeadTransitions
+        use Libraries.Fabrication.Geometry.Adaptive.BeadPlacement
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+
+        SkeletalTrapezoidation skeleton     // built from the layer's outline
+        BeadTransitions transitions         // built from the skeleton, through SetFractionalCounts
+        InwardDistributed scheme
+        BeadPlacement placement
+        placement:Build(skeleton, transitions, scheme)
+    */
+    action Build(SkeletalTrapezoidation st, BeadTransitions bt, BeadingScheme scheme)
+        // reset
+        beads:Empty()
+        beadStart:Empty()
+        beadsAt:Empty()
+        placed:Empty()
+        valid = true
+
+        // one bead count per node (otherwise indicates error)
+        integer n = st:xs:GetSize()
+        if bt:beadAt:GetSize() not= n or bt:beadRadius:GetSize() not= n
+            valid = false
+            return now
+        end
+
+        // reset
+        nodeBeads:Empty()
+        has:Empty()
+        toBottom:Empty()
+        fromTop:Empty()
+        upOnly:Empty()
+        IntegerBuffer source
+
+        // go through nodes
+        integer v = 0
+        repeat while v < n
+
+            // find marked nodes (default to marked if not marked)
+            boolean marked = true
+            if v < bt:nodeMarked:GetSize()
+                marked = bt:nodeMarked:Get(v) = 1
+            end
+
+            // marked nodes compute their own beading + become sources
+            boolean own = marked and bt:beadAt:Get(v) >= 0.0
+            source:Add(Flag(own))
+            Array<Bead> list
+            if own
+                list = BeadsForCount(scheme, bt:beadAt:Get(v), bt:beadRadius:Get(v))
+            end
+            nodeBeads:Add(list)     // store the beading
+            has:Add(Flag(own))
+            toBottom:Add(0.0)
+            fromTop:Add(0.0)
+            upOnly:Add(0)
+            v = v + 1
+        end
+
+        // reset slopes (undirected edges that have ends with different radii) the bead walks
+        slotLow:Empty()
+        slotHigh:Empty()
+        slotLength:Empty()
+        slotTop:Empty()
+        slotMarked:Empty()
+
+        // go through edges
+        integer e = 0
+        repeat while e < st:cleanStart:GetSize()
+            // only go through each edge once (not its twin too, use the lower index one)
+            integer twin = st:cleanOpposite:Get(e)
+            if twin < 0 or twin > e
+                integer ea = st:cleanStart:Get(e)
+                integer eb = st:cleanEnd:Get(e)
+                number ra = st:rad:Get(ea)
+                number rb = st:rad:Get(eb)
+
+                // check that both ends of the edge has different a radius
+                if ra >= 0.0 and rb >= 0.0 and ra not= rb
+                    integer lowEnd = ea
+                    integer highEnd = eb
+                    if ra > rb
+                        lowEnd = eb
+                        highEnd = ea
+                    end
+
+                    // find length of edge
+                    number dx = st:xs:Get(eb) - st:xs:Get(ea)
+                    number dy = st:ys:Get(eb) - st:ys:Get(ea)
+
+                    // store edge
+                    slotLow:Add(lowEnd)                 // end with lower radius
+                    slotHigh:Add(highEnd)               // end with higher radius
+                    slotLength:Add(math:SquareRoot(dx * dx + dy * dy))
+                    slotTop:Add(st:rad:Get(highEnd))
+                    integer mark = 0
+                    if e < bt:edgeMarked:GetSize()
+                        mark = bt:edgeMarked:Get(e)
+                    end
+                    slotMarked:Add(mark)
+                end
+            end
+            e = e + 1
+        end
+
+        // sorting kept edges (slopes) by their larger radius (lower rads top rads first)
+        IntegerBuffer slots
+        integer s = 0
+        repeat while s < slotLow:GetSize()
+            slots:Add(s)
+            s = s + 1
+        end
+        IntegerBuffer order = SortByKey(slots)
+
+        // upward beading propagation (beading goes up edge/slope)
+        // go through sorted unmarked edges (smallest -> largest rads)
+        integer ku = 0
+        repeat while ku < order:GetSize()
+            integer su = order:Get(ku)
+            integer upLow = slotLow:Get(su)
+            integer upHigh = slotHigh:Get(su)
+
+            // if higher end doesn't have beading + isn't a source but lower end has beading, beading should climb to higher end
+            if source:Get(upHigh) = 0 and has:Get(upHigh) = 0 and has:Get(upLow) = 1
+                nodeBeads:Set(upHigh, nodeBeads:Get(upLow))
+                has:Set(upHigh, 1)
+                upOnly:Set(upHigh, 1)                                        // beading came from below
+                toBottom:Set(upHigh, toBottom:Get(upLow) + slotLength:Get(su))  // update distance
+                fromTop:Set(upHigh, 0.0)
+            end
+            ku = ku + 1
+        end
+
+        // downward beading propagation (beading goes down edge/slope)
+        number transitionLength = scheme:preferredWidth
+        integer kd = order:GetSize() - 1
+        repeat while kd >= 0
+            integer sd = order:Get(kd)
+            integer downLow = slotLow:Get(sd)
+            integer downHigh = slotHigh:Get(sd)
+
+            // if low end doesn't have beading + isn't a source but higher end has beading (beading did NOT come from below), beading should climb to lower end
+            if slotMarked:Get(sd) = 0 and source:Get(downLow) = 0 and has:Get(downHigh) = 1 and upOnly:Get(downHigh) = 0
+                number length = slotLength:Get(sd)
+                Array<Bead> top = nodeBeads:Get(downHigh)
+
+                // skeleton branch goes to a corner
+                // no beading yet, node takes beading from above
+                if has:Get(downLow) = 0
+                    nodeBeads:Set(downLow, top)
+                    upOnly:Set(downLow, 0)
+                    has:Set(downLow, 1)
+                    fromTop:Set(downLow, fromTop:Get(downHigh) + length)
+                    toBottom:Set(downLow, 0.0)
+
+                // node has beading from below (node is between two sources)
+                // blend below and top beadings
+                elseif toBottom:Get(downLow) > 0.0
+                    // distance of the blend (is at most the transition length)
+                    number total = fromTop:Get(downHigh) + length + toBottom:Get(downLow)
+                    number span = total
+                    if transitionLength < span
+                        span = transitionLength
+                    end
+
+                    // calculate how much top beading node should have
+                    // ratioTop = (distance from lower src) / min(dist between sources, nozzle width (i.e. transition length))
+                    number ratioTop = 1.0
+                    if span > 0.0
+                        ratioTop = toBottom:Get(downLow) / span
+                    end
+
+                    // far from lower source, so top beading is used
+                    if ratioTop >= 1.0
+                        nodeBeads:Set(downLow, top)
+                        fromTop:Set(downLow, fromTop:Get(downHigh) + length)
+
+                    // blend top and bottom beadings
+                    else
+                        // base beads is beadings with greater total width
+                        Array<Bead> bottom = nodeBeads:Get(downLow)
+                        Array<Bead> baseBeads = bottom
+                        if TotalWidth(top) > TotalWidth(bottom)
+                            baseBeads = top
+                        end
+
+                        // building new blended beading
+                        Array<Bead> mixed
+                        integer bi = 0
+                        repeat while bi < baseBeads:GetSize()
+                            Bead baseBead = baseBeads:Get(bi)
+                            Bead mixedBead
+
+                            // calculate weighted average for bead weight and location
+                            mixedBead:width = baseBead:width
+                            mixedBead:location = baseBead:location
+
+                            // add beads until correct length reached
+                            if bi < top:GetSize() and bi < bottom:GetSize()
+                                Bead topBead = top:Get(bi)
+                                Bead bottomBead = bottom:Get(bi)
+                                mixedBead:width = ratioTop * topBead:width + (1.0 - ratioTop) * bottomBead:width
+                                mixedBead:location = ratioTop * topBead:location + (1.0 - ratioTop) * bottomBead:location
+                            end
+
+                            mixed:Add(mixedBead)
+                            bi = bi + 1
+                        end
+                        nodeBeads:Set(downLow, mixed)
+                        fromTop:Set(downLow, 0.0)
+                    end
+                    upOnly:Set(downLow, 0)
+                    toBottom:Set(downLow, 0.0)
+                end
+                // node keeps the beading it got from above
+            end
+            kd = kd - 1
+        end
+
+        // node did not get propagated but has a bead count
+        // (this is for isolated, unmarked nodes to prevent gaps)
+        v = 0
+        repeat while v < n
+            if has:Get(v) = 0 and bt:beadAt:Get(v) >= 0.0
+                // computes its own beading
+                nodeBeads:Set(v, BeadsForCount(scheme, bt:beadAt:Get(v), bt:beadRadius:Get(v)))
+                has:Set(v, 1)
+            end
+            v = v + 1
+        end
+
+        // flatten nodes
+        v = 0
+        repeat while v < n
+            if has:Get(v) = 1
+                AddNode(nodeBeads:Get(v), 1)
+            else
+                Array<Bead> none
+                AddNode(none, 0)
+            end
+            v = v + 1
+        end
+    end
+
+    // merge sort to organize edges by their highest radius (orderer from lowest to highest to radii)
+    // Slots with the same top keep their order (the sort is stable). Bottom-up, between two buffers, so it makes
+    // no lists while it sorts; any stable sort gives the same order as the recursive one this replaces.
+    private action SortByKey(IntegerBuffer items) returns IntegerBuffer
+        integer n = items:GetSize()
+        IntegerBuffer from
+        IntegerBuffer to
+        from:SetSize(n)
+        to:SetSize(n)
+        integer i = 0
+        repeat while i < n
+            from:Set(i, items:Get(i))
+            i = i + 1
+        end
+
+        // merge runs of width 1, 2, 4, ... from one buffer into the other
+        integer width = 1
+        repeat while width < n
+            integer lo = 0
+            repeat while lo < n
+                integer mid = lo + width
+                if mid > n
+                    mid = n
+                end
+                integer hi = lo + 2 * width
+                if hi > n
+                    hi = n
+                end
+
+                // merge [lo, mid) and [mid, hi), taking from the left on a tie
+                integer x = lo
+                integer y = mid
+                integer k = lo
+                repeat while k < hi
+                    boolean takeLeft = false
+                    if y >= hi
+                        takeLeft = true
+                    elseif x < mid
+                        takeLeft = slotTop:Get(from:Get(x)) <= slotTop:Get(from:Get(y))
+                    end
+                    if takeLeft
+                        to:Set(k, from:Get(x))
+                        x = x + 1
+                    else
+                        to:Set(k, from:Get(y))
+                        y = y + 1
+                    end
+                    k = k + 1
+                end
+                lo = hi
+            end
+
+            IntegerBuffer swap = from
+            from = to
+            to = swap
+            width = width * 2
+        end
+        return from
+    end
+
+    // appends a node's beading to list
+    private action AddNode(Array<Bead> list, integer isPlaced)
+        beadStart:Add(beads:GetSize())
+        beadsAt:Add(list:GetSize())
+        placed:Add(isPlaced)
+        integer i = 0
+        repeat while i < list:GetSize()
+            Bead b = list:Get(i)
+            beads:Add(b)
+            i = i + 1
+        end
+    end
+
+    // The beads for a count at radius r: the scheme's beading for a whole count; for a fractional count along a
+    // transition ramp (paper Eq. 7), a blend of the beadings for its floor and floor + 1.
+    private action BeadsForCount(BeadingScheme scheme, number count, number r) returns Array<Bead>
+        integer lo = util:FloorToInt(count)
+        number t = count - cast(number, lo)
+        if t < 0.000001
+            return scheme:Beads(lo, r)
+        end
+        Array<Bead> low = scheme:Beads(lo, r)
+        Array<Bead> high = scheme:Beads(lo + 1, r)
+        return BlendBeads(low, high, t, r)
+    end
+
+    /*
+    A blend of two beadings, a fraction t of the way from the low one to the
+    high one. Where one has fewer beads, its missing inner beads count as
+    zero wide at the centre line (radius r).
+
+    Attribute: Parameter low The beads at the low end.
+
+    Attribute: Parameter high The beads at the high end.
+
+    Attribute: Parameter t How far from low to high, from 0 to 1.
+
+    Attribute: Parameter r The feature's radius (mm), where a missing bead sits.
+
+    Attribute: Returns The blended beads, from the outline inward.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.Geometry.Adaptive.Bead
+        use Libraries.Fabrication.Geometry.Adaptive.BeadPlacement
+        use Libraries.Fabrication.Geometry.Adaptive.InwardDistributed
+
+        InwardDistributed scheme
+        BeadPlacement placement
+        Array<Bead> blended = placement:BlendBeads(scheme:Beads(1, 0.5), scheme:Beads(2, 0.5), 0.5, 0.5)
+    */
+    public action BlendBeads(Array<Bead> low, Array<Bead> high, number t, number r) returns Array<Bead>
+        // amount of beads result should have
+        Array<Bead> out
+        integer size = low:GetSize()
+        if high:GetSize() > size
+            size = high:GetSize()
+        end
+
+        // blend two beads from same index to get resulting bead
+        integer i = 0
+        repeat while i < size
+            number wLow = 0.0
+            number lLow = r
+            number wHigh = 0.0
+            number lHigh = r
+
+            if i < low:GetSize()
+                Bead a = low:Get(i)
+                wLow = a:width
+                lLow = a:location
+            end
+            if i < high:GetSize()
+                Bead b = high:Get(i)
+                wHigh = b:width
+                lHigh = b:location
+            end
+
+            // blending via linear interpolation
+            Bead blended
+            blended:width = (1.0 - t) * wLow + t * wHigh
+            blended:location = (1.0 - t) * lLow + t * lHigh
+            out:Add(blended)
+            i = i + 1
+        end
+        return out
+    end
+
+    // calculate total beading width
+    private action TotalWidth(Array<Bead> list) returns number
+        number total = 0.0
+        integer i = 0
+        repeat while i < list:GetSize()
+            Bead b = list:Get(i)
+            total = total + b:width
+            i = i + 1
+        end
+        return total
+    end
+
+    // 1 for true, 0 for false: flags are kept in IntegerBuffers, not Array<boolean>, which boxes every value
+    private action Flag(boolean value) returns integer
+        if value
+            return 1
+        end
+        return 0
+    end
+end

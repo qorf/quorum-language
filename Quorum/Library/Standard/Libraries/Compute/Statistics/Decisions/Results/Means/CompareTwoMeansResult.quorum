@@ -1,0 +1,57 @@
+package Libraries.Compute.Statistics.Decisions.Results.Means
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareTwoMeansResult class is the result of Welch's two-sample
+    t-test (Welch's t-test, the independent-samples t-test without assuming
+    equal variances).
+
+    Welch's two-sample t-test: whether two independent groups' means differ,
+    without assuming equal variances (the standard library's default for two
+    groups, or AssumeEqualVariances(false)). From
+    CompareMeans:CompareTwoMeans.
+
+    The model's significance: t, with Welch-Satterthwaite degrees of freedom
+    (fractional), and its two-sided p-value.
+
+    A TestResultListener receives it in VisitCompareTwoMeans.
+
+    How a design leads here:
+        - the variables: categorical or repeated inputs and one numerical
+          output, so Choose picks a comparison of means (TestChoice
+          COMPARE_MEANS);
+        - the data: the input has two groups, so two means are compared;
+        - the options: AssumeEqualVariances not set, or false: Welch's
+          t-test, the standard library's default for two groups.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Means.CompareTwoMeansResult
+
+    // an imaginary study's data: Group has two groups (Reading and Video), Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareTwoMeansResult tTest = cast(CompareTwoMeansResult, result)
+    output "t = " + tTest:GetT() + ", df = " + tTest:GetDegreesOfFreedom()
+*/
+class CompareTwoMeansResult is CompareTwoResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Welch's t-test"
+    end
+
+    /* Calls the listener's VisitCompareTwoMeans. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareTwoMeans(me)
+    end
+end

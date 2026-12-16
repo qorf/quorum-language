@@ -1,0 +1,574 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Compute.Matrix3
+use Libraries.Compute.Vector3
+use Libraries.Data.Formats.IntegerArrayBuilder
+use Libraries.Compute.Math
+use Libraries.Data.Formats.ByteArrayBuilder
+
+/*
+    StandardRedGreenBlueProfile makes an ICC color profile (version 2.1) for sRGB,
+    the color space of IEC 61966-2-1, which PDF/A files name in their
+    output intent so their RGB colors have a defined meaning (ISO 19005-2,
+    6.2.3). The profile is worked out here from the published numbers, not
+    copied from a profile file:
+    - sRGB's primaries and its display white, as CIE xy chromaticities
+      (IEC 61966-2-1);
+    - its transfer function from stored values to light (IEC 61966-2-1);
+    - the profile connection space's white (ICC.1:2001-04, the version 2
+      profile format);
+    - the cone response matrix, which adapts the colors from the display
+      white to the connection space white, as ICC.1 annex E describes
+      for version 4 profiles.
+    The constants below give each number and say what it means.
+
+    A display profile of this version needs a description, a copyright,
+    a white point, the three colorants and a tone curve for each (ICC.1,
+    section 6.3).
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.StandardRedGreenBlueProfile
+    use Libraries.Containers.ByteArray
+
+    StandardRedGreenBlueProfile profile
+    ByteArray bytes = profile:GetBytes()
+*/
+class StandardRedGreenBlueProfile
+    Math math
+
+    /*
+        The header's size, 128 bytes, and the size of each entry of the tag
+        table that follows it, 12 bytes: a 4 byte signature, a 4 byte
+        offset and a 4 byte size (ICC.1, sections 6.1 and 6.2).
+    */
+    constant integer HEADER_SIZE = 128
+    constant integer TAG_ENTRY_SIZE = 12
+    /*
+        The tag count, a 4 byte number, comes between the header and the
+        tag table (ICC.1, section 6.2).
+    */
+    constant integer TAG_COUNT_SIZE = 4
+    /*
+        Each tag's data starts on a 4 byte boundary (ICC.1, section 6.2).
+    */
+    constant integer TAG_ALIGNMENT = 4
+    /*
+        The tone curve is stored as this many evenly spaced samples of the
+        transfer function, each a 2 byte number from 0 to
+        LARGEST_CURVE_VALUE (ICC.1, section 6.5.3). 1024 samples is this
+        profile's own choice.
+    */
+    constant integer CURVE_SAMPLES = 1024
+    constant integer LARGEST_CURVE_VALUE = 65535
+    /*
+        s15Fixed16Number: a number times 65536 (ICC.1, section 5.3.4).
+    */
+    constant number FIXED_POINT_SCALE = 65536
+    /*
+        A version 2.1.0 profile: the header's version field holds the major
+        version, 2, in its first byte and the minor version and bug fix
+        version, 1 and 0, in the high and low halves of its second byte,
+        which is 02 10 00 00 in hexadecimal (ICC.1, section 6.1).
+    */
+    constant integer PROFILE_VERSION = 34603008
+    /*
+        The ICC's 67 byte Macintosh ScriptCode field at the end of a
+        version 2 text description (ICC.1, section 6.5.16).
+    */
+    constant integer SCRIPT_CODE_FILLER = 67
+    constant text DESCRIPTION = "sRGB IEC61966-2.1"
+    constant text COPYRIGHT = "Made by Quorum PortableDocumentWriter from the IEC 61966-2-1 numbers"
+
+    /*
+        The profile's creation date and time, which the header holds as
+        year, month, day, hours, minutes and seconds (ICC.1, section
+        6.1): 2026-01-01, 00:00:00.
+    */
+    constant integer CREATION_YEAR = 2026
+    constant integer CREATION_MONTH = 1
+    constant integer CREATION_DAY = 1
+    constant integer CREATION_HOUR = 0
+    constant integer CREATION_MINUTE = 0
+    constant integer CREATION_SECOND = 0
+
+    /*
+        The size of the 0 byte that ends a text in a text tag.
+    */
+    constant integer TEXT_END_SIZE = 1
+
+    /*
+        After the profile file signature, the header holds seven 4 byte
+        fields this profile leaves 0: the primary platform, the flags, the
+        device manufacturer and model, the device attributes (8 bytes),
+        and the rendering intent, 0 for perceptual (ICC.1, section 6.1).
+    */
+    constant integer ZERO_HEADER_FIELDS = 7
+
+    /* ----- Signatures (ICC.1:2001-04, sections 6.1, 6.4 and 6.5) ----- */
+
+    /*
+        Tag signatures, the four letters that name each tag in the tag
+        table (ICC.1, section 6.4): the profile description (desc), the
+        copyright (cprt), the media white point (wtpt), the red, green
+        and blue colorants (rXYZ, gXYZ, bXYZ) and their tone
+        reproduction curves (rTRC, gTRC, bTRC).
+    */
+    constant text DESCRIPTION_TAG = "desc"
+    constant text COPYRIGHT_TAG = "cprt"
+    constant text WHITE_POINT_TAG = "wtpt"
+    constant text RED_COLORANT_TAG = "rXYZ"
+    constant text GREEN_COLORANT_TAG = "gXYZ"
+    constant text BLUE_COLORANT_TAG = "bXYZ"
+    constant text RED_CURVE_TAG = "rTRC"
+    constant text GREEN_CURVE_TAG = "gTRC"
+    constant text BLUE_CURVE_TAG = "bTRC"
+
+    /*
+        The header's profile/device class: mntr, a display device
+        profile (ICC.1, section 6.1).
+    */
+    constant text DISPLAY_CLASS = "mntr"
+
+    /*
+        The header's color space of data, RGB followed by a space
+        (ICC.1, section 6.1).
+    */
+    constant text RGB_DATA_SPACE = "RGB "
+
+    /*
+        The header's profile connection space, XYZ followed by a space
+        (ICC.1, section 6.1).
+    */
+    constant text XYZ_CONNECTION_SPACE = "XYZ "
+
+    /*
+        The profile file signature, acsp, which every ICC profile's
+        header holds at byte 36 (ICC.1, section 6.1).
+    */
+    constant text PROFILE_FILE_SIGNATURE = "acsp"
+
+    /*
+        Type signatures, the four letters at the start of each tag's
+        data that say how the data is laid out (ICC.1, section 6.5):
+        XYZType (XYZ followed by a space), textDescriptionType (desc),
+        textType (text) and curveType (curv).
+    */
+    constant text XYZ_TYPE = "XYZ "
+    constant text TEXT_DESCRIPTION_TYPE = "desc"
+    constant text TEXT_TYPE = "text"
+    constant text CURVE_TYPE = "curv"
+
+    /* ----- Colorimetry (IEC 61966-2-1 and ICC.1) ----- */
+
+    /*
+        The white of the profile connection space, the common color space
+        every ICC profile converts to and from, as CIE XYZ values (ICC.1,
+        section 6.1). It is the CIE's standard illuminant D50, a daylight
+        of about 5000 kelvin. It is also this profile's media white point.
+    */
+    constant number CONNECTION_WHITE_X = 0.9642
+    constant number CONNECTION_WHITE_Y = 1.0
+    constant number CONNECTION_WHITE_Z = 0.8249
+
+    /*
+        The white of an sRGB display, the color it shows when red, green
+        and blue are all at full strength, as a CIE xy chromaticity
+        (IEC 61966-2-1). It is the CIE's standard illuminant D65, a
+        daylight of about 6500 kelvin.
+    */
+    constant number DISPLAY_WHITE_CHROMATICITY_X = 0.3127
+    constant number DISPLAY_WHITE_CHROMATICITY_Y = 0.3290
+
+    /*
+        The colors of sRGB's red, green and blue primaries, the three
+        lights a display mixes, as CIE xy chromaticities (IEC 61966-2-1).
+    */
+    constant number RED_CHROMATICITY_X = 0.64
+    constant number RED_CHROMATICITY_Y = 0.33
+    constant number GREEN_CHROMATICITY_X = 0.30
+    constant number GREEN_CHROMATICITY_Y = 0.60
+    constant number BLUE_CHROMATICITY_X = 0.15
+    constant number BLUE_CHROMATICITY_Y = 0.06
+
+    /*
+        sRGB's transfer function, which turns a stored value c, from 0 to
+        1, into the light the display gives off (IEC 61966-2-1). Dark
+        values lie on a straight line, c / 12.92, up to c = 0.04045; above
+        that the curve is ((c + 0.055) / 1.055) to the power 2.4. The
+        straight part keeps the curve from being infinitely steep at 0.
+
+        - LINEAR_SEGMENT_END: the stored value where the straight line
+          ends, 0.04045.
+        - LINEAR_SEGMENT_SLOPE: what the straight line divides by, 12.92.
+        - POWER_SEGMENT_OFFSET: what the curved part adds first, 0.055.
+        - POWER_SEGMENT_SCALE: what it then divides by, 1.055, which is
+          1 plus the offset, so a stored 1 gives full light.
+        - POWER_SEGMENT_EXPONENT: the power, 2.4.
+    */
+    constant number LINEAR_SEGMENT_END = 0.04045
+    constant number LINEAR_SEGMENT_SLOPE = 12.92
+    constant number POWER_SEGMENT_OFFSET = 0.055
+    constant number POWER_SEGMENT_SCALE = 1.055
+    constant number POWER_SEGMENT_EXPONENT = 2.4
+
+    /*
+        The cone response matrix, which turns CIE XYZ values into the
+        responses of the eye's long, medium and short wavelength cones.
+        Adapting a color from one white to another, here from the display
+        white to the connection space white, is done in this space: each
+        cone response is scaled by the ratio of the two whites' responses,
+        and the result is turned back into XYZ. This is the chromatic
+        adaptation ICC.1 annex E describes for version 4 profiles.
+
+        Each row gives one cone's response as a weighted sum of X, Y and
+        Z; for example, the long wavelength cone's response is
+        0.8951 X + 0.2664 Y - 0.1614 Z.
+
+        The matrix is known as the Bradford transform, after K. M. Lam's
+        1985 PhD thesis at the University of Bradford.
+    */
+    constant number LONG_CONE_WEIGHT_X = 0.8951
+    constant number LONG_CONE_WEIGHT_Y = 0.2664
+    constant number LONG_CONE_WEIGHT_Z = -0.1614
+    constant number MEDIUM_CONE_WEIGHT_X = -0.7502
+    constant number MEDIUM_CONE_WEIGHT_Y = 1.7135
+    constant number MEDIUM_CONE_WEIGHT_Z = 0.0367
+    constant number SHORT_CONE_WEIGHT_X = 0.0389
+    constant number SHORT_CONE_WEIGHT_Y = -0.0685
+    constant number SHORT_CONE_WEIGHT_Z = 1.0296
+
+    /*
+        The profile has three tone curves, red, green and blue, which share
+        one copy of the curve's data.
+    */
+    constant integer TONE_CURVE_COUNT = 3
+
+    /*
+        The columns of the colorant matrix: red, green and blue.
+    */
+    constant integer RED_COLUMN = 0
+    constant integer GREEN_COLUMN = 1
+    constant integer BLUE_COLUMN = 2
+
+    /*
+        Adding half before cutting the fraction off rounds a positive number
+        to the nearest whole number.
+    */
+    constant number ROUNDING_HALF = 0.5
+
+    /*
+        Returns the profile's bytes.
+
+        Attribute: Returns The profile.
+    */
+    action GetBytes returns ByteArray
+        Matrix3 colorants = AdaptedColorants()
+        Array<ByteArray> tags
+        Array<text> names
+        names:Add(DESCRIPTION_TAG)
+        tags:Add(Description())
+        names:Add(COPYRIGHT_TAG)
+        tags:Add(Copyright())
+        names:Add(WHITE_POINT_TAG)
+        Vector3 whitePoint
+        whitePoint:Set(CONNECTION_WHITE_X, CONNECTION_WHITE_Y, CONNECTION_WHITE_Z)
+        tags:Add(Tristimulus(whitePoint))
+        names:Add(RED_COLORANT_TAG)
+        tags:Add(Tristimulus(colorants:GetColumn(RED_COLUMN)))
+        names:Add(GREEN_COLORANT_TAG)
+        tags:Add(Tristimulus(colorants:GetColumn(GREEN_COLUMN)))
+        names:Add(BLUE_COLORANT_TAG)
+        tags:Add(Tristimulus(colorants:GetColumn(BLUE_COLUMN)))
+        ByteArray curve = Curve()
+
+        /*
+            The three tone curves share one copy of the curve.
+        */
+        integer entries = names:GetSize() + TONE_CURVE_COUNT
+        integer offset = HEADER_SIZE + TAG_COUNT_SIZE + entries * TAG_ENTRY_SIZE
+        IntegerArrayBuilder offsets
+        integer i = 0
+        repeat while i < tags:GetSize()
+            offsets:Add(offset)
+            offset = Aligned(offset + tags:Get(i):GetSize())
+            i = i + 1
+        end
+        integer curveOffset = offset
+        integer size = curveOffset + curve:GetSize()
+
+        ByteArrayBuilder builder
+        Header(builder, size)
+        builder:AddBigEndian32(entries)
+        i = 0
+        repeat while i < names:GetSize()
+            builder:AddByteText(names:Get(i))
+            builder:AddBigEndian32(offsets:Get(i))
+            builder:AddBigEndian32(tags:Get(i):GetSize())
+            i = i + 1
+        end
+        AddCurveEntry(builder, RED_CURVE_TAG, curveOffset, curve:GetSize())
+        AddCurveEntry(builder, GREEN_CURVE_TAG, curveOffset, curve:GetSize())
+        AddCurveEntry(builder, BLUE_CURVE_TAG, curveOffset, curve:GetSize())
+        i = 0
+        repeat while i < tags:GetSize()
+            builder:AddBytes(tags:Get(i))
+            repeat while builder:GetSize() mod TAG_ALIGNMENT not= 0
+                builder:Add(0)
+            end
+            i = i + 1
+        end
+        builder:AddBytes(curve)
+        return builder:ToByteArray()
+    end
+
+    /*
+        Adds one entry to the profile's tag table: the tag's four letter
+        signature, where its data starts, and its size.
+
+        Attribute: Parameter builder The profile's bytes being built.
+        Attribute: Parameter name The four letter tag signature, such as rTRC.
+        Attribute: Parameter offset The byte offset of the tag's data from the
+        start of the profile.
+        Attribute: Parameter size The size of the tag's data in bytes.
+    */
+    private action AddCurveEntry(ByteArrayBuilder builder, text name, integer offset, integer size)
+        builder:AddByteText(name)
+        builder:AddBigEndian32(offset)
+        builder:AddBigEndian32(size)
+    end
+
+    /*
+        Rounds a byte offset up to the next multiple of 4, as each tag's data
+        starts on a 4 byte boundary.
+
+        Attribute: Parameter value The offset.
+        Attribute: Returns The offset, rounded up to a multiple of 4.
+    */
+    private action Aligned(integer value) returns integer
+        integer result = value
+        repeat while result mod TAG_ALIGNMENT not= 0
+            result = result + 1
+        end
+        return result
+    end
+
+    /*
+        The 128 byte header (ICC.1, section 6.1): a display (mntr) profile
+        from RGB to XYZ, with the connection space white, D50, as its illuminant.
+
+        Attribute: Parameter builder The profile's bytes, which must be empty.
+        Attribute: Parameter size The size of the whole profile in bytes.
+    */
+    private action Header(ByteArrayBuilder builder, integer size)
+        builder:AddBigEndian32(size)
+        /*
+            The preferred color management module: none.
+        */
+        builder:AddBigEndian32(0)
+        builder:AddBigEndian32(PROFILE_VERSION)
+        builder:AddByteText(DISPLAY_CLASS)
+        builder:AddByteText(RGB_DATA_SPACE)
+        builder:AddByteText(XYZ_CONNECTION_SPACE)
+        builder:AddBigEndian16(CREATION_YEAR)
+        builder:AddBigEndian16(CREATION_MONTH)
+        builder:AddBigEndian16(CREATION_DAY)
+        builder:AddBigEndian16(CREATION_HOUR)
+        builder:AddBigEndian16(CREATION_MINUTE)
+        builder:AddBigEndian16(CREATION_SECOND)
+        builder:AddByteText(PROFILE_FILE_SIGNATURE)
+        integer i = 0
+        repeat while i < ZERO_HEADER_FIELDS
+            builder:AddBigEndian32(0)
+            i = i + 1
+        end
+        AddFixed(builder, CONNECTION_WHITE_X)
+        AddFixed(builder, CONNECTION_WHITE_Y)
+        AddFixed(builder, CONNECTION_WHITE_Z)
+        /*
+            Creator, then 44 reserved bytes.
+        */
+        builder:AddBigEndian32(0)
+        repeat while builder:GetSize() < HEADER_SIZE
+            builder:Add(0)
+        end
+    end
+
+    /*
+        Adds a number in the s15Fixed16Number form: the number times 65536,
+        rounded, as a 4 byte big-endian integer.
+
+        Attribute: Parameter builder The bytes being built.
+        Attribute: Parameter value The number, which is expected to be positive.
+    */
+    private action AddFixed(ByteArrayBuilder builder, number value)
+        integer scaled = cast(integer, value * FIXED_POINT_SCALE + ROUNDING_HALF)
+        builder:AddBigEndian32(scaled)
+    end
+
+    /*
+        An XYZType tag (ICC.1, section 6.5.26).
+
+        Attribute: Parameter color The X, Y and Z values.
+        Attribute: Returns The tag's bytes.
+    */
+    private action Tristimulus(Vector3 color) returns ByteArray
+        ByteArrayBuilder builder
+        builder:AddByteText(XYZ_TYPE)
+        /*
+            Four reserved bytes follow every type signature.
+        */
+        builder:AddBigEndian32(0)
+        AddFixed(builder, color:GetX())
+        AddFixed(builder, color:GetY())
+        AddFixed(builder, color:GetZ())
+        return builder:ToByteArray()
+    end
+
+    /*
+        A textDescriptionType tag (ICC.1, section 6.5.16), with an ASCII
+        description and no Unicode or ScriptCode one.
+
+        Attribute: Returns The tag's bytes.
+    */
+    private action Description returns ByteArray
+        ByteArrayBuilder builder
+        builder:AddByteText(TEXT_DESCRIPTION_TYPE)
+        builder:AddBigEndian32(0)
+        /*
+            The ASCII description's length counts its ending 0 byte.
+        */
+        builder:AddBigEndian32(DESCRIPTION:GetSize() + TEXT_END_SIZE)
+        builder:AddByteText(DESCRIPTION)
+        builder:Add(0)
+        /*
+            No Unicode description: its language code and its length, both
+            0. Then no ScriptCode description: its code, 2 bytes, its
+            length, 1 byte, and its 67 byte field.
+        */
+        builder:AddBigEndian32(0)
+        builder:AddBigEndian32(0)
+        builder:AddBigEndian16(0)
+        builder:Add(0)
+        integer i = 0
+        repeat while i < SCRIPT_CODE_FILLER
+            builder:Add(0)
+            i = i + 1
+        end
+        return builder:ToByteArray()
+    end
+
+    /*
+        A textType tag (ICC.1, section 6.5.18).
+
+        Attribute: Returns The tag's bytes.
+    */
+    private action Copyright returns ByteArray
+        ByteArrayBuilder builder
+        builder:AddByteText(TEXT_TYPE)
+        builder:AddBigEndian32(0)
+        builder:AddByteText(COPYRIGHT)
+        builder:Add(0)
+        return builder:ToByteArray()
+    end
+
+    /*
+        A curveType tag (ICC.1, section 6.5.3) sampling sRGB's transfer
+        function from 0 to 1.
+
+        The curve holds 1024 evenly spaced samples, each scaled to 0 through
+        65535.
+
+        Attribute: Returns The tag's bytes.
+    */
+    private action Curve returns ByteArray
+        ByteArrayBuilder builder
+        builder:AddByteText(CURVE_TYPE)
+        builder:AddBigEndian32(0)
+        builder:AddBigEndian32(CURVE_SAMPLES)
+        integer i = 0
+        repeat while i < CURVE_SAMPLES
+            number encoded = i / (CURVE_SAMPLES - 1.0)
+            number linear = 0
+            if encoded <= LINEAR_SEGMENT_END
+                linear = encoded / LINEAR_SEGMENT_SLOPE
+            else
+                linear = math:RaiseToPower((encoded + POWER_SEGMENT_OFFSET) / POWER_SEGMENT_SCALE, POWER_SEGMENT_EXPONENT)
+            end
+            builder:AddBigEndian16(cast(integer, linear * LARGEST_CURVE_VALUE + ROUNDING_HALF))
+            i = i + 1
+        end
+        return builder:ToByteArray()
+    end
+
+    /*
+        The red, green and blue colorants, the XYZ of each primary at full
+        strength, adapted to the connection space white, as a 3 by 3 matrix in rows (X, Y, Z) and
+        columns (red, green, blue). The primaries are scaled so that all
+        three together make the display white, then the cone response
+        matrix C moves them from the display white to the connection
+        space white: C inverse, times the diagonal matrix of the ratios of
+        the two whites' cone responses, times C.
+
+        Attribute: Returns The matrix; its columns are the red, green and
+        blue colorants.
+    */
+    private action AdaptedColorants returns Matrix3
+        Vector3 red = Chromaticity(RED_CHROMATICITY_X, RED_CHROMATICITY_Y)
+        Vector3 green = Chromaticity(GREEN_CHROMATICITY_X, GREEN_CHROMATICITY_Y)
+        Vector3 blue = Chromaticity(BLUE_CHROMATICITY_X, BLUE_CHROMATICITY_Y)
+        Matrix3 primaries
+        primaries:Set(red:GetX(), green:GetX(), blue:GetX(),
+            red:GetY(), green:GetY(), blue:GetY(),
+            red:GetZ(), green:GetZ(), blue:GetZ())
+
+        /*
+            How much of each primary makes the white point: the solution of
+            primaries times scale = white.
+        */
+        Vector3 white = Chromaticity(DISPLAY_WHITE_CHROMATICITY_X, DISPLAY_WHITE_CHROMATICITY_Y)
+        Matrix3 inversePrimaries = primaries:Copy()
+        inversePrimaries:Inverse()
+        Vector3 scale = white:Copy()
+        scale:Multiply(inversePrimaries)
+        Matrix3 scaling
+        scaling:Set(scale:GetX(), 0, 0, 0, scale:GetY(), 0, 0, 0, scale:GetZ())
+        Matrix3 scaled = primaries:Copy()
+        scaled:Multiply(scaling)
+
+        Matrix3 coneResponse
+        coneResponse:Set(LONG_CONE_WEIGHT_X, LONG_CONE_WEIGHT_Y, LONG_CONE_WEIGHT_Z,
+            MEDIUM_CONE_WEIGHT_X, MEDIUM_CONE_WEIGHT_Y, MEDIUM_CONE_WEIGHT_Z,
+            SHORT_CONE_WEIGHT_X, SHORT_CONE_WEIGHT_Y, SHORT_CONE_WEIGHT_Z)
+        Vector3 coneTarget
+        coneTarget:Set(CONNECTION_WHITE_X, CONNECTION_WHITE_Y, CONNECTION_WHITE_Z)
+        coneTarget:Multiply(coneResponse)
+        Vector3 coneSource = white:Copy()
+        coneSource:Multiply(coneResponse)
+        Matrix3 ratios
+        ratios:Set(coneTarget:GetX() / coneSource:GetX(), 0, 0,
+            0, coneTarget:GetY() / coneSource:GetY(), 0,
+            0, 0, coneTarget:GetZ() / coneSource:GetZ())
+
+        Matrix3 adaptation = coneResponse:Copy()
+        adaptation:Inverse()
+        adaptation:Multiply(ratios)
+        adaptation:Multiply(coneResponse)
+        adaptation:Multiply(scaled)
+        return adaptation
+    end
+
+    /*
+        The XYZ of a chromaticity at luminance 1.
+
+        Attribute: Parameter x The x chromaticity.
+        Attribute: Parameter y The y chromaticity.
+        Attribute: Returns The X, Y and Z values, with Y equal to 1.
+    */
+    private action Chromaticity(number x, number y) returns Vector3
+        Vector3 result
+        result:Set(x / y, 1, (1 - x - y) / y)
+        return result
+    end
+end

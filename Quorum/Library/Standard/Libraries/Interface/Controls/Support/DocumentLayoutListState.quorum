@@ -1,0 +1,105 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Data.Documents.ItemList
+use Libraries.Data.Documents.DocumentNode
+
+/*
+    DocumentLayoutListState is what DocumentLayoutBuilder remembers about a
+    list while it lays out the list's items: the list, the number of the
+    next item, and for the item being laid out, its marker and where its
+    blocks start, so the marker can go on its first block.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Support.DocumentLayoutListState
+    use Libraries.Data.Documents.NumberedList
+
+    NumberedList list
+    list:SetStart(3)
+    DocumentLayoutListState state
+    state:SetList(list)
+    output state:GetItemNumber()
+*/
+class DocumentLayoutListState
+    ItemList list = undefined
+    integer itemNumber = 1
+    DocumentNode item = undefined
+    text marker = ""
+    integer firstBlock = 0
+
+    /*
+        Sets the list and starts counting items from the list's start number.
+
+        Attribute: Parameter itemList The list.
+    */
+    action SetList(ItemList itemList)
+        list = itemList
+        itemNumber = itemList:GetStart()
+    end
+
+    /*
+        Returns the list.
+
+        Attribute: Returns The list.
+    */
+    action GetList returns ItemList
+        return list
+    end
+
+    /*
+        Returns the number of the current item, or of the next one if no item
+        is started.
+
+        Attribute: Returns The number.
+    */
+    action GetItemNumber returns integer
+        return itemNumber
+    end
+
+    /*
+        Starts an item.
+
+        Attribute: Parameter listItem The item.
+        Attribute: Parameter itemMarker Its marker, such as 3. or a bullet.
+        Attribute: Parameter blockIndex The index its first block will have.
+    */
+    action StartItem(DocumentNode listItem, text itemMarker, integer blockIndex)
+        item = listItem
+        marker = itemMarker
+        firstBlock = blockIndex
+    end
+
+    /*
+        Ends the current item and counts it.
+    */
+    action EndItem
+        item = undefined
+        itemNumber = itemNumber + 1
+    end
+
+    /*
+        Returns the item being laid out, or undefined between items.
+
+        Attribute: Returns The item.
+    */
+    action GetItem returns DocumentNode
+        return item
+    end
+
+    /*
+        Returns the marker of the item last started.
+
+        Attribute: Returns The marker.
+    */
+    action GetMarker returns text
+        return marker
+    end
+
+    /*
+        Returns the index the first block of the item last started has.
+
+        Attribute: Returns The block's index.
+    */
+    action GetFirstBlock returns integer
+        return firstBlock
+    end
+end

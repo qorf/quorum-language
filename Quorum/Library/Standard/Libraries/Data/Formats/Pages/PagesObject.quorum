@@ -1,0 +1,68 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+
+/*
+    PagesObject is one object stored in an iWork archive: its identifier,
+    its message type number, and its message. Pages, Numbers and Keynote
+    give each message type a number; the message's fields depend on it.
+*/
+class PagesObject
+    integer identifier = 0
+    integer messageType = 0
+    ByteArray data = undefined
+    integer start = 0
+    integer finish = 0
+    ProtocolBufferMessage message = undefined
+
+    /*
+        Returns the object's identifier, which other objects use to point at it.
+
+        Attribute: Returns The identifier.
+    */
+    action GetIdentifier returns integer
+        return identifier
+    end
+
+    /*
+        Returns the object's message type number.
+
+        Attribute: Returns The message type.
+    */
+    action GetType returns integer
+        return messageType
+    end
+
+    /*
+        Sets the object's identifier, its message type, and where its message's bytes are. The message is read later, when GetMessage is first called.
+
+        Attribute: Parameter newIdentifier The object's identifier.
+        Attribute: Parameter newType The message type number.
+        Attribute: Parameter bytes The bytes that hold the message.
+        Attribute: Parameter newStart The position of the message's first byte.
+        Attribute: Parameter newFinish The position just after the message's last byte.
+    */
+    action Set(integer newIdentifier, integer newType, ByteArray bytes, integer newStart, integer newFinish)
+        identifier = newIdentifier
+        messageType = newType
+        data = bytes
+        start = newStart
+        finish = newFinish
+        message = undefined
+    end
+
+    /*
+        Returns the object's message, read the first time it is asked for.
+
+        Attribute: Returns The message.
+    */
+    action GetMessage returns ProtocolBufferMessage
+        if message = undefined
+            ProtocolBufferMessage read
+            read:Read(data, start, finish)
+            message = read
+        end
+        return message
+    end
+end

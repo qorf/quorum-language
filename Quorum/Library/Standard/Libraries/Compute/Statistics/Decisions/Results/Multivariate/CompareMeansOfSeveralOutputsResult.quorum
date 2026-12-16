@@ -1,0 +1,55 @@
+package Libraries.Compute.Statistics.Decisions.Results.Multivariate
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareMeansOfSeveralOutputsResult class is the result of the one-
+    way multivariate analysis of variance (one-way MANOVA).
+
+    The one-way multivariate analysis of variance: whether two or more
+    groups differ on several numerical outputs together. From
+    CompareMeans:CompareSeveralMeans; its row has Pillai's trace, Wilks'
+    lambda and the Hotelling-Lawley trace with their F approximations.
+
+    The model's significance: Pillai's trace's F approximation, the
+    statistic R's summary.manova reports by default.
+
+    A TestResultListener receives it in VisitCompareMeansOfSeveralOutputs.
+
+    How a design leads here:
+        - the variables: categorical inputs and two or more numerical
+          outputs, so Choose picks a comparison of means of the outputs
+          together (COMPARE_MEANS, multivariate);
+        - the design: one categorical input: the one-way MANOVA.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Multivariate.CompareMeansOfSeveralOutputsResult
+
+    // an imaginary study's data: Group is categorical, Score and Hours are numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    design:AddNumericalOutput("Hours")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareMeansOfSeveralOutputsResult manova = cast(CompareMeansOfSeveralOutputsResult, result)
+    output "Pillai's trace F = " + manova:GetStatistic() + ", p = " + manova:GetModelSignificance()
+*/
+class CompareMeansOfSeveralOutputsResult is CompareMultivariateMeansResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "one-way multivariate analysis of variance (MANOVA)"
+    end
+
+    /* Calls the listener's VisitCompareMeansOfSeveralOutputs. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareMeansOfSeveralOutputs(me)
+    end
+end

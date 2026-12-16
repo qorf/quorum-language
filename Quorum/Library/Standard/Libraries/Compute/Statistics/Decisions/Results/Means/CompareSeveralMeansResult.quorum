@@ -1,0 +1,58 @@
+package Libraries.Compute.Statistics.Decisions.Results.Means
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareSeveralMeansResult class is the result of the one-way
+    analysis of variance (one-way ANOVA).
+
+    The one-way analysis of variance: whether three or more independent
+    groups' means differ, assuming equal variances. From
+    CompareMeans:CompareSeveralMeans; its one row has the factor's F test
+    and effect sizes.
+
+    The model's significance: the factor's F test (the whole model, since
+    the factor is the only effect).
+
+    A TestResultListener receives it in VisitCompareSeveralMeans.
+
+    How a design leads here:
+        - the variables: categorical or repeated inputs and one numerical
+          output, so Choose picks a comparison of means (TestChoice
+          COMPARE_MEANS);
+        - the data: one input with three or more groups;
+        - the options: AssumeEqualVariances not set, or true: the one-way
+          ANOVA (false gives Welch's ANOVA).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Means.CompareSeveralMeansResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+
+    // an imaginary study's data: Group has three groups (Reading, Video and Tutor), Score is numerical
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddNumericalOutput("Score")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareSeveralMeansResult anova = cast(CompareSeveralMeansResult, result)
+    EffectTest row = anova:GetRow("Group")
+    output "F = " + row:GetF() + ", eta squared " + row:GetEtaSquared()
+*/
+class CompareSeveralMeansResult is CompareMeansTableResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "one-way analysis of variance (ANOVA)"
+    end
+
+    /* Calls the listener's VisitCompareSeveralMeans. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareSeveralMeans(me)
+    end
+end

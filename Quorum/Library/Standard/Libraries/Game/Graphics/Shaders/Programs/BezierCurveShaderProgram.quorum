@@ -5,29 +5,57 @@ use Libraries.Game.Graphics.Shaders.OpenGL.Mapping.BezierCurveMappingOpenGL
 use Libraries.Game.Graphics.Shaders.OpenGL.Fragment.BezierCurveFragmentShaderOpenGL
 use Libraries.Game.Graphics.Shaders.ShaderManager
 use Libraries.Game.Graphics.Shaders.Shader
+use Libraries.Game.Graphics.Shaders.Vulkan.Vertex.BezierCurveVertexShaderVulkan
+use Libraries.Game.Graphics.Shaders.Vulkan.Fragment.BezierCurveFragmentShaderVulkan
+use Libraries.Game.Graphics.Shaders.Vulkan.Mapping.BezierCurveMappingVulkan
 
 class BezierCurveShaderProgram is ShaderProgram
 
     public constant text DEFAULT_NAME = "Bezier Curve Shader Program"
     constant text FRAGMENT_NAME = "Bezier Curve Fragment Shader"
+    constant text VERTEX_NAME = "Bezier Curve Vertex Shader"
 
     on create
         SetName(DEFAULT_NAME)
         GameStateManager manager
         ShaderManager shaderManager = manager:GetShaderManager()
-        Shader vertex = shaderManager:GetDefaultVertexShader2D()
-        Add(vertex)
 
-        if shaderManager:HasShader(FRAGMENT_NAME)
-            Shader fragment = shaderManager:GetShader(FRAGMENT_NAME)
-            Add(fragment)
+        // Vulkan passes each curve's values through its own vertex shader;
+        // OpenGL uses the default one and sets them as uniforms.
+        if IsVulkanProgram()
+            if shaderManager:HasShader(VERTEX_NAME)
+                Shader vertex = shaderManager:GetShader(VERTEX_NAME)
+                Add(vertex)
+            else
+                BezierCurveVertexShaderVulkan vertex
+                Add(vertex)
+            end
+
+            if shaderManager:HasShader(FRAGMENT_NAME)
+                Shader fragment = shaderManager:GetShader(FRAGMENT_NAME)
+                Add(fragment)
+            else
+                BezierCurveFragmentShaderVulkan fragment
+                Add(fragment)
+            end
+
+            BezierCurveMappingVulkan mapping
+            SetShaderMapping(mapping)
         else
-            BezierCurveFragmentShaderOpenGL fragment
-            Add(fragment)
-        end
+            Shader vertex = shaderManager:GetDefaultVertexShader2D()
+            Add(vertex)
 
-        BezierCurveMappingOpenGL mapping
-        SetShaderMapping(mapping)
+            if shaderManager:HasShader(FRAGMENT_NAME)
+                Shader fragment = shaderManager:GetShader(FRAGMENT_NAME)
+                Add(fragment)
+            else
+                BezierCurveFragmentShaderOpenGL fragment
+                Add(fragment)
+            end
+
+            BezierCurveMappingOpenGL mapping
+            SetShaderMapping(mapping)
+        end
     end
 
 end

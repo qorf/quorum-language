@@ -1,0 +1,718 @@
+package Libraries.Data.Formats.WordDocument
+
+use Libraries.Containers.Array
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.Document
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Data.Formats.Markup.XmlText
+
+/*
+    WordFileParts writes the parts of a Word file that describe the
+    document rather than hold its text: the list of content types, the
+    properties (title, author, description, language), the settings, the
+    page size, the styles and the list numbering. WordDocumentWriter puts
+    them in the file with the document's text.
+
+    Word measures most lengths in twentieths of a point (twips), font sizes
+    in half points and pictures in English Metric Units; the constants here
+    name each length in those units.
+
+    Attribute: Example
+    use Libraries.Data.Formats.WordDocument.WordFileParts
+    use Libraries.Data.Documents.Document
+
+    Document document
+    WordFileParts parts
+    output parts:GetStyles(document)
+*/
+class WordFileParts
+    XmlText xml
+    WordprocessingConstants word
+    RichTextConstants constants
+    text namespaces = ""
+
+    /*
+        A US Letter page with one inch margins, in twips.
+    */
+    constant integer PAGE_WIDTH = 12240
+    constant integer PAGE_HEIGHT = 15840
+    constant integer ONE_INCH = 1440
+    constant integer HALF_INCH = 720
+    constant integer QUARTER_INCH = 360
+
+    /*
+        Font sizes in half points: 11 point text, 10 point code and notes,
+        and headings from 16 points down.
+    */
+    constant integer BODY_SIZE = 22
+    constant integer SMALL_SIZE = 20
+    constant integer HEADING_1_SIZE = 32
+    constant integer HEADING_2_SIZE = 28
+    constant integer HEADING_3_SIZE = 26
+    constant integer HEADING_4_SIZE = 24
+
+    /*
+        Spacing in twips, and line height in 240ths of a line.
+    */
+    constant integer PARAGRAPH_SPACE_AFTER = 160
+    constant integer BODY_LINE_HEIGHT = 259
+    constant integer SINGLE_LINE_HEIGHT = 240
+    constant integer HEADING_SPACE_BEFORE = 240
+    constant integer HEADING_SPACE_AFTER = 80
+    constant integer TABLE_CELL_MARGIN = 108
+    constant integer TABLE_BORDER_SIZE = 4
+
+    /*
+        Word's own numbers: the version of Word whose layout to use, and
+        how many levels a list's numbering has.
+    */
+    constant integer COMPATIBILITY_MODE = 15
+    public constant integer LIST_LEVELS = 9
+    constant integer BULLET_STYLES = 3
+
+    /*
+        Bullets for list levels, in turn: a bullet, a white bullet and a
+        small black square.
+    */
+    constant integer CODE_WHITE_BULLET = 9702
+    constant integer CODE_BLACK_SMALL_SQUARE = 9642
+
+    /*
+        The two abstract numberings every list uses.
+    */
+    constant integer BULLET_NUMBERING = 0
+    constant integer DECIMAL_NUMBERING = 1
+
+    /*
+        The page's left and right margins together, the space text can't
+        take across a page.
+    */
+    constant integer SIDE_MARGINS = 2880
+
+    /*
+        Content types (ECMA-376 Part 2, 10.1.2): the root element and its
+        namespace, the extensions every file has parts with, and the media
+        types of those parts. Word's own parts share one media type start,
+        with the kind of part after it (ECMA-376 Part 1, 11.3).
+    */
+    constant text ELEMENT_TYPES = "Types"
+    constant text NAMESPACE_CONTENT_TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
+    constant text EXTENSION_RELATIONSHIPS = "rels"
+    constant text EXTENSION_XML = "xml"
+    constant text MEDIA_TYPE_RELATIONSHIPS = "application/vnd.openxmlformats-package.relationships+xml"
+    constant text MEDIA_TYPE_XML = "application/xml"
+    constant text MEDIA_TYPE_CORE_PROPERTIES = "application/vnd.openxmlformats-package.core-properties+xml"
+    constant text MEDIA_TYPE_WORDPROCESSING = "application/vnd.openxmlformats-officedocument.wordprocessingml."
+    constant text MEDIA_TYPE_DOCUMENT_END = "document.main+xml"
+    constant text MEDIA_TYPE_STYLES_END = "styles+xml"
+    constant text MEDIA_TYPE_NUMBERING_END = "numbering+xml"
+    constant text MEDIA_TYPE_SETTINGS_END = "settings+xml"
+    constant text MEDIA_TYPE_FOOTNOTES_END = "footnotes+xml"
+
+    /*
+        The root element of the core properties part (ECMA-376 Part 2,
+        11).
+    */
+    constant text ELEMENT_CORE_PROPERTIES = "cp:coreProperties"
+
+    /*
+        The settings part (ECMA-376 Part 1, 17.15): footnote properties,
+        which name the two separator footnotes, and the compatibility
+        setting that tells Word which version's layout rules to use. The
+        setting is named by compatibilityMode and the address Word uses for
+        its own settings.
+    */
+    constant text ELEMENT_SETTINGS = "w:settings"
+    constant text ELEMENT_FOOTNOTE_PROPERTIES = "w:footnotePr"
+    constant text ELEMENT_COMPATIBILITY = "w:compat"
+    constant text ELEMENT_COMPATIBILITY_SETTING = "w:compatSetting"
+    constant text ATTRIBUTE_URI = "w:uri"
+    constant text COMPATIBILITY_MODE_NAME = "compatibilityMode"
+    constant text WORD_SETTINGS_ADDRESS = "http://schemas.microsoft.com/office/word"
+
+    /*
+        Section properties (ECMA-376 Part 1, 17.6): the page size, its
+        height, and the margins, with the header and footer distances and a
+        gutter of nothing.
+    */
+    constant text ELEMENT_PAGE_SIZE = "w:pgSz"
+    constant text ATTRIBUTE_HEIGHT = "w:h"
+    constant text ELEMENT_PAGE_MARGINS = "w:pgMar"
+    constant text ATTRIBUTE_RIGHT = "w:right"
+    constant text ATTRIBUTE_HEADER = "w:header"
+    constant text ATTRIBUTE_FOOTER = "w:footer"
+    constant text ATTRIBUTE_GUTTER = "w:gutter"
+    constant integer NO_GUTTER = 0
+
+    /*
+        The fonts of text and code. Calibri is Word's default body font;
+        Consolas is a monospaced font that comes with Windows and Office.
+    */
+    constant text BODY_FONT = "Calibri"
+    constant text CODE_FONT = "Consolas"
+
+    /*
+        The font attributes for East Asian and complex script text, which
+        the default font sets too (ECMA-376 Part 1, 17.3.2.26).
+    */
+    constant text ATTRIBUTE_EAST_ASIAN_FONT = "w:eastAsia"
+    constant text ATTRIBUTE_COMPLEX_SCRIPT_FONT = "w:cs"
+
+    /*
+        Paragraph spacing (ECMA-376 Part 1, 17.3.1.33): the space before,
+        the line height and how it is measured; auto means in 240ths of a
+        line.
+    */
+    constant text ELEMENT_PARAGRAPH_PROPERTIES_DEFAULT = "w:pPrDefault"
+    constant text ATTRIBUTE_SPACE_BEFORE = "w:before"
+    constant text ATTRIBUTE_LINE = "w:line"
+    constant text ATTRIBUTE_LINE_RULE = "w:lineRule"
+    constant integer NO_SPACE = 0
+
+    /*
+        A style's parts (ECMA-376 Part 1, 17.7): the style its next
+        paragraph gets, whether it is shown in Word's style gallery
+        (qFormat), its order in Word's lists (uiPriority), and whether it is
+        hidden from them.
+    */
+    constant text ELEMENT_NEXT_STYLE = "w:next"
+    constant text ELEMENT_PRIMARY_STYLE = "w:qFormat"
+    constant text ELEMENT_INTERFACE_PRIORITY = "w:uiPriority"
+    constant text ELEMENT_SEMI_HIDDEN = "w:semiHidden"
+    constant integer FIRST_PRIORITY = 1
+
+    /*
+        The kinds of style besides paragraph (ECMA-376 Part 1, 17.18.83),
+        and the on value of w:default (ECMA-376 Part 1, 22.9.2.7).
+    */
+    constant text VALUE_CHARACTER = "character"
+    constant text VALUE_TABLE = "table"
+    constant text VALUE_ON = "1"
+
+    /*
+        The identifiers and names of the styles only this class writes:
+        the default paragraph style, the font every character style is
+        based on, and the default table style. The other styles' identifiers
+        are in WordprocessingConstants; these are their names, as Word
+        shows them.
+    */
+    constant text STYLE_NORMAL = "Normal"
+    constant text STYLE_DEFAULT_PARAGRAPH_FONT = "DefaultParagraphFont"
+    constant text STYLE_TABLE_NORMAL = "TableNormal"
+    constant text NAME_NORMAL = "Normal"
+    constant text NAME_HEADING_START = "heading "
+    constant text NAME_QUOTE = "Quote"
+    constant text NAME_SOURCE_CODE = "Source Code"
+    constant text NAME_LIST_PARAGRAPH = "List Paragraph"
+    constant text NAME_FOOTNOTE_TEXT = "footnote text"
+    constant text NAME_DEFAULT_PARAGRAPH_FONT = "Default Paragraph Font"
+    constant text NAME_HYPERLINK = "Hyperlink"
+    constant text NAME_VERBATIM_CHARACTER = "Verbatim Char"
+    constant text NAME_FOOTNOTE_REFERENCE = "footnote reference"
+    constant text NAME_TABLE_NORMAL = "Normal Table"
+    constant text NAME_TABLE_GRID = "Table Grid"
+
+    /*
+        A heading's paragraph properties (ECMA-376 Part 1, 17.3.1): keep it
+        on the page of the paragraph after it, keep its lines together, and
+        its outline level, which counts from 0.
+    */
+    constant text ELEMENT_KEEP_NEXT = "w:keepNext"
+    constant text ELEMENT_KEEP_LINES = "w:keepLines"
+    constant text ELEMENT_OUTLINE_LEVEL = "w:outlineLvl"
+
+    /*
+        Bold and italic for complex script text (ECMA-376 Part 1,
+        17.3.2).
+    */
+    constant text ELEMENT_COMPLEX_SCRIPT_BOLD = "w:bCs"
+    constant text ELEMENT_COMPLEX_SCRIPT_ITALIC = "w:iCs"
+
+    /*
+        A list paragraph leaves out the space between paragraphs of the
+        same style (ECMA-376 Part 1, 17.3.1.9).
+    */
+    constant text ELEMENT_CONTEXTUAL_SPACING = "w:contextualSpacing"
+    constant integer FIRST_LIST_LEVEL = 0
+
+    /*
+        The color of links, Word's own blue, as RRGGBB.
+    */
+    constant text HYPERLINK_COLOR = "0563C1"
+
+    /*
+        Table style parts (ECMA-376 Part 1, 17.4): the indent, the cell
+        margins and the borders. Measurements of type dxa are in twips. The
+        left and right elements name the side of a cell margin or a
+        border; insideH and insideV are the borders between rows and
+        between columns.
+    */
+    constant text ELEMENT_TABLE_INDENT = "w:tblInd"
+    constant text ELEMENT_TABLE_CELL_MARGINS = "w:tblCellMar"
+    constant text ELEMENT_TABLE_BORDERS = "w:tblBorders"
+    constant text ELEMENT_LEFT_SIDE = "w:left"
+    constant text ELEMENT_RIGHT_SIDE = "w:right"
+    constant text ELEMENT_INSIDE_HORIZONTAL = "w:insideH"
+    constant text ELEMENT_INSIDE_VERTICAL = "w:insideV"
+    constant text VALUE_TWIPS = "dxa"
+    constant integer NO_INDENT = 0
+    constant integer NO_BORDER_SPACE = 0
+
+    /*
+        Numbering (ECMA-376 Part 1, 17.9): the root element, the kind of
+        multilevel list, each level's text and its alignment, and the
+        hanging indent of the number. A level's text holds % and the
+        level's number, from 1, where the number goes, and a period after
+        it.
+    */
+    constant text ELEMENT_NUMBERING = "w:numbering"
+    constant text ELEMENT_MULTILEVEL_TYPE = "w:multiLevelType"
+    constant text VALUE_HYBRID_MULTILEVEL = "hybridMultilevel"
+    constant text ELEMENT_LEVEL_TEXT = "w:lvlText"
+    constant text ELEMENT_LEVEL_JUSTIFICATION = "w:lvlJc"
+    constant text ATTRIBUTE_HANGING = "w:hanging"
+    constant text LEVEL_NUMBER_MARK = "%"
+    constant text LEVEL_TEXT_END = "."
+    constant integer FIRST_NUMBER = 1
+
+    /*
+        The number formats of the three looks numbered lists cycle
+        through: 1., a. and i. (ECMA-376 Part 1, 17.18.59), and the three
+        looks, in order.
+    */
+    constant text VALUE_DECIMAL = "decimal"
+    constant text VALUE_LOWER_LETTER = "lowerLetter"
+    constant text VALUE_LOWER_ROMAN = "lowerRoman"
+    constant integer FIRST_LOOK = 0
+    constant integer SECOND_LOOK = 1
+
+    on create
+        namespaces = xml:NamespaceDeclaration(word:PREFIX_WORDPROCESSING, word:NAMESPACE_WORDPROCESSING)
+        namespaces = namespaces + xml:NamespaceDeclaration(word:PREFIX_RELATIONSHIP_REFERENCES, word:NAMESPACE_RELATIONSHIP_REFERENCES)
+        namespaces = namespaces + xml:NamespaceDeclaration(word:PREFIX_DRAWING_PLACEMENT, word:NAMESPACE_DRAWING_PLACEMENT)
+        namespaces = namespaces + xml:NamespaceDeclaration(word:PREFIX_DRAWING, word:NAMESPACE_DRAWING)
+        namespaces = namespaces + xml:NamespaceDeclaration(word:PREFIX_PICTURE, word:NAMESPACE_PICTURE)
+    end
+
+    /*
+        Returns the namespace attributes every part's root element has.
+
+        Attribute: Returns The attributes, starting with a space.
+    */
+    action GetNamespaces returns text
+        return namespaces
+    end
+
+    /*
+        Returns the declarations of the other namespaces whose prefixes
+        WordDocumentReader chooses (math, markup compatibility and the two
+        older drawing ones), for XML kept from a file (WordOrigin).
+
+        Attribute: Returns The attributes, starting with a space.
+    */
+    action GetKeptNamespaces returns text
+        text result = xml:NamespaceDeclaration(word:PREFIX_MATH, word:NAMESPACE_MATH)
+        result = result + xml:NamespaceDeclaration(word:PREFIX_MARKUP_COMPATIBILITY, word:NAMESPACE_MARKUP_COMPATIBILITY)
+        result = result + xml:NamespaceDeclaration(word:PREFIX_VECTOR_MARKUP, word:NAMESPACE_VECTOR_MARKUP)
+        return result + xml:NamespaceDeclaration(word:PREFIX_OFFICE_VECTOR_MARKUP, word:NAMESPACE_OFFICE_VECTOR_MARKUP)
+    end
+
+    /*
+        Returns the indent of a list level in twips: half an inch a level.
+        Quotes are indented half an inch too.
+
+        Attribute: Parameter level The level, from 0.
+        Attribute: Returns The indent.
+    */
+    action GetListIndent(integer level) returns integer
+        return HALF_INCH * (level + 1)
+    end
+
+    /*
+        Returns [Content_Types].xml, which tells Word the type of each part of the file and of png, jpeg and gif pictures.
+
+        Attribute: Returns The XML.
+    */
+    action GetContentTypes returns text
+        TextBuilder builder
+        builder:Append(xml:Declaration())
+        builder:Append(xml:StartTag(ELEMENT_TYPES, xml:DefaultNamespace(NAMESPACE_CONTENT_TYPES)))
+        builder:Append(DefaultType(EXTENSION_RELATIONSHIPS, MEDIA_TYPE_RELATIONSHIPS))
+        builder:Append(DefaultType(EXTENSION_XML, MEDIA_TYPE_XML))
+        builder:Append(DefaultType(word:MEDIA_PNG_EXTENSION, word:MEDIA_PNG_TYPE))
+        builder:Append(DefaultType(word:MEDIA_JPEG_EXTENSION, word:MEDIA_JPEG_TYPE))
+        builder:Append(DefaultType(word:MEDIA_GIF_EXTENSION, word:MEDIA_GIF_TYPE))
+        builder:Append(GetOverride(word:PART_DOCUMENT, MEDIA_TYPE_WORDPROCESSING + MEDIA_TYPE_DOCUMENT_END))
+        builder:Append(GetOverride(word:PART_STYLES, MEDIA_TYPE_WORDPROCESSING + MEDIA_TYPE_STYLES_END))
+        builder:Append(GetOverride(word:PART_NUMBERING, MEDIA_TYPE_WORDPROCESSING + MEDIA_TYPE_NUMBERING_END))
+        builder:Append(GetOverride(word:PART_SETTINGS, MEDIA_TYPE_WORDPROCESSING + MEDIA_TYPE_SETTINGS_END))
+        builder:Append(GetOverride(word:PART_FOOTNOTES, MEDIA_TYPE_WORDPROCESSING + MEDIA_TYPE_FOOTNOTES_END))
+        builder:Append(GetOverride(word:PART_CORE_PROPERTIES, MEDIA_TYPE_CORE_PROPERTIES))
+        builder:Append(word:CONTENT_TYPES_END)
+        return builder:ToText()
+    end
+
+    /*
+        Returns a [Content_Types].xml Override entry, which gives one part
+        its content type (ECMA-376 Part 2, 10.1.2.3).
+
+        Attribute: Parameter partName The part, such as word/styles.xml,
+        without the leading slash the entry adds.
+        Attribute: Parameter contentType The part's media type.
+        Attribute: Returns The Override element.
+    */
+    action GetOverride(text partName, text contentType) returns text
+        text attributes = xml:Attribute(word:CONTENT_TYPES_PART_NAME, word:PART_SEPARATOR + partName) + xml:Attribute(word:CONTENT_TYPES_CONTENT_TYPE, contentType)
+        return xml:EmptyTag(word:CONTENT_TYPES_OVERRIDE, attributes)
+    end
+
+    /*
+        Returns a [Content_Types].xml Default entry, which gives every part
+        with a file extension its content type (ECMA-376 Part 2, 10.1.2.2).
+
+        Attribute: Parameter extension The extension, such as png.
+        Attribute: Parameter contentType The media type, such as image/png.
+        Attribute: Returns The Default element.
+    */
+    private action DefaultType(text extension, text contentType) returns text
+        text attributes = xml:Attribute(word:CONTENT_TYPES_EXTENSION, extension) + xml:Attribute(word:CONTENT_TYPES_CONTENT_TYPE, contentType)
+        return xml:EmptyTag(word:CONTENT_TYPES_DEFAULT, attributes)
+    end
+
+    /*
+        Returns docProps/core.xml, with the document's title, author, description and language where they are set.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns The XML.
+    */
+    action GetCoreProperties(Document document) returns text
+        TextBuilder builder
+        builder:Append(xml:Declaration())
+        text declarations = xml:NamespaceDeclaration(word:PREFIX_CORE_PROPERTIES, word:NAMESPACE_CORE_PROPERTIES) + xml:NamespaceDeclaration(word:PREFIX_DUBLIN_CORE, word:NAMESPACE_DUBLIN_CORE)
+        builder:Append(xml:StartTag(ELEMENT_CORE_PROPERTIES, declarations))
+        if not document:GetTitle():IsEmpty()
+            builder:Append(xml:Element(word:ELEMENT_CORE_TITLE, xml:Escape(document:GetTitle())))
+        end
+        if not document:GetAuthor():IsEmpty()
+            builder:Append(xml:Element(word:ELEMENT_CORE_CREATOR, xml:Escape(document:GetAuthor())))
+        end
+        if not document:GetDocumentDescription():IsEmpty()
+            builder:Append(xml:Element(word:ELEMENT_CORE_DESCRIPTION, xml:Escape(document:GetDocumentDescription())))
+        end
+        if not document:GetLanguage():IsEmpty()
+            builder:Append(xml:Element(word:ELEMENT_CORE_LANGUAGE, xml:Escape(document:GetLanguage())))
+        end
+        builder:Append(xml:EndTag(ELEMENT_CORE_PROPERTIES))
+        return builder:ToText()
+    end
+
+    /*
+        Returns word/settings.xml, which names Word's two footnote separators and sets the compatibility mode.
+
+        Attribute: Returns The XML.
+    */
+    action GetSettings returns text
+        text separators = xml:EmptyTag(word:ELEMENT_FOOTNOTE, word:ATTRIBUTE_IDENTIFIER, word:FOOTNOTE_SEPARATOR_IDENTIFIER) + xml:EmptyTag(word:ELEMENT_FOOTNOTE, word:ATTRIBUTE_IDENTIFIER, word:FOOTNOTE_CONTINUATION_IDENTIFIER)
+        text mode = xml:Attribute(word:ATTRIBUTE_NAME, COMPATIBILITY_MODE_NAME) + xml:Attribute(ATTRIBUTE_URI, WORD_SETTINGS_ADDRESS) + xml:Attribute(word:ATTRIBUTE_VALUE, "" + COMPATIBILITY_MODE)
+        text settings = xml:Element(ELEMENT_FOOTNOTE_PROPERTIES, separators) + xml:Element(ELEMENT_COMPATIBILITY, xml:EmptyTag(ELEMENT_COMPATIBILITY_SETTING, mode))
+        return xml:Declaration() + xml:StartTag(ELEMENT_SETTINGS, namespaces) + settings + xml:EndTag(ELEMENT_SETTINGS)
+    end
+
+    /*
+        Returns the section properties for the end of the body: a US Letter page, 8.5 by 11 inches, with one-inch margins.
+
+        Attribute: Returns The XML.
+    */
+    action GetSectionProperties returns text
+        text size = xml:Attribute(word:ATTRIBUTE_WIDTH, "" + PAGE_WIDTH) + xml:Attribute(ATTRIBUTE_HEIGHT, "" + PAGE_HEIGHT)
+        text margins = xml:Attribute(word:ATTRIBUTE_TOP, "" + ONE_INCH) + xml:Attribute(ATTRIBUTE_RIGHT, "" + ONE_INCH) + xml:Attribute(word:ATTRIBUTE_BOTTOM, "" + ONE_INCH) + xml:Attribute(word:ATTRIBUTE_LEFT, "" + ONE_INCH)
+        margins = margins + xml:Attribute(ATTRIBUTE_HEADER, "" + HALF_INCH) + xml:Attribute(ATTRIBUTE_FOOTER, "" + HALF_INCH) + xml:Attribute(ATTRIBUTE_GUTTER, "" + NO_GUTTER)
+        return xml:Element(word:ELEMENT_SECTION_PROPERTIES, xml:EmptyTag(ELEMENT_PAGE_SIZE, size) + xml:EmptyTag(ELEMENT_PAGE_MARGINS, margins))
+    end
+
+    /*
+        Returns the width text can take on a page, in twips.
+
+        Attribute: Returns The width.
+    */
+    action GetTextWidth returns integer
+        return PAGE_WIDTH - SIDE_MARGINS
+    end
+
+    /*
+        Returns word/styles.xml, with the styles the writer uses: Normal, the six heading levels, Quote, SourceCode, ListParagraph, FootnoteText, the character styles for links, code and footnote marks, and the table styles. The document's language, if set, is the default language.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns The XML.
+    */
+    action GetStyles(Document document) returns text
+        TextBuilder builder
+        builder:Append(xml:Declaration())
+        builder:Append(xml:StartTag(word:ELEMENT_STYLES, namespaces))
+        text bodyFonts = xml:Attribute(word:ATTRIBUTE_ASCII_FONT, BODY_FONT) + xml:Attribute(word:ATTRIBUTE_HIGH_ANSI_FONT, BODY_FONT) + xml:Attribute(ATTRIBUTE_EAST_ASIAN_FONT, BODY_FONT) + xml:Attribute(ATTRIBUTE_COMPLEX_SCRIPT_FONT, BODY_FONT)
+        text defaultRun = xml:EmptyTag(word:ELEMENT_RUN_FONTS, bodyFonts) + xml:EmptyTag(word:ELEMENT_FONT_SIZE, word:ATTRIBUTE_VALUE, "" + BODY_SIZE)
+        if not document:GetLanguage():IsEmpty()
+            defaultRun = defaultRun + xml:EmptyTag(word:ELEMENT_LANGUAGE, word:ATTRIBUTE_VALUE, document:GetLanguage())
+        end
+        text runDefault = xml:Element(word:ELEMENT_RUN_PROPERTIES_DEFAULT, xml:Element(word:ELEMENT_RUN_PROPERTIES, defaultRun))
+        text bodySpacing = xml:EmptyTag(word:ELEMENT_SPACING, Spacing(PARAGRAPH_SPACE_AFTER, BODY_LINE_HEIGHT))
+        text paragraphDefault = xml:Element(ELEMENT_PARAGRAPH_PROPERTIES_DEFAULT, xml:Element(word:ELEMENT_PARAGRAPH_PROPERTIES, bodySpacing))
+        builder:Append(xml:Element(word:ELEMENT_DOCUMENT_DEFAULTS, runDefault + paragraphDefault))
+        builder:Append(ParagraphStyle(STYLE_NORMAL, NAME_NORMAL, "", true, "", ""))
+        integer level = constants:MINIMUM_HEADING_LEVEL
+        repeat while level <= constants:MAXIMUM_HEADING_LEVEL
+            integer size = HeadingSize(level)
+            /*
+                Word's outline levels count from 0.
+            */
+            text spacing = xml:Attribute(ATTRIBUTE_SPACE_BEFORE, "" + HEADING_SPACE_BEFORE) + xml:Attribute(word:ATTRIBUTE_SPACE_AFTER, "" + HEADING_SPACE_AFTER)
+            text keep = xml:EmptyTag(ELEMENT_KEEP_NEXT) + xml:EmptyTag(ELEMENT_KEEP_LINES)
+            text paragraphProperties = keep + xml:EmptyTag(word:ELEMENT_SPACING, spacing) + xml:EmptyTag(ELEMENT_OUTLINE_LEVEL, word:ATTRIBUTE_VALUE, "" + (level - constants:MINIMUM_HEADING_LEVEL))
+            text bold = xml:EmptyTag(word:ELEMENT_BOLD) + xml:EmptyTag(ELEMENT_COMPLEX_SCRIPT_BOLD)
+            text runProperties = bold + xml:EmptyTag(word:ELEMENT_FONT_SIZE, word:ATTRIBUTE_VALUE, "" + size) + xml:EmptyTag(word:ELEMENT_COMPLEX_SCRIPT_FONT_SIZE, word:ATTRIBUTE_VALUE, "" + size)
+            builder:Append(ParagraphStyle(word:STYLE_HEADING + level, NAME_HEADING_START + level, STYLE_NORMAL, false, paragraphProperties, runProperties))
+            level = level + 1
+        end
+        text quoteIndent = xml:EmptyTag(word:ELEMENT_INDENTATION, xml:Attribute(word:ATTRIBUTE_LEFT, "" + HALF_INCH) + xml:Attribute(ATTRIBUTE_RIGHT, "" + HALF_INCH))
+        text italic = xml:EmptyTag(word:ELEMENT_ITALIC) + xml:EmptyTag(ELEMENT_COMPLEX_SCRIPT_ITALIC)
+        builder:Append(ParagraphStyle(word:STYLE_QUOTE, NAME_QUOTE, STYLE_NORMAL, false, quoteIndent, italic))
+        text codeFonts = xml:EmptyTag(word:ELEMENT_RUN_FONTS, xml:Attribute(word:ATTRIBUTE_ASCII_FONT, CODE_FONT) + xml:Attribute(word:ATTRIBUTE_HIGH_ANSI_FONT, CODE_FONT))
+        text smallSize = xml:EmptyTag(word:ELEMENT_FONT_SIZE, word:ATTRIBUTE_VALUE, "" + SMALL_SIZE)
+        text noSpaceAfter = xml:EmptyTag(word:ELEMENT_SPACING, word:ATTRIBUTE_SPACE_AFTER, "" + NO_SPACE)
+        builder:Append(ParagraphStyle(word:STYLE_SOURCE_CODE, NAME_SOURCE_CODE, STYLE_NORMAL, false, xml:EmptyTag(word:ELEMENT_SPACING, Spacing(NO_SPACE, SINGLE_LINE_HEIGHT)), codeFonts + smallSize))
+        text listIndent = xml:EmptyTag(word:ELEMENT_INDENTATION, word:ATTRIBUTE_LEFT, "" + GetListIndent(FIRST_LIST_LEVEL))
+        builder:Append(ParagraphStyle(word:STYLE_LIST_PARAGRAPH, NAME_LIST_PARAGRAPH, STYLE_NORMAL, false, listIndent + xml:EmptyTag(ELEMENT_CONTEXTUAL_SPACING), ""))
+        builder:Append(ParagraphStyle(word:STYLE_FOOTNOTE_TEXT, NAME_FOOTNOTE_TEXT, STYLE_NORMAL, false, noSpaceAfter, smallSize))
+
+        text fontStart = StyleStart(VALUE_CHARACTER, true, STYLE_DEFAULT_PARAGRAPH_FONT, NAME_DEFAULT_PARAGRAPH_FONT)
+        text hidden = xml:EmptyTag(ELEMENT_INTERFACE_PRIORITY, word:ATTRIBUTE_VALUE, "" + FIRST_PRIORITY) + xml:EmptyTag(ELEMENT_SEMI_HIDDEN)
+        builder:Append(fontStart + hidden + xml:EndTag(word:ELEMENT_STYLE))
+        text linkLook = xml:EmptyTag(word:ELEMENT_COLOR, word:ATTRIBUTE_VALUE, HYPERLINK_COLOR) + xml:EmptyTag(word:ELEMENT_UNDERLINE, word:ATTRIBUTE_VALUE, word:VALUE_SINGLE)
+        builder:Append(CharacterStyle(word:STYLE_HYPERLINK, NAME_HYPERLINK, linkLook))
+        builder:Append(CharacterStyle(word:STYLE_VERBATIM_CHARACTER, NAME_VERBATIM_CHARACTER, codeFonts))
+        builder:Append(CharacterStyle(word:STYLE_FOOTNOTE_REFERENCE, NAME_FOOTNOTE_REFERENCE, xml:EmptyTag(word:ELEMENT_VERTICAL_ALIGNMENT, word:ATTRIBUTE_VALUE, word:VALUE_SUPERSCRIPT)))
+
+        text tableIndent = xml:EmptyTag(ELEMENT_TABLE_INDENT, Measure(NO_INDENT))
+        text cellMargins = xml:Element(ELEMENT_TABLE_CELL_MARGINS, xml:EmptyTag(ELEMENT_LEFT_SIDE, Measure(TABLE_CELL_MARGIN)) + xml:EmptyTag(ELEMENT_RIGHT_SIDE, Measure(TABLE_CELL_MARGIN)))
+        text normalTable = StyleStart(VALUE_TABLE, true, STYLE_TABLE_NORMAL, NAME_TABLE_NORMAL) + xml:Element(word:ELEMENT_TABLE_PROPERTIES, tableIndent + cellMargins)
+        builder:Append(normalTable + xml:EndTag(word:ELEMENT_STYLE))
+
+        text border = xml:Attribute(word:ATTRIBUTE_VALUE, word:VALUE_SINGLE) + xml:Attribute(word:ATTRIBUTE_BORDER_WIDTH, "" + TABLE_BORDER_SIZE) + xml:Attribute(word:ATTRIBUTE_BORDER_SPACE, "" + NO_BORDER_SPACE) + xml:Attribute(word:ATTRIBUTE_COLOR, word:VALUE_AUTOMATIC)
+        text outside = xml:EmptyTag(word:ELEMENT_TOP_BORDER, border) + xml:EmptyTag(ELEMENT_LEFT_SIDE, border) + xml:EmptyTag(word:ELEMENT_BOTTOM_BORDER, border) + xml:EmptyTag(ELEMENT_RIGHT_SIDE, border)
+        text inside = xml:EmptyTag(ELEMENT_INSIDE_HORIZONTAL, border) + xml:EmptyTag(ELEMENT_INSIDE_VERTICAL, border)
+        text gridStart = StyleStart(VALUE_TABLE, false, word:STYLE_TABLE_GRID, NAME_TABLE_GRID) + xml:EmptyTag(word:ELEMENT_BASED_ON, word:ATTRIBUTE_VALUE, STYLE_TABLE_NORMAL)
+        text gridParagraph = xml:Element(word:ELEMENT_PARAGRAPH_PROPERTIES, noSpaceAfter)
+        text gridTable = xml:Element(word:ELEMENT_TABLE_PROPERTIES, xml:Element(ELEMENT_TABLE_BORDERS, outside + inside))
+        builder:Append(gridStart + gridParagraph + gridTable + xml:EndTag(word:ELEMENT_STYLE))
+        builder:Append(xml:EndTag(word:ELEMENT_STYLES))
+        return builder:ToText()
+    end
+
+    /*
+        Returns word/numbering.xml: one abstract numbering for bullets and
+        one for numbers, then each list's own numbering, so each list starts
+        where it should.
+
+        Attribute: Parameter numberings Each list's numbering entry.
+        Attribute: Returns The XML.
+    */
+    action GetNumbering(Array<text> numberings) returns text
+        TextBuilder builder
+        builder:Append(xml:Declaration())
+        builder:Append(xml:StartTag(ELEMENT_NUMBERING, namespaces))
+        builder:Append(AbstractNumbering(BULLET_NUMBERING, true))
+        builder:Append(AbstractNumbering(DECIMAL_NUMBERING, false))
+        integer i = 0
+        repeat while i < numberings:GetSize()
+            builder:Append(numberings:Get(i))
+            i = i + 1
+        end
+        builder:Append(xml:EndTag(ELEMENT_NUMBERING))
+        return builder:ToText()
+    end
+
+    /*
+        Returns a list's numbering entry, for GetNumbering.
+
+        Attribute: Parameter identifier The list's numbering identifier.
+        Attribute: Parameter ordered True for a numbered list.
+        Attribute: Parameter level The list's level, from 0.
+        Attribute: Parameter start The number of its first item.
+        Attribute: Returns The entry.
+    */
+    action GetNumberingEntry(text identifier, boolean ordered, integer level, integer start) returns text
+        integer abstract = BULLET_NUMBERING
+        if ordered
+            abstract = DECIMAL_NUMBERING
+        end
+        /*
+            w:numId and w:ilvl are attributes here, spelled like the
+            elements of the same names.
+        */
+        text entry = xml:StartTag(word:ELEMENT_NUMBERING_INSTANCE, xml:Attribute(word:ELEMENT_NUMBERING_IDENTIFIER, identifier))
+        entry = entry + xml:EmptyTag(word:ELEMENT_ABSTRACT_NUMBERING_IDENTIFIER, word:ATTRIBUTE_VALUE, "" + abstract)
+        if ordered
+            text startOverride = xml:EmptyTag(word:ELEMENT_START_OVERRIDE, word:ATTRIBUTE_VALUE, "" + start)
+            entry = entry + xml:StartTag(word:ELEMENT_LEVEL_OVERRIDE, xml:Attribute(word:ELEMENT_LIST_LEVEL, "" + level)) + startOverride + xml:EndTag(word:ELEMENT_LEVEL_OVERRIDE)
+        end
+        return entry + xml:EndTag(word:ELEMENT_NUMBERING_INSTANCE)
+    end
+
+    /*
+        Returns the font size of a heading level's style. Levels past 4 are
+        body size.
+
+        Attribute: Parameter level The heading level.
+        Attribute: Returns The size, in half points.
+    */
+    private action HeadingSize(integer level) returns integer
+        if level = 1
+            return HEADING_1_SIZE
+        elseif level = 2
+            return HEADING_2_SIZE
+        elseif level = 3
+            return HEADING_3_SIZE
+        elseif level = 4
+            return HEADING_4_SIZE
+        end
+        return BODY_SIZE
+    end
+
+    /*
+        Returns the attributes of a w:spacing element that sets the space
+        after a paragraph and its line height, measured in 240ths of a line.
+
+        Attribute: Parameter after The space after, in twips.
+        Attribute: Parameter line The line height, in 240ths of a line.
+        Attribute: Returns The attributes, starting with a space.
+    */
+    private action Spacing(integer after, integer line) returns text
+        text result = xml:Attribute(word:ATTRIBUTE_SPACE_AFTER, "" + after) + xml:Attribute(ATTRIBUTE_LINE, "" + line)
+        return result + xml:Attribute(ATTRIBUTE_LINE_RULE, word:VALUE_AUTOMATIC)
+    end
+
+    /*
+        Returns the attributes of a table measurement in twips: its width
+        and the type dxa.
+
+        Attribute: Parameter twips The measurement.
+        Attribute: Returns The attributes, starting with a space.
+    */
+    private action Measure(integer twips) returns text
+        return xml:Attribute(word:ATTRIBUTE_WIDTH, "" + twips) + xml:Attribute(word:ATTRIBUTE_TYPE, VALUE_TWIPS)
+    end
+
+    /*
+        Returns the start of a w:style element and its name: the start tag
+        with the style's kind, whether it is the default of its kind, and
+        its identifier, then the w:name element.
+
+        Attribute: Parameter styleType The kind: paragraph, character or
+        table.
+        Attribute: Parameter isDefault True for the default style of its
+        kind.
+        Attribute: Parameter identifier The style's identifier.
+        Attribute: Parameter styleName The style's name.
+        Attribute: Returns The XML.
+    */
+    private action StyleStart(text styleType, boolean isDefault, text identifier, text styleName) returns text
+        text attributes = xml:Attribute(word:ATTRIBUTE_TYPE, styleType)
+        if isDefault
+            attributes = attributes + xml:Attribute(word:ATTRIBUTE_DEFAULT, VALUE_ON)
+        end
+        attributes = attributes + xml:Attribute(word:ATTRIBUTE_STYLE_IDENTIFIER, identifier)
+        return xml:StartTag(word:ELEMENT_STYLE, attributes) + xml:EmptyTag(word:ELEMENT_STYLE_NAME, word:ATTRIBUTE_VALUE, styleName)
+    end
+
+    /*
+        Returns a paragraph style's w:style element. A style based on
+        another has Normal as the style of the paragraph after it.
+
+        Attribute: Parameter identifier The style's identifier, such as
+        Heading1.
+        Attribute: Parameter styleName The style's name, such as heading 1.
+        Attribute: Parameter basedOn The identifier of the style it is based
+        on, or "" for none.
+        Attribute: Parameter isDefault True for the default paragraph style.
+        Attribute: Parameter paragraphProperties The XML inside w:pPr, or ""
+        for none.
+        Attribute: Parameter runProperties The XML inside w:rPr, or "" for
+        none.
+        Attribute: Returns The XML.
+    */
+    private action ParagraphStyle(text identifier, text styleName, text basedOn, boolean isDefault, text paragraphProperties, text runProperties) returns text
+        text result = StyleStart(word:VALUE_PARAGRAPH, isDefault, identifier, styleName)
+        if not basedOn:IsEmpty()
+            result = result + xml:EmptyTag(word:ELEMENT_BASED_ON, word:ATTRIBUTE_VALUE, basedOn) + xml:EmptyTag(ELEMENT_NEXT_STYLE, word:ATTRIBUTE_VALUE, STYLE_NORMAL)
+        end
+        result = result + xml:EmptyTag(ELEMENT_PRIMARY_STYLE)
+        if not paragraphProperties:IsEmpty()
+            result = result + xml:Element(word:ELEMENT_PARAGRAPH_PROPERTIES, paragraphProperties)
+        end
+        if not runProperties:IsEmpty()
+            result = result + xml:Element(word:ELEMENT_RUN_PROPERTIES, runProperties)
+        end
+        return result + xml:EndTag(word:ELEMENT_STYLE)
+    end
+
+    /*
+        Returns a character style's w:style element, based on the default
+        paragraph font.
+
+        Attribute: Parameter identifier The style's identifier.
+        Attribute: Parameter styleName The style's name.
+        Attribute: Parameter runProperties The XML inside w:rPr.
+        Attribute: Returns The XML.
+    */
+    private action CharacterStyle(text identifier, text styleName, text runProperties) returns text
+        text result = StyleStart(VALUE_CHARACTER, false, identifier, styleName) + xml:EmptyTag(word:ELEMENT_BASED_ON, word:ATTRIBUTE_VALUE, STYLE_DEFAULT_PARAGRAPH_FONT)
+        return result + xml:Element(word:ELEMENT_RUN_PROPERTIES, runProperties) + xml:EndTag(word:ELEMENT_STYLE)
+    end
+
+    /*
+        Returns a numbering definition (w:abstractNum), which says how each
+        level of a list is numbered or bulleted and indented. Every level
+        starts at 1.
+
+        Attribute: Parameter identifier The definition's identifier.
+        Attribute: Parameter bullets True for bullets, false for numbers.
+        Attribute: Returns The XML.
+    */
+    private action AbstractNumbering(integer identifier, boolean bullets) returns text
+        TextBuilder builder
+        builder:Append(xml:StartTag(word:ELEMENT_ABSTRACT_NUMBERING, xml:Attribute(word:ELEMENT_ABSTRACT_NUMBERING_IDENTIFIER, "" + identifier)))
+        builder:Append(xml:EmptyTag(ELEMENT_MULTILEVEL_TYPE, word:ATTRIBUTE_VALUE, VALUE_HYBRID_MULTILEVEL))
+        integer level = 0
+        repeat while level < LIST_LEVELS
+            /*
+                Levels cycle through three looks: 1. a. i. for numbers, and
+                three bullet shapes.
+            */
+            integer look = level mod BULLET_STYLES
+            text format = VALUE_DECIMAL
+            text levelText = LEVEL_NUMBER_MARK + (level + FIRST_NUMBER) + LEVEL_TEXT_END
+            if bullets
+                format = word:VALUE_BULLET
+                if look = FIRST_LOOK
+                    levelText = levelText:GetUnicodeValue(constants:CODE_BULLET)
+                elseif look = SECOND_LOOK
+                    levelText = levelText:GetUnicodeValue(CODE_WHITE_BULLET)
+                else
+                    levelText = levelText:GetUnicodeValue(CODE_BLACK_SMALL_SQUARE)
+                end
+            elseif look = SECOND_LOOK
+                format = VALUE_LOWER_LETTER
+            elseif look > SECOND_LOOK
+                format = VALUE_LOWER_ROMAN
+            end
+            text indent = xml:EmptyTag(word:ELEMENT_INDENTATION, xml:Attribute(word:ATTRIBUTE_LEFT, "" + GetListIndent(level)) + xml:Attribute(ATTRIBUTE_HANGING, "" + QUARTER_INCH))
+            text levelParts = xml:EmptyTag(word:ELEMENT_START, word:ATTRIBUTE_VALUE, "" + FIRST_NUMBER) + xml:EmptyTag(word:ELEMENT_NUMBER_FORMAT, word:ATTRIBUTE_VALUE, format)
+            levelParts = levelParts + xml:EmptyTag(ELEMENT_LEVEL_TEXT, word:ATTRIBUTE_VALUE, levelText) + xml:EmptyTag(ELEMENT_LEVEL_JUSTIFICATION, word:ATTRIBUTE_VALUE, word:VALUE_LEFT)
+            levelParts = levelParts + xml:Element(word:ELEMENT_PARAGRAPH_PROPERTIES, indent)
+            builder:Append(xml:StartTag(word:ELEMENT_LEVEL, xml:Attribute(word:ELEMENT_LIST_LEVEL, "" + level)) + levelParts + xml:EndTag(word:ELEMENT_LEVEL))
+            level = level + 1
+        end
+        builder:Append(xml:EndTag(word:ELEMENT_ABSTRACT_NUMBERING))
+        return builder:ToText()
+    end
+end

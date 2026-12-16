@@ -1,0 +1,336 @@
+package Libraries.Compute.Statistics.Decisions.Results.Parts
+
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Compute.Statistics.Analysis.EffectSizeInterval
+
+/*
+    The EffectTest class is one row of an analysis of variance or covariance
+    table: an effect's sum of squares and degrees of freedom, the error it
+    is tested against, its F test, its effect sizes and, for a
+    within-subjects effect, its sphericity: Mauchly's test and the
+    Greenhouse-Geisser, Huynh-Feldt and lower-bound corrections.
+
+    Between-subjects effects are tested against the whole model's residual
+    (its error degrees of freedom are the residual degrees of freedom);
+    in a repeated measures or mixed design, each within-subjects effect is
+    tested against its own error stratum. An effect size that wasn't
+    computed for a row is NaN (the standard library gives eta, omega and
+    generalized eta squared for its ANOVAs; the Models package's models
+    give partial and generalized eta squared). Partial eta squared, when not given, is
+    SS / (SS + error SS).
+
+    An ANCOVA's rows and a one-way ANOVA's rows are both AnovaRows.
+
+    GetPartialEtaSquaredLower and GetPartialEtaSquaredUpper give a 95%
+    confidence interval on partial eta squared, found from the row's F and
+    degrees of freedom by inverting the noncentral F distribution (Steiger,
+    2004; see EffectSizeInterval:PartialEtaSquared), as the Journal
+    Article Reporting Standards ask for an interval on each effect size.
+    GetPartialEtaSquaredInterval gives another level, such as the 90%
+    interval Steiger recommends, whose lower bound is above 0 exactly when
+    the F test is significant at .05. The interval is computed when first
+    asked for.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.EffectTest
+
+    EffectTest row
+    row:Set("group", 10.5, 2, 27, 4.85, 0.016, 0.26)
+    output row:ToText()
+*/
+class EffectTest
+    text name = ""
+    number sumOfSquares = 0
+    integer degreesOfFreedom = 0
+    number errorSumOfSquares = 0
+    integer errorDegreesOfFreedom = 0
+    boolean errorSumOfSquaresKnown = false
+    number fValue = 0
+    number probability = 0
+    boolean partialEtaSquaredKnown = false
+    number partialEtaSquared = 0
+    number etaSquared = 0
+    number omegaSquared = 0
+    number generalizedEtaSquared = 0
+    boolean sphericity = false
+    number mauchlyW = 0
+    number sphericityProbability = 0
+    number greenhouseGeisser = 1
+    number greenhouseGeisserProbability = 0
+    number huynhFeldt = 1
+    number huynhFeldtProbability = 0
+    number lowerBound = 0
+    boolean intervalComputed = false
+    number etaLower = 0
+    number etaUpper = 0
+
+    // the confidence level of the partial eta squared interval
+    constant number ETA_CONFIDENCE = 0.95
+
+    on create
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        etaSquared = notANumber
+        omegaSquared = notANumber
+        generalizedEtaSquared = notANumber
+        lowerBound = notANumber
+    end
+
+    /*
+        This action sets a row tested against the model's residual, as
+        GeneralLinearModel does: its F, p and partial eta squared.
+
+        Attribute: Parameter termName The effect's name, such as group or age:treatment.
+        Attribute: Parameter ss The sum of squares.
+        Attribute: Parameter df The degrees of freedom.
+        Attribute: Parameter residualDf The residual degrees of freedom.
+        Attribute: Parameter f The F statistic.
+        Attribute: Parameter p The p-value.
+        Attribute: Parameter eta The partial eta squared.
+    */
+    action Set(text termName, number ss, integer df, integer residualDf, number f, number p, number eta)
+        name = termName
+        sumOfSquares = ss
+        degreesOfFreedom = df
+        errorDegreesOfFreedom = residualDf
+        fValue = f
+        probability = p
+        partialEtaSquared = eta
+        partialEtaSquaredKnown = true
+    end
+
+    /*
+        This action sets a row tested against its own error, as a repeated
+        measures analysis does.
+
+        Attribute: Parameter termName The effect's name, such as phase or treatment:phase.
+        Attribute: Parameter ss The sum of squares.
+        Attribute: Parameter df The degrees of freedom.
+        Attribute: Parameter errorSS The error sum of squares.
+        Attribute: Parameter errorDf The error degrees of freedom.
+        Attribute: Parameter f The F statistic.
+        Attribute: Parameter p The p-value.
+    */
+    action SetWithError(text termName, number ss, integer df, number errorSS, integer errorDf, number f, number p)
+        name = termName
+        sumOfSquares = ss
+        degreesOfFreedom = df
+        errorSumOfSquares = errorSS
+        errorSumOfSquaresKnown = true
+        errorDegreesOfFreedom = errorDf
+        fValue = f
+        probability = p
+    end
+
+    /* This action sets the eta and omega squared, NaN where not computed. */
+    action SetEffectSizes(number eta, number omega)
+        etaSquared = eta
+        omegaSquared = omega
+    end
+
+    /* This action sets the partial eta squared. */
+    action SetPartialEtaSquared(number value)
+        partialEtaSquared = value
+        partialEtaSquaredKnown = true
+    end
+
+    /* This action sets the generalized eta squared. */
+    action SetGeneralizedEtaSquared(number value)
+        generalizedEtaSquared = value
+    end
+
+    /*
+        This action sets a within-subjects effect's sphericity: Mauchly's W
+        and its p-value, and the Greenhouse-Geisser and Huynh-Feldt epsilons
+        and the p-values they correct.
+    */
+    action SetSphericity(number w, number wProbability, number gg, number ggProbability, number hf, number hfProbability)
+        sphericity = true
+        mauchlyW = w
+        sphericityProbability = wProbability
+        greenhouseGeisser = gg
+        greenhouseGeisserProbability = ggProbability
+        huynhFeldt = hf
+        huynhFeldtProbability = hfProbability
+    end
+
+    /* This action sets the lower-bound epsilon, 1 / (the effect's degrees of freedom). */
+    action SetLowerBound(number value)
+        lowerBound = value
+    end
+
+    /* Returns the effect's name. */
+    action GetName returns text
+        return name
+    end
+
+    /* Returns the sum of squares. */
+    action GetSumOfSquares returns number
+        return sumOfSquares
+    end
+
+    /* Returns the effect's degrees of freedom. */
+    action GetDegreesOfFreedom returns integer
+        return degreesOfFreedom
+    end
+
+    /* Returns the mean square: the sum of squares over the degrees of freedom. */
+    action GetMeanSquare returns number
+        return sumOfSquares / degreesOfFreedom
+    end
+
+    /* Returns the error sum of squares the effect is tested against, or NaN if not known. */
+    action GetErrorSumOfSquares returns number
+        if not errorSumOfSquaresKnown
+            return sumOfSquares:GetNotANumberValue()
+        end
+        return errorSumOfSquares
+    end
+
+    /* Returns the error degrees of freedom the effect is tested against. */
+    action GetErrorDegreesOfFreedom returns integer
+        return errorDegreesOfFreedom
+    end
+
+    /* Returns the error degrees of freedom: the same as GetErrorDegreesOfFreedom, the residual's for a between-subjects effect. */
+    action GetResidualDegreesOfFreedom returns integer
+        return errorDegreesOfFreedom
+    end
+
+    /* Returns the F statistic. */
+    action GetF returns number
+        return fValue
+    end
+
+    /* Returns the F test's p-value, uncorrected. */
+    action GetProbability returns number
+        return probability
+    end
+
+    /* Returns the partial eta squared: the value given, or SS / (SS + error SS). */
+    action GetPartialEtaSquared returns number
+        if partialEtaSquaredKnown
+            return partialEtaSquared
+        end
+        return sumOfSquares / (sumOfSquares + errorSumOfSquares)
+    end
+
+    /* Returns the lower bound of the 95% confidence interval on partial eta squared. */
+    action GetPartialEtaSquaredLower returns number
+        ComputeInterval()
+        return etaLower
+    end
+
+    /* Returns the upper bound of the 95% confidence interval on partial eta squared. */
+    action GetPartialEtaSquaredUpper returns number
+        ComputeInterval()
+        return etaUpper
+    end
+
+    /*
+        Returns a confidence interval on partial eta squared at another
+        level, from the row's F and degrees of freedom.
+
+        Attribute: Parameter confidence The confidence level, such as 0.95.
+
+        Attribute: Returns The lower and upper bounds, in that order.
+    */
+    action GetPartialEtaSquaredInterval(number confidence) returns Array<number>
+        EffectSizeInterval interval
+        return interval:PartialEtaSquared(fValue, degreesOfFreedom, errorDegreesOfFreedom, confidence)
+    end
+
+    // The 95% interval, once.
+    private action ComputeInterval
+        if intervalComputed
+            return now
+        end
+        Array<number> bounds = GetPartialEtaSquaredInterval(ETA_CONFIDENCE)
+        etaLower = bounds:Get(0)
+        etaUpper = bounds:Get(1)
+        intervalComputed = true
+    end
+
+    /* Returns the eta squared, or NaN if not computed. */
+    action GetEtaSquared returns number
+        return etaSquared
+    end
+
+    /* Returns the omega squared, or NaN if not computed. */
+    action GetOmegaSquared returns number
+        return omegaSquared
+    end
+
+    /* Returns the generalized eta squared, or NaN if not computed. */
+    action GetGeneralizedEtaSquared returns number
+        return generalizedEtaSquared
+    end
+
+    /* Returns true for a within-subjects effect with a sphericity test. */
+    action HasSphericity returns boolean
+        return sphericity
+    end
+
+    /* Returns Mauchly's W. */
+    action GetMauchlyW returns number
+        return mauchlyW
+    end
+
+    /* Returns the p-value of Mauchly's test. */
+    action GetSphericityProbability returns number
+        return sphericityProbability
+    end
+
+    /* Returns the Greenhouse-Geisser epsilon (1 without a sphericity test). */
+    action GetGreenhouseGeisser returns number
+        return greenhouseGeisser
+    end
+
+    /* Returns the Greenhouse-Geisser corrected p-value (the uncorrected one without a sphericity test). */
+    action GetGreenhouseGeisserProbability returns number
+        if not sphericity
+            return probability
+        end
+        return greenhouseGeisserProbability
+    end
+
+    /* Returns the Huynh-Feldt epsilon, at most 1 (1 without a sphericity test). */
+    action GetHuynhFeldt returns number
+        return huynhFeldt
+    end
+
+    /* Returns the Huynh-Feldt corrected p-value (the uncorrected one without a sphericity test). */
+    action GetHuynhFeldtProbability returns number
+        if not sphericity
+            return probability
+        end
+        return huynhFeldtProbability
+    end
+
+    /* Returns the lower-bound epsilon, or NaN if not computed. */
+    action GetLowerBound returns number
+        return lowerBound
+    end
+
+    /*
+        Returns the row in words, such as "group: F(2, 41) = 218.631,
+        p < 0.001, partial eta squared = 0.914"; a row with a sphericity
+        test adds its Greenhouse-Geisser correction.
+    */
+    action ToText returns text
+        PsychologyFormatting apa
+        text result = name + ": F(" + degreesOfFreedom + ", " + errorDegreesOfFreedom + ") = " + apa:Fixed(fValue, 3) + ", " +
+            apa:Probability(probability)
+        number generalized = generalizedEtaSquared
+        if generalized = generalized
+            result = result + ", generalized eta squared = " + apa:Fixed(generalized, 3)
+        else
+            result = result + ", partial eta squared = " + apa:Fixed(GetPartialEtaSquared(), 3)
+        end
+        if sphericity
+            result = result + " (Greenhouse-Geisser epsilon " + apa:Fixed(greenhouseGeisser, 3) + ", " + apa:Probability(greenhouseGeisserProbability) + ")"
+        end
+        return result
+    end
+end

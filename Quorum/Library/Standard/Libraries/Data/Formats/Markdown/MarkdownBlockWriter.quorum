@@ -1,0 +1,706 @@
+package Libraries.Data.Formats.Markdown
+
+use Libraries.Containers.Array
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.all
+use Libraries.Data.Formats.CharacterTests
+
+use Libraries.Data.Formats.Images.ImageAddress
+
+/*
+    MarkdownBlockWriter walks a document's blocks and writes each as
+    Markdown lines. MarkdownWriter uses it; most programs should use
+    MarkdownWriter instead.
+
+    Each container (the document, a quote, a list, a list item, a footnote)
+    pushes a MarkdownLineFrame when it is entered. When it is exited, its
+    lines are taken off, marked as Markdown needs (> for quotes, - or 1.
+    for items) and added to the frame below. Headings, paragraphs, code
+    blocks and tables are written whole when they are entered, with
+    MarkdownInlineWriter writing their text.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+    use Libraries.Data.Formats.Markdown.MarkdownBlockWriter
+
+    Document document
+    document:Paragraph("Hello")
+    ProblemList problems
+    MarkdownBlockWriter writer
+    output writer:Write(document, problems):GetSize()
+*/
+class MarkdownBlockWriter is DocumentBlockListener
+    RichTextConstants constants
+    TextBuilder textRuns
+    CharacterTests tests
+    MarkdownInlineWriter inline
+    ProblemList problems = undefined
+    Array<MarkdownLineFrame> frames
+    Array<text> result
+    text lineFeed = ""
+    text tab = ""
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+        tab = tab:GetTab()
+    end
+
+    /*
+        Sets where pictures that hold only bytes get their addresses: data
+        addresses, or files in a picture folder (ImageAddress).
+
+        Attribute: Parameter addresses The addresses to use.
+    */
+    action SetImageAddresses(ImageAddress addresses)
+        inline:SetImageAddresses(addresses)
+    end
+
+    /*
+        Returns the Markdown lines for a document or any other node.
+
+        Attribute: Parameter node The document.
+        Attribute: Parameter problemList Where to report problems.
+        Attribute: Returns The lines, without line feeds.
+    */
+    action Write(DocumentNode node, ProblemList problemList) returns Array<text>
+        problems = problemList
+        inline:SetProblems(problemList)
+        frames:Empty()
+        PushFrame(false)
+        node:Walk(me)
+        return PopFrame()
+    end
+
+    /* ----- Containers ----- */
+
+    /*
+        Starts collecting the lines of a quote.
+
+        Attribute: Parameter blockQuote The quote.
+        Attribute: Returns True, so the quote's blocks are written.
+    */
+    action EnterBlockQuote(BlockQuote blockQuote) returns boolean
+        PushFrame(false)
+        return true
+    end
+
+    /*
+        Writes the quote's lines with > in front of each, or a lone > for an
+        empty quote.
+
+        Attribute: Parameter blockQuote The quote.
+    */
+    action ExitBlockQuote(BlockQuote blockQuote)
+        Array<text> inner = PopFrame()
+        Array<text> lines
+        integer i = 0
+        repeat while i < inner:GetSize()
+            text line = inner:Get(i)
+            if line:IsEmpty()
+                lines:Add(">")
+            else
+                lines:Add("> " + line)
+            end
+            i = i + 1
+        end
+        if inner:IsEmpty()
+            lines:Add(">")
+        end
+        Top():Add(lines)
+    end
+
+    /*
+        Starts collecting the lines of a footnote definition.
+
+        Attribute: Parameter footnoteDefinition The footnote definition.
+        Attribute: Returns True, so the footnote's blocks are written.
+    */
+    action EnterFootnoteDefinition(FootnoteDefinition footnoteDefinition) returns boolean
+        PushFrame(false)
+        return true
+    end
+
+    /*
+        Writes a footnote definition: a caret and its label in square
+        brackets, then a colon, then its lines, indented four spaces after
+        the first.
+
+        Attribute: Parameter footnoteDefinition The footnote definition.
+    */
+    action ExitFootnoteDefinition(FootnoteDefinition footnoteDefinition)
+        Array<text> inner = PopFrame()
+        text label = "[^" + footnoteDefinition:GetLabel() + "]:"
+        Array<text> lines
+        if inner:IsEmpty()
+            lines:Add(label)
+        else
+            Indent(inner, label + " ", "    ", lines)
+        end
+        Top():Add(lines)
+    end
+
+    /*
+        Starts collecting the items of a bullet list.
+
+        Attribute: Parameter bulletList The list.
+        Attribute: Returns True, so the list's items are written.
+    */
+    action EnterBulletList(BulletList bulletList) returns boolean
+        EnterList(bulletList)
+        return true
+    end
+
+    /*
+        Adds the bullet list's lines to the container that holds it.
+
+        Attribute: Parameter bulletList The list.
+    */
+    action ExitBulletList(BulletList bulletList)
+        ExitList(bulletList)
+    end
+
+    /*
+        Starts collecting the items of a numbered list.
+
+        Attribute: Parameter numberedList The list.
+        Attribute: Returns True, so the list's items are written.
+    */
+    action EnterNumberedList(NumberedList numberedList) returns boolean
+        EnterList(numberedList)
+        return true
+    end
+
+    /*
+        Adds the numbered list's lines to the container that holds it.
+
+        Attribute: Parameter numberedList The list.
+    */
+    action ExitNumberedList(NumberedList numberedList)
+        ExitList(numberedList)
+    end
+
+    /*
+        Starts collecting the blocks of a list item, tight if its list is tight.
+
+        Attribute: Parameter listItem The item.
+        Attribute: Returns True, so the item's blocks are written.
+    */
+    action EnterListItem(ListItem listItem) returns boolean
+        PushFrame(Top():IsTight())
+        return true
+    end
+
+    /*
+        Writes a list item with its marker, such as - or 1., a task box if
+        it is a task, and its other lines indented under the marker.
+
+        Attribute: Parameter listItem The item.
+    */
+    action ExitListItem(ListItem listItem)
+        Array<text> inner = PopFrame()
+        MarkdownLineFrame listFrame = Top()
+        if listFrame:GetList() = undefined
+            /*
+                An item outside a list: its blocks are written as they are.
+            */
+            listFrame:Add(inner)
+            return now
+        end
+        text marker = listFrame:NextMarker()
+        text indent = textRuns:Repeat(" ", marker:GetSize() + 1)
+        if listItem:IsTaskDone()
+            marker = marker + " [x]"
+        elseif listItem:IsTask()
+            marker = marker + " [ ]"
+        end
+        if not inner:IsEmpty() and (inner:Get(0) = "---" or inner:Get(0) = "***")
+            /*
+                A list marker followed by a divider of dashes or stars would
+                be read as one divider, not a list item holding a divider,
+                so the divider uses a different character from the marker.
+            */
+            if marker:StartsWith("*")
+                inner:Set(0, "___")
+            else
+                inner:Set(0, "***")
+            end
+        end
+        Array<text> lines
+        if inner:IsEmpty()
+            lines:Add(marker)
+        else
+            Indent(inner, marker + " ", indent, lines)
+        end
+        listFrame:AddItem(lines)
+    end
+
+    /* ----- Blocks written whole ----- */
+
+    /*
+        Writes a heading as # marks, one for each level, and its text on one
+        line. A # at the end of the text is escaped, so it isn't read as a
+        closing mark.
+
+        Attribute: Parameter heading The heading.
+        Attribute: Returns False, since the heading's text is already written.
+    */
+    action EnterHeading(Heading heading) returns boolean
+        text marks = textRuns:Repeat("#", heading:GetLevel())
+        text content = inline:Write(heading, false)
+        content = content:Replace(lineFeed, " ")
+        if content:EndsWith("#")
+            /*
+                Number signs at the end of a heading's text would be read as
+                optional closing marks and dropped, so the first is escaped.
+            */
+            integer run = content:GetSize()
+            repeat while run > 0 and content:GetCharacter(run - 1) = "#"
+                run = run - 1
+            end
+            content = content:GetSubtext(0, run) + "\" + content:GetSubtext(run)
+        end
+        Array<text> lines
+        if content:IsEmpty()
+            lines:Add(marks)
+        else
+            lines:Add(marks + " " + content)
+        end
+        Top():Add(lines)
+        return false
+    end
+
+    /*
+        Writes a paragraph's text as lines. Alignment and bookmarks are
+        dropped, with a problem reported.
+
+        Attribute: Parameter paragraph The paragraph.
+        Attribute: Returns False, since the paragraph's text is already written.
+    */
+    action EnterParagraph(Paragraph paragraph) returns boolean
+        if paragraph:GetAlignment() not= constants:ALIGN_NONE
+            problems:AddOnce("alignment", "Markdown has no paragraph alignment, so paragraphs were written without it.")
+        end
+        if not paragraph:GetBookmarks():IsEmpty()
+            problems:AddOnce("bookmark", "Markdown has no bookmarks, so links to them go nowhere.")
+        end
+        Top():AddParagraph(ParagraphLines(inline:Write(paragraph, false)))
+        return false
+    end
+
+    /*
+        Writes an inline node found among blocks as a paragraph.
+
+        Attribute: Parameter node The inline node.
+        Attribute: Returns False, since the node is already written.
+    */
+    action EnterInlineAsBlock(DocumentNode node) returns boolean
+        Top():AddParagraph(ParagraphLines(inline:WriteNode(node)))
+        return false
+    end
+
+    /*
+        Writes a code block between fences of backticks, longer than any run
+        of backticks in the code.
+
+        Attribute: Parameter codeBlock The code block.
+        Attribute: Returns False, since the code is already written.
+    */
+    action EnterCodeBlock(CodeBlock codeBlock) returns boolean
+        text value = codeBlock:GetValueWithoutFinalLineFeed()
+        integer longest = textRuns:GetLongestRun(value, "`")
+        text fence = "```"
+        if longest >= fence:GetSize()
+            fence = textRuns:Repeat("`", longest + 1)
+        end
+        Array<text> lines
+        lines:Add(fence + codeBlock:GetLanguage())
+        if not value:IsEmpty() or codeBlock:GetValue():EndsWith(lineFeed)
+            AddAll(lines, value:Split(lineFeed, true))
+        end
+        lines:Add(fence)
+        Top():Add(lines)
+        return false
+    end
+
+    /*
+        Writes a block of raw markup, such as an HTML block, back as it was,
+        without a fence.
+
+        Attribute: Parameter rawMarkupBlock The node.
+        Attribute: Returns False, since raw markup has no children.
+    */
+    action EnterRawMarkupBlock(RawMarkupBlock rawMarkupBlock) returns boolean
+        Array<text> markupLines
+        text markup = rawMarkupBlock:GetValueWithoutFinalLineFeed()
+        AddAll(markupLines, markup:Split(lineFeed, true))
+        Top():Add(markupLines)
+        return false
+    end
+
+    /*
+        Does nothing; a raw markup block is written whole when it is entered.
+
+        Attribute: Parameter rawMarkupBlock The node.
+    */
+    action ExitRawMarkupBlock(RawMarkupBlock rawMarkupBlock)
+    end
+
+    /*
+        Writes a divider as three hyphens or, in a tight container, as three
+        stars.
+
+        Attribute: Parameter divider The divider.
+        Attribute: Returns False, since dividers have no children.
+    */
+    action EnterDivider(Divider divider) returns boolean
+        Top():AddDivider()
+        return false
+    end
+
+    /*
+        Writes a page break as a divider, since Markdown has no page breaks,
+        and reports a problem.
+
+        Attribute: Parameter pageBreak The page break.
+        Attribute: Returns False, since page breaks have no children.
+    */
+    action EnterPageBreak(PageBreak pageBreak) returns boolean
+        problems:AddOnce("page break", "Markdown has no page breaks, so they were written as dividers.")
+        Top():AddDivider()
+        return false
+    end
+
+    /*
+        Writes a table as Markdown table lines: its first row as the header,
+        a line of dashes that marks each column's alignment, then the other
+        rows. A caption becomes a paragraph before the table.
+
+        Attribute: Parameter table The table.
+        Attribute: Returns False, since the table is already written.
+    */
+    action EnterTable(Table table) returns boolean
+        Top():Add(TableLines(table))
+        return false
+    end
+
+    /* ----- Helpers ----- */
+
+    /*
+        Starts a frame for a list's items, choosing the other marker if the
+        list comes right after one of the same kind, which would otherwise be
+        read as one list.
+
+        Attribute: Parameter list The list.
+    */
+    private action EnterList(ItemList list)
+        boolean alternate = Top():NeedsAlternate(list)
+        MarkdownLineFrame frame
+        frame:SetList(list, alternate)
+        frames:Add(frame)
+    end
+
+    /*
+        Ends a list's frame and adds its lines to the frame around it.
+
+        Attribute: Parameter list The list.
+    */
+    private action ExitList(ItemList list)
+        MarkdownLineFrame frame = frames:RemoveAt(frames:GetSize() - 1)
+        Top():AddList(frame:GetLines(), list, frame:IsAlternate())
+    end
+
+    /*
+        Starts a frame collecting the lines of a container's blocks, such as a
+        block quote's or list item's.
+
+        Attribute: Parameter tight True if its blocks have no blank lines
+        between them.
+    */
+    private action PushFrame(boolean tight)
+        MarkdownLineFrame frame
+        frame:SetTight(tight)
+        frames:Add(frame)
+    end
+
+    /*
+        Ends the newest frame.
+
+        Attribute: Returns The lines it collected.
+    */
+    private action PopFrame returns Array<text>
+        MarkdownLineFrame frame = frames:RemoveAt(frames:GetSize() - 1)
+        return frame:GetLines()
+    end
+
+    /*
+        Returns the frame lines are being added to now.
+
+        Attribute: Returns The newest frame.
+    */
+    private action Top returns MarkdownLineFrame
+        return frames:Get(frames:GetSize() - 1)
+    end
+
+    /*
+        Adds every line of one list of lines to the end of another.
+
+        Attribute: Parameter lines The lines to add to.
+        Attribute: Parameter more The lines to add.
+    */
+    private action AddAll(Array<text> lines, Array<text> more)
+        integer i = 0
+        repeat while i < more:GetSize()
+            lines:Add(more:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        Adds lines with a prefix in front of each, such as a list marker
+        before an item's first line and spaces before the rest, so they line
+        up under the item. Empty lines stay empty.
+
+        Attribute: Parameter inner The lines to prefix.
+        Attribute: Parameter firstPrefix The prefix for the first line.
+        Attribute: Parameter otherPrefix The prefix for the other lines.
+        Attribute: Parameter lines The lines to add them to.
+    */
+    private action Indent(Array<text> inner, text firstPrefix, text otherPrefix, Array<text> lines)
+        integer i = 0
+        repeat while i < inner:GetSize()
+            text line = inner:Get(i)
+            if i = 0
+                lines:Add(firstPrefix + line)
+            elseif line:IsEmpty()
+                lines:Add("")
+            else
+                lines:Add(otherPrefix + line)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Splits paragraph text into lines and escapes anything at the start of
+        a line that would begin another kind of block.
+
+        Attribute: Parameter content The paragraph's text.
+        Attribute: Returns The lines.
+    */
+    private action ParagraphLines(text content) returns Array<text>
+        Array<text> parts = content:Split(lineFeed, true)
+        Array<text> lines
+        integer i = 0
+        repeat while i < parts:GetSize()
+            lines:Add(EscapeLineStart(parts:Get(i)))
+            i = i + 1
+        end
+        return lines
+    end
+
+    /*
+        Escapes the start of a line of paragraph text that a reader would
+        take as the start of another block: leading spaces, which would make
+        code, a character that starts a heading, list, block quote or heading
+        underline, or digits followed by a period or parenthesis, which start
+        a numbered list.
+
+        Attribute: Parameter line The line.
+        Attribute: Returns The line, escaped where needed.
+    */
+    private action EscapeLineStart(text line) returns text
+        if line:IsEmpty()
+            return line
+        end
+        text first = line:GetCharacter(0)
+        if tests:IsSpaceOrTab(first)
+            /*
+                Leading spaces would make an indented code block, so they
+                are written as character references.
+            */
+            integer spaces = 0
+            TextBuilder leading
+            repeat while spaces < line:GetSize() and tests:IsSpaceOrTab(line:GetCharacter(spaces))
+                if line:GetCharacter(spaces) = " "
+                    leading:Append("&#" + constants:CODE_SPACE + ";")
+                else
+                    leading:Append("&#" + constants:CODE_TAB + ";")
+                end
+                spaces = spaces + 1
+            end
+            return leading:ToText() + line:GetSubtext(spaces)
+        end
+        if first = "#" or first = "-" or first = "+" or first = "=" or first = ">"
+            return "\" + line
+        end
+        /*
+            Digits followed by a period or a closing parenthesis start a
+            numbered list.
+        */
+        integer i = 0
+        repeat while i < line:GetSize() and tests:IsDigit(line:GetCharacter(i))
+            i = i + 1
+        end
+        if i > 0 and i < line:GetSize()
+            text after = line:GetCharacter(i)
+            if after = "." or after = ")"
+                return line:GetSubtext(0, i) + "\" + line:GetSubtext(i)
+            end
+        end
+        return line
+    end
+
+    /* ----- Tables ----- */
+
+    /*
+        Writes a table as lines: a caption, if any, as a paragraph before it,
+        then the first row as the header, the delimiter line, and the other
+        rows. Markdown has no captions or merged cells and always has a
+        header, so those differences are reported as problems.
+
+        Attribute: Parameter table The table.
+        Attribute: Returns The lines.
+    */
+    private action TableLines(Table table) returns Array<text>
+        Array<text> lines
+        if not table:GetCaption():IsEmpty()
+            problems:AddOnce("caption", "Markdown tables have no captions, so the caption was written as a paragraph before the table.")
+            lines:Add(EscapeLineStart(inline:EscapeText(table:GetCaption())))
+            lines:Add("")
+        end
+        if table:GetChildCount() = 0
+            return lines
+        end
+        DocumentNode firstRow = table:GetChild(0)
+        TableRow headerRow = cast(TableRow, firstRow)
+        if not headerRow:IsHeader()
+            problems:AddOnce("table header", "Markdown tables need a header row, so the first row was written as the header.")
+        end
+        /*
+            Markdown tables have one cell per column, so each cell counts
+            once here even if it spans columns.
+        */
+        integer columns = 0
+        integer r = 0
+        repeat while r < table:GetChildCount()
+            DocumentNode row = table:GetChild(r)
+            if row:GetChildCount() > columns
+                columns = row:GetChildCount()
+            end
+            r = r + 1
+        end
+        r = 0
+        repeat while r < table:GetChildCount()
+            lines:Add(RowLine(table:GetChild(r), columns))
+            if r = 0
+                lines:Add(DelimiterLine(firstRow, columns))
+            end
+            r = r + 1
+        end
+        return lines
+    end
+
+    /*
+        Writes the line between a table's header and its other rows: three
+        hyphens a column, with a colon on the side each column is aligned to,
+        or on both sides if it is centered, as the header cells set.
+
+        Attribute: Parameter firstRow The header row.
+        Attribute: Parameter columns How many columns the table has.
+        Attribute: Returns The line.
+    */
+    private action DelimiterLine(DocumentNode firstRow, integer columns) returns text
+        TextBuilder delimiter
+        delimiter:Append("|")
+        integer c = 0
+        repeat while c < columns
+            integer alignment = constants:ALIGN_NONE
+            if c < firstRow:GetChildCount()
+                TableCell cell = cast(TableCell, firstRow:GetChild(c))
+                alignment = cell:GetAlignment()
+            end
+            if alignment = constants:ALIGN_LEFT
+                delimiter:Append(":---|")
+            elseif alignment = constants:ALIGN_CENTER
+                delimiter:Append(":---:|")
+            elseif alignment = constants:ALIGN_RIGHT
+                delimiter:Append("---:|")
+            else
+                delimiter:Append("---|")
+            end
+            c = c + 1
+        end
+        return delimiter:ToText()
+    end
+
+    /*
+        Writes a table row as one line, its cells between vertical bars. A
+        row with fewer cells than the table has columns gets empty ones.
+
+        Attribute: Parameter row The row.
+        Attribute: Parameter columns How many columns the table has.
+        Attribute: Returns The line.
+    */
+    private action RowLine(DocumentNode row, integer columns) returns text
+        TextBuilder builder
+        builder:Append("|")
+        integer c = 0
+        repeat while c < columns
+            text content = ""
+            if c < row:GetChildCount()
+                DocumentNode cell = row:GetChild(c)
+                TableCell tableCell = cast(TableCell, cell)
+                if tableCell:GetColumnSpan() > 1 or tableCell:GetRowSpan() > 1
+                    problems:AddOnce("merged cells", "Markdown tables can't merge cells, so merged cells were written as single cells.")
+                end
+                content = CellText(cell)
+            end
+            builder:Append(" " + content + " |")
+            c = c + 1
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Returns a cell's text on one line. Paragraphs in a cell are joined
+        with spaces, and line breaks become spaces, since a Markdown cell
+        holds one line.
+
+        Attribute: Parameter cell The cell.
+        Attribute: Returns The cell's text.
+    */
+    private action CellText(DocumentNode cell) returns text
+        boolean hasBlocks = false
+        integer i = 0
+        repeat while i < cell:GetChildCount()
+            if cell:GetChild(i):IsBlock()
+                hasBlocks = true
+            end
+            i = i + 1
+        end
+        text content = ""
+        if hasBlocks
+            if cell:GetChildCount() > 1
+                problems:AddOnce("cell blocks", "Markdown table cells hold one line, so paragraphs in a cell were joined.")
+            end
+            TextBuilder joined
+            i = 0
+            repeat while i < cell:GetChildCount()
+                if i > 0
+                    joined:Append(" ")
+                end
+                joined:Append(inline:Write(cell:GetChild(i), true))
+                i = i + 1
+            end
+            content = joined:ToText()
+        else
+            content = inline:Write(cell, true)
+        end
+        if content:Contains(lineFeed)
+            problems:AddOnce("cell break", "Markdown table cells hold one line, so line breaks in cells became spaces.")
+            content = content:Replace("\" + lineFeed, " ")
+            content = content:Replace(lineFeed, " ")
+        end
+        return content
+    end
+end

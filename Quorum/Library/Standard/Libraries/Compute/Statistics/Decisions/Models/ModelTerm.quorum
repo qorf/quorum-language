@@ -1,0 +1,143 @@
+package Libraries.Compute.Statistics.Decisions.Models
+
+use Libraries.Containers.Array
+
+/*
+    The ModelTerm class is one term of a linear model: a main effect (one
+    categorical variable, or one numerical covariate) or an interaction (two
+    or more of them together, such as treatment:exercise or age:treatment).
+    A term's columns in the design matrix are the products of its
+    categorical variables' indicator columns (one for each level but the
+    first) and its covariates' values.
+
+    A term contains another when it holds every variable of the other and
+    more; Type II sums of squares leave out the terms that contain the term
+    being tested (GeneralLinearModel).
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.Models.ModelTerm
+
+    ModelTerm term
+    term:AddFactor("treatment")
+    term:AddFactor("exercise")
+    output term:GetName()
+*/
+class ModelTerm
+    Array<text> factors
+    Array<text> covariates
+
+    /*
+        This action adds a categorical variable to the term.
+
+        Attribute: Parameter header The header of the variable's column.
+    */
+    action AddFactor(text header)
+        factors:Add(header)
+    end
+
+    /*
+        This action adds a numerical covariate to the term.
+
+        Attribute: Parameter header The header of the covariate's column.
+    */
+    action AddCovariate(text header)
+        covariates:Add(header)
+    end
+
+    /*
+        This action returns the term's categorical variables, in the order
+        they were added.
+
+        Attribute: Returns The headers.
+    */
+    action GetFactors returns Array<text>
+        return factors
+    end
+
+    /*
+        This action returns the term's covariates, in the order they were
+        added.
+
+        Attribute: Returns The headers.
+    */
+    action GetCovariates returns Array<text>
+        return covariates
+    end
+
+    /*
+        This action returns how many variables the term has.
+
+        Attribute: Returns The number of categorical variables and covariates.
+    */
+    action GetVariableCount returns integer
+        return factors:GetSize() + covariates:GetSize()
+    end
+
+    /*
+        This action returns the term's name: its covariates, then its
+        categorical variables, joined by colons, such as age:treatment.
+
+        Attribute: Returns The name.
+    */
+    action GetName returns text
+        text result = ""
+        integer i = 0
+        repeat while i < covariates:GetSize()
+            result = Join(result, covariates:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < factors:GetSize()
+            result = Join(result, factors:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        This action returns true if this term holds every variable of the
+        other term, and more.
+
+        Attribute: Parameter other The other term.
+
+        Attribute: Returns True if this term contains the other.
+    */
+    action Contains(ModelTerm other) returns boolean
+        if GetVariableCount() <= other:GetVariableCount()
+            return false
+        end
+        integer i = 0
+        repeat while i < other:GetFactors():GetSize()
+            if not Has(factors, other:GetFactors():Get(i))
+                return false
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < other:GetCovariates():GetSize()
+            if not Has(covariates, other:GetCovariates():Get(i))
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    private action Has(Array<text> values, text value) returns boolean
+        integer i = 0
+        repeat while i < values:GetSize()
+            if values:Get(i) = value
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    private action Join(text first, text second) returns text
+        if first = ""
+            return second
+        end
+        return first + ":" + second
+    end
+end

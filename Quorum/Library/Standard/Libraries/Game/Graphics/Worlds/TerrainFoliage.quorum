@@ -1,0 +1,1079 @@
+package Libraries.Game.Graphics.Worlds
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Iterator
+use Libraries.Data.Formats.JavaScriptObjectNotation
+use Libraries.Compute.Math
+use Libraries.Compute.Random
+use Libraries.System.File
+
+/*
+TerrainFoliage holds the foliage of one terrain: where each foliage asset
+grows, and the copies drawn from that.
+
+Where an asset grows is its coverage: for each region, a FoliageCoverage
+grid with a value from 0 to 1 at each spot. The Foliage brush paints it
+(PaintCoverage). An asset can instead grow wherever one of the terrain's
+material layers is painted. The copies are worked out from the coverage and
+the asset's settings (Generate, GenerateArea), the same way every time, so a
+change to an asset's density, size or slopes changes the whole painted area,
+and the same scene always has the same foliage.
+
+The copies are kept in FoliageCells: each region of the terrain is split
+into square cells about 32 units wide, and each cell holds one asset's
+copies, so a cell can be drawn and culled as one piece. A program can also
+place copies itself (AddCopy, AddCopyOnGround); those stay when the
+worked-out copies are replaced, but they aren't saved.
+
+How copies are worked out: each cell has an endless list of candidate
+spots, made by a random number generator seeded by the cell and the asset,
+and each candidate has its own steady random rank, turn, size and shade.
+A cell uses as many candidates as its asset's density asks for over the
+cell's area, and a candidate grows a copy where its rank is below the
+coverage there and the slope suits the asset. Raising the density adds
+candidates at the end of the list, so the copies already there stay; lowering
+it takes the last ones away.
+
+The coverage is saved beside the terrain's height images, one file per
+region, such as "region_-1_2_coverage.json". Saving never deletes a file: a
+region whose coverage was all removed gets a file with none.
+
+The assets themselves (which model, how dense) are in a FoliageList; cells
+and coverage name their asset by its number in that list.
+
+Attribute: Example
+use Libraries.Game.Graphics.Worlds.TerrainItem
+use Libraries.Game.Graphics.Worlds.TerrainFoliage
+
+TerrainItem ground
+ground:Load("Scenes/Terrains/Terrain1/terrain.json")
+TerrainFoliage foliage = ground:GetTerrainFoliage()
+// Asset 0 grows fully in a circle 10 units wide.
+boolean changed = foliage:PaintCoverage(0, 10, 20, 5, 1, false)
+foliage:GenerateArea(ground:GetFoliageList(), 10, 20, 5)
+*/
+class TerrainFoliage
+    TerrainData data = undefined
+    Math math
+
+    // Every cell, by "asset/cellX/cellZ", and the same cells in a list.
+    HashTable<text, FoliageCell> cellTable
+    Array<FoliageCell> cells
+
+    // Where each asset grows: every coverage, by "asset/x/z" for its
+    // region's location, and the same in a list.
+    HashTable<text, FoliageCoverage> coverageTable
+    Array<FoliageCoverage> coverages
+
+    // The regions a coverage file was loaded for, by "x/z", so saving
+    // writes them again even when their coverage is gone.
+    HashTable<text, text> regionsWithFiles
+
+    // How wide a cell is wanted, in world units. Each region is split into a
+    // whole number of cells, as near this width as can be.
+    constant number WANTED_CELL_SIZE = 32
+
+    // How far apart coverage spots are wanted, in world units.
+    constant number WANTED_SPOT_SPACING = 2
+
+    // The most candidate spots a cell tries, however dense its asset.
+    constant integer MOST_CANDIDATES = 40000
+
+    // Within this share of the brush's radius, painting has its full
+    // effect; it fades to nothing at the edge.
+    constant number BRUSH_INNER_SHARE = 0.6
+
+    /*
+    This action sets the terrain data the foliage stands on. TerrainItem
+    calls it when it loads or makes a terrain.
+
+    Attribute: Parameter terrainData The terrain's data.
+    */
+    action SetTerrainData(TerrainData terrainData)
+        data = terrainData
+    end
+
+    /*
+    This action returns the terrain data the foliage stands on.
+
+    Attribute: Returns The data, or undefined before it is set.
+    */
+    action GetTerrainData returns TerrainData
+        return data
+    end
+
+    /*
+    This action returns how many cells each region is split into along x
+    and along z.
+
+    Attribute: Returns The count, at least 1.
+    */
+    action GetCellsPerRegion returns integer
+        number regionWidth = GetRegionWidth()
+        integer count = cast(integer, math:Round(regionWidth / WANTED_CELL_SIZE))
+        if count < 1
+            return 1
+        end
+        return count
+    end
+
+    /*
+    This action returns how wide a cell is, in world units.
+
+    Attribute: Returns The width.
+    */
+    action GetCellSize returns number
+        return GetRegionWidth() / GetCellsPerRegion()
+    end
+
+    /*
+    This action returns how wide a region is, in world units.
+    */
+    private action GetRegionWidth returns number
+        if data = undefined
+            return WANTED_CELL_SIZE
+        end
+        return data:GetRegionSize() * data:GetVertexSpacing()
+    end
+
+    /*
+    This action returns how many coverage spots each region has along each
+    side.
+
+    Attribute: Returns The count, at least 1.
+    */
+    action GetSpotsPerRegion returns integer
+        integer count = cast(integer, math:Round(GetRegionWidth() / WANTED_SPOT_SPACING))
+        if count < 1
+            return 1
+        end
+        return count
+    end
+
+    /*
+    This action returns how far apart coverage spots are, in world units.
+
+    Attribute: Returns The spacing.
+    */
+    action GetSpotSpacing returns number
+        return GetRegionWidth() / GetSpotsPerRegion()
+    end
+
+    /*
+    This action returns the region along one axis holding a world position.
+    */
+    private action GetRegionAt(number world) returns integer
+        return cast(integer, math:Floor(world / GetRegionWidth()))
+    end
+
+    /*
+    This action returns the cell along one axis holding a world position.
+    */
+    private action GetCellAt(number world) returns integer
+        return cast(integer, math:Floor(world / GetCellSize()))
+    end
+
+    /*
+    This action returns the region along one axis holding a cell.
+    */
+    private action GetRegionOfCell(integer cell) returns integer
+        return cast(integer, math:Floor(cast(number, cell) / GetCellsPerRegion()))
+    end
+
+    /*
+    This action returns the cell for an asset at a place, making it if it
+    isn't there.
+    */
+    private action GetOrMakeCell(integer asset, integer cellX, integer cellZ) returns FoliageCell
+        text key = "" + asset + "/" + cellX + "/" + cellZ
+        if cellTable:HasKey(key)
+            return cellTable:GetValue(key)
+        end
+        FoliageCell cell
+        cell:Set(asset, cellX, cellZ, GetCellSize())
+        cellTable:Add(key, cell)
+        cells:Add(cell)
+        return cell
+    end
+
+    /*
+    This action adds a copy of an asset.
+
+    Attribute: Parameter asset The asset's number in the foliage list.
+    Attribute: Parameter x Where it stands along x, in world units.
+    Attribute: Parameter y Its height, in world units.
+    Attribute: Parameter z Where it stands along z, in world units.
+    Attribute: Parameter turn Its turn about the up axis, in degrees.
+    Attribute: Parameter scale Its scale.
+    Attribute: Parameter shade Its shade, 1 for the asset's own color.
+    Attribute: Returns The cell it was added to.
+    */
+    action AddCopy(integer asset, number x, number y, number z, number turn, number scale, number shade) returns FoliageCell
+        FoliageCell cell = GetOrMakeCell(asset, GetCellAt(x), GetCellAt(z))
+        cell:Add(x, y, z, turn, scale, shade)
+        return cell
+    end
+
+    /*
+    This action adds a copy of an asset standing on the ground at a place,
+    with the asset's height offset and its random scale, turn and shade. It
+    adds nothing where there is no ground, or where the slope is outside the
+    asset's range.
+
+    Attribute: Parameter asset The asset's number in the foliage list.
+    Attribute: Parameter settings The asset, for its offset, variation and slopes.
+    Attribute: Parameter x Where it stands along x, in world units.
+    Attribute: Parameter z Where it stands along z, in world units.
+    Attribute: Parameter random Where the random variation comes from.
+    Attribute: Returns True if a copy was added.
+    */
+    action AddCopyOnGround(integer asset, FoliageAsset settings, number x, number z, Random random) returns boolean
+        if data = undefined or not data:HasHeight(x, z)
+            return false
+        end
+        if not settings:GrowsOnSlope(data:GetSlope(x, z))
+            return false
+        end
+        number y = data:GetSurfaceHeight(x, z) + settings:GetHeightOffset()
+        number turn = 0
+        if settings:HasRandomTurn()
+            turn = random:RandomNumber() * 360
+        end
+        number scale = settings:GetBaseScale() * (1 + (random:RandomNumber() * 2 - 1) * settings:GetRandomScale())
+        number shade = 1 - random:RandomNumber() * settings:GetShadeVariation()
+        AddCopy(asset, x, y, z, turn, scale, shade)
+        return true
+    end
+
+    /*
+    This action removes the copies whose middles are within a distance of a
+    point, of one asset or of all of them.
+
+    Attribute: Parameter asset The asset's number, or -1 for every asset.
+    Attribute: Parameter x The point along x, in world units.
+    Attribute: Parameter z The point along z, in world units.
+    Attribute: Parameter radius The distance, in world units.
+    Attribute: Returns How many copies were removed.
+    */
+    action RemoveCopies(integer asset, number x, number z, number radius) returns integer
+        integer removed = 0
+        integer firstX = GetCellAt(x - radius)
+        integer lastX = GetCellAt(x + radius)
+        integer firstZ = GetCellAt(z - radius)
+        integer lastZ = GetCellAt(z + radius)
+        integer i = 0
+        repeat while i < cells:GetSize()
+            FoliageCell cell = cells:Get(i)
+            boolean inside = cell:GetCellX() >= firstX and cell:GetCellX() <= lastX and cell:GetCellZ() >= firstZ and cell:GetCellZ() <= lastZ
+            if inside and (asset < 0 or cell:GetAsset() = asset)
+                removed = removed + cell:RemoveNear(x, z, radius)
+            end
+            i = i + 1
+        end
+        return removed
+    end
+
+    /*
+    This action keeps the foliage on the ground after the ground was
+    sculpted. In an area, such as under the brush during a stroke, every
+    copy moves up or down onto the ground, keeping its asset's height
+    offset, which is quick. For the whole terrain, such as when a stroke
+    ends or after an undo, placed copies move onto the ground and the rest
+    are worked out again from their coverage, since the slopes changed too.
+    Copies with no ground under them, such as on a removed region, stay
+    where they are.
+
+    Attribute: Parameter list The foliage list, for each asset's settings, or undefined for none.
+    Attribute: Parameter x The area's middle along x, in world units.
+    Attribute: Parameter z The area's middle along z, in world units.
+    Attribute: Parameter radius How far the area reaches from its middle; a negative radius is the whole terrain.
+    Attribute: Returns The cells whose copies moved, or every cell for the whole terrain.
+    */
+    action FollowGround(FoliageList list, number x, number z, number radius) returns Array<FoliageCell>
+        Array<FoliageCell> moved
+        if data = undefined
+            return moved
+        end
+        integer i = 0
+        repeat while i < cells:GetSize()
+            FoliageCell cell = cells:Get(i)
+            if IsCellInArea(cell, x, z, radius) and not cell:IsEmpty()
+                number offset = 0
+                if list not= undefined and cell:GetAsset() >= 0 and cell:GetAsset() < list:GetAssetCount()
+                    offset = list:GetAsset(cell:GetAsset()):GetHeightOffset()
+                end
+                // For the whole terrain, only the placed copies move; the
+                // rest are worked out again below.
+                integer count = cell:GetCount()
+                if radius < 0
+                    count = cell:GetPlacedCount()
+                end
+                boolean changed = false
+                integer copy = 0
+                repeat while copy < count
+                    number copyX = cell:GetX(copy)
+                    number copyZ = cell:GetZ(copy)
+                    if data:HasHeight(copyX, copyZ)
+                        number y = data:GetSurfaceHeight(copyX, copyZ) + offset
+                        number difference = y - cell:GetY(copy)
+                        if difference > 0.0001 or difference < -0.0001
+                            cell:SetY(copy, y)
+                            changed = true
+                        end
+                    end
+                    copy = copy + 1
+                end
+                if changed and radius >= 0
+                    moved:Add(cell)
+                end
+            end
+            i = i + 1
+        end
+        if radius < 0
+            if list not= undefined
+                Generate(list)
+            end
+            moved = cells
+        end
+        return moved
+    end
+
+    /*
+    This action returns true if a cell overlaps the square around a circle,
+    or always for a negative radius.
+    */
+    private action IsCellInArea(FoliageCell cell, number x, number z, number radius) returns boolean
+        if radius < 0
+            return true
+        end
+        number size = cell:GetCellSize()
+        number lowX = cell:GetCellX() * size
+        number lowZ = cell:GetCellZ() * size
+        return lowX <= x + radius and lowX + size >= x - radius and lowZ <= z + radius and lowZ + size >= z - radius
+    end
+
+    /*
+    This action returns an asset's coverage at a place, blended from the
+    spots around it: 0 where it doesn't grow, up to 1 where it grows at its
+    full density.
+
+    Attribute: Parameter asset The asset's number in the foliage list.
+    Attribute: Parameter x The place along x, in world units.
+    Attribute: Parameter z The place along z, in world units.
+    Attribute: Returns The coverage, from 0 to 1.
+    */
+    action GetCoverage(integer asset, number x, number z) returns number
+        integer regionX = GetRegionAt(x)
+        integer regionZ = GetRegionAt(z)
+        FoliageCoverage coverage = GetCoverageOf(asset, regionX, regionZ, false)
+        if coverage = undefined
+            return 0
+        end
+        number width = GetRegionWidth()
+        return coverage:GetAt(x - regionX * width, z - regionZ * width)
+    end
+
+    /*
+    This action returns an asset's coverage of one region, making it, with
+    no coverage, if it isn't there and make is true. It is undefined if it
+    isn't there, and isn't made.
+    */
+    private action GetCoverageOf(integer asset, integer regionX, integer regionZ, boolean make) returns FoliageCoverage
+        text key = "" + asset + "/" + regionX + "/" + regionZ
+        if coverageTable:HasKey(key)
+            return coverageTable:GetValue(key)
+        end
+        if not make
+            return undefined
+        end
+        FoliageCoverage coverage
+        coverage:Setup(asset, regionX, regionZ, GetSpotsPerRegion(), GetSpotSpacing())
+        coverageTable:Add(key, coverage)
+        coverages:Add(coverage)
+        return coverage
+    end
+
+    /*
+    This action returns the coverages a circle reaches: of one asset, made
+    where they aren't there yet if make is true (only over regions that
+    have ground), or of every asset, with an asset of -1, only those there.
+
+    Attribute: Parameter asset The asset's number, or -1 for every asset.
+    Attribute: Parameter x The circle's middle along x, in world units.
+    Attribute: Parameter z The circle's middle along z, in world units.
+    Attribute: Parameter radius The circle's radius, in world units.
+    Attribute: Parameter make True to make an asset's coverage where it isn't there yet.
+    Attribute: Returns The coverages.
+    */
+    action GetCoveragesNear(integer asset, number x, number z, number radius, boolean make) returns Array<FoliageCoverage>
+        Array<FoliageCoverage> found
+        integer firstX = GetRegionAt(x - radius)
+        integer lastX = GetRegionAt(x + radius)
+        integer firstZ = GetRegionAt(z - radius)
+        integer lastZ = GetRegionAt(z + radius)
+        if asset < 0
+            integer i = 0
+            repeat while i < coverages:GetSize()
+                FoliageCoverage coverage = coverages:Get(i)
+                if coverage:GetLocationX() >= firstX and coverage:GetLocationX() <= lastX and
+                        coverage:GetLocationZ() >= firstZ and coverage:GetLocationZ() <= lastZ
+                    found:Add(coverage)
+                end
+                i = i + 1
+            end
+            return found
+        end
+        integer regionZ = firstZ
+        repeat while regionZ <= lastZ
+            integer regionX = firstX
+            repeat while regionX <= lastX
+                boolean canMake = make and data not= undefined and data:HasRegion(regionX, regionZ)
+                FoliageCoverage coverage = GetCoverageOf(asset, regionX, regionZ, canMake)
+                if coverage not= undefined
+                    found:Add(coverage)
+                end
+                regionX = regionX + 1
+            end
+            regionZ = regionZ + 1
+        end
+        return found
+    end
+
+    /*
+    This action paints coverage in a circle: of one asset, moving it toward
+    a target, or lowering one asset's or every asset's toward none. The
+    effect is full near the middle and fades to nothing at the edge.
+
+    Attribute: Parameter asset The asset's number, or -1 to lower every asset's.
+    Attribute: Parameter x The circle's middle along x, in world units.
+    Attribute: Parameter z The circle's middle along z, in world units.
+    Attribute: Parameter radius The circle's radius, in world units.
+    Attribute: Parameter target The coverage to move toward, from 0 to 1, when not lowering.
+    Attribute: Parameter lower True to lower coverage toward none.
+    Attribute: Returns True if any coverage changed.
+    */
+    action PaintCoverage(integer asset, number x, number z, number radius, number target, boolean lower) returns boolean
+        if data = undefined or radius <= 0 or (asset < 0 and not lower)
+            return false
+        end
+        number goal = target
+        if goal < 0
+            goal = 0
+        elseif goal > 1
+            goal = 1
+        end
+        boolean changed = false
+        number width = GetRegionWidth()
+        number inner = radius * BRUSH_INNER_SHARE
+        Array<FoliageCoverage> reached = GetCoveragesNear(asset, x, z, radius, not lower)
+        integer i = 0
+        repeat while i < reached:GetSize()
+            FoliageCoverage coverage = reached:Get(i)
+            number spacing = coverage:GetSpacing()
+            number cornerX = coverage:GetLocationX() * width
+            number cornerZ = coverage:GetLocationZ() * width
+            integer firstSpotX = cast(integer, math:Floor((x - radius - cornerX) / spacing))
+            integer lastSpotX = cast(integer, math:Floor((x + radius - cornerX) / spacing)) + 1
+            integer firstSpotZ = cast(integer, math:Floor((z - radius - cornerZ) / spacing))
+            integer lastSpotZ = cast(integer, math:Floor((z + radius - cornerZ) / spacing)) + 1
+            integer spotZ = firstSpotZ
+            repeat while spotZ <= lastSpotZ
+                integer spotX = firstSpotX
+                repeat while spotX <= lastSpotX
+                    if spotX >= 0 and spotZ >= 0 and spotX < coverage:GetSpotCount() and spotZ < coverage:GetSpotCount()
+                        number offsetX = cornerX + spotX * spacing - x
+                        number offsetZ = cornerZ + spotZ * spacing - z
+                        number distance = math:SquareRoot(offsetX * offsetX + offsetZ * offsetZ)
+                        if distance < radius
+                            number weight = 1
+                            if distance > inner
+                                weight = (radius - distance) / (radius - inner)
+                            end
+                            number old = coverage:Get(spotX, spotZ)
+                            number painted = old + (goal - old) * weight
+                            if lower
+                                painted = old * (1 - weight)
+                            end
+                            if painted - old > 0.001 or old - painted > 0.001
+                                coverage:Set(spotX, spotZ, painted)
+                                changed = true
+                            end
+                        end
+                    end
+                    spotX = spotX + 1
+                end
+                spotZ = spotZ + 1
+            end
+            i = i + 1
+        end
+        return changed
+    end
+
+    /*
+    This action works out every cell's copies again, from the coverage and
+    the assets' settings, such as after an asset's settings changed or the
+    foliage was loaded. Copies a program placed stay.
+
+    Attribute: Parameter list The foliage list.
+    */
+    action Generate(FoliageList list)
+        if data = undefined or list = undefined
+            return now
+        end
+        // Cells whose asset no longer grows anywhere lose their copies.
+        integer i = 0
+        repeat while i < cells:GetSize()
+            Array<number> none
+            cells:Get(i):SetGenerated(none)
+            i = i + 1
+        end
+        integer cellsPerRegion = GetCellsPerRegion()
+        integer asset = 0
+        repeat while asset < list:GetAssetCount()
+            FoliageAsset settings = list:GetAsset(asset)
+            integer regionIndex = 0
+            repeat while regionIndex < data:GetRegionCount()
+                TerrainRegion region = data:GetRegionAtIndex(regionIndex)
+                integer regionX = region:GetLocationX()
+                integer regionZ = region:GetLocationZ()
+                FoliageCoverage coverage = GetCoverageOf(asset, regionX, regionZ, false)
+                boolean grows = settings:GetGrowsOnLayer() > 0 or (coverage not= undefined and coverage:HasAny())
+                if grows
+                    integer cellZ = 0
+                    repeat while cellZ < cellsPerRegion
+                        integer cellX = 0
+                        repeat while cellX < cellsPerRegion
+                            GenerateCell(settings, asset, regionX * cellsPerRegion + cellX, regionZ * cellsPerRegion + cellZ)
+                            cellX = cellX + 1
+                        end
+                        cellZ = cellZ + 1
+                    end
+                end
+                regionIndex = regionIndex + 1
+            end
+            asset = asset + 1
+        end
+    end
+
+    /*
+    This action works out the copies of every asset in one region's cells,
+    such as when a streaming terrain loads the region. Its coverage should
+    be loaded first (LoadRegion).
+
+    Attribute: Parameter list The foliage list.
+    Attribute: Parameter locationX The region's location along x.
+    Attribute: Parameter locationZ The region's location along z.
+    Attribute: Returns The region's cells that have copies now.
+    */
+    action GenerateRegion(FoliageList list, integer locationX, integer locationZ) returns Array<FoliageCell>
+        Array<FoliageCell> made
+        if data = undefined or list = undefined
+            return made
+        end
+        integer cellsPerRegion = GetCellsPerRegion()
+        integer asset = 0
+        repeat while asset < list:GetAssetCount()
+            FoliageAsset settings = list:GetAsset(asset)
+            FoliageCoverage coverage = GetCoverageOf(asset, locationX, locationZ, false)
+            boolean grows = settings:GetGrowsOnLayer() > 0 or (coverage not= undefined and coverage:HasAny())
+            if grows
+                integer cellZ = locationZ * cellsPerRegion
+                repeat while cellZ < (locationZ + 1) * cellsPerRegion
+                    integer cellX = locationX * cellsPerRegion
+                    repeat while cellX < (locationX + 1) * cellsPerRegion
+                        GenerateCell(settings, asset, cellX, cellZ)
+                        text key = "" + asset + "/" + cellX + "/" + cellZ
+                        if cellTable:HasKey(key)
+                            made:Add(cellTable:GetValue(key))
+                        end
+                        cellX = cellX + 1
+                    end
+                    cellZ = cellZ + 1
+                end
+            end
+            asset = asset + 1
+        end
+        return made
+    end
+
+    /*
+    This action lets go of one region's coverage and cells, such as when a
+    streaming terrain unloads the region. Its coverage file is untouched;
+    LoadRegion reads it again when the region comes back.
+
+    Attribute: Parameter locationX The region's location along x.
+    Attribute: Parameter locationZ The region's location along z.
+    Attribute: Returns The keys ("asset/cellX/cellZ") of the cells let go, so their drawing can go too.
+    */
+    action UnloadRegion(integer locationX, integer locationZ) returns Array<text>
+        Array<text> gone
+        integer i = cells:GetSize() - 1
+        repeat while i >= 0
+            FoliageCell cell = cells:Get(i)
+            if GetRegionOfCell(cell:GetCellX()) = locationX and GetRegionOfCell(cell:GetCellZ()) = locationZ
+                text key = "" + cell:GetAsset() + "/" + cell:GetCellX() + "/" + cell:GetCellZ()
+                FoliageCell removedCell = cellTable:RemoveKey(key)
+                removedCell = cells:RemoveAt(i)
+                gone:Add(key)
+            end
+            i = i - 1
+        end
+        i = coverages:GetSize() - 1
+        repeat while i >= 0
+            FoliageCoverage coverage = coverages:Get(i)
+            if coverage:GetLocationX() = locationX and coverage:GetLocationZ() = locationZ
+                FoliageCoverage removedCoverage = coverageTable:RemoveKey("" + coverage:GetAsset() + "/" + locationX + "/" + locationZ)
+                removedCoverage = coverages:RemoveAt(i)
+            end
+            i = i - 1
+        end
+        return gone
+    end
+
+    /*
+    This action works out the copies of every asset again in the cells a
+    circle reaches, such as after the brush painted coverage there.
+
+    Attribute: Parameter list The foliage list.
+    Attribute: Parameter x The circle's middle along x, in world units.
+    Attribute: Parameter z The circle's middle along z, in world units.
+    Attribute: Parameter radius The circle's radius, in world units.
+    */
+    action GenerateArea(FoliageList list, number x, number z, number radius)
+        if data = undefined or list = undefined
+            return now
+        end
+        integer firstX = GetCellAt(x - radius)
+        integer lastX = GetCellAt(x + radius)
+        integer firstZ = GetCellAt(z - radius)
+        integer lastZ = GetCellAt(z + radius)
+        integer asset = 0
+        repeat while asset < list:GetAssetCount()
+            FoliageAsset settings = list:GetAsset(asset)
+            integer cellZ = firstZ
+            repeat while cellZ <= lastZ
+                integer cellX = firstX
+                repeat while cellX <= lastX
+                    GenerateCell(settings, asset, cellX, cellZ)
+                    cellX = cellX + 1
+                end
+                cellZ = cellZ + 1
+            end
+            asset = asset + 1
+        end
+    end
+
+    /*
+    This action works out one cell's copies of one asset from its coverage
+    and settings, replacing the worked-out copies it had. A cell is only
+    made if copies grow in it.
+    */
+    private action GenerateCell(FoliageAsset settings, integer asset, integer cellX, integer cellZ)
+        text key = "" + asset + "/" + cellX + "/" + cellZ
+        number width = GetRegionWidth()
+        integer regionX = GetRegionOfCell(cellX)
+        integer regionZ = GetRegionOfCell(cellZ)
+        FoliageCoverage coverage = GetCoverageOf(asset, regionX, regionZ, false)
+        integer layer = settings:GetGrowsOnLayer()
+        Array<number> numbers
+        if layer > 0 or coverage not= undefined
+            number size = GetCellSize()
+            number lowX = cellX * size
+            number lowZ = cellZ * size
+            number wanted = settings:GetDensity() * size * size
+            integer candidates = cast(integer, wanted)
+            if wanted > candidates
+                candidates = candidates + 1
+            end
+            if candidates > MOST_CANDIDATES
+                candidates = MOST_CANDIDATES
+            end
+            // The same seed for the same cell and asset, so the same
+            // candidates come every time.
+            Random random
+            random:SetSeed(asset * 7919.0 + cellX * 104729.0 + cellZ * 1299709.0)
+            integer candidate = 0
+            repeat while candidate < candidates
+                // Every candidate takes all its random numbers, whether it
+                // grows or not, so later candidates never change.
+                number placeX = lowX + random:RandomNumber() * size
+                number placeZ = lowZ + random:RandomNumber() * size
+                number rank = random:RandomNumber()
+                number turnPick = random:RandomNumber()
+                number scalePick = random:RandomNumber()
+                number shadePick = random:RandomNumber()
+                number grows = 0
+                if layer > 0
+                    grows = GetLayerWeight(layer, placeX, placeZ)
+                else
+                    grows = coverage:GetAt(placeX - regionX * width, placeZ - regionZ * width)
+                end
+                if rank < grows and data:HasHeight(placeX, placeZ)
+                    if settings:GrowsOnSlope(data:GetSlope(placeX, placeZ))
+                        numbers:Add(placeX)
+                        numbers:Add(data:GetSurfaceHeight(placeX, placeZ) + settings:GetHeightOffset())
+                        numbers:Add(placeZ)
+                        if settings:HasRandomTurn()
+                            numbers:Add(turnPick * 360)
+                        else
+                            numbers:Add(0)
+                        end
+                        numbers:Add(settings:GetBaseScale() * (1 + (scalePick * 2 - 1) * settings:GetRandomScale()))
+                        numbers:Add(1 - shadePick * settings:GetShadeVariation())
+                    end
+                end
+                candidate = candidate + 1
+            end
+        end
+        if numbers:IsEmpty() and not cellTable:HasKey(key)
+            return now
+        end
+        FoliageCell cell = GetOrMakeCell(asset, cellX, cellZ)
+        cell:SetGenerated(numbers)
+    end
+
+    /*
+    This action returns how much of one of the terrain's material layers is
+    painted at a place, from 0 to 1.
+    */
+    private action GetLayerWeight(integer layer, number x, number z) returns number
+        integer code = data:GetSampleSplat(data:GetSampleX(x), data:GetSampleZ(z))
+        return data:GetSplatWeight(code, layer - 1)
+    end
+
+    /*
+    This action returns how many cells there are, including empty ones.
+
+    Attribute: Returns The count.
+    */
+    action GetCellCount returns integer
+        return cells:GetSize()
+    end
+
+    /*
+    This action returns one of the cells.
+
+    Attribute: Parameter index The cell, from 0.
+    Attribute: Returns The cell.
+    */
+    action GetCellAtIndex(integer index) returns FoliageCell
+        return cells:Get(index)
+    end
+
+    /*
+    This action returns how many copies there are of every asset.
+
+    Attribute: Returns The count.
+    */
+    action GetCopyCount returns integer
+        return GetCopyCount(-1)
+    end
+
+    /*
+    This action returns how many copies there are of one asset.
+
+    Attribute: Parameter asset The asset's number, or -1 for every asset.
+    Attribute: Returns The count.
+    */
+    action GetCopyCount(integer asset) returns integer
+        integer count = 0
+        integer i = 0
+        repeat while i < cells:GetSize()
+            FoliageCell cell = cells:Get(i)
+            if asset < 0 or cell:GetAsset() = asset
+                count = count + cell:GetCount()
+            end
+            i = i + 1
+        end
+        return count
+    end
+
+    /*
+    This action removes every copy of an asset, and moves the numbers of the
+    assets after it down one, for when the foliage list loses that asset.
+
+    Attribute: Parameter asset The asset's number.
+    */
+    action RemoveAsset(integer asset)
+        Array<FoliageCell> kept
+        integer i = 0
+        repeat while i < cells:GetSize()
+            FoliageCell cell = cells:Get(i)
+            if cell:GetAsset() = asset
+                cell:Empty()
+            else
+                if cell:GetAsset() > asset
+                    cell:SetAsset(cell:GetAsset() - 1)
+                end
+                kept:Add(cell)
+            end
+            i = i + 1
+        end
+        cells = kept
+        Array<FoliageCoverage> keptCoverage
+        i = 0
+        repeat while i < coverages:GetSize()
+            FoliageCoverage coverage = coverages:Get(i)
+            if coverage:GetAsset() not= asset
+                if coverage:GetAsset() > asset
+                    coverage:SetAsset(coverage:GetAsset() - 1)
+                end
+                keptCoverage:Add(coverage)
+            end
+            i = i + 1
+        end
+        coverages = keptCoverage
+        RebuildTable()
+    end
+
+    /*
+    This action swaps two assets' numbers on every copy, for when the
+    foliage list's assets are swapped, so each copy keeps its asset.
+
+    Attribute: Parameter first One asset's number.
+    Attribute: Parameter second The other's.
+    */
+    action SwapAssets(integer first, integer second)
+        integer i = 0
+        repeat while i < cells:GetSize()
+            FoliageCell cell = cells:Get(i)
+            if cell:GetAsset() = first
+                cell:SetAsset(second)
+            elseif cell:GetAsset() = second
+                cell:SetAsset(first)
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < coverages:GetSize()
+            FoliageCoverage coverage = coverages:Get(i)
+            if coverage:GetAsset() = first
+                coverage:SetAsset(second)
+            elseif coverage:GetAsset() = second
+                coverage:SetAsset(first)
+            end
+            i = i + 1
+        end
+        RebuildTable()
+    end
+
+    /*
+    This action makes the tables of cells and coverage again from their
+    lists, after their asset numbers changed.
+    */
+    private action RebuildTable
+        cellTable:Empty()
+        integer i = 0
+        repeat while i < cells:GetSize()
+            FoliageCell cell = cells:Get(i)
+            cellTable:Add("" + cell:GetAsset() + "/" + cell:GetCellX() + "/" + cell:GetCellZ(), cell)
+            i = i + 1
+        end
+        coverageTable:Empty()
+        i = 0
+        repeat while i < coverages:GetSize()
+            FoliageCoverage coverage = coverages:Get(i)
+            coverageTable:Add("" + coverage:GetAsset() + "/" + coverage:GetLocationX() + "/" + coverage:GetLocationZ(), coverage)
+            i = i + 1
+        end
+    end
+
+    /*
+    This action removes every copy and all coverage. Files already saved
+    stay as they are until the next save.
+    */
+    action Empty
+        cells:Empty()
+        cellTable:Empty()
+        coverages:Empty()
+        coverageTable:Empty()
+    end
+
+    /*
+    This action returns the name of a region's coverage file, such as
+    "region_-1_2_coverage.json".
+
+    Attribute: Parameter locationX The region's location along x.
+    Attribute: Parameter locationZ The region's location along z.
+    Attribute: Returns The file's name.
+    */
+    action GetRegionFileName(integer locationX, integer locationZ) returns text
+        return "region_" + locationX + "_" + locationZ + "_coverage.json"
+    end
+
+    /*
+    This action reads the coverage of every region of the terrain from a
+    folder, replacing what is held. Regions with no coverage file have none.
+    Call Generate with the foliage list afterward to work out the copies;
+    TerrainItem does this when it draws the foliage.
+
+    Attribute: Parameter folder The terrain's folder, holding its terrain.json.
+    */
+    action Load(File folder)
+        Empty()
+        regionsWithFiles:Empty()
+        if data = undefined
+            return now
+        end
+        integer i = 0
+        repeat while i < data:GetRegionCount()
+            TerrainRegion region = data:GetRegionAtIndex(i)
+            LoadRegion(folder, region:GetLocationX(), region:GetLocationZ())
+            i = i + 1
+        end
+    end
+
+    /*
+    This action reads one region's coverage file, if it has one. Coverage
+    made with another grid size is skipped.
+
+    Attribute: Parameter folder The terrain's folder.
+    Attribute: Parameter locationX The region's location along x.
+    Attribute: Parameter locationZ The region's location along z.
+    */
+    action LoadRegion(File folder, integer locationX, integer locationZ)
+        File file = GetFileInFolder(folder, GetRegionFileName(locationX, locationZ))
+        if not file:Exists()
+            return now
+        end
+        regionsWithFiles:Add("" + locationX + "/" + locationZ, "")
+        JavaScriptObjectNotation json
+        json:Read(file)
+        JavaScriptObjectNotation holder = json:GetObject("Coverage")
+        if holder = undefined
+            return now
+        end
+        JavaScriptObjectNotation list = holder
+        if holder:IsArrayObject()
+            list = holder:GetArray()
+        end
+        integer i = 0
+        repeat while i < list:GetSize()
+            JavaScriptObjectNotation item = list:Get(i)
+            integer asset = cast(integer, ReadNumber(item, "Asset"))
+            integer spots = cast(integer, ReadNumber(item, "Spots"))
+            if spots = GetSpotsPerRegion()
+                FoliageCoverage coverage = GetCoverageOf(asset, locationX, locationZ, true)
+                if not coverage:FromJson(item)
+                    coverage:Setup(asset, locationX, locationZ, GetSpotsPerRegion(), GetSpotSpacing())
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+    This action writes the coverage of every region that has any, or had a
+    coverage file when loaded, to a folder. Regions without coverage that
+    never had a file get none. Nothing is deleted. Copies a program placed
+    aren't saved.
+
+    Attribute: Parameter folder The terrain's folder, holding its terrain.json.
+    */
+    action Save(File folder)
+        Save(folder, undefined)
+    end
+
+    /*
+    This action is Save, also writing each asset's name beside its
+    coverage, from the foliage list, so a file can be checked by hand.
+
+    Attribute: Parameter folder The terrain's folder, holding its terrain.json.
+    Attribute: Parameter list The foliage list, or undefined to write no names.
+    */
+    action Save(File folder, FoliageList list)
+        if data = undefined
+            return now
+        end
+        // Each region's coverage that has any, by "x/z".
+        HashTable<text, Array<FoliageCoverage>> byRegion
+        integer i = 0
+        repeat while i < coverages:GetSize()
+            FoliageCoverage coverage = coverages:Get(i)
+            if coverage:HasAny()
+                text key = "" + coverage:GetLocationX() + "/" + coverage:GetLocationZ()
+                if not byRegion:HasKey(key)
+                    Array<FoliageCoverage> regionList
+                    byRegion:Add(key, regionList)
+                end
+                byRegion:GetValue(key):Add(coverage)
+            end
+            i = i + 1
+        end
+
+        i = 0
+        repeat while i < data:GetRegionCount()
+            TerrainRegion region = data:GetRegionAtIndex(i)
+            text key = "" + region:GetLocationX() + "/" + region:GetLocationZ()
+            if byRegion:HasKey(key)
+                SaveRegion(folder, region:GetLocationX(), region:GetLocationZ(), byRegion:GetValue(key), list)
+                if not regionsWithFiles:HasKey(key)
+                    regionsWithFiles:Add(key, "")
+                end
+            elseif regionsWithFiles:HasKey(key)
+                Array<FoliageCoverage> none
+                SaveRegion(folder, region:GetLocationX(), region:GetLocationZ(), none, list)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+    This action writes one region's coverage file.
+    */
+    private action SaveRegion(File folder, integer locationX, integer locationZ, Array<FoliageCoverage> regionCoverage, FoliageList list)
+        JavaScriptObjectNotation json
+        json:Add("Format", "Quorum Region Foliage Coverage")
+        json:Add("Version", 1)
+        JavaScriptObjectNotation items
+        items:SetArray()
+        integer i = 0
+        repeat while i < regionCoverage:GetSize()
+            FoliageCoverage coverage = regionCoverage:Get(i)
+            text name = ""
+            if list not= undefined and coverage:GetAsset() >= 0 and coverage:GetAsset() < list:GetAssetCount()
+                name = list:GetAsset(coverage:GetAsset()):GetName()
+            end
+            items:Add(coverage:ToJson(name))
+            i = i + 1
+        end
+        json:Add("Coverage", items)
+        File file = GetFileInFolder(folder, GetRegionFileName(locationX, locationZ))
+        file:Write(json:ToText())
+    end
+
+    /*
+    This action returns a file in a folder, keeping the folder's working
+    directory, so a terrain loaded relative to a project saves there too.
+    */
+    private action GetFileInFolder(File folder, text name) returns File
+        File file
+        file:SetWorkingDirectory(folder:GetWorkingDirectory())
+        if folder:GetPath() = ""
+            file:SetPath(name)
+        else
+            file:SetPath(folder:GetPath() + "/" + name)
+        end
+        return file
+    end
+
+    /*
+    This action returns a number from an entry, whether it was written as a
+    whole number or with a decimal point, or 0 if it isn't there.
+    */
+    private action ReadNumber(JavaScriptObjectNotation json, text key) returns number
+        Iterator<JavaScriptObjectNotation> children = json:GetIterator()
+        repeat while children:HasNext()
+            JavaScriptObjectNotation child = children:Next()
+            if child:GetKey() = key
+                if child:IsInteger()
+                    return child:GetInteger()
+                elseif child:IsNumber()
+                    return child:GetNumber()
+                end
+            end
+        end
+        return 0
+    end
+end

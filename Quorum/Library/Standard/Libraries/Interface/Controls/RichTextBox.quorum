@@ -1,0 +1,2071 @@
+package Libraries.Interface.Controls
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.ColorGroup
+use Libraries.Game.Graphics.Drawable
+use Libraries.Game.Graphics.Font
+use Libraries.Game.Graphics.Texture
+use Libraries.Game.GameStateManager
+use Libraries.Game.Game
+use Libraries.Game.InputTable
+use Libraries.Game.InputSet
+use Libraries.Interface.Events.KeyboardEvent
+use Libraries.Interface.Behaviors.Controls.RichTextBoxFormatBehavior
+use Libraries.Game.GameDisplay
+use Libraries.Interface.Item2D
+use Libraries.Interface.Events.MouseEvent
+use Libraries.Interface.Events.FocusEvent
+use Libraries.Interface.Selections.TextBoxSelection
+use Libraries.Interface.Controls.Support.all
+use Libraries.Data.Documents.all
+use Libraries.Data.Formats.Vector.VectorDrawing
+use Libraries.Interface.Controls.TextStructure
+use Libraries.Interface.Accessibility
+use Libraries.Game.Shapes.Rectangle
+
+/*
+    RichTextBox shows a Document: headings, paragraphs, lists with their
+    markers, quotes, code, styled text, links, pictures, tables and
+    footnotes, wrapped to its width. It never reads or writes files; give it
+    a Document from a reader, such as MarkdownReader or WordDocumentReader,
+    or build one with Document's actions.
+
+    A picture whose bytes are PNG, such as one read from a Word, Pages or
+    PDF file, is drawn; any other picture is drawn as a box showing its
+    description. A picture given a vector drawing with SetDrawing, such as
+    a chart read back from a PDF file, is drawn from its shapes and text.
+
+    It is a TextBox holding the document's plain text, one line per block,
+    so the caret, selection, copying, scrolling, focus and the screen
+    reader's text all work as they do in a TextBox. It draws the rich text
+    itself, in place of the plain text. Screen readers read the plain text;
+    they aren't told which parts are headings or links yet.
+
+    It shows documents without changing them until SetEditable(true) is
+    called. Then typing, Enter, Backspace, Delete, cutting and pasting
+    change the document itself, through a DocumentEditor: Enter splits a
+    paragraph or list item, and Backspace at the start of a block joins it
+    to the block before. Formatting commands work on the selection, each
+    with an action for buttons or menus and a key (Command on a Mac,
+    Control elsewhere):
+
+    - ToggleStrong: Command+B
+    - ToggleEmphasis: Command+I
+    - ToggleUnderline: Command+U
+    - ToggleStrikeThrough: Command+Shift+X
+    - SetHeadingLevel: Command+Alt+1 to 6 for a heading, Command+Alt+0 for a paragraph
+    - ToggleBulletList: Command+Shift+8
+    - ToggleNumberedList: Command+Shift+7
+
+    With nothing selected, a style command applies to the next text typed.
+    Undo (Command+Z) takes back the last edit, a run of typing at once,
+    and redo (Command+Shift+Z) puts it back. Control replaces Command on
+    Windows and Linux.
+
+    Attribute: Example
+    use Libraries.Game.Game
+    use Libraries.Interface.Controls.RichTextBox
+    use Libraries.Data.Documents.Document
+
+    class Main is Game
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            Document document
+            document:Title("Notes")
+            document:Paragraph("Some "):Strong("rich"):Text(" text.")
+            RichTextBox box
+            box:SetSize(400, 300)
+            box:SetDocument(document)
+            Add(box)
+        end
+    end
+*/
+class RichTextBox is TextBox
+    /*
+        How the box draws, in pixels or as a share of a font's size.
+    */
+    constant number PADDING = 9
+    constant number MINIMUM_LAYOUT_WIDTH = 50
+    constant number DEFAULT_FONT_SIZE = 16
+    constant number BACKGROUND_PADDING = 4
+    constant number BACKGROUND_RAISE = 2
+    constant number DIVIDER_OFFSET = 8
+    constant number LINE_THICKNESS = 1
+    constant number QUOTE_BAR_OFFSET = 14
+    constant number QUOTE_BAR_WIDTH = 3
+    constant number MARKER_GAP = 8
+    constant number CARET_WIDTH = 1.5
+    constant number UNDERLINE_OFFSET = 2
+    constant number STRIKE_THROUGH_HEIGHT = 0.3
+    constant number PICTURE_LABEL_SCALE = 0.75
+    constant number PICTURE_LABEL_INSET = 6
+
+    /*
+        Fallbacks for the theme's colors before the interface options load.
+    */
+
+    Document document = undefined
+    DocumentLayoutBuilder builder
+    TextLayout layout
+    FontTextMeasurer measurer
+    DocumentEditor editor
+
+    /*
+        The document's structure for screen readers, rebuilt with each
+        layout, and what the last one was, to tell the accessibility system
+        which characters changed.
+    */
+    AccessibleTextBuilder accessibleBuilder
+    TextStructure accessibleStructure = undefined
+    text accessibleText = ""
+    text accessibleSummary = ""
+    /*
+        The scrolling the accessibility system last heard about: the places
+        of headings and paragraphs move with it.
+    */
+    number accessibleScroll = -1
+    Item2D canvas
+    boolean canvasAdded = false
+    boolean editable = false
+    boolean settingText = false
+    number laidOutWidth = -1
+    text drawnState = ""
+    integer anchor = 0
+    integer shownCaret = -1
+    number padding = PADDING
+    RichTextConstants constants
+    Color clear
+    RichTextBoxPalette palette
+    Color textColor
+    Color decorationColor
+    Color selectionColor
+    Color pictureColor
+    PictureTextureCache pictureTextures
+    RichTextBoxDrawingPainter drawingPainter
+    /*
+        Pictures drawn from vector drawings, and their drawings.
+    */
+    Array<Image> drawingPictures
+    Array<VectorDrawing> drawings
+    text themeState = ""
+    DocumentHistory history
+    RichTextBoxEditManager undoKeys
+    boolean typingEdit = false
+
+    on create
+        clear:SetColor(0, 0, 0, 0)
+        canvas:SetName("Rich Text")
+        canvas:SetClipping(true)
+        drawingPainter:SetUp(canvas, measurer)
+        Document empty
+        document = empty
+        SetInputGroup("RichTextBox")
+        /*
+            The undo keys go to the document's history, not the text's.
+        */
+        undoKeys:SetRichTextBox(me)
+        SetTextBoxEditManager(undoKeys)
+    end
+
+    /*
+        Shows a document. The document can be built in code, as in the class
+        example, or read from a file. The readers for PDF, Word and Pages
+        files all return a Document, so any of them can fill the box. A
+        reader that can't read a file still returns a document, empty or
+        partial, and GetProblems says what went wrong.
+
+        Attribute: Parameter newDocument The document.
+
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentDocumentReader
+        use Libraries.Data.Formats.WordDocument.WordDocumentReader
+        use Libraries.Data.Formats.Pages.PagesDocumentReader
+        use Libraries.System.File
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                File pdfFile
+                pdfFile:SetPath("Report.pdf")
+                PortableDocumentDocumentReader pdfReader
+                Document report = pdfReader:Read(pdfFile)
+
+                File wordFile
+                wordFile:SetPath("Letter.docx")
+                WordDocumentReader wordReader
+                Document letter = wordReader:Read(wordFile)
+
+                File pagesFile
+                pagesFile:SetPath("Notes.pages")
+                PagesDocumentReader pagesReader
+                Document notes = pagesReader:Read(pagesFile)
+
+                RichTextBox box
+                box:SetSize(400, 300)
+                box:SetDocument(report)
+                Add(box)
+
+                RichTextBox letterBox
+                letterBox:SetSize(400, 300)
+                letterBox:SetPosition(420, 0)
+                letterBox:SetDocument(letter)
+                Add(letterBox)
+
+                RichTextBox notesBox
+                notesBox:SetSize(400, 300)
+                notesBox:SetPosition(0, 320)
+                notesBox:SetDocument(notes)
+                Add(notesBox)
+            end
+        end
+    */
+    action SetDocument(Document newDocument)
+        document = newDocument
+        pictureTextures:Empty()
+        laidOutWidth = -1
+        editor:SetDocument(document, builder, LayoutWidth())
+        Relayout()
+        history:Begin(document, 0)
+    end
+
+    /*
+        Draws a picture from a vector drawing, such as a chart's shapes and
+        text read back from a PDF file by
+        PortableDocumentStructureDocumentBuilder, instead of from its
+        picture data. The drawing is scaled to the picture's size, so give
+        the picture the drawing's width and height. Drawings are kept when
+        a new document is shown, so they can be set before or after
+        SetDocument. A drawing with a structure, such as a chart's, is
+        reported to screen readers as a chart is, so a change is told to
+        the accessibility system.
+
+        Attribute: Parameter picture The picture in the document.
+        Attribute: Parameter drawing The drawing to draw in its place, or undefined to draw the picture as usual.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.Image
+        use Libraries.Data.Documents.Paragraph
+        use Libraries.Data.Formats.Vector.VectorDrawing
+        use Libraries.Data.Formats.Vector.VectorPath
+
+        VectorDrawing drawing
+        drawing:SetSize(100, 50)
+        VectorPath bar
+        bar:MoveTo(10, 40)
+        bar:LineTo(30, 40)
+        bar:LineTo(30, 10)
+        bar:LineTo(10, 10)
+        bar:Close()
+        bar:SetFill(0.2, 0.4, 0.8)
+        drawing:Add(bar)
+        Image picture
+        picture:SetWidth(100)
+        picture:SetHeight(50)
+        Paragraph paragraph
+        paragraph:Add(picture)
+        Document document
+        document:Add(paragraph)
+        RichTextBox box
+        box:SetDrawing(picture, drawing)
+        box:SetDocument(document)
+    */
+    action SetDrawing(Image picture, VectorDrawing drawing)
+        integer i = 0
+        repeat while i < drawingPictures:GetSize()
+            if drawingPictures:Get(i) = picture
+                if drawing = undefined
+                    drawingPictures:RemoveAt(i)
+                    drawings:RemoveAt(i)
+                else
+                    drawings:Set(i, drawing)
+                end
+                drawnState = ""
+                NotifyStructureChanged(0, GetText():GetSize())
+                return now
+            end
+            i = i + 1
+        end
+        if drawing not= undefined
+            drawingPictures:Add(picture)
+            drawings:Add(drawing)
+            drawnState = ""
+            NotifyStructureChanged(0, GetText():GetSize())
+        end
+    end
+
+    /*
+        Returns the drawing a picture is drawn from.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Returns The drawing, or undefined if the picture is drawn as usual.
+    */
+    action GetDrawing(Image picture) returns VectorDrawing
+        integer i = 0
+        repeat while i < drawingPictures:GetSize()
+            if drawingPictures:Get(i) = picture
+                return drawings:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Returns the document shown.
+
+        Attribute: Returns The document.
+    */
+    action GetDocument returns Document
+        return document
+    end
+
+    /*
+        Shows plain text as a document with one paragraph a line.
+
+        Attribute: Parameter inputValue The text.
+    */
+    action SetText(text inputValue)
+        if settingText
+            parent:TextBox:SetText(inputValue)
+            return now
+        end
+        Document plainDocument
+        Array<text> lines = inputValue:Split(inputValue:GetLineFeed())
+        integer i = 0
+        repeat while i < lines:GetSize()
+            plainDocument:Paragraph(lines:Get(i))
+            i = i + 1
+        end
+        SetDocument(plainDocument)
+    end
+
+    /* ----- Editing ----- */
+
+    /*
+        Lets people change the document by typing and with the formatting
+        commands. A RichTextBox isn't editable until this is called.
+
+        Attribute: Parameter value True to allow editing.
+    */
+    action SetEditable(boolean value)
+        editable = value
+    end
+
+    /*
+        Returns whether people can change the document. It is false until
+        SetEditable(true) is called.
+
+        Attribute: Returns True if the box is editable.
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+
+        RichTextBox box
+        box:SetEditable(true)
+        output box:IsEditable()
+    */
+    action IsEditable returns boolean
+        return editable
+    end
+
+    /*
+        Shows the document after a change, puts the caret at an index, and
+        records the change in the history. A run of typing joins the step
+        before it.
+
+        Attribute: Parameter caret Where the caret goes, in the plain text.
+    */
+    private action AfterEdit(integer caret)
+        Relayout()
+        SetCaretPosition(caret)
+        history:Record(document, caret, typingEdit)
+        typingEdit = false
+    end
+
+    /* ----- Undo ----- */
+
+    /*
+        Returns whether there is an edit to take back.
+
+        Attribute: Returns True if Undo would change the document.
+    */
+
+    action CanUndo returns boolean
+        return history:CanUndo()
+    end
+
+    /*
+        Returns whether there is an undone edit to put back.
+
+        Attribute: Returns True if Redo would change the document.
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Hello")
+        RichTextBox box
+        box:SetDocument(document)
+        box:SetEditable(true)
+        box:Insert(5, "!")
+        box:Undo()
+        output box:CanRedo()
+    */
+    action CanRedo returns boolean
+        return history:CanRedo()
+    end
+
+    /*
+        Takes back the last edit: a run of typing, a deletion, or a style,
+        heading or list command.
+    */
+    action Undo
+        PutBack(history:Undo(document))
+    end
+
+    /*
+        Puts back the last edit undone.
+    */
+    action Redo
+        PutBack(history:Redo(document))
+    end
+
+    /*
+        Shows the document after an undo or redo, with the caret where it was.
+        A caret below 0 means there was nothing to undo or redo, so nothing
+        changes.
+
+        Attribute: Parameter caret Where the caret goes, in the plain text.
+    */
+    private action PutBack(integer caret)
+        if caret < 0
+            return now
+        end
+        laidOutWidth = -1
+        editor:SetDocument(document, builder, LayoutWidth())
+        Relayout()
+        SetCaretPosition(caret)
+    end
+
+    /*
+        Deletes the selection, if there is one.
+
+        Attribute: Returns Where the caret goes: the start of the deleted text,
+        or the caret's place if nothing was selected.
+    */
+    private action RemoveSelected returns integer
+        TextBoxSelection selection = GetSelection()
+        if selection:IsEmpty()
+            return GetCaretPosition()
+        end
+        return editor:DeleteRange(selection:GetStartIndex(), selection:GetEndIndex())
+    end
+
+    /*
+        Inserts text into the document at an index in the plain text. It does
+        nothing unless the box is editable. A selection is not removed first.
+
+        Attribute: Parameter index Where to insert, in the plain text.
+        Attribute: Parameter value The text to insert.
+        Attribute: Parameter moveCaret True to put the caret after the inserted text; false to keep it by the same character it was by.
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Hello")
+        RichTextBox box
+        box:SetDocument(document)
+        box:SetEditable(true)
+        box:Insert(5, " world", false)
+    */
+    action Insert(integer index, text value, boolean moveCaret)
+        if not editable
+            return now
+        end
+        integer caret = editor:InsertText(index, value)
+        if moveCaret
+            AfterEdit(caret)
+        else
+            integer before = GetCaretPosition()
+            if before >= index
+                before = before + caret - index
+            end
+            AfterEdit(before)
+        end
+    end
+
+    /*
+        Inserts text into the document at an index in the plain text and puts
+        the caret after it. It does nothing unless the box is editable.
+
+        Attribute: Parameter index Where to insert, in the plain text.
+        Attribute: Parameter value The text to insert.
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Hello")
+        RichTextBox box
+        box:SetDocument(document)
+        box:SetEditable(true)
+        box:Insert(5, " world")
+    */
+    action Insert(integer index, text value)
+        Insert(index, value, true)
+    end
+
+    /*
+        Inserts text at the caret, replacing the selection if there is one,
+        as typing does. It does nothing unless the box is editable. One typed
+        character joins the typing before it, so undo takes back the whole run.
+
+        Attribute: Parameter value The text to insert.
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Hello")
+        RichTextBox box
+        box:SetDocument(document)
+        box:SetEditable(true)
+        box:SetCaretPosition(5)
+        box:Insert("!")
+    */
+    action Insert(text value)
+        if not editable
+            return now
+        end
+        /*
+            One typed character joins the typing before it in the history.
+        */
+        boolean typed = value:GetSize() = 1 and value not= value:GetLineFeed() and GetSelection():IsEmpty()
+        integer caret = RemoveSelected()
+        integer after = editor:InsertText(caret, value)
+        typingEdit = typed
+        AfterEdit(after)
+    end
+
+    /*
+        Deletes as the Backspace key does: the selection if there is one,
+        otherwise the character before the caret. At the start of a block, it
+        joins the block to the one before. It does nothing unless the box is
+        editable.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Hello!")
+        RichTextBox box
+        box:SetDocument(document)
+        box:SetEditable(true)
+        box:SetCaretPosition(6)
+        box:DeleteBackward()
+    */
+    action DeleteBackward
+        if not editable
+            return now
+        end
+        if not GetSelection():IsEmpty()
+            DeleteSelection()
+            return now
+        end
+        AfterEdit(editor:DeleteBackward(GetCaretPosition()))
+    end
+
+    /*
+        Deletes as the Delete key does: the selection if there is one,
+        otherwise the character after the caret. It does nothing unless the
+        box is editable.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("!Hello")
+        RichTextBox box
+        box:SetDocument(document)
+        box:SetEditable(true)
+        box:SetCaretPosition(0)
+        box:DeleteForward()
+    */
+    action DeleteForward
+        if not editable
+            return now
+        end
+        if not GetSelection():IsEmpty()
+            DeleteSelection()
+            return now
+        end
+        AfterEdit(editor:DeleteForward(GetCaretPosition()))
+    end
+
+    /*
+        Deletes the selected part of the document. It does nothing if the
+        selection is empty or the box is not editable.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Hello world")
+        RichTextBox box
+        box:SetDocument(document)
+        box:SetEditable(true)
+        box:Select(5, 11)
+        box:DeleteSelection()
+    */
+    action DeleteSelection
+        if not editable or GetSelection():IsEmpty()
+            return now
+        end
+        AfterEdit(RemoveSelected())
+    end
+
+    /*
+        Deletes the part of the document between two indexes in the plain
+        text and puts the caret where the deleted text was. It does nothing
+        unless the box is editable.
+
+        Attribute: Parameter startIndex The index of the first character to delete.
+        Attribute: Parameter endIndex The index just after the last character to delete.
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Hello world")
+        RichTextBox box
+        box:SetDocument(document)
+        box:SetEditable(true)
+        box:Delete(5, 11)
+    */
+    action Delete(integer startIndex, integer endIndex)
+        if editable
+            AfterEdit(editor:DeleteRange(startIndex, endIndex))
+        end
+    end
+
+    /*
+        Tab moves the focus on, as in a TextBox, so the keyboard can always
+        leave the box. When a program turns that off, Tab changes nothing:
+        lists aren't indented with it yet.
+    */
+    action AddIndentation
+        if IsMoveFocusOnTab()
+            parent:TextBox:AddIndentation()
+        end
+    end
+
+    /*
+        Moves the focus to the previous item, as Shift+Tab does, when the box
+        moves the focus on Tab, which it does unless a program turns that off.
+        Otherwise it changes nothing: lists aren't outdented with it yet.
+    */
+    action RemoveIndentation
+        if IsMoveFocusOnTab()
+            parent:TextBox:RemoveIndentation()
+        end
+    end
+
+    /*
+        Moves the focus to the next item, as AddIndentation does, when the
+        box moves the focus on Tab. Otherwise it changes nothing, not even
+        the caret: lists aren't indented with Tab yet, and TextBox's version
+        would change the plain text without the document.
+
+        Attribute: Parameter index Where TextBox would indent; unused here.
+    */
+    action AddIndentation(integer index)
+        if IsMoveFocusOnTab()
+            parent:TextBox:AddIndentation(index)
+        end
+    end
+
+    /*
+        Moves the focus to the previous item, as RemoveIndentation does,
+        when the box moves the focus on Tab. Otherwise it changes nothing,
+        not even the caret: lists aren't outdented with Shift+Tab yet, and
+        TextBox's version would change the plain text without the document.
+
+        Attribute: Parameter index Where TextBox would outdent; unused here.
+    */
+    action RemoveIndentation(integer index)
+        if IsMoveFocusOnTab()
+            parent:TextBox:RemoveIndentation(index)
+        end
+    end
+
+    /* ----- Formatting commands ----- */
+
+    /*
+        Runs a style command on the selection and keeps the selection. With
+        nothing selected, only the style of the next text typed changes, so
+        there is nothing to record for undo. It does nothing unless the box is
+        editable.
+
+        Attribute: Parameter which STRONG, EMPHASIS, UNDERLINE or STRIKE_THROUGH,
+        from DocumentEditor.
+        Attribute: Returns True if the style is now on.
+    */
+    private action ToggleStyle(integer which) returns boolean
+        if not editable
+            return false
+        end
+        TextBoxSelection selection = GetSelection()
+        integer start = selection:GetStartIndex()
+        integer finish = selection:GetEndIndex()
+        if selection:IsEmpty()
+            start = GetCaretPosition()
+            finish = start
+        end
+        boolean turned = editor:ToggleStyle(start, finish, which)
+        if finish > start
+            Restore(start, finish)
+        else
+            /*
+                Only the style of the next typing changed: nothing to undo.
+            */
+            Relayout()
+            SetCaretPosition(start)
+        end
+        return turned
+    end
+
+    /*
+        Shows the document after a command, records it in the history, and
+        selects the same range again, or puts the caret back if the range is
+        empty.
+
+        Attribute: Parameter start The first index of the range.
+        Attribute: Parameter finish The index after the last one.
+    */
+    private action Restore(integer start, integer finish)
+        Relayout()
+        history:Record(document, start, false)
+        if finish > start
+            Select(start, finish)
+        else
+            SetCaretPosition(start)
+        end
+    end
+
+    /*
+        Returns the range a command acts on: the selection, or the caret's
+        place twice if nothing is selected.
+
+        Attribute: Returns The start index, then the end index.
+    */
+    private action Range returns Array<integer>
+        Array<integer> range
+        TextBoxSelection selection = GetSelection()
+        if selection:IsEmpty()
+            range:Add(GetCaretPosition())
+            range:Add(GetCaretPosition())
+        else
+            range:Add(selection:GetStartIndex())
+            range:Add(selection:GetEndIndex())
+        end
+        return range
+    end
+
+    /*
+        Makes the selection strong (bold), or not strong if all of it is.
+        With nothing selected, the next text typed is strong. Its key is
+        Command+B on a Mac and Control+B elsewhere.
+
+        Attribute: Returns True if the text is now strong.
+    */
+    action ToggleStrong returns boolean
+        return ToggleStyle(editor:STRONG)
+    end
+
+    /*
+        Like ToggleStrong, for emphasis (italic). Its key is Command+I on a Mac
+        and Control+I elsewhere.
+
+        Attribute: Returns True if the text is now emphasized.
+    */
+    action ToggleEmphasis returns boolean
+        return ToggleStyle(editor:EMPHASIS)
+    end
+
+    /*
+        Like ToggleStrong, for underlining. Its key is Command+U on a Mac and
+        Control+U elsewhere.
+
+        Attribute: Returns True if the text is now underlined.
+    */
+    action ToggleUnderline returns boolean
+        return ToggleStyle(editor:UNDERLINE)
+    end
+
+    /*
+        Like ToggleStrong, for a line through the text. Its key is
+        Command+Shift+X on a Mac and Control+Shift+X elsewhere.
+
+        Attribute: Returns True if the text is now struck through.
+    */
+    action ToggleStrikeThrough returns boolean
+        return ToggleStyle(editor:STRIKE_THROUGH)
+    end
+
+    /*
+        Makes the blocks in the selection headings of a level, or
+        paragraphs for level 0. Its keys are Command+Alt+1 to 6, and
+        Command+Alt+0 for a paragraph (Control in place of Command off a
+        Mac).
+
+        Attribute: Parameter level 1 to 6, or 0 for a paragraph.
+    */
+    action SetHeadingLevel(integer level)
+        if not editable
+            return now
+        end
+        Array<integer> range = Range()
+        editor:SetHeadingLevel(range:Get(0), range:Get(1), level)
+        Restore(range:Get(0), range:Get(1))
+    end
+
+    /*
+        Puts the selected paragraphs in a bulleted list, or takes them out
+        if they are in one. Command+Shift+8 or Control+Shift+8.
+    */
+    action ToggleBulletList
+        if not editable
+            return now
+        end
+        Array<integer> range = Range()
+        editor:ToggleList(range:Get(0), range:Get(1), false)
+        Restore(range:Get(0), range:Get(1))
+    end
+
+    /*
+        Like ToggleBulletList, for a numbered list. Command+Shift+7 or Control+Shift+7.
+    */
+    action ToggleNumberedList
+        if not editable
+            return now
+        end
+        Array<integer> range = Range()
+        editor:ToggleList(range:Get(0), range:Get(1), true)
+        Restore(range:Get(0), range:Get(1))
+    end
+
+    /*
+        The keys: the TextBox keys, and the formatting commands. The table
+        is made once for the game, the first time a RichTextBox gets focus.
+    */
+    private action AddKeys
+        GameStateManager manager
+        Game game = manager:GetGame()
+        if game = undefined or game:GetInputTable("RichTextBox") not= undefined
+            return now
+        end
+        InputTable textBoxTable = game:GetInputTable("TextBox")
+        if textBoxTable = undefined
+            return now
+        end
+        InputTable table = textBoxTable:Copy()
+        table:SetIdentifier("RichTextBox")
+        boolean mac = manager:GetOperatingSystem():Contains("OS X")
+        KeyboardEvent keys
+        RichTextBoxFormatBehavior commands
+        AddKey(table, keys:B, mac, false, false, commands:STRONG, 0)
+        AddKey(table, keys:I, mac, false, false, commands:EMPHASIS, 0)
+        AddKey(table, keys:U, mac, false, false, commands:UNDERLINE, 0)
+        AddKey(table, keys:X, mac, true, false, commands:STRIKE_THROUGH, 0)
+        AddKey(table, keys:NUM_8, mac, true, false, commands:BULLET_LIST, 0)
+        AddKey(table, keys:NUM_7, mac, true, false, commands:NUMBERED_LIST, 0)
+        AddKey(table, keys:NUM_0, mac, false, true, commands:HEADING, 0)
+        AddKey(table, keys:NUM_1, mac, false, true, commands:HEADING, 1)
+        AddKey(table, keys:NUM_2, mac, false, true, commands:HEADING, 2)
+        AddKey(table, keys:NUM_3, mac, false, true, commands:HEADING, 3)
+        AddKey(table, keys:NUM_4, mac, false, true, commands:HEADING, 4)
+        AddKey(table, keys:NUM_5, mac, false, true, commands:HEADING, 5)
+        AddKey(table, keys:NUM_6, mac, false, true, commands:HEADING, 6)
+        game:AddInputTable(table)
+    end
+
+    /*
+        Adds one formatting key to a table: the key with Command on a Mac or
+        Control elsewhere, and Shift or Alt if asked for.
+
+        Attribute: Parameter table The input table.
+        Attribute: Parameter key The key, from KeyboardEvent.
+        Attribute: Parameter mac True on a Mac, to use Command.
+        Attribute: Parameter shift True if the key needs Shift.
+        Attribute: Parameter alt True if the key needs Alt.
+        Attribute: Parameter command The command, from RichTextBoxFormatBehavior.
+        Attribute: Parameter level The heading level for the HEADING command,
+        or 0.
+    */
+    private action AddKey(InputTable table, integer key, boolean mac, boolean shift, boolean alt, integer command, integer level)
+        InputSet set
+        set:SetKeyboardInput(key)
+        if mac
+            set:AddModifier(set:META)
+        else
+            set:AddModifier(set:CONTROL)
+        end
+        if shift
+            set:AddModifier(set:SHIFT)
+        end
+        if alt
+            set:AddModifier(set:ALT)
+        end
+        RichTextBoxFormatBehavior behavior
+        behavior:SetCommand(command, level)
+        table:Add(set, behavior)
+    end
+
+    /* ----- TextBox's own drawing is hidden ----- */
+
+    /*
+        Returns a clear color, so TextBox does not draw its plain text; the box
+        draws the rich text itself.
+
+        Attribute: Returns A clear color.
+    */
+
+    action GetFontColor returns ColorGroup
+        return clear
+    end
+
+    /*
+        Returns a clear color, so TextBox does not draw selected text; the box
+        draws the rich text itself.
+
+        Attribute: Returns A clear color.
+    */
+    action GetSelectionFontColor returns ColorGroup
+        return clear
+    end
+
+    /*
+        Returns a clear color, so TextBox does not draw its selection; the box
+        draws its own.
+
+        Attribute: Returns A clear color.
+    */
+    action GetSelectionColor returns ColorGroup
+        return clear
+    end
+
+    /*
+        Returns a clear color, so TextBox does not draw its icon.
+
+        Attribute: Returns A clear color.
+    */
+    action GetIconColor returns ColorGroup
+        return clear
+    end
+
+    /* ----- Layout ----- */
+
+    /*
+        Returns the width the document is laid out in: the box's width less
+        the padding on both sides, but never less than MINIMUM_LAYOUT_WIDTH.
+
+        Attribute: Returns The width, in pixels.
+    */
+
+    private action LayoutWidth returns number
+        number width = GetWidth() - padding * 2
+        if width < MINIMUM_LAYOUT_WIDTH
+            width = MINIMUM_LAYOUT_WIDTH
+        end
+        return width
+    end
+
+    /*
+        Builds and lays out the document again at the box's width, font size
+        and theme, and gives TextBox the new plain text. The layout is made
+        before the text is set, since setting the text sizes the scroll bars
+        from GetTotalContentHeight, which comes from the layout.
+    */
+    private action Relayout
+        number width = LayoutWidth()
+        editor:SetWidth(width)
+        Font font = GetFont()
+        number size = DEFAULT_FONT_SIZE
+        if font not= undefined
+            size = font:GetSize()
+        end
+        measurer:SetFontNames(GetDefaultFontName(), GetDefaultMonospaceFontName())
+        ApplyTheme()
+        builder:SetBaseSize(size)
+        builder:Build(document, width)
+        /*
+            Laid out before the text is set: setting it sizes the scroll bars
+            from GetTotalContentHeight, which comes from the layout.
+        */
+        layout:Layout(builder:GetBlocks(), width, measurer)
+        laidOutWidth = GetWidth()
+        settingText = true
+        parent:TextBox:SetText(builder:GetText())
+        settingText = false
+        drawnState = ""
+        RebuildStructure()
+        // The lines may wrap differently even when the text is the same.
+        NotifyBoundsChanged()
+    end
+
+    /*
+        Rebuilds the structure screen readers read from the new layout, and
+        tells the accessibility system which characters changed: from the
+        first character that differs to the last, or all of them when only
+        the structure changed. Nothing is reported when nothing changed.
+    */
+    private action RebuildStructure
+        accessibleStructure = accessibleBuilder:Build(builder, document)
+        text newText = builder:GetText()
+        text newSummary = StructureSummary(accessibleStructure)
+        if newText = accessibleText and newSummary = accessibleSummary
+            return now
+        end
+        integer startIndex = 0
+        integer endIndex = newText:GetSize()
+        if newText not= accessibleText
+            integer oldSize = accessibleText:GetSize()
+            integer newSize = newText:GetSize()
+            integer shorter = oldSize
+            if newSize < shorter
+                shorter = newSize
+            end
+            repeat while startIndex < shorter and newText:GetCharacter(startIndex) = accessibleText:GetCharacter(startIndex)
+                startIndex = startIndex + 1
+            end
+            integer same = 0
+            repeat while same < shorter - startIndex and newText:GetCharacter(newSize - 1 - same) = accessibleText:GetCharacter(oldSize - 1 - same)
+                same = same + 1
+            end
+            endIndex = newSize - same
+            if newSummary not= accessibleSummary
+                startIndex = 0
+                endIndex = newSize
+            end
+        end
+        accessibleText = newText
+        accessibleSummary = newSummary
+        NotifyStructureChanged(startIndex, endIndex)
+    end
+
+    /*
+        Returns a structure's ranges as one text, to tell whether it changed.
+
+        Attribute: Parameter structure The structure.
+        Attribute: Returns Each range's ToText, one per line.
+    */
+    private action StructureSummary(TextStructure structure) returns text
+        text summary = ""
+        integer i = 0
+        repeat while i < structure:GetSize()
+            summary = summary + structure:Get(i):ToText() + summary:GetLineFeed()
+            i = i + 1
+        end
+        return summary
+    end
+
+    /*
+        Returns the document's structure for screen readers: its headings,
+        paragraphs, lists, quotes, tables, links, styles and pictures, as
+        ranges of the box's text. It is rebuilt each time the document is
+        laid out.
+
+        Attribute: Returns The structure, or undefined before a document is set.
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Interface.Controls.TextStructure
+
+        RichTextBox box
+        TextStructure structure = box:GetAccessibleStructure()
+    */
+    action GetAccessibleStructure returns TextStructure
+        return accessibleStructure
+    end
+
+    /*
+        Returns the height of the laid out document, with the padding above
+        and below it. The scroll bars are sized from it.
+
+        Attribute: Returns The height, in pixels.
+    */
+    action GetTotalContentHeight returns number
+        return layout:GetHeight() + padding * 2
+    end
+
+    /*
+        Returns the box's width: the document wraps to it, so there is nothing
+        to scroll sideways.
+
+        Attribute: Returns The width, in pixels.
+    */
+    action GetTotalContentWidth returns number
+        return GetWidth()
+    end
+
+    /*
+        Returns how far the mouse wheel scrolls: a line of text, as a share of
+        the whole height. TextBox scrolls by a share of its line count, but the
+        lines here are blocks of any height.
+
+        Attribute: Returns The share of the height, from 0 to 1.
+    */
+    action GetScrollIncrement returns number
+        number total = GetTotalContentHeight()
+        if total <= 0
+            return 0
+        end
+        return GetLineHeight() / total
+    end
+
+    /*
+        Scrolls just far enough to show a block, which is a line to TextBox.
+        If the caret is in that block, it shows the caret's line instead,
+        since a block can be taller than the box.
+
+        Attribute: Parameter line The block's index.
+    */
+    action GoToLine(number line)
+        Array<TextLayoutBlock> blocks = layout:GetBlocks()
+        integer index = cast(integer, line)
+        if index < 0 or index >= blocks:GetSize()
+            return now
+        end
+        TextLayoutBlock block = blocks:Get(index)
+        integer caret = GetCaretPosition()
+        Array<TextLayoutLine> lines = layout:GetLines()
+        if not lines:IsEmpty() and lines:Get(layout:GetLineIndexOf(caret)):GetBlockIndex() = index
+            ShowCaret(caret)
+        else
+            ShowLayoutRange(block:GetTop(), block:GetBottom())
+        end
+    end
+
+    /*
+        Scrolls just far enough to show the line with a character.
+
+        Attribute: Parameter index The character's index in the plain text.
+    */
+    private action ShowCaret(integer index)
+        Array<TextLayoutLine> lines = layout:GetLines()
+        if lines:IsEmpty()
+            return now
+        end
+        TextLayoutLine line = lines:Get(layout:GetLineIndexOf(index))
+        ShowLayoutRange(line:GetY(), line:GetY() + line:GetHeight())
+    end
+
+    /*
+        Scrolls just far enough to show layout Ys from top to bottom, with the
+        padding around them. It does nothing if the whole document fits.
+
+        Attribute: Parameter top The top, as a layout Y.
+        Attribute: Parameter bottom The bottom, as a layout Y.
+    */
+    private action ShowLayoutRange(number top, number bottom)
+        number total = GetTotalContentHeight()
+        number view = GetHeight()
+        if total <= view
+            return now
+        end
+        number offset = GetScrollOffset()
+        number wanted = offset
+        if top < offset
+            wanted = top
+        elseif bottom + padding * 2 > offset + view
+            wanted = bottom + padding * 2 - view
+        end
+        if wanted not= offset
+            SetScrollPercentageY(wanted / total)
+        end
+    end
+
+    /*
+        Returns how far the content is scrolled. TextBox keeps the scrolling
+        as a share of the whole content's height.
+
+        Attribute: Returns The distance, in pixels, or 0 if the content fits.
+    */
+    private action GetScrollOffset returns number
+        if GetTotalContentHeight() <= GetHeight()
+            return 0
+        end
+        return GetScrollPercentageY() * GetTotalContentHeight()
+    end
+
+    /* ----- Positions, as drawn, for magnifiers and pop-ups ----- */
+
+    /*
+        Returns the x position of the caret, inside the box, such as for a
+        magnifier or pop-up.
+
+        Attribute: Returns The local x position of the caret.
+    */
+
+    action GetCaretX returns number
+        return padding + layout:GetXOf(GetCaretPosition())
+    end
+
+    /*
+        Returns the y position of the bottom of the caret's line, inside the
+        box, with the scrolling taken into account.
+
+        Attribute: Returns The local y position of the caret.
+    */
+    action GetCaretY returns number
+        return CaretBottom(GetCaretPosition())
+    end
+
+    /*
+        Returns the x position of the caret on the screen, in global
+        coordinates, such as to place a pop-up next to it.
+
+        Attribute: Returns The global x position of the caret.
+    */
+    action GetCaretGlobalX returns number
+        return GetGlobalX() + GetCaretX()
+    end
+
+    /*
+        Returns the y position of the bottom of the caret's line on the screen,
+        in global coordinates, such as to place a pop-up next to it.
+
+        Attribute: Returns The global y position of the caret.
+    */
+    action GetCaretGlobalY returns number
+        return GetGlobalY() + GetCaretY()
+    end
+
+    /*
+        Returns the x position, inside the box, where a character is drawn.
+
+        Attribute: Parameter index The index of the character in the plain text.
+        Attribute: Returns The x position.
+    */
+    action GetCharacterX(integer index) returns number
+        return padding + layout:GetXOf(index)
+    end
+
+    /*
+        Returns the y position of the bottom of the line holding a character,
+        inside the box, with the scrolling taken into account.
+
+        Attribute: Parameter index The index of the character in the plain text.
+        Attribute: Returns The y position.
+    */
+    action GetCharacterY(integer index) returns number
+        return CaretBottom(index)
+    end
+
+    /*
+        Returns a rectangle, in global coordinates, around a range of the
+        text as the document is laid out and scrolled. A range on one line
+        is as wide as its characters; a range over several lines is as wide
+        as the widest of them. Screen readers use it to show where a heading
+        or paragraph is.
+
+        Attribute: Parameter startIndex The index of the first character in the range.
+        Attribute: Parameter endIndex The index of the last character in the range.
+        Attribute: Returns A rectangle around the text, empty before a document is laid out.
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Game.Shapes.Rectangle
+
+        RichTextBox box
+        box:SetText("Hello, world")
+        Rectangle bounds = box:GetTextBoundingBox(0, 4)
+    */
+    action GetTextBoundingBox(integer startIndex, integer endIndex) returns Rectangle
+        Rectangle bounds
+        Array<TextLayoutLine> lines = layout:GetLines()
+        if lines:IsEmpty()
+            return bounds
+        end
+        integer last = endIndex
+        if last < startIndex
+            last = startIndex
+        end
+        integer firstLineIndex = layout:GetLineIndexOf(startIndex)
+        integer lastLineIndex = layout:GetLineIndexOf(last)
+        TextLayoutLine firstLine = lines:Get(firstLineIndex)
+        TextLayoutLine lastLine = lines:Get(lastLineIndex)
+        number left = 0
+        number right = 0
+        if firstLineIndex = lastLineIndex
+            left = layout:GetXOf(startIndex)
+            if last + 1 < firstLine:GetFinish()
+                right = layout:GetXOf(last + 1)
+            else
+                right = ContentRight(firstLine)
+            end
+        else
+            left = firstLine:GetLeft()
+            right = ContentRight(firstLine)
+            integer i = firstLineIndex + 1
+            repeat while i <= lastLineIndex
+                TextLayoutLine line = lines:Get(i)
+                if line:GetLeft() < left
+                    left = line:GetLeft()
+                end
+                number lineRight = ContentRight(line)
+                if lineRight > right
+                    right = lineRight
+                end
+                i = i + 1
+            end
+        end
+        if right < left + 1
+            right = left + 1
+        end
+        number top = ScreenY(firstLine:GetY())
+        number bottom = ScreenY(lastLine:GetY() + lastLine:GetHeight())
+        bounds:SetRectangle(GetGlobalX() + padding + left, GetGlobalY() + bottom, right - left, top - bottom)
+        return bounds
+    end
+
+    /*
+        Returns where the text drawn on a line ends.
+
+        Attribute: Parameter line The line.
+        Attribute: Returns The right edge of its last piece, or its left edge if it has none.
+    */
+    private action ContentRight(TextLayoutLine line) returns number
+        Array<TextLayoutPiece> pieces = line:GetPieces()
+        if pieces:IsEmpty()
+            return line:GetLeft()
+        end
+        TextLayoutPiece piece = pieces:Get(pieces:GetSize() - 1)
+        return piece:GetX() + piece:GetWidth()
+    end
+
+    /*
+        Returns the y position of the bottom of the line holding a character,
+        inside the box, with the scrolling taken into account.
+
+        Attribute: Parameter index The character's index in the plain text.
+        Attribute: Returns The y position, or the bottom of the padding if
+        there are no lines.
+    */
+    private action CaretBottom(integer index) returns number
+        Array<TextLayoutLine> lines = layout:GetLines()
+        if lines:IsEmpty()
+            return GetHeight() - padding
+        end
+        TextLayoutLine line = lines:Get(layout:GetLineIndexOf(index))
+        return ScreenY(line:GetY() + line:GetHeight())
+    end
+
+    /*
+        Returns the height of a block, which is a line to TextBox, as it is
+        drawn. For an index that is not a block, it returns what TextBox would.
+
+        Attribute: Parameter line The block's index.
+        Attribute: Returns The height, in pixels.
+    */
+    action GetLineHeight(integer line) returns number
+        Array<TextLayoutBlock> blocks = layout:GetBlocks()
+        if line < 0 or line >= blocks:GetSize()
+            return parent:TextBox:GetLineHeight(line)
+        end
+        TextLayoutBlock block = blocks:Get(line)
+        return block:GetBottom() - block:GetTop()
+    end
+
+    /*
+        Returns the y position of the bottom of a block, which is a line to
+        TextBox, inside the box with the scrolling taken into account. For an
+        index that is not a block, it returns what TextBox would.
+
+        Attribute: Parameter line The block's index.
+        Attribute: Returns The y position.
+    */
+    action GetLineY(integer line) returns number
+        Array<TextLayoutBlock> blocks = layout:GetBlocks()
+        if line < 0 or line >= blocks:GetSize()
+            return parent:TextBox:GetLineY(line)
+        end
+        return ScreenY(blocks:Get(line):GetBottom())
+    end
+
+    /*
+        Lays the document out again when the width or the theme changed,
+        scrolls to show the caret when it moved, and draws again when the
+        size, scrolling, selection, caret or focus changed.
+
+        Attribute: Parameter seconds The seconds since the last update.
+    */
+    action Update(number seconds)
+        parent:TextBox:Update(seconds)
+        if laidOutWidth not= GetWidth() or CurrentThemeState() not= themeState
+            Relayout()
+        end
+        if GetCaretPosition() not= shownCaret
+            shownCaret = GetCaretPosition()
+            ShowCaret(shownCaret)
+        end
+        TextBoxSelection selection = GetSelection()
+        text state = GetWidth() + "/" + GetHeight() + "/" + GetScrollOffset() + "/" + selection:GetStartIndex() + "/" + selection:GetEndIndex() + "/" + GetCaretPosition() + "/" + IsFocused()
+        if state not= drawnState
+            drawnState = state
+            Redraw()
+        end
+        number scroll = GetScrollOffset()
+        if scroll not= accessibleScroll
+            accessibleScroll = scroll
+            NotifyBoundsChanged()
+        end
+    end
+
+    /*
+        Tells the accessibility system the text moved on screen, such as
+        after scrolling, so screen readers learn where each part is now.
+    */
+    private action NotifyBoundsChanged
+        GameStateManager manager
+        Accessibility accessibility = manager:GetAccessibility()
+        if accessibility not= undefined
+            accessibility:BoundsChanged(me)
+        end
+    end
+
+    /* ----- Focus ----- */
+
+    /*
+        Does what TextBox does on gaining the focus, adds the formatting keys
+        the first time, and draws the box again, so the caret shows. TextBox
+        and its FocusListener both define this action, so a child of TextBox
+        has to choose.
+
+        Attribute: Parameter event The focus event.
+    */
+    action GainedFocus(FocusEvent event)
+        parent:TextBox:GainedFocus(event)
+        AddKeys()
+        drawnState = ""
+    end
+
+    /*
+        Does what TextBox does on losing the focus and draws the box again,
+        so the caret is hidden.
+
+        Attribute: Parameter event The focus event.
+    */
+    action LostFocus(FocusEvent event)
+        parent:TextBox:LostFocus(event)
+        drawnState = ""
+    end
+
+    /* ----- Mouse and keys ----- */
+
+    /*
+        A right-click outside the selection moves the caret to the click
+        first, as in most editors, so a context menu acts on what was
+        clicked. A left click works as in a TextBox.
+
+        Attribute: Parameter event The mouse event.
+    */
+    action ClickedMouse(MouseEvent event)
+        if event:mouseButton = event:RIGHT
+            integer index = IndexAtMouse(event)
+            TextBoxSelection selection = GetSelection()
+            if selection:IsEmpty() or index < selection:GetStartIndex() or index > selection:GetEndIndex()
+                MousePositionCaret(event, false)
+            end
+            return now
+        end
+        parent:TextBox:ClickedMouse(event)
+    end
+
+    /*
+        Returns the picture beside a caret position: the one that begins
+        there, or else the one that ends there.
+
+        Attribute: Parameter index The caret position.
+        Attribute: Returns The picture's Image node, or undefined if there is none.
+    */
+    action GetPictureAt(integer index) returns DocumentNode
+        DocumentNode before = undefined
+        Array<TextLayoutLine> lines = layout:GetLines()
+        integer i = 0
+        repeat while i < lines:GetSize()
+            Array<TextLayoutPiece> pieces = lines:Get(i):GetPieces()
+            integer p = 0
+            repeat while p < pieces:GetSize()
+                TextLayoutPiece piece = pieces:Get(p)
+                if piece:GetRun():IsPicture()
+                    if piece:GetStart() = index
+                        return piece:GetRun():GetPicture()
+                    elseif piece:GetFinish() = index
+                        before = piece:GetRun():GetPicture()
+                    end
+                end
+                p = p + 1
+            end
+            i = i + 1
+        end
+        return before
+    end
+
+    /*
+        Returns where the picture that begins at a caret position is drawn,
+        in global coordinates as GetTextBoundingBox gives them. A picture
+        sits on its line's baseline, so its line, which GetTextBoundingBox
+        gives, can be taller: it reaches below the baseline, and above a
+        picture shorter than the line. Screen readers outline a chart's
+        parts from this.
+
+        Attribute: Parameter index The caret position the picture begins at.
+        Attribute: Returns The picture's rectangle, or undefined if no picture begins there.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Game.Shapes.Rectangle
+
+        RichTextBox box
+        Rectangle place = box:GetPictureBoundingBox(0)
+        if place not= undefined
+            output place:GetHeight()
+        end
+    */
+    action GetPictureBoundingBox(integer index) returns Rectangle
+        Array<TextLayoutLine> lines = layout:GetLines()
+        integer i = 0
+        repeat while i < lines:GetSize()
+            TextLayoutLine line = lines:Get(i)
+            Array<TextLayoutPiece> pieces = line:GetPieces()
+            integer p = 0
+            repeat while p < pieces:GetSize()
+                TextLayoutPiece piece = pieces:Get(p)
+                TextLayoutRun run = piece:GetRun()
+                if run:IsPicture() and piece:GetStart() = index
+                    number baseline = line:GetY() + line:GetBaseline()
+                    number top = ScreenY(baseline - run:GetPictureHeight())
+                    number bottom = ScreenY(baseline)
+                    Rectangle bounds
+                    bounds:SetRectangle(GetGlobalX() + padding + piece:GetX(), GetGlobalY() + bottom, piece:GetWidth(), top - bottom)
+                    return bounds
+                end
+                p = p + 1
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Puts the caret at the character nearest the mouse, or, while dragging,
+        selects from where the press began to there. This is called by the
+        system as needed and shouldn't be called directly.
+
+        Attribute: Parameter event The mouse event.
+        Attribute: Parameter dragging True while the mouse is dragged.
+    */
+    action MousePositionCaret(MouseEvent event, boolean dragging)
+        integer index = IndexAtMouse(event)
+        if dragging
+            if index >= anchor
+                Select(anchor, index, true)
+            else
+                Select(index, anchor, false)
+            end
+        else
+            anchor = index
+            Select(index, index)
+            SetCaretPosition(index)
+        end
+    end
+
+    /*
+        Returns the character boundary nearest the mouse.
+
+        Attribute: Parameter event The mouse event.
+        Attribute: Returns The index in the plain text.
+    */
+    private action IndexAtMouse(MouseEvent event) returns integer
+        number layoutX = event:GetX() - GetGlobalX()
+        number layoutY = (GetHeight() - (event:GetY() - GetGlobalY())) - padding + GetScrollOffset()
+        return layout:GetIndexAt(layoutX, layoutY)
+    end
+
+    /*
+        Moves the caret to the nearest character on the line drawn above, as
+        the up arrow key does. In a table it moves to the cell above.
+
+        Attribute: Parameter selecting True to grow or shrink the selection as the caret moves.
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("First")
+        document:Paragraph("Second")
+        RichTextBox box
+        box:SetDocument(document)
+        box:SetCaretPosition(8)
+        box:MoveCaretUp(false)
+    */
+    action MoveCaretUp(boolean selecting)
+        MoveCaretByLine(-1, selecting)
+    end
+
+    /*
+        Moves the caret to the nearest character on the line drawn below, as
+        the down arrow key does. In a table it moves to the cell below.
+
+        Attribute: Parameter selecting True to grow or shrink the selection as the caret moves.
+        Attribute: Example
+        use Libraries.Interface.Controls.RichTextBox
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("First")
+        document:Paragraph("Second")
+        RichTextBox box
+        box:SetDocument(document)
+        box:SetCaretPosition(2)
+        box:MoveCaretDown(false)
+    */
+    action MoveCaretDown(boolean selecting)
+        MoveCaretByLine(1, selecting)
+    end
+
+    /*
+        Moves the caret to the nearest character on the line drawn above or
+        below, so in a table it moves to the cell above or below. It does
+        nothing if there is no such line.
+
+        Attribute: Parameter direction Below 0 to move up, above 0 to move down.
+        Attribute: Parameter selecting True to grow or shrink the selection as
+        the caret moves.
+    */
+    private action MoveCaretByLine(integer direction, boolean selecting)
+        integer caret = GetCaretPosition()
+        Array<TextLayoutLine> lines = layout:GetLines()
+        if lines:IsEmpty()
+            return now
+        end
+        number x = layout:GetXOf(caret)
+        integer target = layout:GetLineBeside(layout:GetLineIndexOf(caret), x, direction > 0)
+        if target < 0
+            return now
+        end
+        integer index = layout:GetIndexOnLine(target, x)
+        TextBoxSelection selection = GetSelection()
+        if selecting
+            integer fixed = selection:GetStartIndex()
+            if selection:IsEmpty()
+                fixed = caret
+            elseif not selection:IsCaretAtEnd()
+                fixed = selection:GetEndIndex()
+            end
+            if index >= fixed
+                Select(fixed, index, true)
+            else
+                Select(index, fixed, false)
+            end
+        else
+            Select(index, index)
+            SetCaretPosition(index)
+        end
+    end
+
+    /* ----- Colors ----- */
+
+    /*
+        Returns a color from the interface options, using the top left color
+        of the group, or a fallback before the options load.
+
+        Attribute: Parameter group The color group, or undefined.
+        Attribute: Parameter fallback The color to use if there is no group,
+        as #RRGGBB.
+        Attribute: Returns The color.
+    */
+    private action ThemeColor(ColorGroup group, text fallback) returns RichTextColor
+        RichTextColor color
+        if group = undefined
+            color:Parse(fallback)
+        else
+            Color corner = group:GetTopLeft()
+            color:SetColorFromFractions(corner:GetRed(), corner:GetGreen(), corner:GetBlue())
+        end
+        return color
+    end
+
+    /*
+        Returns the box's background color from the interface options.
+
+        Attribute: Returns The color, or white before the options load.
+    */
+    private action ThemeBackground returns RichTextColor
+        return ThemeColor(GetBackgroundColor(), palette:WHITE)
+    end
+
+    /*
+        Returns TextBox's text color from the interface options.
+
+        Attribute: Returns The color, or black before the options load.
+    */
+    private action ThemeText returns RichTextColor
+        return ThemeColor(parent:TextBox:GetFontColor(), palette:BLACK)
+    end
+
+    /*
+        Returns the colors the drawing depends on, joined into one text, so
+        the box can notice when the options change.
+
+        Attribute: Returns The colors as hex text.
+    */
+    private action CurrentThemeState returns text
+        return ThemeBackground():ToHexText() + ThemeText():ToHexText() + ThemeColor(GetAccentColor(), palette:BLACK):ToHexText() + ThemeColor(parent:TextBox:GetSelectionColor(), palette:WHITE):ToHexText()
+    end
+
+    /*
+        Converts a rich text color to a drawing color with no transparency.
+
+        Attribute: Parameter value The color.
+        Attribute: Returns The drawing color.
+    */
+    private action ToColor(RichTextColor value) returns Color
+        Color color
+        color:SetColor(value:GetRedFraction(), value:GetGreenFraction(), value:GetBlueFraction(), 1)
+        return color
+    end
+
+    /*
+        Chooses the colors from the interface options, and gives the layout
+        the block and run colors that go with them.
+    */
+    private action ApplyTheme
+        palette:Choose(ThemeBackground(), ThemeText(), ThemeColor(GetAccentColor(), palette:BLACK), ThemeColor(parent:TextBox:GetSelectionColor(), palette:WHITE))
+        textColor = ToColor(palette:GetText())
+        decorationColor = ToColor(palette:GetDecoration())
+        selectionColor = ToColor(palette:GetSelection())
+        pictureColor = ToColor(palette:GetPictureFill())
+        DocumentLayoutStyle style = builder:GetStyle()
+        style:SetCodeBackground(palette:GetCodeBackground():ToWebText())
+        style:SetHeaderCellBackground(palette:GetHeaderCellBackground():ToWebText())
+        style:SetLinkColor(palette:GetLinkColor():ToWebText())
+        style:SetHighlightBackground(palette:GetHighlightBackground():ToWebText())
+        themeState = CurrentThemeState()
+    end
+
+    /*
+        Returns the color to draw a run's text in, chosen by the palette to be
+        readable on what is behind it: the run's own background, else its
+        block's, else the box's.
+
+        Attribute: Parameter run The run.
+        Attribute: Parameter block The block the run is in.
+        Attribute: Returns The color.
+    */
+    private action TextColorFor(TextLayoutRun run, TextLayoutBlock block) returns Color
+        RichTextColor behind = palette:GetBackground()
+        RichTextColor parsed
+        if parsed:Parse(run:GetBackgroundColor())
+            behind = parsed
+        elseif parsed:Parse(block:GetBackgroundColor())
+            behind = parsed
+        end
+        return ToColor(palette:GetReadableText(run:GetColor(), behind))
+    end
+
+    /* ----- Drawing ----- */
+
+    /*
+        Returns a color given as #RRGGBB text, or a fallback if the text isn't
+        one.
+
+        Attribute: Parameter hex The color as text.
+        Attribute: Parameter red The fallback's red, from 0 to 1.
+        Attribute: Parameter green The fallback's green, from 0 to 1.
+        Attribute: Parameter blue The fallback's blue, from 0 to 1.
+        Attribute: Returns The color.
+    */
+    private action ColorFrom(text hex, number red, number green, number blue) returns Color
+        Color color
+        RichTextColor parsed
+        if parsed:Parse(hex)
+            color:SetColor(parsed:GetRedFraction(), parsed:GetGreenFraction(), parsed:GetBlueFraction(), 1)
+        else
+            color:SetColor(red, green, blue, 1)
+        end
+        return color
+    end
+
+    /*
+        Asks the game display to draw again, if there is one.
+    */
+    private action RequestFrame
+        GameStateManager manager
+        GameDisplay display = manager:GetGameDisplay()
+        if display not= undefined
+            display:RequestRendering()
+        end
+    end
+
+    /*
+        Converts a layout Y, which grows downward from the top of the document,
+        to a Y in the control's coordinates, which grow upward, with the
+        scrolling taken into account.
+
+        Attribute: Parameter layoutY The layout Y.
+        Attribute: Returns The control's Y.
+    */
+    private action ScreenY(number layoutY) returns number
+        return GetHeight() - padding - layoutY + GetScrollOffset()
+    end
+
+    /*
+        Draws a filled rectangle. One less than a pixel wide or tall isn't
+        drawn.
+
+        Attribute: Parameter x The left edge, in the control's coordinates.
+        Attribute: Parameter top The top, as a layout Y.
+        Attribute: Parameter width The width.
+        Attribute: Parameter height The height.
+        Attribute: Parameter color The color.
+    */
+    private action Rectangle(number x, number top, number width, number height, Color color)
+        if width < 1 or height < 1
+            return now
+        end
+        Drawable box
+        box:LoadFilledRectangle(cast(integer, width + 0.5), cast(integer, height + 0.5), color)
+        box:SetPosition(x, ScreenY(top) - height)
+        canvas:Add(box)
+    end
+
+    /*
+        Draws the outline of a rectangle. One less than a pixel wide or tall
+        isn't drawn.
+
+        Attribute: Parameter x The left edge, in the control's coordinates.
+        Attribute: Parameter top The top, as a layout Y.
+        Attribute: Parameter width The width.
+        Attribute: Parameter height The height.
+        Attribute: Parameter color The color.
+    */
+    private action Frame(number x, number top, number width, number height, Color color)
+        if width < 1 or height < 1
+            return now
+        end
+        Drawable box
+        box:LoadRectangle(cast(integer, width + 0.5), cast(integer, height + 0.5), color)
+        box:SetPosition(x, ScreenY(top) - height)
+        canvas:Add(box)
+    end
+
+    /*
+        Draws the box again: the page, block backgrounds, borders, dividers
+        and quote bars, the selection, list markers and text, and the caret
+        when the box has the focus and nothing is selected. Only blocks and
+        lines in view are drawn.
+    */
+    private action Redraw
+        if not canvasAdded
+            Add(canvas)
+            canvasAdded = true
+        end
+        canvas:Empty()
+        canvas:SetPosition(0, 0)
+        canvas:SetSize(GetWidth(), GetHeight())
+        number offset = GetScrollOffset()
+        number visibleTop = offset - padding
+        number visibleBottom = offset + GetHeight()
+
+        /*
+            The page, over the control's own background.
+        */
+        Drawable page
+        page:LoadFilledRectangle(cast(integer, GetWidth() + 0.5), cast(integer, GetHeight() + 0.5), ToColor(palette:GetBackground()))
+        page:SetPosition(0, 0)
+        canvas:Add(page)
+
+
+        /*
+            Block backgrounds, borders, dividers and quote bars.
+        */
+        Array<TextLayoutBlock> blocks = layout:GetBlocks()
+        integer b = 0
+        repeat while b < blocks:GetSize()
+            TextLayoutBlock block = blocks:Get(b)
+            if block:GetBottom() >= visibleTop and block:GetTop() <= visibleBottom
+                number left = padding + block:GetColumnLeft() + block:GetIndent()
+                number blockWidth = laidOutWidth - padding * 2 - block:GetColumnLeft() - block:GetIndent()
+                if block:GetColumnWidth() >= 0
+                    blockWidth = block:GetColumnWidth()
+                    left = padding + block:GetColumnLeft()
+                end
+                number height = block:GetBottom() - block:GetTop()
+                if not block:GetBackgroundColor():IsEmpty()
+                    Rectangle(left - BACKGROUND_PADDING, block:GetTop() - BACKGROUND_RAISE, blockWidth + BACKGROUND_PADDING, height + 2 * BACKGROUND_RAISE, ColorFrom(block:GetBackgroundColor(), 1, 1, 1))
+                end
+                if block:IsBoxed()
+                    Frame(left, block:GetTop(), blockWidth, height, decorationColor)
+                end
+                if block:IsDivider()
+                    Rectangle(left, block:GetTop() + DIVIDER_OFFSET, blockWidth, LINE_THICKNESS, decorationColor)
+                end
+                if block:GetRole() = constants:ROLE_QUOTE
+                    Rectangle(left - QUOTE_BAR_OFFSET, block:GetTop(), QUOTE_BAR_WIDTH, height, decorationColor)
+                end
+            end
+            b = b + 1
+        end
+
+        /*
+            Selection.
+        */
+        TextBoxSelection selection = GetSelection()
+        Array<TextLayoutLine> lines = layout:GetLines()
+        if not selection:IsEmpty()
+            integer i = 0
+            repeat while i < lines:GetSize()
+                TextLayoutLine line = lines:Get(i)
+                integer from = selection:GetStartIndex()
+                integer to = selection:GetEndIndex()
+                if line:GetFinish() >= from and line:GetStart() <= to and line:GetY() + line:GetHeight() >= visibleTop and line:GetY() <= visibleBottom
+                    if from < line:GetStart()
+                        from = line:GetStart()
+                    end
+                    if to > line:GetFinish()
+                        to = line:GetFinish()
+                    end
+                    number x1 = layout:GetXOf(from)
+                    number x2 = layout:GetXOf(to)
+                    if layout:GetLineIndexOf(to) not= i
+                        x2 = line:GetLeft() + line:GetWidth()
+                    end
+                    Rectangle(padding + x1, line:GetY(), x2 - x1, line:GetHeight(), selectionColor)
+                end
+                i = i + 1
+            end
+        end
+
+        /*
+            Markers and text.
+        */
+        integer i = 0
+        repeat while i < lines:GetSize()
+            TextLayoutLine line = lines:Get(i)
+            if line:GetY() + line:GetHeight() >= visibleTop and line:GetY() <= visibleBottom
+                TextLayoutBlock block = blocks:Get(line:GetBlockIndex())
+                if not block:GetMarker():IsEmpty() and block:GetTextStart() = line:GetStart()
+                    TextLayoutFont markerFont = block:GetMarkerFont()
+                    number markerWidth = measurer:GetWidth(block:GetMarker(), markerFont)
+                    DrawText(block:GetMarker(), markerFont, padding + line:GetLeft() - markerWidth - MARKER_GAP, line:GetY() + line:GetBaseline(), textColor)
+                end
+                Array<TextLayoutPiece> pieces = line:GetPieces()
+                integer p = 0
+                repeat while p < pieces:GetSize()
+                    DrawPiece(pieces:Get(p), line, block)
+                    p = p + 1
+                end
+            end
+            i = i + 1
+        end
+
+        /*
+            The caret, when there is no selection.
+        */
+        if IsFocused() and selection:IsEmpty() and not lines:IsEmpty()
+            integer caret = GetCaretPosition()
+            TextLayoutLine caretLine = lines:Get(layout:GetLineIndexOf(caret))
+            Rectangle(padding + layout:GetXOf(caret), caretLine:GetY(), CARET_WIDTH, caretLine:GetHeight(), textColor)
+        end
+        RequestFrame()
+    end
+
+    /*
+        Draws one piece of a line. A picture is drawn from its vector drawing
+        if it has one, else from its texture, else as a frame with its
+        description. Text is drawn with its background, underline and line
+        through; the lines stop before trailing spaces.
+
+        Attribute: Parameter piece The piece.
+        Attribute: Parameter line The line the piece is on.
+        Attribute: Parameter block The block the line is in.
+    */
+    private action DrawPiece(TextLayoutPiece piece, TextLayoutLine line, TextLayoutBlock block)
+        TextLayoutRun run = piece:GetRun()
+        number baseline = line:GetY() + line:GetBaseline()
+        number x = padding + piece:GetX()
+        if run:IsPicture()
+            number pictureTop = baseline - run:GetPictureHeight()
+            VectorDrawing drawing = GetDrawing(cast(Image, run:GetPicture()))
+            if drawing not= undefined and drawing:GetWidth() > 0
+                drawingPainter:SetPlace(x, ScreenY(pictureTop), piece:GetWidth() / drawing:GetWidth())
+                drawing:Paint(drawingPainter)
+                return now
+            end
+            Texture texture = pictureTextures:GetTexture(run:GetPicture())
+            if texture not= undefined
+                Drawable drawn
+                drawn:Load(texture)
+                drawn:SetSize(piece:GetWidth(), run:GetPictureHeight())
+                drawn:SetPosition(x, ScreenY(pictureTop) - run:GetPictureHeight())
+                canvas:Add(drawn)
+                return now
+            end
+            Rectangle(x, pictureTop, piece:GetWidth(), run:GetPictureHeight(), pictureColor)
+            Frame(x, pictureTop, piece:GetWidth(), run:GetPictureHeight(), decorationColor)
+            Image picture = cast(Image, run:GetPicture())
+            TextLayoutFont small
+            small:SetSize(run:GetFont():GetSize() * PICTURE_LABEL_SCALE)
+            text description = picture:GetDescription()
+            if description:IsEmpty()
+                description = "Picture with no description"
+            end
+            DrawText(description, small, x + PICTURE_LABEL_INSET, pictureTop + PICTURE_LABEL_INSET + measurer:GetAscent(small), textColor)
+            return now
+        end
+        TextLayoutFont font = run:GetFont()
+        if not run:GetBackgroundColor():IsEmpty()
+            number ascent = measurer:GetAscent(font)
+            number descent = measurer:GetDescent(font)
+            Rectangle(x, baseline - run:GetBaselineShift() - ascent, piece:GetWidth(), ascent + descent, ColorFrom(run:GetBackgroundColor(), 1, 1, 1))
+        end
+        Color color = TextColorFor(run, block)
+        number textBaseline = baseline - run:GetBaselineShift()
+        DrawText(piece:GetText(), font, x, textBaseline, color)
+        number visibleWidth = measurer:GetWidth(piece:GetText():Trim(), font)
+        if run:IsUnderline()
+            Rectangle(x, textBaseline + UNDERLINE_OFFSET, visibleWidth, LINE_THICKNESS, color)
+        end
+        if run:IsStrikeThrough()
+            Rectangle(x, textBaseline - measurer:GetAscent(font) * STRIKE_THROUGH_HEIGHT, visibleWidth, LINE_THICKNESS, color)
+        end
+    end
+
+    /*
+        Draws text with its baseline at a layout Y.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter spec The font.
+        Attribute: Parameter x The left edge, in the control's coordinates.
+        Attribute: Parameter baseline The baseline, as a layout Y.
+        Attribute: Parameter color The color.
+    */
+    private action DrawText(text value, TextLayoutFont spec, number x, number baseline, Color color)
+        drawingPainter:DrawText(value, spec, x, ScreenY(baseline), 0, color)
+    end
+end

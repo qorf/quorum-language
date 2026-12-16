@@ -11,6 +11,7 @@ use Libraries.Game.Graphics.Vulkan.Commands.CopyBufferToImageCommand
 use Libraries.Containers.HashTable
 use Libraries.Containers.Queue
 use Libraries.Game.Graphics.SharedTextureManager
+use Libraries.System.Logging.SharedLogger
 
 class VulkanTextureManager
 
@@ -30,7 +31,7 @@ class VulkanTextureManager
     // same.
     HashTable<Texture, Array<VulkanBuffer>> updateStagingBuffers
 
-    // How many mip levels each loaded texture's image has (Item 25). An
+    // How many mip levels each loaded texture's image has. An
     // update in place needs the same count.
     HashTable<Texture, integer> mipLevelTable
 
@@ -43,7 +44,7 @@ class VulkanTextureManager
     // The next index to store a texture at in the global array.
     integer nextTextureID = 0
     // Places of disposed textures, given back once no frame can still draw
-    // with them (Item 34). New textures take these first.
+    // with them. New textures take these first.
     Queue<integer> recycledTextureIDs
 
     /*
@@ -82,7 +83,7 @@ class VulkanTextureManager
         
         VulkanSampler immutableSampler
         VulkanSamplerInfo defaultInfo
-        // Blend between the two nearest mip levels (Item 25). A texture
+        // Blend between the two nearest mip levels. A texture
         // with one level is read as before.
         defaultInfo:SetMipMapMode(constants:SAMPLER_MIPMAP_MODE_LINEAR)
         // Anisotropic filtering keeps textures seen at a low angle, like
@@ -209,19 +210,6 @@ class VulkanTextureManager
     */
     private action LoadNewTexture(Texture texture, PixelMap pixelMap, VulkanCommandBuffer commandBuffer, VulkanGraphics graphics)
         VulkanDevice device = graphics:GetDevice()
-
-        // A texture loaded again at a new size keeps its place, so
-        // materials that hold it still show it. Frames in flight may be
-        // drawing from that place, so wait for them before freeing the old
-        // image and linking the new one there (Item 34).
-        integer keptIndex = texture:GetVulkanTextureIndex()
-        VulkanImageView oldView = texture:GetVulkanImageView()
-        if oldView not= undefined
-            device:WaitUntilIdle()
-            VulkanImage oldImage = oldView:GetImage()
-            oldView:Dispose()
-            oldImage:Dispose()
-        end
         VulkanConstants constants
         BitwiseOperations bits
 
@@ -231,9 +219,26 @@ class VulkanTextureManager
         integer pixelSize = 4
         integer levels = GetMipLevelCount(texture, width, height)
 
-        VulkanBuffer buffer
-        buffer:CreateTransferSourceBuffer(device, GetMipChainByteSize(width, height, levels))
-        buffer:BeginMapping()
+        // The staging buffer is made first: if it can't be, the texture is
+        // skipped and keeps any image it already has.
+        VulkanBuffer buffer = MakeStagingBuffer(device, GetMipChainByteSize(width, height, levels), width, height)
+        if buffer = undefined
+            return now
+        end
+
+        // A texture loaded again at a new size keeps its place, so
+        // materials that hold it still show it. Frames in flight may be
+        // drawing from that place, so wait for them before freeing the old
+        // image and linking the new one there.
+        integer keptIndex = texture:GetVulkanTextureIndex()
+        VulkanImageView oldView = texture:GetVulkanImageView()
+        if oldView not= undefined
+            device:WaitUntilIdle()
+            VulkanImage oldImage = oldView:GetImage()
+            oldView:Dispose()
+            oldImage:Dispose()
+        end
+
         WritePixels(texture, pixelMap, buffer, levels)
         //buffer:StopMapping()
 
@@ -281,7 +286,7 @@ class VulkanTextureManager
         transitionForReadCommand:SetMemoryBarrier(readTransition)
         commandBuffer:Record(transitionForReadCommand)
 
-        // The copy above is the buffer's only use (Item 34).
+        // The copy above is the buffer's only use.
         graphics:Retire(buffer)
 
 
@@ -297,7 +302,7 @@ viewInfo:SetFormat(constants:FORMAT_R8G8B8A8_UNORM)
         texture:SetVulkanImageView(view)
 
         // The texture's place in the global array: its own if it had one,
-        // else a given-back one, else a new one (Item 34).
+        // else a given-back one, else a new one.
         if keptIndex >= 0
             globalTextureArray:Set(keptIndex, texture)
         elseif not recycledTextureIDs:IsEmpty()
@@ -388,12 +393,14 @@ viewInfo:SetFormat(constants:FORMAT_R8G8B8A8_UNORM)
         VulkanBuffer staging = buffers:Get(slot)
         if staging = undefined or staging:GetSize() not= byteSize
             // A buffer of another size from before is freed once its last
-            // copy has run (Item 34).
+            // copy has run.
             graphics:Retire(staging)
-            VulkanBuffer newStaging
-            newStaging:CreateTransferSourceBuffer(device, byteSize)
-            newStaging:BeginMapping()
+            VulkanBuffer newStaging = MakeStagingBuffer(device, byteSize, width, height)
             buffers:Set(slot, newStaging)
+            if newStaging = undefined
+                // Not updated this time; the texture keeps its old pixels.
+                return now
+            end
             staging = newStaging
         end
         WritePixels(texture, pixelMap, staging, levels)
@@ -489,6 +496,37 @@ viewInfo:SetFormat(constants:FORMAT_R8G8B8A8_UNORM)
     Attribute: Parameter levels How many levels.
     Attribute: Returns The size in bytes.
     */
+    /*
+    This action makes a staging buffer for a texture's pixels, mapped for
+    writing. Making one can fail, such as for a texture with no pixels or
+    when the graphics memory is full; the texture is then skipped, with a
+    line in the log saying which size failed, instead of a crash.
+
+    Attribute: Parameter device The Vulkan device.
+    Attribute: Parameter byteSize The buffer's size, in bytes.
+    Attribute: Parameter width The texture's width, for the log.
+    Attribute: Parameter height The texture's height, for the log.
+    Attribute: Returns The mapped buffer, or undefined if it couldn't be made.
+    */
+    private action MakeStagingBuffer(VulkanDevice device, integer byteSize, integer width, integer height) returns VulkanBuffer
+        SharedLogger logger
+        if width <= 0 or height <= 0 or byteSize <= 0
+            logger:Log("A texture of " + width + " by " + height + " pixels has nothing to load, so it was skipped.")
+            return undefined
+        end
+        VulkanBuffer buffer
+        if not buffer:CreateTransferSourceBuffer(device, byteSize)
+            logger:Log("A texture of " + width + " by " + height + " pixels (" + byteSize + " bytes) couldn't be loaded: its staging buffer couldn't be made, usually because the graphics memory is full.")
+            return undefined
+        end
+        if not buffer:BeginMapping()
+            logger:Log("A texture of " + width + " by " + height + " pixels (" + byteSize + " bytes) couldn't be loaded: its staging buffer couldn't be mapped.")
+            buffer:Dispose()
+            return undefined
+        end
+        return buffer
+    end
+
     private action GetMipChainByteSize(integer width, integer height, integer levels) returns integer
         integer total = 0
         integer level = 0
@@ -512,7 +550,7 @@ viewInfo:SetFormat(constants:FORMAT_R8G8B8A8_UNORM)
         if levels = 1
             TransferPixelData(pixelMap, buffer)
         else
-            TransferPixelDataWithMipMaps(pixelMap, buffer, levels, texture:HasPackedNormalMipMaps())
+            TransferPixelDataWithMipMaps(pixelMap, buffer, levels, texture:HasPackedNormalMipMaps(), texture:GetCutoutMipMaps())
         end
     end
 
@@ -566,7 +604,7 @@ viewInfo:SetFormat(constants:FORMAT_R8G8B8A8_UNORM)
         BitwiseOperations bits
 
         // A cube made again replaces the old one, which earlier frames may
-        // still draw (Item 34).
+        // still draw.
         VulkanImageView oldView = texture:GetVulkanImageView()
         if oldView not= undefined
             graphics:Retire(oldView)
@@ -615,26 +653,29 @@ viewInfo:SetFormat(constants:FORMAT_R8G8B8A8_UNORM)
         repeat while i < pixelMaps:GetSize()
             PixelMap pixelMap = pixelMaps:Get(i)
             
-            VulkanBuffer buffer
-            buffer:CreateTransferSourceBuffer(device, width * height * 4)
-            buffer:BeginMapping()
-            TransferPixelData(pixelMap, buffer)
-            graphics:Retire(buffer)
+            // A side whose staging buffer can't be made is left blank.
+            VulkanBuffer buffer = MakeStagingBuffer(device, width * height * 4, width, height)
+            if buffer not= undefined
+                TransferPixelData(pixelMap, buffer)
+                graphics:Retire(buffer)
+            end
             
             // If the pixel map is marked for disposal after loading, dispose them now.
             if pixelMap:DisposeAfterTextureLoad()
                 pixelMap:Dispose()
             end
 
-            CopyBufferToImageCommand copyCommand
-            copyCommand:SetImageWidth(width)
-            copyCommand:SetImageHeight(height)
-            copyCommand:SetAspectMask(constants:IMAGE_ASPECT_COLOR_BIT)
-            copyCommand:SetBaseArrayLayer(i)
-            copyCommand:SetLayerCount(1)
-            copyCommand:SetSourceBuffer(buffer)
-            copyCommand:SetDestinationImage(image)
-            commandBuffer:Record(copyCommand)
+            if buffer not= undefined
+                CopyBufferToImageCommand copyCommand
+                copyCommand:SetImageWidth(width)
+                copyCommand:SetImageHeight(height)
+                copyCommand:SetAspectMask(constants:IMAGE_ASPECT_COLOR_BIT)
+                copyCommand:SetBaseArrayLayer(i)
+                copyCommand:SetLayerCount(1)
+                copyCommand:SetSourceBuffer(buffer)
+                copyCommand:SetDestinationImage(image)
+                commandBuffer:Record(copyCommand)
+            end
             i = i + 1
         end
 
@@ -656,12 +697,14 @@ viewInfo:SetFormat(constants:FORMAT_R8G8B8A8_UNORM)
         VulkanImageViewInfo viewInfo
         viewInfo:SetFormat(constants:FORMAT_R8G8B8A8_UNORM)
         viewInfo:SetLayerCount(pixelMaps:GetSize())
-        view:Create(device, image, viewInfo)
+        // The view's type is set before the view is made: set after it,
+        // cubes would be made as plain 2D views.
         if texture:IsCubemap()
             viewInfo:SetViewType(constants:IMAGE_VIEW_TYPE_CUBE)
         else
             viewInfo:SetViewType(constants:IMAGE_VIEW_TYPE_2D_ARRAY)
         end
+        view:Create(device, image, viewInfo)
         texture:SetVulkanImageView(view)
     end
 
@@ -761,8 +804,7 @@ viewInfo:SetFormat(constants:FORMAT_R8G8B8A8_UNORM)
     the group, in one byte. Places left over at the end of a group when the
     block starts the next one are given to later textures. The places start
     out showing the unit texture; LinkTextureAt puts textures in them. A
-    terrain keeps its ground textures together this way (Quorum Studio plan,
-    texture groups).
+    terrain keeps its ground textures together this way.
 
     Attribute: Parameter count How many places, from 1 to the group's size or 255, whichever is less.
     Attribute: Returns The first place, in the global array.
@@ -879,7 +921,7 @@ viewInfo:SetFormat(constants:FORMAT_R8G8B8A8_UNORM)
     each smaller mip level, made by averaging 2 by 2 pixels. For packed
     normals, directions and lengths are averaged separately.
     */
-    private system action TransferPixelDataWithMipMaps(PixelMap pixelMap, VulkanBuffer buffer, integer levels, boolean packedNormals)
+    private system action TransferPixelDataWithMipMaps(PixelMap pixelMap, VulkanBuffer buffer, integer levels, boolean packedNormals, number cutout)
 
     action GetGlobalTextureDescriptorSetLayout returns VulkanDescriptorSetLayout
         return globalTextureDescriptorSetLayout

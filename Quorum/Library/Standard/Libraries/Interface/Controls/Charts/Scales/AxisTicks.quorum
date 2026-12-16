@@ -1,0 +1,388 @@
+package Libraries.Interface.Controls.Charts.Scales
+
+use Libraries.Compute.Math
+use Libraries.Containers.Array
+
+/*
+    AxisTicks works out the ticks on a number axis: where the axis starts and
+    ends, the step between ticks, and how many decimals the labels need. It
+    has no graphics, so both axis panels use it, and it can be checked on its
+    own.
+
+    The step is 1, 2 or 5 times a power of 10, whichever gives the number of
+    ticks closest to what fits on the axis. This is the rule D3's ticks use
+    (d3-array, ISC license), written here from its description. Unless the
+    minimum or maximum is set, the axis starts and ends on a multiple of the
+    step, so a range that crosses 0 has a tick on 0.
+
+    A minimum, maximum, interval or tick count set by the program wins over
+    the rule.
+
+    Attribute: Example
+
+    use Libraries.Interface.Controls.Charts.Scales.AxisTicks
+
+    AxisTicks ticks
+    ticks:SetDataRange(0.5, 0.512)
+    ticks:Calculate()
+    output ticks:GetMinimum()      // 0.5
+    output ticks:GetMaximum()      // 0.512
+    output ticks:GetInterval()     // 0.002
+*/
+class AxisTicks
+    Math math
+
+    private number dataMinimum = 0
+    private number dataMaximum = 1
+    private number userMinimum = 0
+    private number userMaximum = 0
+    private boolean hasMinimum = false
+    private boolean hasMaximum = false
+    private number userInterval = 0
+    private boolean hasInterval = false
+    private integer userTickCount = 0
+    private boolean hasTickCount = false
+    private integer maximumTicks = 10
+
+    private number minimum = 0
+    private number maximum = 1
+    private number interval = 1
+    private integer decimals = 0
+    private Array<number> ticks
+
+    /* The smallest and largest values in the data. */
+    action SetDataRange(number low, number high)
+        dataMinimum = low
+        dataMaximum = high
+    end
+
+    action GetDataMinimum returns number
+        return dataMinimum
+    end
+
+    action GetDataMaximum returns number
+        return dataMaximum
+    end
+
+    /* A minimum set by the program. The axis starts there. */
+    action SetMinimum(number value)
+        userMinimum = value
+        hasMinimum = true
+    end
+
+    action ClearMinimum
+        hasMinimum = false
+    end
+
+    action HasMinimum returns boolean
+        return hasMinimum
+    end
+
+    action GetSetMinimum returns number
+        return userMinimum
+    end
+
+    /* A maximum set by the program. The axis ends there. */
+    action SetMaximum(number value)
+        userMaximum = value
+        hasMaximum = true
+    end
+
+    action ClearMaximum
+        hasMaximum = false
+    end
+
+    action HasMaximum returns boolean
+        return hasMaximum
+    end
+
+    action GetSetMaximum returns number
+        return userMaximum
+    end
+
+    /* A step between ticks set by the program. */
+    action SetInterval(number value)
+        if value > 0
+            userInterval = value
+            hasInterval = true
+        end
+    end
+
+    action ClearInterval
+        hasInterval = false
+    end
+
+    action HasInterval returns boolean
+        return hasInterval
+    end
+
+    /* A number of ticks set by the program (2 or more). */
+    action SetTickCount(integer count)
+        if count >= 2
+            userTickCount = count
+            hasTickCount = true
+        end
+    end
+
+    action ClearTickCount
+        hasTickCount = false
+    end
+
+    action HasTickCount returns boolean
+        return hasTickCount
+    end
+
+    /*
+        The most ticks that fit on the axis, worked out by the axis panel from
+        its length and the label size. The rule keeps between 2 and 10.
+    */
+    action SetMaximumTicks(integer count)
+        maximumTicks = count
+    end
+
+    action GetMaximumTicks returns integer
+        integer count = maximumTicks
+        if count < 2
+            count = 2
+        end
+        if count > 10
+            count = 10
+        end
+        return count
+    end
+
+    /* Works out the bounds, step, ticks and decimals. */
+    action Calculate
+        number low = dataMinimum
+        number high = dataMaximum
+        if hasMinimum
+            low = userMinimum
+        end
+        if hasMaximum
+            high = userMaximum
+        end
+        if low:IsNotANumber() or low:IsInfinite()
+            low = 0
+        end
+        if high:IsNotANumber() or high:IsInfinite()
+            high = low + 1
+        end
+        if low > high
+            number swap = low
+            low = high
+            high = swap
+        end
+        if low = high
+            number pad = math:AbsoluteValue(low) * 0.1
+            if pad = 0
+                pad = 1
+            end
+            if hasMaximum and not hasMinimum
+                low = low - pad
+            elseif hasMinimum and not hasMaximum
+                high = high + pad
+            elseif low = 0
+                high = 1
+            else
+                low = low - pad
+                high = high + pad
+            end
+        end
+
+        integer count = GetMaximumTicks()
+        ticks:Empty()
+
+        if hasTickCount
+            // The program's tick count wins: the ticks divide the range evenly.
+            minimum = low
+            maximum = high
+            interval = (high - low) / (userTickCount - 1)
+            decimals = DecimalsFor(interval, minimum)
+            integer i = 0
+            repeat while i < userTickCount
+                ticks:Add(Clean(low + i * interval))
+                i = i + 1
+            end
+            return now
+        end
+
+        if hasInterval
+            interval = userInterval
+            SetBounds(low, high)
+        else
+            interval = NiceStep((high - low) / (count - 1))
+            SetBounds(low, high)
+            integer tries = 0
+            repeat while CountSteps(minimum, maximum) + 1 > count and tries < 20
+                interval = NextNiceStep(interval)
+                SetBounds(low, high)
+                tries = tries + 1
+            end
+        end
+
+        number first = minimum
+        if hasMinimum and hasMaximum and not hasInterval
+            // Both ends are set: ticks on the multiples of the step between them.
+            first = math:Ceiling(minimum / interval - 0.000000001) * interval
+        end
+        decimals = DecimalsFor(interval, first)
+
+        integer k = 0
+        number value = first
+        repeat while value <= maximum + interval * 0.000000001 and k < 1000
+            ticks:Add(Clean(value))
+            k = k + 1
+            value = first + k * interval
+        end
+    end
+
+    /* Sets the minimum and maximum from the data, the program's settings and the step. */
+    private action SetBounds(number low, number high)
+        if hasMinimum and hasMaximum
+            minimum = low
+            maximum = high
+        elseif hasMinimum
+            minimum = low
+            maximum = low + math:Ceiling((high - low) / interval - 0.000000001) * interval
+        elseif hasMaximum
+            maximum = high
+            minimum = high - math:Ceiling((high - low) / interval - 0.000000001) * interval
+        else
+            minimum = math:Floor(low / interval + 0.000000001) * interval
+            maximum = math:Ceiling(high / interval - 0.000000001) * interval
+        end
+        if maximum <= minimum
+            maximum = minimum + interval
+        end
+        decimals = DecimalsFor(interval)
+        minimum = Clean(minimum)
+        maximum = Clean(maximum)
+    end
+
+    private action CountSteps(number low, number high) returns integer
+        return cast(integer, math:Round((high - low) / interval))
+    end
+
+    /*
+        The step nearest to the one given that is 1, 2 or 5 times a power of
+        10. The cut-offs between them are the square roots of 2, 10 and 50,
+        the points halfway between 1, 2, 5 and 10 on a log scale.
+    */
+    action NiceStep(number raw) returns number
+        if raw <= 0 or raw:IsNotANumber() or raw:IsInfinite()
+            return 1
+        end
+        number exponent = math:Floor(math:Logarithm(raw))
+        number power = math:RaiseToPower(10, exponent)
+        number error = raw / power
+        number factor = 1
+        if error >= math:SquareRoot(50)
+            factor = 10
+        elseif error >= math:SquareRoot(10)
+            factor = 5
+        elseif error >= math:SquareRoot(2)
+            factor = 2
+        end
+        return CleanStep(factor, exponent)
+    end
+
+    /* The next larger step of 1, 2 or 5 times a power of 10. */
+    action NextNiceStep(number current) returns number
+        number exponent = math:Floor(math:Logarithm(current) + 0.000000001)
+        number power = math:RaiseToPower(10, exponent)
+        number lead = current / power
+        if lead < 1.5
+            return CleanStep(2, exponent)
+        elseif lead < 3.5
+            return CleanStep(5, exponent)
+        elseif lead < 7.5
+            return CleanStep(10, exponent)
+        end
+        return CleanStep(20, exponent)
+    end
+
+    /*
+        factor times 10 to the exponent, written so that small steps come out
+        exact (0.002, not 0.0020000000000000005).
+    */
+    private action CleanStep(number factor, number exponent) returns number
+        if exponent >= 0
+            return factor * math:RaiseToPower(10, exponent)
+        end
+        return factor / math:RaiseToPower(10, -exponent)
+    end
+
+    /* Rounds away the tiny errors from adding steps. */
+    private action Clean(number value) returns number
+        integer places = decimals + 6
+        if places > 15
+            places = 15
+        end
+        number result = math:Round(value, places)
+        if result = 0
+            return 0
+        end
+        return result
+    end
+
+    /*
+        How many decimals a value needs, up to 10. Steps that never end (a
+        third) get 2 more than their size needs.
+    */
+    action DecimalsFor(number value) returns integer
+        number magnitude = math:AbsoluteValue(value)
+        integer d = 0
+        number scale = 1
+        repeat while d <= 10
+            number scaled = magnitude * scale
+            number tolerance = 0.000000001
+            if scaled > 1
+                tolerance = scaled * 0.000000001
+            end
+            if math:AbsoluteValue(scaled - math:Round(scaled)) < tolerance
+                return d
+            end
+            d = d + 1
+            scale = scale * 10
+        end
+        integer places = 2
+        if magnitude > 0 and magnitude < 1
+            places = 2 - cast(integer, math:Floor(math:Logarithm(magnitude)))
+        end
+        return places
+    end
+
+    private action DecimalsFor(number step, number start) returns integer
+        integer a = DecimalsFor(step)
+        integer b = DecimalsFor(start)
+        if b > a
+            return b
+        end
+        return a
+    end
+
+    action GetMinimum returns number
+        return minimum
+    end
+
+    action GetMaximum returns number
+        return maximum
+    end
+
+    action GetInterval returns number
+        return interval
+    end
+
+    action GetTickCount returns integer
+        return ticks:GetSize()
+    end
+
+    action GetTicks returns Array<number>
+        return ticks
+    end
+
+    /* The decimals the labels need, from the step (a step of 0.05 needs 2). */
+    action GetDecimals returns integer
+        return decimals
+    end
+end

@@ -1,0 +1,102 @@
+package Libraries.Compute.Statistics.Decisions.Results.Parts
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+
+/*
+    The AdjustedMean class is one group's adjusted (estimated marginal)
+    mean in an ANCOVA: the model's predicted output for the group with every
+    covariate at its average, averaged equally over the levels of the other
+    categorical variables, with its standard error and confidence interval.
+    These are the means the ANCOVA compares; emmeans in R calls them
+    estimated marginal means.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.AdjustedMean
+
+    AdjustedMean mean
+    mean:Set("group", "grp1", 16.4, 0.106, 41, 16.2, 16.7)
+    output mean:ToText()
+*/
+class AdjustedMean
+    text factor = ""
+    text level = ""
+    number mean = 0
+    number standardError = 0
+    integer degreesOfFreedom = 0
+    number lower = 0
+    number upper = 0
+
+    /*
+        This action sets the adjusted mean. GeneralLinearModel calls this.
+
+        Attribute: Parameter factorHeader The categorical variable.
+
+        Attribute: Parameter levelName The group.
+
+        Attribute: Parameter value The adjusted mean.
+
+        Attribute: Parameter se Its standard error.
+
+        Attribute: Parameter df The residual degrees of freedom.
+
+        Attribute: Parameter low The lower end of the 95% confidence interval.
+
+        Attribute: Parameter high The upper end of the 95% confidence interval.
+    */
+    action Set(text factorHeader, text levelName, number value, number se, integer df, number low, number high)
+        factor = factorHeader
+        level = levelName
+        mean = value
+        standardError = se
+        degreesOfFreedom = df
+        lower = low
+        upper = high
+    end
+
+    /* This action returns the categorical variable's header. */
+    action GetFactor returns text
+        return factor
+    end
+
+    /* This action returns the group. */
+    action GetLevel returns text
+        return level
+    end
+
+    /* This action returns the adjusted mean. */
+    action GetMean returns number
+        return mean
+    end
+
+    /* This action returns the adjusted mean's standard error. */
+    action GetStandardError returns number
+        return standardError
+    end
+
+    /* This action returns the degrees of freedom of the confidence interval's t value. */
+    action GetDegreesOfFreedom returns integer
+        return degreesOfFreedom
+    end
+
+    /* This action returns the lower end of the 95% confidence interval. */
+    action GetLower returns number
+        return lower
+    end
+
+    /* This action returns the upper end of the 95% confidence interval. */
+    action GetUpper returns number
+        return upper
+    end
+
+    /*
+        This action returns the adjusted mean in words, such as
+        "grp1: 16.4 (SE 0.106, 95% CI 16.2 to 16.7)".
+
+        Attribute: Returns The adjusted mean in words.
+    */
+    action ToText returns text
+        PsychologyFormatting apa
+        return level + ": " + apa:Fixed(mean, 3) + " (SE " + apa:Fixed(standardError, 3) + ", 95% CI " +
+            apa:Fixed(lower, 3) + " to " + apa:Fixed(upper, 3) + ")"
+    end
+end

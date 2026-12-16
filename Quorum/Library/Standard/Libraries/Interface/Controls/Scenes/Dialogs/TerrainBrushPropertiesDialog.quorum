@@ -3,6 +3,7 @@ package Libraries.Interface.Controls.Scenes.Dialogs
 use Libraries.Containers.Array
 use Libraries.Interface.Controls.Control
 use Libraries.Interface.Controls.TextField
+use Libraries.Interface.Controls.SliderField
 use Libraries.Interface.Controls.ButtonGroup
 use Libraries.Interface.Controls.RadioButton
 use Libraries.Interface.Controls.Button
@@ -18,12 +19,15 @@ use Libraries.Interface.Controls.Scenes.Items.EditorItem
 use Libraries.Interface.Controls.Scenes.Items.EditorTerrain
 use Libraries.Interface.Controls.Scenes.Items.Highlights.TerrainSelectionHighlight
 use Libraries.Game.Graphics.Worlds.TerrainBrush
+use Libraries.Game.Graphics.Worlds.FoliageList
+use Libraries.Interface.Controls.ToggleButton
 
 /*
-    The TerrainBrushPropertiesDialog is a selected terrain's Brush section
-    (step 7): which tool is chosen, then only what that tool uses (step 16):
+    The TerrainBrushPropertiesDialog is a selected terrain's Brush section:
+which tool is chosen, then only what that tool uses:
     the paint layer for Paint; what Flatten evens the ground to, and its
-    height when it is a set height; and the Brush Settings (size, strength
+    height when it is a set height; the foliage asset for Foliage, with how to remove copies; and
+    the Brush Settings (size, strength
     and falloff) for the tools that use them. Choosing a tool here does the
     same as its key: a ring shows the brush on the ground, and the arrow
     keys and pointer move it. "No tool" leaves the tool.
@@ -34,17 +38,17 @@ use Libraries.Game.Graphics.Worlds.TerrainBrush
 class TerrainBrushPropertiesDialog is PropertiesDialog
 
     ButtonGroup toolGroup = undefined
-    // The layer the Paint tool paints (step 9), named from the terrain's
+    // The layer the Paint tool paints, named from the terrain's
     // materials.
     ButtonGroup layerGroup = undefined
     // Flatten's setting: the height where each stroke starts, or a set
-    // height (step 8).
+    // height.
     ButtonGroup flattenGroup = undefined
     TextField flattenHeightField = undefined
     Button takeButton = undefined
 
-    // The section's parts, each shown only for the tools that use it
-    // (step 16), and the parts shown now, in order, after the heading.
+    // The section's parts, each shown only for the tools that use it,
+    // and the parts shown now, in order, after the heading.
     Control sectionBody = undefined
     Control toolPart = undefined
     Control paintLabelPart = undefined
@@ -61,8 +65,44 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
     Control falloffPart = undefined
     Array<Control> partsShown
 
-    // What the section's button does.
+    // The Foliage tool's part: the asset it paints, one
+    // button per asset of the terrain's foliage list, made again when the
+    // list's names change, and a note on removing copies.
+    Control foliageLabelPart = undefined
+    Control foliagePart = undefined
+    // The Foliage brush's own card: paint or remove, and its note.
+    Control foliageModeLabelPart = undefined
+    Control foliageModePart = undefined
+    ButtonGroup foliageGroup = undefined
+    // What the Foliage brush does: paint, remove the chosen asset, or
+    // remove every asset.
+    ButtonGroup foliageModeGroup = undefined
+    Label foliageNote = undefined
+    Array<text> foliageNames
+    // Each foliage button's asset number, since the buttons are in
+    // alphabetical order of the assets' names, as the Foliage section lists
+    // them.
+    Array<integer> foliageOrder
+
+    // The water tools' part: how far above the ground under
+    // the brush the water's level goes.
+    Control waterLabelPart = undefined
+    Control waterPart = undefined
+    TextField waterDepthField = undefined
+    // Fill water's choice: to the level, or like poured water.
+    Control waterFillLine = undefined
+    ButtonGroup waterFillGroup = undefined
+
+    // The River tool's part while a river is drawn: Finish river and Stop.
+    Control riverLabelPart = undefined
+    Control riverPart = undefined
+    Button finishRiverButton = undefined
+    Button stopRiverButton = undefined
+
+    // What the section's buttons do.
     public constant integer TAKE_HEIGHT = 0
+    public constant integer FINISH_RIVER = 1
+    public constant integer STOP_RIVER = 2
 
     // How wide the number fields' labels are, in pixels before the
     // interface scale, so the fields line up.
@@ -91,7 +131,7 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
         headingLabel:SetLeftMargin(20)
         panel:Add(headingLabel)
         // Its text is the section's title, under a header that opens and
-        // closes it when the panel shows several sections (step 15).
+        // closes it when the panel shows several sections.
         SetHeading(headingLabel)
 
         // Each part is a card with its title, in one container, so a part
@@ -121,11 +161,22 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
         AddToolButton("Add region")
         AddToolButton("Remove region")
         // The scene editor's own tools (EditorTerrain's STAMP_TOOL to
-        // AUTO_PAINT_TOOL), which act once per click. The stamp's shape is
-        // set in the Generate section.
+        // AUTO_PAINT_TOOL). Stamp acts once per click, and its shape is set
+        // in the Generate section; Erode and Auto paint are strokes, like
+        // the brushes above.
         AddToolButton("Stamp")
         AddToolButton("Erode")
         AddToolButton("Auto paint")
+        // Paints foliage (EditorTerrain's FOLIAGE_TOOL).
+        AddToolButton("Foliage")
+        // The water tools (EditorTerrain's FILL_WATER_TOOL and
+        // PAINT_WATER_TOOL). Fill water uses only the water
+        // depth; Paint water uses it and the size.
+        AddToolButton("Fill water")
+        AddToolButton("Paint water")
+        // Draws rivers along a path of points (EditorTerrain's RIVER_TOOL). Its width and depth
+        // are in the Water section.
+        AddToolButton("River")
         toolGroup:AddSelectionListener(me)
 
         toolLine:Add(toolGroup)
@@ -159,7 +210,7 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
         paintPart = layerCard
         focusArray:Add(layerGroup)
 
-        // Flatten: what it evens the ground to (step 8), in one card. The
+        // Flatten: what it evens the ground to, in one card. The
         // height and its button show only for a set height (ShowToolParts).
         flattenLabelPart = MakeCardTitle("Flatten")
         panel:Add(flattenLabelPart)
@@ -188,21 +239,119 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
         takeHeightPart = takeLine
         focusArray:Add(takeButton)
 
-        // The ramp has no controls here: its ends are set with the Ramp
-        // tool, by clicking or with the ramp point key (step 8).
+        // The Foliage tool's asset: a title, then a card with a button per
+        // asset. Below it, the Foliage Brush card: what the brush does, and a
+        // note on switching it.
+        foliageLabelPart = MakeCardTitle("Foliage Asset")
+        panel:Add(foliageLabelPart)
+        Control foliageCard = MakeCard()
+        Control foliageLine = MakeCardLine()
+        ButtonGroup foliageChoices
+        foliageGroup = foliageChoices
+        foliageGroup:SetName("Foliage asset")
+        foliageGroup:SetDescription("The foliage asset the Foliage tool paints, from the Foliage section")
+        foliageGroup:SetHorizontalLayoutMode(foliageLine:FILL)
+        foliageGroup:SetVerticalLayoutMode(foliageLine:FIT_CONTENTS)
+        FlowLayout foliageLayout
+        foliageGroup:SetLayout(foliageLayout)
+        foliageGroup:AddSelectionListener(me)
+        foliageLine:Add(foliageGroup)
+        foliageCard:Add(foliageLine)
+        panel:Add(foliageCard)
+        foliagePart = foliageCard
+        // What the brush does, so removing needs no held key: on a Mac the
+        // system takes Control and Space, and Control and a click.
+        Control modeLine = MakeCardLine()
+        ButtonGroup modeChoices
+        foliageModeGroup = modeChoices
+        foliageModeGroup:SetName("Foliage brush")
+        foliageModeGroup:SetDescription("What the Foliage brush does: paint the chosen asset, remove it, or remove every asset. The next layer key, Alt+L, switches it too")
+        foliageModeGroup:SetHorizontalLayoutMode(modeLine:FILL)
+        foliageModeGroup:SetVerticalLayoutMode(modeLine:FIT_CONTENTS)
+        FlowLayout modeLayout
+        foliageModeGroup:SetLayout(modeLayout)
+        AddFullWidthChoice(foliageModeGroup, "Paint", "Paint where the chosen asset grows")
+        AddFullWidthChoice(foliageModeGroup, "Remove this asset", "Remove the chosen asset under the brush")
+        AddFullWidthChoice(foliageModeGroup, "Remove every asset", "Remove every asset under the brush")
+        foliageModeGroup:AddSelectionListener(me)
+        modeLine:Add(foliageModeGroup)
+        foliageModeLabelPart = MakeCardTitle("Foliage Brush")
+        panel:Add(foliageModeLabelPart)
+        Control modeCard = MakeCard()
+        modeCard:Add(modeLine)
+        Control noteLine = MakeCardLine()
+        Label note
+        foliageNote = note
+        // One line, since a wrapped label draws outside its card.
+        foliageNote:SetText("Alt+L (Option+L) switches it.")
+        foliageNote:SetDescription("Painting sets where this asset grows. Strength sets how thick: the default strength or more is the asset's full density, less is sparser. To remove foliage, choose Remove this asset or Remove every asset above, or press Alt+L, Option+L on a Mac. On Windows, holding Ctrl, or Ctrl and Shift, as a stroke starts removes too.")
+        foliageNote:SetHorizontalLayoutMode(foliageNote:parent:Control:STANDARD)
+        foliageNote:SetPercentageWidth(1.0)
+        foliageNote:SetFocusable(true)
+        noteLine:Add(foliageNote)
+        modeCard:Add(noteLine)
+        panel:Add(modeCard)
+        foliageModePart = modeCard
+        focusArray:Add(foliageGroup)
+        focusArray:Add(foliageModeGroup)
+        focusArray:Add(foliageNote)
 
-        // Size, strength and falloff, in the Brush Settings card (step 16).
+        // The water tools' depth, in a card titled Water.
+        waterLabelPart = MakeCardTitle("Water")
+        panel:Add(waterLabelPart)
+        Control waterCard = MakeCard()
+        panel:Add(waterCard)
+        waterPart = waterCard
+        waterDepthField = AddSliderNumber(waterCard, focusArray, "Water depth:", "Water depth", "How deep the water is: for Fill water, above the bottom of the hollow; for Paint water, above the ground", 0.1, 20, 0.1, 1, false)
+        // Fill water only: up to the level, or as poured water.
+        Control fillLine = MakeCardLine()
+        waterFillLine = fillLine
+        ButtonGroup fillChoices
+        waterFillGroup = fillChoices
+        waterFillGroup:SetName("Fill")
+        waterFillGroup:SetHorizontalLayoutMode(fillLine:FILL)
+        waterFillGroup:SetVerticalLayoutMode(fillLine:FIT_CONTENTS)
+        FlowLayout fillLayout
+        waterFillGroup:SetLayout(fillLayout)
+        AddFullWidthChoice(waterFillGroup, "To the level", "The water rises to its depth above the hollow's bottom, over all the connected ground lower than that")
+        AddFullWidthChoice(waterFillGroup, "Like poured water", "The water stops at the hollow's rim, where more would spill over and run away")
+        waterFillGroup:AddSelectionListener(me)
+        waterFillLine:Add(waterFillGroup)
+        waterCard:Add(waterFillLine)
+        focusArray:Add(waterFillGroup)
+
+        // The River tool, while a river is drawn: finish it, or stop.
+        riverLabelPart = MakeCardTitle("River")
+        panel:Add(riverLabelPart)
+        Control riverCard = MakeCard()
+        panel:Add(riverCard)
+        riverPart = riverCard
+        Control riverButtons = MakeButtonRow()
+        finishRiverButton = AddBrushButton(riverButtons, "Finish river", "Make the river from the points drawn so far", FINISH_RIVER)
+        stopRiverButton = AddBrushButton(riverButtons, "Stop", "Stop drawing the river, without making it", STOP_RIVER)
+        riverCard:Add(riverButtons)
+        focusArray:Add(finishRiverButton)
+        focusArray:Add(stopRiverButton)
+
+        // The ramp has no controls here: its ends are set with the Ramp
+        // tool, by clicking or with the ramp point key.
+
+        // Size, strength and falloff, in the Brush Settings card.
         // The strength and falloff show only for the tools that use them.
         settingsLabelPart = MakeCardTitle("Brush Settings")
         panel:Add(settingsLabelPart)
         Control settingsCard = MakeCard()
         panel:Add(settingsCard)
         settingsPart = settingsCard
-        sizeField = AddNumberField(settingsCard, focusArray, "Size:", "Size")
+        // Sliders with number fields. The size, strength and
+        // falloff's useful values are spread unevenly, so their tracks are
+        // spread by ratios, and each key press changes them by the factor
+        // the scene editor's own keys use.
+        sizeField = AddSliderNumber(settingsCard, focusArray, "Size:", "Size", "The brush's radius, in world units", 0.5, 64, 1.15, 2, true)
         sizePart = cast(Control, sizeField:GetParent())
-        strengthField = AddNumberField(settingsCard, focusArray, "Strength:", "Strength")
+        strengthField = AddSliderNumber(settingsCard, focusArray, "Strength:", "Strength", "How much the brush changes the ground each moment", 0.1, 50, 1.25, 2, true)
         strengthPart = cast(Control, strengthField:GetParent())
-        falloffField = AddNumberField(settingsCard, focusArray, "Falloff:", "Falloff")
+        falloffField = AddSliderNumber(settingsCard, focusArray, "Falloff:", "Falloff", "How the brush fades from its middle: 1 is a smooth fade, more keeps the effect near the middle, less spreads it toward the edge", 0.1, 10, 1.25, 2, true)
         falloffPart = cast(Control, falloffField:GetParent())
 
         // Every part is in the panel now; the ones the tool doesn't use are
@@ -212,6 +361,14 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
         partsShown:Add(paintPart)
         partsShown:Add(flattenLabelPart)
         partsShown:Add(flattenPart)
+        partsShown:Add(foliageLabelPart)
+        partsShown:Add(foliagePart)
+        partsShown:Add(foliageModeLabelPart)
+        partsShown:Add(foliageModePart)
+        partsShown:Add(waterLabelPart)
+        partsShown:Add(waterPart)
+        partsShown:Add(riverLabelPart)
+        partsShown:Add(riverPart)
         partsShown:Add(settingsLabelPart)
         partsShown:Add(settingsPart)
     end
@@ -229,14 +386,15 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
     end
 
     /*
-        Shows only the parts the chosen tool uses (step 16), and links the
+        Shows only the parts the chosen tool uses, and links the
         Tab order through them:
         - Paint: the paint layer;
         - Flatten: what it flattens to, and the height when it is a set
           height;
+        - Foliage: the asset it paints, and how to remove copies;
         - the Brush Settings: the size for every tool but the region tools,
-          and the strength and falloff for raise, lower, smooth, flatten,
-          paint and blend paint.
+          the strength and falloff for raise, lower, smooth, flatten,
+          paint and blend paint, and the strength for foliage.
         No tool shows only the tool list.
     */
     private action ShowToolParts
@@ -246,8 +404,20 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
             tool = terrain:GetToolNumber()
             flattensToStart = terrain:GetBrush():FlattensToStart()
         end
-        boolean usesSize = tool > 0 and tool not= 8 and tool not= 9
+        boolean waterTool = terrain not= undefined and (tool = terrain:FILL_WATER_TOOL or tool = terrain:PAINT_WATER_TOOL)
+        // Fill water fills the whole hollow, so it has no size.
+        // The River tool's width is the river's, set in the Water section.
+        boolean usesSize = tool > 0 and tool not= 8 and tool not= 9 and not (terrain not= undefined and (tool = terrain:FILL_WATER_TOOL or tool = terrain:RIVER_TOOL))
+        // Erode and Auto paint are strokes, so they use strength and
+        // falloff too.
         boolean usesStrength = tool = 1 or tool = 2 or tool = 3 or tool = 4 or tool = 6 or tool = 7
+            or (terrain not= undefined and (tool = terrain:ERODE_TOOL or tool = terrain:AUTO_PAINT_TOOL))
+        boolean usesFalloff = usesStrength
+        boolean foliageTool = terrain not= undefined and tool = terrain:FOLIAGE_TOOL
+        if foliageTool
+            // Strength scales the asset's density; there is no falloff.
+            usesStrength = true
+        end
 
         Array<Control> wanted
         Array<Control> chain
@@ -267,20 +437,50 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
                 chain:Add(takeButton)
             end
         end
+        if waterTool
+            wanted:Add(waterLabelPart)
+            wanted:Add(waterPart)
+            ChainControl(chain, waterDepthField)
+            if tool = terrain:FILL_WATER_TOOL
+                chain:Add(waterFillGroup)
+            end
+        end
+        // Only Fill water has the fill choice.
+        ShowLine(waterFillLine, terrain not= undefined and tool = terrain:FILL_WATER_TOOL)
+        // Finish river and Stop, while a river is drawn.
+        if terrain not= undefined and tool = terrain:RIVER_TOOL and GetSceneEditor() not= undefined and GetSceneEditor():IsDrawingRiver()
+            wanted:Add(riverLabelPart)
+            wanted:Add(riverPart)
+            chain:Add(finishRiverButton)
+            chain:Add(stopRiverButton)
+        end
+        if foliageTool
+            wanted:Add(foliageLabelPart)
+            wanted:Add(foliagePart)
+            wanted:Add(foliageModeLabelPart)
+            wanted:Add(foliageModePart)
+            if foliageGroup:GetSize() > 0
+                chain:Add(foliageGroup)
+            end
+            chain:Add(foliageModeGroup)
+            chain:Add(foliageNote)
+        end
         // Inside their cards, the lines a tool doesn't use are hidden.
         ShowLine(flattenHeightPart, not flattensToStart)
         ShowLine(takeHeightPart, not flattensToStart)
         if usesSize
             wanted:Add(settingsLabelPart)
             wanted:Add(settingsPart)
-            chain:Add(sizeField)
+            ChainControl(chain, sizeField)
         end
         if usesStrength
-            chain:Add(strengthField)
-            chain:Add(falloffField)
+            ChainControl(chain, strengthField)
+        end
+        if usesFalloff
+            ChainControl(chain, falloffField)
         end
         ShowLine(strengthPart, usesStrength)
-        ShowLine(falloffPart, usesStrength)
+        ShowLine(falloffPart, usesFalloff)
 
         boolean same = wanted:GetSize() = partsShown:GetSize()
         integer i = 0
@@ -353,6 +553,24 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
     end
 
     /*
+        Adds a radio button to a group on a row of its own, for choices whose
+        names are too long to go two to a row.
+    */
+    private action AddFullWidthChoice(ButtonGroup group, text name, text description)
+        RadioButton button
+        button:SetName(name)
+        button:SetDescription(description)
+        group:AddToGrouping(button)
+        FlowLayout layout
+        Control cell
+        cell:SetLayout(layout)
+        cell:SetPercentageWidth(1.0)
+        cell:SetVerticalLayoutMode(cell:FIT_CONTENTS)
+        cell:Add(button)
+        group:Add(cell)
+    end
+
+    /*
         Adds a button to a line.
     */
     private action AddBrushButton(Control line, text name, text description, integer kind) returns Button
@@ -378,6 +596,10 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
         end
         if kind = TAKE_HEIGHT
             GetSceneEditor():TakeTerrainFlattenHeight(terrain)
+        elseif kind = FINISH_RIVER
+            GetSceneEditor():FinishRiverDrawing()
+        elseif kind = STOP_RIVER
+            GetSceneEditor():CancelRiverDrawing()
         end
     end
 
@@ -396,6 +618,28 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
     /*
         Adds a labelled number field.
     */
+    /*
+        Adds a setting with a bounded range to a card: a label, a slider and
+        a number field, both in the Tab order. Moving the
+        slider writes the number in the field, which this section hears as
+        typing, so the brush changes as the slider moves. Returns the
+        number field; its parent is the slider field, the part to hide.
+        Spread by ratios, the step and page step are factors.
+    */
+    private action AddSliderNumber(Control card, Array<Control> focusArray, text label, text name, text description, number minimum, number maximum, number step, number pageStep, boolean byRatio) returns TextField
+        SliderField sliderField = MakeSliderField(label, name, description, minimum, maximum, step, pageStep, FIELD_LABEL_WIDTH)
+        if byRatio
+            sliderField:SetLogarithmic(true)
+            sliderField:SetDecimalPlaces(2)
+        end
+        TextField field = sliderField:GetField()
+        field:AddTextChangeListener(me)
+        card:Add(sliderField)
+        focusArray:Add(sliderField:GetSlider())
+        focusArray:Add(field)
+        return field
+    end
+
     private action AddNumberField(Control panel, Array<Control> focusArray, text label, text name) returns TextField
         FlowLayout layout
         Control container
@@ -448,8 +692,32 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
             if choice:GetButtonGroup() = flattenGroup
                 if choice:GetIndex() >= 0
                     GetSceneEditor():SetTerrainFlattenToStart(terrain, choice:GetIndex() = 0)
-                    // The height shows only for a set height (step 16).
+                    // The height shows only for a set height.
                     ShowToolParts()
+                end
+                return now
+            end
+            if choice:GetButtonGroup() = waterFillGroup
+                integer fillMode = choice:GetIndex()
+                if fillMode >= 0 and fillMode <= 1 and fillMode not= terrain:GetWaterFillMode()
+                    GetSceneEditor():SetWaterFillMode(terrain, fillMode)
+                end
+                return now
+            end
+            if choice:GetButtonGroup() = foliageModeGroup
+                integer mode = choice:GetIndex()
+                if mode >= 0 and mode <= 2 and mode not= terrain:GetFoliageBrushMode()
+                    GetSceneEditor():SetFoliageBrushMode(terrain, mode)
+                end
+                return now
+            end
+            if choice:GetButtonGroup() = foliageGroup
+                integer asset = -1
+                if choice:GetIndex() >= 0 and choice:GetIndex() < foliageOrder:GetSize()
+                    asset = foliageOrder:Get(choice:GetIndex())
+                end
+                if asset >= 0 and asset not= terrain:GetFoliageAsset()
+                    GetSceneEditor():ChooseFoliageAsset(terrain, asset)
                 end
                 return now
             end
@@ -528,12 +796,92 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
         else
             flattenGroup:GetButtonAt(1):SetToggleState(true)
         end
+        ShowFoliageAssets()
+        if terrain:GetFoliageBrushMode() >= 0 and terrain:GetFoliageBrushMode() < foliageModeGroup:GetSize()
+            foliageModeGroup:GetButtonAt(terrain:GetFoliageBrushMode()):SetToggleState(true)
+        end
+        SetFieldText(waterDepthField, terrain:GetWaterDepth())
+        waterFillGroup:GetButtonAt(terrain:GetWaterFillMode()):SetToggleState(true)
         SetFieldText(flattenHeightField, brush:GetTargetHeight())
         SetFieldText(sizeField, brush:GetSize())
         SetFieldText(strengthField, brush:GetStrength())
         SetFieldText(falloffField, brush:GetGamma())
         updating = false
         ShowToolParts()
+    end
+
+    /*
+        Shows a button for each of the terrain's foliage assets, in
+        alphabetical order of their names as the Foliage section lists them,
+        the one the Foliage tool paints chosen. The buttons
+        are made again only when the names or their order changed.
+    */
+    private action ShowFoliageAssets
+        Array<text> names
+        foliageOrder:Empty()
+        FoliageList list = terrain:GetFoliageList()
+        if list not= undefined
+            integer i = 0
+            repeat while i < list:GetAssetCount()
+                text name = list:GetAsset(i):GetName()
+                integer place = names:GetSize()
+                repeat while place > 0 and name:CompareIgnoringCase(names:Get(place - 1)) < 0
+                    place = place - 1
+                end
+                names:Add(place, name)
+                foliageOrder:Add(place, i)
+                i = i + 1
+            end
+        end
+        boolean same = names:GetSize() = foliageNames:GetSize()
+        integer index = 0
+        repeat while same and index < names:GetSize()
+            if names:Get(index) not= foliageNames:Get(index)
+                same = false
+            end
+            index = index + 1
+        end
+        if not same
+            Array<ToggleButton> old = foliageGroup:GetButtons()
+            Array<ToggleButton> copies
+            index = 0
+            repeat while index < old:GetSize()
+                copies:Add(old:Get(index))
+                index = index + 1
+            end
+            index = 0
+            repeat while index < copies:GetSize()
+                foliageGroup:RemoveFromGrouping(copies:Get(index))
+                index = index + 1
+            end
+            foliageGroup:Empty()
+            foliageNames:Empty()
+            index = 0
+            repeat while index < names:GetSize()
+                RadioButton button
+                button:SetName(names:Get(index))
+                foliageGroup:AddToGrouping(button)
+                AddHalfWidth(foliageGroup, button)
+                foliageNames:Add(names:Get(index))
+                index = index + 1
+            end
+        end
+        if names:IsEmpty()
+            foliageNote:SetText("No foliage assets yet.")
+            foliageNote:SetDescription("Add them in the Foliage section, then choose one here.")
+        else
+            // One line, since a wrapped label draws outside its card.
+            foliageNote:SetText("Alt+L (Option+L) switches it.")
+            foliageNote:SetDescription("Painting sets where this asset grows. Strength sets how thick: the default strength or more is the asset's full density, less is sparser. To remove foliage, choose Remove this asset or Remove every asset above, or press Alt+L, Option+L on a Mac. On Windows, holding Ctrl, or Ctrl and Shift, as a stroke starts removes too.")
+            integer chosen = terrain:GetFoliageAsset()
+            integer button = 0
+            repeat while button < foliageOrder:GetSize() and button < foliageGroup:GetSize()
+                if foliageOrder:Get(button) = chosen
+                    foliageGroup:GetButtonAt(button):SetToggleState(true)
+                end
+                button = button + 1
+            end
+        end
     end
 
     /*
@@ -581,6 +929,11 @@ class TerrainBrushPropertiesDialog is PropertiesDialog
                 number value = strengthField:GetText():ParseNumber()
                 if value >= 0
                     brush:SetStrength(value)
+                end
+            elseif control:Equals(waterDepthField)
+                number value = waterDepthField:GetText():ParseNumber()
+                if value > 0
+                    terrain:SetWaterDepth(value)
                 end
             elseif control:Equals(falloffField)
                 number value = falloffField:GetText():ParseNumber()

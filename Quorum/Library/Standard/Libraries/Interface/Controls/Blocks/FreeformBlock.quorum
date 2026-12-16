@@ -2,7 +2,7 @@ package Libraries.Interface.Controls.Blocks
 
 use Libraries.Interface.Controls.Blocks.EditRegion
 use Libraries.Interface.Options.BlockOptionConstants
-use Libraries.Interface.Controls.Layouts.SingleLineBlockLayout
+use Libraries.Interface.Layouts.SingleLineBlockLayout
 use Libraries.Interface.Events.TextInputEvent
 use Libraries.Interface.Events.FocusEvent
 use Libraries.Language.Compile.Parsing.QuorumParser
@@ -36,6 +36,9 @@ class FreeformBlock is SingleLineBlock
     FreeformBlockListener blockListener
     EditBox editRegion = undefined
     boolean addedCode = false
+    // The edit manager a shortcut's undo group was started in, kept so the
+    // group can be ended even after this block has left the editor.
+    BlockEditManager undoManager = undefined
     boolean allowShortcuts = true
     // helper fields for parsing
     boolean isEmpty = true
@@ -168,7 +171,10 @@ class FreeformBlock is SingleLineBlock
         addedCode = true
         CodeEditor editor = cast(CodeEditor, GetBlockEnvironment())
         BlockEditManager editManager = editor:GetBlockEditManager()
-        editManager:SetSpecialAction(true)
+        undoManager = editManager
+        // The block's text, as BlockInsertEdit finds an edit region's place.
+        integer start = GetStartIndex() + editRegion:GetStartIndex()
+        editManager:StartShortcutGroup(start, editRegion:GetSize())
     end
 
     private action EndUndo()
@@ -177,10 +183,24 @@ class FreeformBlock is SingleLineBlock
             // means you cant paste a bunch of white space in but whether that's neccessary is questionable
             code = code:Trim()
             editRegion:SetText(code)
-            CodeEditor editor = cast(CodeEditor, GetBlockEnvironment())
-            BlockEditManager editManager = editor:GetBlockEditManager()
-            editManager:SetSpecialAction(false)
+            CloseUndo()
         end
+    end
+
+    /*
+        Ends a shortcut's undo group, if one is open, exactly once. Left
+        open, the group swallowed every later edit, so a single Undo took
+        back everything since the shortcut was typed.
+    */
+    private action CloseUndo()
+        if not addedCode
+            return now
+        end
+        addedCode = false
+        if undoManager not= undefined
+            undoManager:SetSpecialAction(false)
+        end
+        undoManager = undefined
     end
 
     private action SetErrorVisual()
@@ -198,6 +218,14 @@ class FreeformBlock is SingleLineBlock
     If a suitable block is found, it will replace this FreeformBlock in the editor.
     */
     action ParseToBlock
+        ParseSteps()
+        // However the parse ended (converted, replaced the code, failed or
+        // stopped early), a shortcut's undo group ends here, so it holds the
+        // shortcut and its conversion and nothing typed after.
+        CloseUndo()
+    end
+
+    private action ParseSteps
         check
             // Don't try to parse this if it's not in the CodeEditor anymore.
             if not IsInEditorTree()

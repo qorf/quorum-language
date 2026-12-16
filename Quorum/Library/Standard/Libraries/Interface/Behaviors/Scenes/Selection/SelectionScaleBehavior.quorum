@@ -51,9 +51,14 @@ class SelectionScaleBehavior is Behavior
             item:Scale(scale)
 
             // A terrain's highlight says what happened itself: it sizes the
-            // brush, or says a terrain isn't scaled (step 7).
+            // brush, or says a terrain isn't scaled.
             if item is TerrainSelectionHighlight
                 return now
+            end
+
+            // The rest of a group selection is scaled by the same amount.
+            if item:GetSceneEditor() not= undefined
+                item:GetSceneEditor():ScaleOtherSelectedItems(item, scale:GetX(), scale:GetY(), scale:GetZ())
             end
 
             // Temporary output while developing.
@@ -77,6 +82,10 @@ class SelectionScaleBehavior is Behavior
         elseif event:GetItem() is EditorItem2D
             EditorItem2D item = cast(EditorItem2D, event:GetItem())
             item:Scale(scale:GetX(), scale:GetY())
+            // The rest of a group selection is scaled by the same amount.
+            if item:GetSceneEditor() not= undefined
+                item:GetSceneEditor():ScaleOtherSelectedItems(item, scale:GetX(), scale:GetY(), scale:GetZ())
+            end
 
             // Temporary output while developing.
             if (scale:GetX() > 1 and scale:GetY() > 1)

@@ -1,0 +1,170 @@
+package Libraries.Compute.Statistics.Decisions.Results.Ranks
+
+use Libraries.Compute.Statistics.Decisions.Reporting.PsychologyFormatting
+use Libraries.Containers.Array
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+use Libraries.Compute.Statistics.Decisions.Results.Parts.Descriptives
+use Libraries.Compute.Statistics.Decisions.Results.TestResult
+
+/*
+    The CompareTwoRankedMeansResult class is the result of the Mann-Whitney
+    U test (the Wilcoxon rank-sum test).
+
+    The Mann-Whitney U test: whether one of two independent groups tends to
+    rank higher. From CompareMeans:CompareTwoRankedMeans; the groups have
+    their medians and sizes.
+
+    The model's significance: U and its two-sided p-value (normal
+    approximation, as the standard library computes it).
+
+    A TestResultListener receives it in VisitCompareTwoRankedMeans.
+
+    How a design leads here:
+        - the variables: a ranked output (or a numerical output with the
+          test's Nonparametric), so Choose picks a comparison of ranks
+          (COMPARE_RANKED_MEANS);
+        - the design: one categorical input;
+        - the data: the input has two groups: the Mann-Whitney U test.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Ranks.CompareTwoRankedMeansResult
+
+    // an imaginary study's data: Group has two groups; Rating is ranked
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:AddCategoricalInput("Group")
+    design:AddRankedOutput("Rating")
+    TestResult result = design:Run(frame)
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareTwoRankedMeansResult mannWhitney = cast(CompareTwoRankedMeansResult, result)
+    output "U = " + mannWhitney:GetStatistic() + ", Rosenthal's r " + mannWhitney:GetRosenthalR()
+*/
+class CompareTwoRankedMeansResult is TestResult
+    number rosenthalR = 0
+    Array<Descriptives> groups
+    text firstName = ""
+    number firstU = 0
+    number firstSize = 0
+    number secondSize = 0
+    number tieCorrectionSum = 0
+    number continuityCorrection = 0.5
+
+    on create
+        number notANumber = 0
+        notANumber = notANumber:GetNotANumberValue()
+        rosenthalR = notANumber
+    end
+
+    /*
+        Sets what a one-sided test needs, from the standard library: a
+        group's name and its U (the number of pairs in which its value is the
+        larger, ties counting a half: its rank sum minus n(n + 1) / 2), both
+        groups' sizes (that group's first), the sum of t cubed minus t over
+        the groups of tied ranks, and the continuity correction's size.
+    */
+    action SetUInformation(text name, number u, number size, number otherSize, number tieSum, number correction)
+        firstName = name
+        firstU = u
+        firstSize = size
+        secondSize = otherSize
+        tieCorrectionSum = tieSum
+        continuityCorrection = correction
+    end
+
+    /* Returns the group whose U GetGroupU gives, or an empty text. */
+    action GetUGroup returns text
+        return firstName
+    end
+
+    /* Returns GetUGroup's U: its rank sum minus n(n + 1) / 2. */
+    action GetGroupU returns number
+        return firstU
+    end
+
+    /* Returns GetUGroup's size. */
+    action GetUGroupSize returns number
+        return firstSize
+    end
+
+    /* Returns the other group's size. */
+    action GetOtherGroupSize returns number
+        return secondSize
+    end
+
+    /* Returns the sum of t cubed minus t over the groups of tied ranks. */
+    action GetTieCorrectionSum returns number
+        return tieCorrectionSum
+    end
+
+    /* Returns the size of the continuity correction: 0.5, or 0. */
+    action GetContinuityCorrection returns number
+        return continuityCorrection
+    end
+
+    action SetRosenthalR(number value)
+        rosenthalR = value
+    end
+
+    /* Returns Rosenthal's r, or NaN. */
+    action GetRosenthalR returns number
+        return rosenthalR
+    end
+
+    action AddGroup(Descriptives group)
+        groups:Add(group)
+    end
+
+    /* Returns the groups compared, with what the standard library gave for each (sizes, means, medians). */
+    action GetGroups returns Array<Descriptives>
+        return groups
+    end
+
+    /* Returns the Mann-Whitney U test in APA style: the groups' medians, U, p and r (no standard interval). */
+    action ReportTest returns text
+        PsychologyFormatting apa
+        if not HasModelSignificance()
+            return ""
+        end
+        Array<Descriptives> groupList = GetGroups()
+        text sentence = "The ranks of " + GetOutcome()
+        if groupList:GetSize() >= 2
+            Descriptives high = groupList:Get(0)
+            Descriptives low = groupList:Get(1)
+            if low:GetMedian() > high:GetMedian()
+                high = groupList:Get(1)
+                low = groupList:Get(0)
+            end
+            text highText = high:GetName() + " (Mdn = " + apa:Fixed(high:GetMedian(), 2) + ")"
+            text lowText = low:GetName() + " (Mdn = " + apa:Fixed(low:GetMedian(), 2) + ")"
+            if apa:IsSignificant(GetModelSignificance())
+                sentence = sentence + " were significantly higher for " + highText + " than for " + lowText
+            else
+                sentence = sentence + " did not differ significantly between " + highText + " and " + lowText
+            end
+        end
+        sentence = sentence + ", U = " + apa:Fixed(GetStatistic(), 2) + ", " + apa:Probability(GetModelSignificance())
+        number r = GetRosenthalR()
+        if r = r
+            if r < 0
+                r = -r
+            end
+            sentence = sentence + ", r = " + apa:Proportion(r)
+        end
+        return sentence + "."
+    end
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Mann-Whitney U test"
+    end
+
+    /* Calls the listener's VisitCompareTwoRankedMeans. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareTwoRankedMeans(me)
+    end
+end

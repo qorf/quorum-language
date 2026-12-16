@@ -1,0 +1,317 @@
+package Libraries.Data.Containers
+
+use Libraries.Containers.Number64BitArray
+use Libraries.Language.Errors.InvalidArgumentError
+use Libraries.Language.Errors.InvalidLocationError
+
+/*
+The NumberBuffer class is a list of numbers that grows as items are added. The
+items are kept in a Number64BitArray, so reading or writing one doesn't create
+an object for it. It has the same action names as Array: Add, Get, Set,
+GetSize, SetSize, RemoveAt and Empty.
+
+The buffer keeps its own count of items and room for more. A new buffer has
+no room until its first item, then room for 4, and the room doubles when it
+fills. Empty sets the count to 0 and keeps the room, so a buffer that is
+filled and emptied again and again doesn't need new memory each time.
+
+Attribute: Example
+
+    use Libraries.Data.Containers.NumberBuffer
+
+    class Main
+        action Main
+            NumberBuffer xs
+            xs:Add(1.5)
+            xs:Add(2.5)
+            xs:Set(0, 3.0)
+            output xs:Get(0) + xs:Get(1)      // 5.5
+            output xs:GetSize()               // 2
+            xs:Empty()
+            output xs:GetSize()               // 0
+        end
+    end
+*/
+class NumberBuffer
+    Number64BitArray items
+    integer capacity = 0
+    integer count = 0
+
+    /*
+    Adds a number to the end.
+
+    Attribute: Parameter value The number to add.
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+
+        NumberBuffer xs
+        xs:Add(4.2)
+    */
+    action Add(number value)
+        if count = capacity
+            Reserve(count + 1)
+        end
+        items:Set(count, value)
+        count = count + 1
+    end
+
+    /*
+    Inserts a number at a location, moving the items from there on up by one.
+    The location can be GetSize(), which adds to the end.
+
+    Attribute: Parameter location Where the number goes, from 0 to GetSize().
+    Attribute: Parameter value The number to insert.
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+
+        NumberBuffer xs
+        xs:Add(1)
+        xs:Add(3)
+        xs:Add(1, 2)        // 1, 2, 3
+    */
+    action Add(integer location, number value)
+        if location < 0 or location > count
+            Fail(location)
+        end
+        if count = capacity
+            Reserve(count + 1)
+        end
+        integer i = count
+        repeat while i > location
+            items:Set(i, items:Get(i - 1))
+            i = i - 1
+        end
+        items:Set(location, value)
+        count = count + 1
+    end
+
+    /*
+    Returns the number at a location.
+
+    Attribute: Parameter location From 0 to GetSize() - 1.
+    Attribute: Returns The number stored there.
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+
+        NumberBuffer xs
+        xs:Add(7.5)
+        number first = xs:Get(0)
+    */
+    action Get(integer location) returns number
+        if location < 0 or location >= count
+            Fail(location)
+        end
+        return items:Get(location)
+    end
+
+    /*
+    Replaces the number at a location.
+
+    Attribute: Parameter location From 0 to GetSize() - 1.
+    Attribute: Parameter value The new number.
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+
+        NumberBuffer xs
+        xs:Add(7.5)
+        xs:Set(0, 8.0)
+    */
+    action Set(integer location, number value)
+        if location < 0 or location >= count
+            Fail(location)
+        end
+        items:Set(location, value)
+    end
+
+    /*
+    Removes the number at a location, moving the items after it down by one.
+
+    Attribute: Parameter location From 0 to GetSize() - 1.
+    Attribute: Returns The number that was removed.
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+
+        NumberBuffer xs
+        xs:Add(1)
+        xs:Add(2)
+        number last = xs:RemoveAt(xs:GetSize() - 1)     // 2
+    */
+    action RemoveAt(integer location) returns number
+        if location < 0 or location >= count
+            Fail(location)
+        end
+        number removed = items:Get(location)
+        integer i = location + 1
+        repeat while i < count
+            items:Set(i - 1, items:Get(i))
+            i = i + 1
+        end
+        count = count - 1
+        return removed
+    end
+
+    /*
+    The number of items.
+
+    Attribute: Returns How many numbers the buffer holds.
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+
+        NumberBuffer xs
+        output xs:GetSize()     // 0
+    */
+    action GetSize returns integer
+        return count
+    end
+
+    /*
+    Makes the buffer hold exactly size items. Items past the old end are 0.
+
+    Attribute: Parameter size The new number of items.
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+
+        NumberBuffer xs
+        xs:SetSize(3)
+        xs:Set(2, 9.0)      // 0, 0, 9
+    */
+    action SetSize(integer size)
+        if size < 0
+            Fail(size)
+        end
+        Reserve(size)
+        // Empty keeps old values in memory, so clear the slots being reused
+        if size > count
+            items:Fill(count, size, 0.0)
+        end
+        count = size
+    end
+
+    /*
+    Replaces all locations with the number value.
+
+    Attribute: Parameter value The new number.
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+
+        NumberBuffer ids
+        ids:SetSize(3)
+        ids:Fill(1) // 1, 1, 1
+    */
+    action Fill(number value)
+        // a buffer that never held anything has no memory to fill yet
+        if items:GetSize() > 0
+            items:Fill(value)
+        end
+    end
+
+    /*
+    Replaces all locations in the range with the number value.
+    The range is inclusive of the beginning and exclusive of the end,
+    and the range beginning must be less than the range end and within
+    the range of the array.
+
+    Attribute: Parameter from The start of the range.
+
+    Attribute: Parameter to The end of the range.
+
+    Attribute: Parameter value The new number.
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+
+        NumberBuffer xs
+        xs:SetSize(3)
+        xs:Fill(0, 2, 0.5)     // 0.5, 0.5, 0
+    */
+    action Fill(integer from, integer to, number value)
+        if from < 0
+            Fail(from)
+        end
+        if to > count
+            Fail(to)
+        end
+        if (from >= to)
+            InvalidArgumentError error
+            alert(error)
+        end
+
+        items:Fill(from, to, value)
+    end
+
+    /*
+    Removes every item. The memory is kept for the next items, so nothing is
+    allocated until the buffer grows past its largest size so far.
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+
+        NumberBuffer xs
+        xs:Add(1)
+        xs:Empty()
+        output xs:GetSize()     // 0
+    */
+    action Empty
+        count = 0
+    end
+
+    /*
+    Makes room for at least size items without growing again. Useful before
+    adding many items whose total is known.
+
+    Attribute: Parameter size How many items there must be room for.
+
+    Attribute: Example
+
+        use Libraries.Data.Containers.NumberBuffer
+
+        NumberBuffer xs
+        xs:Reserve(1000)
+    */
+    action Reserve(integer size)
+        if size <= capacity
+            return now
+        end
+        integer grown = capacity * 2
+        if grown < 4
+            grown = 4
+        end
+        if grown < size
+            grown = size
+        end
+        // a larger array, with the items copied into it
+        Number64BitArray bigger
+        bigger:SetSize(grown)
+        integer i = 0
+        repeat while i < count
+            bigger:Set(i, items:Get(i))
+            i = i + 1
+        end
+        items = bigger
+        capacity = grown
+    end
+
+    private action Fail(integer location)
+        InvalidLocationError error
+        error:RegenerateMessageWithIndexAndSize(location, count)
+        alert(error)
+    end
+end

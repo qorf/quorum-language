@@ -19,7 +19,7 @@ For a terrain model, the shader reads three things:
    - Plain textures: its red, green, blue and alpha bytes are the places
      of the red, green, blue and alpha textures in the global texture
      array.
-   - Texture sets (library item 24), marked by an alpha byte of 255: its
+   - Texture sets, marked by an alpha byte of 255: its
      red byte is the place of the layer table, a 4 by 1 texture with one
      pixel per layer (see WorldTerrain's CheckLayerTableReady), and its
      green byte is how softly layers blend by height. Each layer then has
@@ -32,9 +32,10 @@ For a terrain model, the shader reads three things:
    so they tile evenly and line up across regions. The layer repeat is how
    many world units one tile covers.
 
-The outputs are the same four the default shader writes for the deferred
-lighting pass: position, color, normal, and ambient occlusion, roughness
-and metallic, so lighting and shadows work as they do for any model.
+The outputs are the same five the default shader writes for the deferred
+lighting pass: position, color, normal, ambient occlusion, roughness and
+metallic, and emissive light (none, for terrain), so lighting and shadows
+work as they do for any model.
 
 Height blending is Terrain3D's idea: where layers meet, each point shows the
 layer that stands highest there, its height map plus its weight, so stones
@@ -112,6 +113,24 @@ class TerrainSplatFragmentShader is Shader
 // How many world units one tile of each ground texture covers.
 const float LAYER_REPEAT = " + tileText + ";
 
+// The 3D camera uniform; whether lighting is linear, the camera's
+// position, and the grid drawn over terrain (VulkanPainter3D's
+// SetTerrainGrid: its unit, 0 for none, fade distance and strength) are
+// used here.
+layout(set = 0, binding = 0) uniform Camera
+{
+    mat4 projectionViewMatrix;
+    vec3 cameraPosition;
+    float time;
+    vec2 screenSize;
+    float nearPlane;
+    float farPlane;
+    float linearLighting;
+    float gridUnit;
+    float gridFade;
+    float gridStrength;
+} camera;
+
 layout(set = 0, binding = 1) uniform sampler immutableSampler;
 layout(set = 1, binding = 0) uniform texture2D globalTextures[];
 
@@ -148,6 +167,8 @@ layout (location = 0) out vec4 outputPosition;
 layout (location = 1) out vec4 outputColor;
 layout (location = 2) out vec4 outputNormal;
 layout (location = 3) out vec4 outputPBR;
+// The light a surface gives off. Terrain gives none.
+layout (location = 4) out vec4 outputEmissive;
 
 vec3 calculateNormal(Material material, mat3 tanBitanNormal, vec2 textCoords)
 {
@@ -168,7 +189,7 @@ vec4 sampleGlobalTexture(uint index, vec2 coordinates)
 
 // Reads a texture with the rates its coordinates change across the screen
 // given, so the right mip level is chosen even inside a branch that differs
-// from pixel to pixel (library item 25).
+// from pixel to pixel.
 vec4 sampleGlobalTextureGrad(uint index, vec2 coordinates, vec2 changeX, vec2 changeY)
 {
     return textureGrad(nonuniformEXT(sampler2D(globalTextures[index], immutableSampler)), coordinates, changeX, changeY);
@@ -282,7 +303,7 @@ void splatTextureSets(Material material, vec4 weights, uvec4 overrideBytes)
         {
             vec3 unpacked = normalRoughness[i].rgb * 2.0 - 1.0;
             // Terrain3D's packing: the normal's length carries ambient
-            // occlusion, as in the default shader (library item 24).
+            // occlusion, as in the default shader.
             layerOcclusion = clamp(length(unpacked) * 2.0 - 1.0, 0.0, 1.0);
             layerNormal = normalize(unpacked);
         }
@@ -344,17 +365,57 @@ void splatTerrain(Material material)
     outputPBR = vec4(1.0, material.roughness, 0.0, 1.0);
 }
 
+// The color written, as pictures store it (sRGB), turned into an amount of
+// light for linear lighting. Alpha is left alone.
+void decodeOutputColor()
+{
+	if (camera.linearLighting < 0.5)
+		return;
+	vec3 c = clamp(outputColor.rgb, 0.0, 1.0);
+	vec3 low = c / 12.92;
+	vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
+	outputColor.rgb = mix(high, low, vec3(lessThanEqual(c, vec3(0.04045))));
+}
+
+// The grid over the ground, such as the scene editor's: lines about a pixel
+// and a half wide on every multiple of the unit in x and z. They lie on the
+// ground, so they follow its hills. They fade out with distance from the
+// camera, and where squares get too small on screen to tell apart, so far
+// ground doesn't shimmer. They are lightened color plus a little light of
+// their own, so they show in shadow too.
+void applyTerrainGrid()
+{
+    if (camera.gridUnit <= 0.0 || camera.gridStrength <= 0.0)
+        return;
+    vec2 cell = v_position.xz / camera.gridUnit;
+    vec2 width = max(fwidth(cell), vec2(0.00001));
+    vec2 toLine = abs(fract(cell - 0.5) - 0.5) / (width * 1.5);
+    float line = 1.0 - min(min(toLine.x, toLine.y), 1.0);
+    float crowding = 1.0 - smoothstep(0.12, 0.35, max(width.x, width.y));
+    float away = distance(v_position.xyz, camera.cameraPosition);
+    float fade = 1.0 - smoothstep(camera.gridFade * 0.35, camera.gridFade, away);
+    float amount = line * crowding * fade * camera.gridStrength;
+    outputColor.rgb = mix(outputColor.rgb, vec3(1.0), amount);
+    outputEmissive = vec4(vec3(amount * 0.3), 0.0);
+}
+
 void main()
 {
    Instances instances = pushConstants.instances;
-   InstanceData instanceData = instances.data[v_entityID];
+   // Read the instance's fields straight from the buffer: some drivers (AMD's
+   // Windows driver, 2.0.279) drop the upper 32 bits of buffer references when
+   // a struct holding them is copied into a local, so its reads go nowhere.
+#define instanceData (instances.data[v_entityID])
    Materials materials = instanceData.materials;
    Material material = materials.data;
+   outputEmissive = vec4(0.0);
 
    // Terrain is marked by a negative metallic value.
    if (material.metallic < 0.0)
    {
        splatTerrain(material);
+       applyTerrainGrid();
+       decodeOutputColor();
        return;
    }
 
@@ -398,8 +459,9 @@ void main()
         metallicFactor = material.metallic;
     }
 
-	// The first channel is ambient occlusion (library item 24): 1 for none.
+	// The first channel is ambient occlusion: 1 for none.
 	outputPBR = vec4(1.0, roughnessFactor, metallicFactor, 1.0);
+	decodeOutputColor();
 
 }"
         )

@@ -1,0 +1,60 @@
+package Libraries.Compute.Statistics.Decisions.Results.Pairwise
+
+use Libraries.Compute.Statistics.Decisions.TestResultListener
+
+/*
+    The CompareRelatedRankedMeansPairwiseResult class is the result of the
+    Nemenyi test after a Friedman test.
+
+    Nemenyi's test after a Friedman test, with the studentized range
+    (CorrectForEveryPair, repeated measures). From CompareMeansPairwise
+    with Ranked.
+
+    The model's significance: none: pairwise comparisons are many tests with
+    no overall one, so HasModelSignificance is false.
+
+    A TestResultListener receives it in VisitCompareRelatedRankedMeansPairwise.
+
+    How a design leads here:
+        - the design: a ranked output (or a numerical output with
+          Nonparametric), and a repeated input (with SetSubjectIdentifier)
+          with three or more levels;
+        - the kind: GetPairwiseTest (PreparedTest's COMPARE_PAIRWISE),
+          or the comparison's own sequence, where the pairwise comparisons
+          run after it (its GetAfter) unless IncludePairwise(false);
+        - the options: the pairwise approach not set (CorrectForEveryPair):
+          Nemenyi's test, as after a Friedman test.
+
+    Attribute: Example
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Compute.Statistics.Decisions.ModelDesign
+    use Libraries.Compute.Statistics.Decisions.Results.TestResult
+    use Libraries.Compute.Statistics.Decisions.Results.Pairwise.CompareRelatedRankedMeansPairwiseResult
+    use Libraries.Compute.Statistics.Decisions.Results.Parts.PairwiseComparison
+
+    // an imaginary study's data: each Person rated in three Sessions; Rating is ranked
+    DataFrame frame
+    frame:Load("Data/ImaginaryStudy.csv")
+    ModelDesign design
+    design:SetSubjectIdentifier("Person")
+    design:AddRepeatedInput("Session")
+    design:AddRankedOutput("Rating")
+    TestResult result = design:GetPairwiseTest(frame):Run()
+    // the trace back: the test the design chose, and why
+    output result:GetChoice():ToText()
+    CompareRelatedRankedMeansPairwiseResult pairs = cast(CompareRelatedRankedMeansPairwiseResult, result)
+    PairwiseComparison pair = pairs:GetPairs():Get(0)
+    output pair:GetFirst() + " and " + pair:GetSecond() + ": " + pair:GetStatistic()
+*/
+class CompareRelatedRankedMeansPairwiseResult is ComparePairwiseResult
+
+    /* Returns the test's name as the formal summary writes it. */
+    action GetReportName returns text
+        return "Nemenyi's test"
+    end
+
+    /* Calls the listener's VisitCompareRelatedRankedMeansPairwise. */
+    action Visit(TestResultListener listener)
+        listener:VisitCompareRelatedRankedMeansPairwise(me)
+    end
+end

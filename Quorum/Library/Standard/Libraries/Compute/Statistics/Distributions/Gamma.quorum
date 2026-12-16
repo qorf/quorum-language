@@ -188,9 +188,12 @@ class Gamma
             end
         else
             number y = absX + LANCZOS_G + 0.5
-            number gammaAbs = SQRT_TWO_PI / absX *
-                math:RaiseToPower(y, absX + 0.5) *
-                math:RaiseNaturalNumberToPower(-y) * Lanczos(absX)
+            // y^(x + 1/2) alone overflows from x = 141.73, while Gamma(x)
+            // itself is finite up to x = 171.62. Its square root, multiplied
+            // in twice with e^(-y) between, keeps every step finite.
+            number halfPower = math:RaiseToPower(y, 0.5 * (absX + 0.5))
+            number gammaAbs = SQRT_TWO_PI / absX * halfPower *
+                math:RaiseNaturalNumberToPower(-y) * halfPower * Lanczos(absX)
 
             if x > 0.0
                 ret  = gammaAbs

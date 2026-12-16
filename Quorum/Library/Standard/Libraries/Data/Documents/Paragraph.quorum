@@ -1,0 +1,116 @@
+package Libraries.Data.Documents
+
+/*
+    Paragraph holds one paragraph of text. Its children are inline nodes:
+    text, and the styles, links and pictures around it.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    Paragraph paragraph
+    PlainText words
+    words:SetValue("Quorum reads rich text.")
+    paragraph:Add(words)
+*/
+class Paragraph is DocumentNode
+    integer alignment = 0
+
+    /*
+        Returns how the paragraph's lines line up: a value from
+        RichTextConstants, ALIGN_NONE (the reader's default), ALIGN_LEFT,
+        ALIGN_CENTER, ALIGN_RIGHT or ALIGN_JUSTIFY.
+
+        Attribute: Returns The value.
+    */
+    action GetAlignment returns integer
+        return alignment
+    end
+
+    /*
+        Sets how the paragraph's lines line up: a value from
+        RichTextConstants, ALIGN_NONE, ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT
+        or ALIGN_JUSTIFY.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetAlignment(integer newValue)
+        alignment = newValue
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterParagraph(me)
+            WalkChildren(listener)
+        end
+        listener:ExitParagraph(me)
+    end
+
+    /*
+        Returns true if the paragraph holds a picture and nothing else, as
+        a picture on its own line does. Formats show such a paragraph as the
+        picture alone, without the spacing of a line of text.
+
+        Attribute: Returns Whether the paragraph holds only a picture.
+    */
+    action HoldsOnlyPicture returns boolean
+        return GetChildCount() = 1 and GetChild(0) is Image
+    end
+
+    /*
+        Returns PARAGRAPH from RichTextConstants, the kind of every Paragraph.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:PARAGRAPH
+    end
+
+    /*
+        Returns "Paragraph", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "Paragraph"
+    end
+
+    /*
+        Returns true, since a paragraph is a block.
+
+        Attribute: Returns True.
+    */
+    action IsBlock returns boolean
+        return true
+    end
+
+    /*
+        Returns Paragraph, followed by its alignment when it is not 0.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        if alignment not= 0
+            return "Paragraph alignment=" + alignment
+        end
+        return "Paragraph"
+    end
+
+    /*
+        Returns a copy of this Paragraph and everything inside it: a new Paragraph
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        Paragraph copy
+        copy:SetAlignment(alignment)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

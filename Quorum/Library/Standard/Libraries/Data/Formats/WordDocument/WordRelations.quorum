@@ -1,0 +1,227 @@
+package Libraries.Data.Formats.WordDocument
+
+use Libraries.Containers.Array
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Formats.Markup.XmlText
+
+/*
+    WordRelations keeps the relationships of a Word file being written: the
+    links from the document and the footnotes to their styles, pictures and
+    web addresses. Each relationship gets an identifier, such as rId5, that
+    the document's XML refers to.
+
+    The document always has four relationships first, to its styles,
+    numbering, footnotes and settings, so the others count from five.
+    When a Word file is written back with its origin (WordOrigin), the
+    file's own relationships are kept with their identifiers, so new ones
+    get a different start (SetIdentifierStart).
+
+    Attribute: Example
+    use Libraries.Data.Formats.WordDocument.WordRelations
+
+    WordRelations relations
+    relations:Empty()
+    output relations:Add("hyperlink", "https://quorumlanguage.com", true)
+*/
+class WordRelations
+    XmlText xml
+    WordprocessingConstants word
+    WordPartPaths paths
+    Array<text> documentLines
+    Array<text> noteLines
+    Array<text> keptLines
+    boolean writingNotes = false
+    integer count = 0
+
+    /*
+        The address every relationship type of a Word document's parts
+        starts with; the kind, such as styles or image, follows it
+        (ECMA-376 Part 1, 11.3 and 15.2).
+    */
+    constant text RELATIONSHIP_TYPES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+
+    /*
+        The address the package's relationship to its core properties
+        starts with; core-properties follows it (ECMA-376 Part 2, 11.2).
+    */
+    constant text PACKAGE_METADATA_TYPES = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/"
+
+    /*
+        The root element of a relationships part, which holds its
+        Relationship elements (ECMA-376 Part 2, 9.3.2).
+    */
+    constant text ELEMENT_RELATIONSHIPS = "Relationships"
+
+    /*
+        The document's fixed relationships, which come first: styles,
+        numbering, footnotes and settings, numbered 1 to 4. Added ones count
+        on from FIXED_DOCUMENT_RELATIONS.
+    */
+    constant integer STYLES_RELATION_NUMBER = 1
+    constant integer NUMBERING_RELATION_NUMBER = 2
+    constant integer FOOTNOTES_RELATION_NUMBER = 3
+    constant integer SETTINGS_RELATION_NUMBER = 4
+    constant integer FIXED_DOCUMENT_RELATIONS = 4
+
+    /*
+        The package's two relationships: to the main document part and to
+        the core properties.
+    */
+    constant integer MAIN_PART_RELATION_NUMBER = 1
+    constant integer CORE_PROPERTIES_RELATION_NUMBER = 2
+
+    /*
+        How relationship identifiers start, as Word writes them: rId1, rId2
+        and so on. An identifier can be any XML ID (ECMA-376 Part 2, 9.3.2).
+    */
+    constant text DEFAULT_IDENTIFIER_START = "rId"
+    text identifierStart = DEFAULT_IDENTIFIER_START
+
+    /*
+        Sets the start of every identifier, rId by default, so that new
+        relationships don't clash with kept ones.
+
+        Attribute: Parameter value The start, such as rIdQ.
+    */
+    action SetIdentifierStart(text value)
+        identifierStart = value
+    end
+
+    /*
+        Adds a relationship of the document kept from the file it was read
+        from, as its XML, with its own identifier.
+
+        Attribute: Parameter line The Relationship element.
+    */
+    action AddKept(text line)
+        keptLines:Add(line)
+    end
+
+    /*
+        Forgets every relationship, for a new file.
+    */
+    action Empty
+        documentLines:Empty()
+        noteLines:Empty()
+        keptLines:Empty()
+        identifierStart = DEFAULT_IDENTIFIER_START
+        writingNotes = false
+        count = FIXED_DOCUMENT_RELATIONS
+    end
+
+    /*
+        Sets whether relationships added now belong to the footnotes rather
+        than the document.
+
+        Attribute: Parameter value True while the footnotes are written.
+    */
+    action SetWritingNotes(boolean value)
+        writingNotes = value
+    end
+
+    /*
+        Adds a relationship and returns its identifier.
+
+        Attribute: Parameter relationType The kind, such as image or hyperlink.
+        Attribute: Parameter target The file in the package or the web address.
+        Attribute: Parameter external True for a web address.
+        Attribute: Returns The identifier, such as rId5.
+    */
+    action Add(text relationType, text target, boolean external) returns text
+        count = count + 1
+        text identifier = identifierStart + count
+        text attributes = xml:Attribute(word:RELATIONSHIP_IDENTIFIER, identifier) + xml:Attribute(word:RELATIONSHIP_TYPE, RELATIONSHIP_TYPES + relationType) + xml:Attribute(word:RELATIONSHIP_TARGET, target)
+        if external
+            attributes = attributes + xml:Attribute(word:RELATIONSHIP_TARGET_MODE, word:RELATIONSHIP_EXTERNAL)
+        end
+        text line = xml:EmptyTag(word:RELATIONSHIP_ELEMENT, attributes)
+        if writingNotes
+            noteLines:Add(line)
+        else
+            documentLines:Add(line)
+        end
+        return identifier
+    end
+
+    /*
+        Returns word/_rels/document.xml.rels.
+
+        Attribute: Returns The XML.
+    */
+    action GetDocumentRelations returns text
+        Array<text> lines
+        lines:Add(Fixed(identifierStart + STYLES_RELATION_NUMBER, RELATIONSHIP_TYPES + word:RELATION_TYPE_STYLES, paths:NameOf(word:PART_STYLES)))
+        lines:Add(Fixed(identifierStart + NUMBERING_RELATION_NUMBER, RELATIONSHIP_TYPES + word:RELATION_TYPE_NUMBERING, paths:NameOf(word:PART_NUMBERING)))
+        lines:Add(Fixed(identifierStart + FOOTNOTES_RELATION_NUMBER, RELATIONSHIP_TYPES + word:RELATION_TYPE_FOOTNOTES, paths:NameOf(word:PART_FOOTNOTES)))
+        lines:Add(Fixed(identifierStart + SETTINGS_RELATION_NUMBER, RELATIONSHIP_TYPES + word:RELATION_TYPE_SETTINGS, paths:NameOf(word:PART_SETTINGS)))
+        integer i = 0
+        repeat while i < documentLines:GetSize()
+            lines:Add(documentLines:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < keptLines:GetSize()
+            lines:Add(keptLines:Get(i))
+            i = i + 1
+        end
+        return RelationshipsFile(lines)
+    end
+
+    /*
+        Returns word/_rels/footnotes.xml.rels.
+
+        Attribute: Returns The XML.
+    */
+    action GetNoteRelations returns text
+        return RelationshipsFile(noteLines)
+    end
+
+    /*
+        Returns _rels/.rels, which points to the document and its
+        properties.
+
+        Attribute: Returns The XML.
+    */
+    action GetPackageRelations returns text
+        Array<text> lines
+        lines:Add(Fixed(DEFAULT_IDENTIFIER_START + MAIN_PART_RELATION_NUMBER, RELATIONSHIP_TYPES + word:RELATION_TYPE_OFFICE_DOCUMENT, word:PART_DOCUMENT))
+        lines:Add(Fixed(DEFAULT_IDENTIFIER_START + CORE_PROPERTIES_RELATION_NUMBER, PACKAGE_METADATA_TYPES + word:RELATION_TYPE_CORE_PROPERTIES, word:PART_CORE_PROPERTIES))
+        return RelationshipsFile(lines)
+    end
+
+    /*
+        Returns a Relationship element for one of the fixed relationships of
+        the document or the package.
+
+        Attribute: Parameter identifier The identifier, such as rId1.
+        Attribute: Parameter relationType The whole relationship type, an
+        address ending in its kind, such as styles.
+        Attribute: Parameter target The part, relative to the folder of the
+        part the relationship belongs to.
+        Attribute: Returns The XML.
+    */
+    private action Fixed(text identifier, text relationType, text target) returns text
+        text attributes = xml:Attribute(word:RELATIONSHIP_IDENTIFIER, identifier) + xml:Attribute(word:RELATIONSHIP_TYPE, relationType) + xml:Attribute(word:RELATIONSHIP_TARGET, target)
+        return xml:EmptyTag(word:RELATIONSHIP_ELEMENT, attributes)
+    end
+
+    /*
+        Returns a whole relationships part holding the Relationship
+        elements.
+
+        Attribute: Parameter lines The Relationship elements.
+        Attribute: Returns The XML.
+    */
+    private action RelationshipsFile(Array<text> lines) returns text
+        TextBuilder builder
+        builder:Append(xml:Declaration())
+        builder:Append(xml:StartTag(ELEMENT_RELATIONSHIPS, xml:DefaultNamespace(word:NAMESPACE_PACKAGE_RELATIONSHIPS)))
+        integer i = 0
+        repeat while i < lines:GetSize()
+            builder:Append(lines:Get(i))
+            i = i + 1
+        end
+        builder:Append(xml:EndTag(ELEMENT_RELATIONSHIPS))
+        return builder:ToText()
+    end
+end

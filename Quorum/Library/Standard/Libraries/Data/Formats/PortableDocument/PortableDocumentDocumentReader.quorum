@@ -1,0 +1,115 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.System.File
+use Libraries.Data.Documents.Document
+use Libraries.Data.Documents.DocumentProblem
+use Libraries.Data.Documents.DocumentReader
+use Libraries.Data.Documents.ProblemList
+
+/*
+    PortableDocumentDocumentReader reads a tagged PDF file into a Document,
+    like the readers of other formats. It reads the file's objects with
+    PortableDocumentReader, its tags with PortableDocumentStructureReader,
+    and builds the document with PortableDocumentStructureDocumentBuilder.
+
+    A PDF file holds drawn pages, not a document tree, so only its tags say
+    what its parts are. Headings become headings, every other element that
+    holds text becomes a paragraph, and each figure becomes a picture with
+    its alternate description and the image it draws. Lists and tables are
+    read as their paragraphs. A file with no tags can't be read: the
+    document is empty and GetProblems says why. To show the tags too, use
+    PortableDocumentStructureDocumentBuilder with SetTagsShown(true).
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentDocumentReader
+    use Libraries.Data.Documents.Document
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentDocumentReader reader
+    Document document = reader:Read(file)
+    output document:GetText()
+*/
+class PortableDocumentDocumentReader is DocumentReader
+    ProblemList problems
+    PortableDocumentReader fileReader = undefined
+
+    /*
+        Reads a tagged PDF file.
+
+        Attribute: Parameter file The file.
+        Attribute: Returns The document. If the file can't be read, it is empty and GetProblems says why.
+    */
+    action Read(File file) returns Document
+        PortableDocumentReader fresh
+        fileReader = fresh
+        problems:Empty()
+        if not fileReader:Read(file)
+            return Failed(fileReader:GetProblem())
+        end
+        return Build()
+    end
+
+    /*
+        Reads the bytes of a tagged PDF file.
+
+        Attribute: Parameter bytes The file's bytes.
+        Attribute: Returns The document. If the bytes can't be read, it is empty and GetProblems says why.
+    */
+    action Read(ByteArray bytes) returns Document
+        PortableDocumentReader fresh
+        fileReader = fresh
+        problems:Empty()
+        if not fileReader:Read(bytes)
+            return Failed(fileReader:GetProblem())
+        end
+        return Build()
+    end
+
+    /*
+        Returns why the last Read could not read the file, if it could not.
+
+        Attribute: Returns The problems.
+    */
+    action GetProblems returns Array<DocumentProblem>
+        return problems:GetProblems()
+    end
+
+    /*
+        Reads the file's structure tree, with each element's content, and
+        builds a Document from it. Tags are not shown in the document, and its
+        title comes from its first heading.
+
+        Attribute: Returns The document, or an empty one if the file has no
+            structure tree that can be read.
+    */
+    private action Build returns Document
+        PortableDocumentStructureReader structure
+        structure:SetContentRead(true)
+        PortableDocumentStructureTree tree = structure:Read(fileReader)
+        if tree = undefined
+            return Failed(structure:GetProblem())
+        end
+        PortableDocumentStructureDocumentBuilder builder
+        builder:SetTagsShown(false)
+        Document document = builder:Build(tree, fileReader)
+        document:SetTitleFromHeading()
+        return document
+    end
+
+    /*
+        Notes a serious problem saying why the file could not be read, and
+        gives an empty document.
+
+        Attribute: Parameter reason Why the file could not be read.
+        Attribute: Returns An empty document.
+    */
+    private action Failed(text reason) returns Document
+        problems:AddSerious("The file couldn't be read as a tagged PDF file: " + reason)
+        Document empty
+        return empty
+    end
+end

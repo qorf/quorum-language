@@ -39,10 +39,15 @@ shared class SceneProperties
     VIEWPORT
     PHYSICS
     SKYBOX (Layer3D only)
+    SKYBOX_TURN (Layer3D only, degrees about the up axis; QuincyWorld demo D3)
     */
     public constant text LAYERS = "Layers"
     public constant text VIEWPORT = "Viewport"
     public constant text SKYBOX = "Skybox"
+    public constant text SKYBOX_TURN = "Skybox Turn"
+    // False when a 3D layer lights colors as stored instead of in linear
+    // light. Saved only when off; on is the default.
+    public constant text LINEAR_LIGHTING = "Linear Lighting"
 
     /*
     Properties used for the camera in a Layer.
@@ -80,6 +85,9 @@ shared class SceneProperties
     public constant text PHYSICS = "Physics"
     public constant text ENABLED = "Enabled"
     public constant text GRAVITY = "Gravity"
+    // The scene editor's Show collision shapes checkbox, in a 3D layer's
+    // Physics. Written only when on; games ignore it.
+    public constant text SHOW_COLLISION_SHAPES = "Show Collision Shapes"
 
     /*
     The following properties are used for Items. Depending on the class of the
@@ -164,11 +172,13 @@ shared class SceneProperties
     public constant text FILE = "File"
 
     // A terrain's terrain material file, relative to the project, such as
-    // "Scenes/Materials/Terrain1.json" (step 9). Written only when the
+    // "Scenes/Materials/Terrain1.json". Written only when the
     // terrain has one.
     public constant text MATERIAL = "Material"
+    // A terrain's foliage list file.
+    public constant text FOLIAGE = "Foliage"
 
-    // A terrain's collision in games (step 13): "Full" (every region),
+    // A terrain's collision in games: "Full" (every region),
     // "Dynamic" (only near moving bodies) or "Disabled". Older scenes have
     // only "Physics Enabled", which is still written.
     public constant text COLLISION = "Collision"
@@ -177,9 +187,21 @@ shared class SceneProperties
     public constant text COLLISION_DISABLED_VALUE = "Disabled"
 
     // Whether a terrain streams its regions in games, and how near a region
-    // must be to be drawn (step 13). Written only for a streaming terrain.
+    // must be to be drawn. Written only for a streaming terrain.
     public constant text STREAMING = "Streaming"
     public constant text DRAW_RADIUS = "Draw Radius"
+
+    // How a terrain prints (TerrainItem:GetPrintChoices): an object under
+    // "Print", written only when a choice differs from the defaults. "Size"
+    // is "Fit to bed" or "Longest side"; "Longest Side" and "Base" are in
+    // millimeters; "Hills" is how many times their true height.
+    public constant text PRINT = "Print"
+    public constant text PRINT_SIZE = "Size"
+    public constant text PRINT_FIT_TO_BED_VALUE = "Fit to bed"
+    public constant text PRINT_LONGEST_SIDE_VALUE = "Longest side"
+    public constant text PRINT_LONGEST_SIDE = "Longest Side"
+    public constant text PRINT_HILLS = "Hills"
+    public constant text PRINT_BASE = "Base"
 
     /*
     The folders a scene's own files go in, inside the project. The project's
@@ -230,5 +252,25 @@ shared class SceneProperties
     public constant text LOOPING = "Looping"
     public constant text DOPPLER_ENABLED = "Doppler"
     public constant text PLAY_ON_LOAD = "Play on Load"
+
+    /*
+    A model item's controller, such as a vehicle that drives it, as one
+    block of settings (VehicleControllerSettings). A game builds it when
+    the scene loads.
+    */
+    public constant text CONTROLLER = "Controller"
+
+    /*
+    The model files added to the scene editor's palette with Custom Model,
+    each with its name, file, starting scale and description, so the
+    palette shows them again when the scene opens. Games ignore them.
+    */
+    public constant text CUSTOM_MODELS = "Custom Models"
+
+    /*
+    The names of a model's hidden parts, such as a blanket that came with a
+    car. They aren't drawn, in the editor or in games.
+    */
+    public constant text HIDDEN_PARTS = "Hidden Parts"
 
 end

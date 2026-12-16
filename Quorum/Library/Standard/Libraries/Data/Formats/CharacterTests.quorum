@@ -1,0 +1,306 @@
+package Libraries.Data.Formats
+
+use Libraries.Data.Documents.RichTextConstants
+
+/*
+    CharacterTests answers questions about single characters that readers
+    and writers ask: is it a digit, a letter, a space? Each test takes a
+    Unicode code point, as text:GetUnicodeInteger returns, or a one
+    character text. The code -1 means "past the end of the text" and is
+    none of these.
+
+    Attribute: Example
+    use Libraries.Data.Formats.CharacterTests
+
+    CharacterTests tests
+    output tests:IsDigit("7")
+*/
+class CharacterTests
+    BinaryConstants binaryConstants
+    RichTextConstants constants
+
+    /*
+        The Unicode ranges the punctuation and space tests use, by the names
+        of their Unicode blocks.
+    */
+    constant integer LATIN_1_PUNCTUATION_START = 161
+    constant integer LATIN_1_PUNCTUATION_END = 191
+    constant integer MULTIPLICATION_SIGN = 215
+    constant integer DIVISION_SIGN = 247
+    constant integer OGHAM_SPACE_MARK = 5760
+    constant integer GENERAL_SPACES_START = 8192
+    constant integer GENERAL_SPACES_END = 8202
+    constant integer DASHES_AND_QUOTES_START = 8208
+    constant integer DASHES_AND_QUOTES_END = 8231
+    constant integer NARROW_NO_BREAK_SPACE = 8239
+    constant integer GENERAL_PUNCTUATION_START = 8240
+    constant integer GENERAL_PUNCTUATION_END = 8286
+    constant integer MEDIUM_MATHEMATICAL_SPACE = 8287
+    constant integer CURRENCY_SYMBOLS_START = 8352
+    constant integer CURRENCY_SYMBOLS_END = 8399
+    constant integer IDEOGRAPHIC_SPACE = 12288
+    constant integer CJK_PUNCTUATION_START = 12289
+    constant integer CJK_PUNCTUATION_END = 12319
+    constant integer FULL_WIDTH_PUNCTUATION_START = 65281
+    constant integer FULL_WIDTH_PUNCTUATION_END = 65295
+
+    /*
+        Returns true for the decimal digits 0 to 9.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns Whether the character is a digit.
+
+        Attribute: Example
+        use Libraries.Data.Formats.CharacterTests
+
+        CharacterTests tests
+        text value = "42"
+        output tests:IsDigit(value:GetUnicodeInteger(0))
+    */
+    action IsDigit(integer code) returns boolean
+        return code >= constants:CODE_ZERO and code <= constants:CODE_NINE
+    end
+
+    /*
+        Returns true if a one character text is a decimal digit, 0 to 9.
+
+        Attribute: Parameter character The character to test.
+        Attribute: Returns Whether the character is a digit.
+
+        Attribute: Example
+        use Libraries.Data.Formats.CharacterTests
+
+        CharacterTests tests
+        output tests:IsDigit("7")
+    */
+    action IsDigit(text character) returns boolean
+        return IsDigit(CodeOf(character))
+    end
+
+    /*
+        Returns true for A to F and a to f as well as the digits.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns Whether the character is a hexadecimal digit.
+    */
+    action IsHexDigit(integer code) returns boolean
+        return IsDigit(code) or (code >= constants:CODE_UPPER_A and code <= constants:CODE_UPPER_F) or (code >= constants:CODE_LOWER_A and code <= constants:CODE_LOWER_F)
+    end
+
+    /*
+        Returns the value of a decimal or hexadecimal digit, from 0 to 15,
+        or -1 if the character isn't one.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns The digit's value.
+    */
+    action GetDigitValue(integer code) returns integer
+        if IsDigit(code)
+            return code - constants:CODE_ZERO
+        elseif code >= constants:CODE_LOWER_A and code <= constants:CODE_LOWER_F
+            return code - constants:CODE_LOWER_A + binaryConstants:DECIMAL_BASE
+        elseif code >= constants:CODE_UPPER_A and code <= constants:CODE_UPPER_F
+            return code - constants:CODE_UPPER_A + binaryConstants:DECIMAL_BASE
+        end
+        return -1
+    end
+
+    /*
+        Returns up to a number of characters of a text from a position,
+        fewer if the text ends first.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter start Where to start, from 0.
+        Attribute: Parameter count The most characters to return.
+        Attribute: Returns The characters.
+
+        Attribute: Example
+        use Libraries.Data.Formats.CharacterTests
+
+        CharacterTests tests
+        output tests:GetSubtextUpTo("www.example", 0, 8)
+    */
+    action GetSubtextUpTo(text value, integer start, integer count) returns text
+        integer finish = start + count
+        if finish > value:GetSize()
+            finish = value:GetSize()
+        end
+        return value:GetSubtext(start, finish)
+    end
+
+    /*
+        Reads digits in a base from 2 to 16, such as "ff" in base 16, in
+        either case.
+
+        Attribute: Parameter digits The digits, with nothing else.
+        Attribute: Parameter base The base, from 2 to 16.
+        Attribute: Returns The number, or -1 if there are no digits or one isn't a digit of the base.
+
+        Attribute: Example
+        use Libraries.Data.Formats.CharacterTests
+
+        CharacterTests tests
+        output tests:ParseDigits("1F", 16)
+    */
+    action ParseDigits(text digits, integer base) returns integer
+        if digits:IsEmpty()
+            return -1
+        end
+        integer result = 0
+        integer i = 0
+        repeat while i < digits:GetSize()
+            integer digit = GetDigitValue(digits:GetUnicodeInteger(i))
+            if digit < 0 or digit >= base
+                return -1
+            end
+            result = result * base + digit
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns true for the letters A to Z and a to z only.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns Whether the character is an ASCII letter.
+    */
+    action IsAsciiLetter(integer code) returns boolean
+        return (code >= constants:CODE_UPPER_A and code <= constants:CODE_UPPER_Z) or (code >= constants:CODE_LOWER_A and code <= constants:CODE_LOWER_Z)
+    end
+
+    /*
+        Returns true if a one character text is one of the letters A to Z or a
+        to z.
+
+        Attribute: Parameter character The character to test.
+        Attribute: Returns Whether the character is an ASCII letter.
+
+        Attribute: Example
+        use Libraries.Data.Formats.CharacterTests
+
+        CharacterTests tests
+        output tests:IsAsciiLetter("q")
+    */
+    action IsAsciiLetter(text character) returns boolean
+        return IsAsciiLetter(CodeOf(character))
+    end
+
+    /*
+        Returns true for a space or a tab.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns Whether the character is a space or a tab.
+    */
+    action IsSpaceOrTab(integer code) returns boolean
+        return code = constants:CODE_SPACE or code = constants:CODE_TAB
+    end
+
+    /*
+        Returns true if a one character text is a space or a tab.
+
+        Attribute: Parameter character The character to test.
+        Attribute: Returns Whether the character is a space or a tab.
+
+        Attribute: Example
+        use Libraries.Data.Formats.CharacterTests
+
+        CharacterTests tests
+        output tests:IsSpaceOrTab(" ")
+    */
+    action IsSpaceOrTab(text character) returns boolean
+        return IsSpaceOrTab(CodeOf(character))
+    end
+
+    /*
+        Returns true for the spaces of markup such as XML and HTML: space,
+        tab, line feed, carriage return and form feed.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns Whether the character is a markup space.
+    */
+    action IsMarkupSpace(integer code) returns boolean
+        return code = constants:CODE_SPACE or code = constants:CODE_TAB or code = constants:CODE_LINE_FEED or code = constants:CODE_CARRIAGE_RETURN or code = constants:CODE_FORM_FEED
+    end
+
+    /*
+        Returns true if a one character text is a space of markup: space, tab,
+        line feed, carriage return or form feed.
+
+        Attribute: Parameter character The character to test.
+        Attribute: Returns Whether the character is a markup space.
+    */
+    action IsMarkupSpace(text character) returns boolean
+        return IsMarkupSpace(CodeOf(character))
+    end
+
+    /*
+        Returns true for the Unicode spaces CommonMark counts as white
+        space. The end of the text (-1) counts as white space too, as
+        CommonMark's rules for emphasis need.
+
+        Attribute: Parameter code The character's code, or -1 for the end of
+        the text.
+        Attribute: Returns Whether the character counts as white space.
+    */
+    action IsUnicodeWhitespace(integer code) returns boolean
+        if code = -1 or IsMarkupSpace(code)
+            return true
+        end
+        return code = constants:CODE_NO_BREAK_SPACE or code = OGHAM_SPACE_MARK or (code >= GENERAL_SPACES_START and code <= GENERAL_SPACES_END) or code = NARROW_NO_BREAK_SPACE or code = MEDIUM_MATHEMATICAL_SPACE or code = IDEOGRAPHIC_SPACE
+    end
+
+    /*
+        Returns true for the punctuation characters of ASCII: ! to /, : to
+        @, [ to ` and { to ~.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns Whether the character is ASCII punctuation.
+    */
+    action IsAsciiPunctuation(integer code) returns boolean
+        return (code >= constants:CODE_EXCLAMATION and code <= constants:CODE_SLASH) or (code >= constants:CODE_COLON and code <= constants:CODE_AT) or (code >= constants:CODE_OPEN_BRACKET and code <= constants:CODE_BACKTICK) or (code >= constants:CODE_OPEN_BRACE and code <= constants:CODE_TILDE)
+    end
+
+    /*
+        Returns true for ASCII punctuation and the common Unicode
+        punctuation and symbols: Latin-1 punctuation, dashes and quotation
+        marks, general punctuation, currency symbols and CJK and full-width
+        punctuation.
+
+        Attribute: Parameter code The character's code, or -1 for the end of
+        the text, which isn't punctuation.
+        Attribute: Returns Whether the character counts as punctuation.
+    */
+    action IsPunctuation(integer code) returns boolean
+        if code = -1
+            return false
+        end
+        if IsAsciiPunctuation(code)
+            return true
+        end
+        if (code >= LATIN_1_PUNCTUATION_START and code <= LATIN_1_PUNCTUATION_END) or code = MULTIPLICATION_SIGN or code = DIVISION_SIGN
+            return true
+        end
+        if (code >= DASHES_AND_QUOTES_START and code <= DASHES_AND_QUOTES_END) or (code >= GENERAL_PUNCTUATION_START and code <= GENERAL_PUNCTUATION_END)
+            return true
+        end
+        if (code >= CJK_PUNCTUATION_START and code <= CJK_PUNCTUATION_END) or (code >= FULL_WIDTH_PUNCTUATION_START and code <= FULL_WIDTH_PUNCTUATION_END)
+            return true
+        end
+        return code >= CURRENCY_SYMBOLS_START and code <= CURRENCY_SYMBOLS_END
+    end
+
+    /*
+        Returns the Unicode code of a one character text, or -1 if the text
+        is empty.
+
+        Attribute: Parameter character The character.
+        Attribute: Returns The character's code.
+    */
+    private action CodeOf(text character) returns integer
+        if character:IsEmpty()
+            return -1
+        end
+        return character:GetUnicodeInteger(0)
+    end
+end

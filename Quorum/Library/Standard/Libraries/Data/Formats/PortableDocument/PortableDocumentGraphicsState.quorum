@@ -1,0 +1,231 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Compute.Affine2
+use Libraries.Compute.Math
+use Libraries.Game.Graphics.Color
+
+/*
+    PortableDocumentGraphicsState is the part of a PDF page's graphics
+    state that PortableDocumentContentReader follows while reading a
+    content stream: the current transformation matrix, the fill and stroke
+    colors, the line width, the dash pattern and the text rendering mode.
+    The q operator saves a copy and Q brings it back (ISO 32000-1, 8.4).
+
+    The matrix is the standard library's Affine2. A PDF matrix is written
+    as six numbers, a b c d e f, and moves a point (x, y) to
+    (a x + c y + e, b x + d y + f) (ISO 32000-1, 8.3.3). In an Affine2 the
+    same matrix is row0column0 = a, row0column1 = c, row0column2 = e,
+    row1column0 = b, row1column1 = d and row1column2 = f, and ApplyTo moves
+    a Vector2 the same way.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentGraphicsState
+
+    PortableDocumentGraphicsState state
+    state:SetFill(1, 0, 0)
+    PortableDocumentGraphicsState saved = state:Copy()
+    state:SetFill(0, 0, 1)
+    output saved:GetFill():GetRed()
+*/
+class PortableDocumentGraphicsState
+    /*
+        A new graphics state draws lines 1 unit wide (ISO 32000-1, 8.4.1,
+        Table 52).
+    */
+    constant number DEFAULT_LINE_WIDTH = 1
+    /*
+        Text rendering mode 0 fills the glyphs, the default; mode 3 neither
+        fills nor strokes them, so the text is hidden (ISO 32000-1, 9.3.6,
+        Table 106).
+    */
+    constant integer FILL_RENDER_MODE = 0
+    constant integer HIDDEN_RENDER_MODE = 3
+    /*
+        Colors are opaque: the content reader doesn't follow transparency.
+    */
+    constant number OPAQUE = 1
+
+    /*
+        The current transformation matrix, from the coordinates the content
+        stream draws in to the page's.
+    */
+    Affine2 matrix
+    Color fill
+    Color stroke
+    number lineWidth = DEFAULT_LINE_WIDTH
+    Array<number> dashes
+    integer renderMode = FILL_RENDER_MODE
+    Math math
+
+    on create
+        fill:SetColor(0, 0, 0, OPAQUE)
+        stroke:SetColor(0, 0, 0, OPAQUE)
+    end
+
+    /*
+        Returns a copy of the state, for the q operator to save.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns PortableDocumentGraphicsState
+        PortableDocumentGraphicsState copy
+        copy:SetMatrix(matrix)
+        copy:SetFill(fill:GetRed(), fill:GetGreen(), fill:GetBlue())
+        copy:SetStroke(stroke:GetRed(), stroke:GetGreen(), stroke:GetBlue())
+        copy:SetLineWidth(lineWidth)
+        copy:SetDashes(dashes)
+        copy:SetRenderMode(renderMode)
+        return copy
+    end
+
+    /*
+        Returns the current transformation matrix. Use its ApplyTo action to
+        move a point onto the page; change the matrix only through SetMatrix
+        and Concatenate.
+
+        Attribute: Returns The matrix.
+    */
+    action GetMatrix returns Affine2
+        return matrix
+    end
+
+    /*
+        Sets the current transformation matrix to a copy of a matrix.
+
+        Attribute: Parameter given The matrix.
+    */
+    action SetMatrix(Affine2 given)
+        matrix:Set(given)
+    end
+
+    /*
+        Multiplies a matrix before the current one, as the cm operator
+        does: the given matrix moves a point first, then the current matrix
+        moves it onto the page (ISO 32000-1, 8.4.4). Affine2's Multiply
+        makes the current matrix the current one times the given one, which
+        applies the given one first.
+
+        Attribute: Parameter given The matrix the cm operator gives.
+    */
+    action Concatenate(Affine2 given)
+        matrix:Multiply(given)
+    end
+
+    /*
+        Returns how much the current matrix scales lengths, on average: the
+        square root of its determinant's size. Line widths and dashes are
+        scaled by it.
+
+        Attribute: Returns The scale.
+    */
+    action GetScale returns number
+        return math:SquareRoot(math:AbsoluteValue(matrix:Determinant()))
+    end
+
+    /*
+        Sets the fill color, from 0 to 1.
+
+        Attribute: Parameter red The red part.
+        Attribute: Parameter green The green part.
+        Attribute: Parameter blue The blue part.
+    */
+    action SetFill(number red, number green, number blue)
+        fill:SetColor(red, green, blue, OPAQUE)
+    end
+
+    /*
+        Sets the stroke color, from 0 to 1.
+
+        Attribute: Parameter red The red part.
+        Attribute: Parameter green The green part.
+        Attribute: Parameter blue The blue part.
+    */
+    action SetStroke(number red, number green, number blue)
+        stroke:SetColor(red, green, blue, OPAQUE)
+    end
+
+    /*
+        Returns the fill color. Change it only through SetFill.
+
+        Attribute: Returns The color.
+    */
+    action GetFill returns Color
+        return fill
+    end
+
+    /*
+        Returns the stroke color. Change it only through SetStroke.
+
+        Attribute: Returns The color.
+    */
+    action GetStroke returns Color
+        return stroke
+    end
+
+    /*
+        Returns the line width, in the current coordinates (the w operator).
+
+        Attribute: Returns The width.
+    */
+    action GetLineWidth returns number
+        return lineWidth
+    end
+
+    /*
+        Sets the line width, in the current coordinates.
+
+        Attribute: Parameter width The width.
+    */
+    action SetLineWidth(number width)
+        lineWidth = width
+    end
+
+    /*
+        Returns the dash pattern (the d operator): lengths of dashes and
+        gaps in turn, in the current coordinates, or none for solid lines.
+
+        Attribute: Returns The lengths.
+    */
+    action GetDashes returns Array<number>
+        return dashes
+    end
+
+    /*
+        Sets the dash pattern to a copy of the lengths. The lengths stay an
+        Array of numbers because VectorPath's SetDashes takes one.
+
+        Attribute: Parameter lengths Lengths of dashes and gaps in turn, or none for solid lines.
+    */
+    action SetDashes(Array<number> lengths)
+        dashes = lengths:CopyToArray()
+    end
+
+    /*
+        Returns the text rendering mode (the Tr operator), from 0 to 7.
+
+        Attribute: Returns The mode.
+    */
+    action GetRenderMode returns integer
+        return renderMode
+    end
+
+    /*
+        Sets the text rendering mode.
+
+        Attribute: Parameter mode The mode, from 0 to 7.
+    */
+    action SetRenderMode(integer mode)
+        renderMode = mode
+    end
+
+    /*
+        Returns true if text is drawn hidden: rendering mode 3, which
+        neither fills nor strokes, as for words only screen readers read.
+
+        Attribute: Returns Whether text is hidden.
+    */
+    action IsTextHidden returns boolean
+        return renderMode = HIDDEN_RENDER_MODE
+    end
+end

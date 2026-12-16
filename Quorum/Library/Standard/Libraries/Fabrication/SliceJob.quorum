@@ -1,0 +1,805 @@
+package Libraries.Fabrication
+
+use Libraries.Containers.Array
+use Libraries.System.File
+use Libraries.Game.Graphics.Models.Data.ModelData
+use Libraries.Game.Graphics.Models.Data.ModelLoader
+
+use Libraries.Data.Formats.NumberFormatter
+use Libraries.Fabrication.Geometry.Contour
+use Libraries.Fabrication.Geometry.TriangleMesh
+use Libraries.Fabrication.Slicing.MeshSlicer
+use Libraries.Fabrication.Slicing.Segment
+use Libraries.Fabrication.Slicing.ContourGenerator
+use Libraries.Fabrication.Slicing.PathGenerator
+use Libraries.Fabrication.Slicing.PathOrderer
+use Libraries.Fabrication.Slicing.SkirtGenerator
+use Libraries.Fabrication.Slicing.TreeSupport
+use Libraries.Fabrication.Printing.GcodeWriter
+use Libraries.Fabrication.Printing.Bambu.BambuPackager
+use Libraries.Fabrication.Printing.Bambu.BambuSettingsMap
+use Libraries.Fabrication.Profiles.Profile
+use Libraries.Data.Containers.NumberBuffer
+use Libraries.System.Logging.SharedLogger
+
+/*
+The SliceJob class runs the whole slicer from one Profile: every stage gets
+its settings from the profile, so nothing is hard-coded per printer.
+
+    model -> TriangleMesh -> MeshSlicer -> ContourGenerator -> PathGenerator
+          -> (TreeSupport, SkirtGenerator) -> PathOrderer -> GcodeWriter
+          -> (BambuPackager)
+
+Run logs its progress (see SetVerbose) and the warnings the stages
+collected, prefixed with "warning:", to the shared logger
+(Libraries.System.Logging.SharedLogger). They are seen only if the program
+has given SharedLogger a logger: a ConsoleLogger prints them, a FileLogger
+writes them to a file. SetQuiet(true) logs nothing at all; the warnings are
+still kept, and GetWarnings returns them. The Configure
+actions can also be used one at a time, to set up a single stage from a
+profile in a test.
+
+Attribute: Example
+
+    use Libraries.Fabrication.SliceJob
+    use Libraries.Fabrication.Profiles.ProfileManager
+    use Libraries.System.Logging.SharedLogger
+    use Libraries.System.Logging.ConsoleLogger
+
+    class Main
+        action Main
+            // show SliceJob's progress and warnings in the console
+            SharedLogger logger
+            ConsoleLogger console
+            logger:SetLogger(console)
+            ProfileManager profiles
+            profiles:Load("Profiles/profiles.json")
+            SliceJob job
+            job:RunFile("assets/benchy.stl", profiles:Require("bambu-p2s"), "Outputs/benchy.gcode")
+        end
+    end
+*/
+class SliceJob
+    text generatorName = "Quorum Libraries.Fabrication"
+    boolean verbose = true
+    boolean quiet = false
+    // where Log and Report send their messages: the program's logger, if
+    // it has set one (SharedLogger:SetLogger)
+    SharedLogger logger
+    Array<text> warnings
+    NumberFormatter format
+    // From the last Run: paths too short to print, and specks dropped.
+    integer droppedPaths = 0
+    integer droppedSpecks = 0
+    // How far the current Run is, from 0 to 1, and what it is doing, for a
+    // progress bar on another thread (GetProgress, GetStage).
+    number progress = 0
+    text stage = ""
+    // the path planning under way, read by GetProgress, or undefined
+    PathGenerator activePaths = undefined
+    // the share of the progress bar that planning walls and fill takes
+    // (0.25 to 0.5)
+    constant number PLANNING_SHARE = 0.25
+
+    /*
+    The program named in the G-code it writes (see GcodeWriter:SetGeneratorName).
+
+    Attribute: Parameter name The name, for example "My Slicer".
+
+    Attribute: Example
+
+        use Libraries.Fabrication.SliceJob
+
+        SliceJob job
+        job:SetGeneratorName("My Slicer")
+    */
+    action SetGeneratorName(text name)
+        generatorName = name
+    end
+    TriangleMesh pendingMesh = undefined    // handed from Run / RunFile to SliceMesh
+
+    /*
+    Whether Run logs its progress and statistics to the shared logger (on
+    by default). Warnings are logged either way, unless SetQuiet turns them
+    off too. Nothing shows unless the program has given SharedLogger a
+    logger, such as a ConsoleLogger.
+
+    Attribute: Parameter toggle True to print progress.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.SliceJob
+
+        SliceJob job
+        job:SetVerbose(false)       // only warnings are logged
+    */
+    action SetVerbose(boolean toggle)
+        verbose = toggle
+    end
+
+    /*
+    Whether Run logs nothing at all: no progress and no warnings (off by
+    default). The warnings are still collected; read them with GetWarnings.
+    Errors still stop Run with an alert.
+
+    Attribute: Parameter toggle True to log nothing.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.SliceJob
+
+        SliceJob job
+        job:SetQuiet(true)
+        // ... job:Run(model, profile, "Outputs/part.gcode") ...
+        Array<text> warnings = job:GetWarnings()
+        output warnings:GetSize() + " warnings"
+    */
+    action SetQuiet(boolean toggle)
+        quiet = toggle
+    end
+
+    /*
+    The warnings from the last Run, without the "warning: " prefix, whether
+    or not they were logged. Empty before the first Run.
+
+    Attribute: Returns The warnings, in the order the stages reported them.
+
+    Attribute: Example
+
+        use Libraries.Containers.Array
+        use Libraries.Fabrication.SliceJob
+
+        SliceJob job
+        job:SetQuiet(true)
+        // ... job:Run(model, profile, "Outputs/part.gcode") ...
+        Array<text> warnings = job:GetWarnings()
+        integer i = 0
+        repeat while i < warnings:GetSize()
+            output warnings:Get(i)
+            i = i + 1
+        end
+    */
+    action GetWarnings returns Array<text>
+        return warnings:CopyToArray()
+    end
+
+    /*
+    How many paths the last Run left out because they were too short to
+    print: details smaller than the printer's line.
+
+    Attribute: Returns The number of paths left out.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.SliceJob
+
+        SliceJob job
+        // ... job:Run(model, profile, "Outputs/part.gcode") ...
+        output job:GetDroppedPathCount() + " paths too short to print"
+    */
+    action GetDroppedPathCount returns integer
+        return droppedPaths
+    end
+
+    /*
+    How many tiny outlines the last Run dropped (smaller than the
+    profile's minContourArea).
+
+    Attribute: Returns The number of outlines dropped.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.SliceJob
+
+        SliceJob job
+        // ... job:Run(model, profile, "Outputs/part.gcode") ...
+        output job:GetDroppedSpeckCount() + " specks dropped"
+    */
+    action GetDroppedSpeckCount returns integer
+        return droppedSpecks
+    end
+
+    /*
+    Slices the model with the profile and writes the G-code to gcodePath. If
+    the profile has write3mf on, also packages it as a Bambu .gcode.3mf next
+    to it. The caller keeps the model data alive throughout; RunFile, which
+    loads the model itself, can free it as soon as the triangles are copied.
+
+    Attribute: Parameter data The loaded model.
+    Attribute: Parameter profile The settings to slice with.
+    Attribute: Parameter gcodePath Where to write the G-code.
+    Attribute: Returns The path of the last file written (the .gcode.3mf, or the .gcode).
+
+    Attribute: Example
+
+        use Libraries.System.File
+        use Libraries.Game.Graphics.Models.Data.ModelLoader
+        use Libraries.Game.Graphics.Models.Data.ModelData
+        use Libraries.Fabrication.SliceJob
+        use Libraries.Fabrication.Profiles.ProfileManager
+
+        File file
+        file:SetPath("assets/3dbenchy.stl")
+        ModelLoader loader
+        ModelData model = loader:Load(file)
+        ProfileManager profiles
+        profiles:Load("Profiles/profiles.json")
+        SliceJob job
+        text written = job:Run(model, profiles:Require("ender3-v2"), "Outputs/benchy.gcode")
+        output "Wrote " + written
+    */
+    action Run(ModelData data, Profile profile, text gcodePath) returns text
+        if gcodePath = ""
+            alert("SliceJob:Run needs a path for the G-code file.")
+        end
+        File file
+        file:SetPath(gcodePath)
+        File written = Run(data, profile, file)
+        return written:GetPath()
+    end
+
+    /*
+    Slices the model with the profile and writes the G-code to the file. If
+    the profile has write3mf on, also packages it as a Bambu .gcode.3mf
+    beside it, with the same name. The caller keeps the model data alive
+    throughout; RunFile, which loads the model itself, can free it as soon
+    as the triangles are copied.
+
+    Attribute: Parameter data The loaded model.
+    Attribute: Parameter profile The settings to slice with.
+    Attribute: Parameter gcodeFile Where to write the G-code.
+    Attribute: Returns The last file written (the .gcode.3mf, or the G-code file).
+
+    Attribute: Example
+
+        use Libraries.System.File
+        use Libraries.Game.Graphics.Models.Data.ModelLoader
+        use Libraries.Game.Graphics.Models.Data.ModelData
+        use Libraries.Fabrication.SliceJob
+        use Libraries.Fabrication.Profiles.ProfileManager
+
+        ModelLoader loader
+        ModelData model = loader:Load("assets/3dbenchy.stl")
+        ProfileManager profiles
+        profiles:Load("Profiles/profiles.json")
+        File gcode
+        gcode:SetPath("Outputs/benchy.gcode")
+        SliceJob job
+        File written = job:Run(model, profiles:Require("ender3-v2"), gcode)
+    */
+    action Run(ModelData data, Profile profile, File gcodeFile) returns File
+        if data = undefined
+            alert("SliceJob:Run was given no model (undefined).")
+        end
+        Begin(profile, gcodeFile, "Run")
+        TriangleMesh mesh
+        mesh:Load(data)
+        pendingMesh = mesh
+        mesh = undefined
+        return SliceMesh(profile, gcodeFile)
+    end
+
+    /*
+    Loads the model file and slices it, like Run. The loaded model (with the
+    normals and tangents ModelLoader adds, which slicing never reads) is let
+    go as soon as its triangles are copied out, so for a large model this
+    needs much less memory than loading it yourself and calling Run.
+
+    Attribute: Parameter modelPath The model file, in any format ModelLoader reads (such as .stl or .obj).
+    Attribute: Parameter profile The settings to slice with.
+    Attribute: Parameter gcodePath Where to write the G-code.
+    Attribute: Returns The path of the last file written (the .gcode.3mf, or the .gcode).
+
+    Attribute: Example
+
+        use Libraries.Fabrication.SliceJob
+        use Libraries.Fabrication.Profiles.ProfileManager
+
+        ProfileManager profiles
+        profiles:Load("Profiles/profiles.json")
+        SliceJob job
+        text written = job:RunFile("assets/3dbenchy.stl", profiles:Require("ender3-v2"), "Outputs/benchy.gcode")
+        output "Wrote " + written
+    */
+    action RunFile(text modelPath, Profile profile, text gcodePath) returns text
+        if gcodePath = ""
+            alert("SliceJob:RunFile needs a path for the G-code file.")
+        end
+        File modelFile
+        modelFile:SetPath(modelPath)
+        File gcodeFile
+        gcodeFile:SetPath(gcodePath)
+        File written = RunFile(modelFile, profile, gcodeFile)
+        return written:GetPath()
+    end
+
+    /*
+    Loads the model file and slices it, like Run, writing the G-code to the
+    file. The loaded model is let go as soon as its triangles are copied
+    out, so for a large model this needs much less memory than loading it
+    yourself and calling Run.
+
+    Attribute: Parameter modelFile The model file, in any format ModelLoader reads (such as .stl or .obj).
+    Attribute: Parameter profile The settings to slice with.
+    Attribute: Parameter gcodeFile Where to write the G-code.
+    Attribute: Returns The last file written (the .gcode.3mf, or the G-code file).
+
+    Attribute: Example
+
+        use Libraries.System.File
+        use Libraries.Fabrication.SliceJob
+        use Libraries.Fabrication.Profiles.ProfileManager
+
+        File model
+        model:SetPath("assets/3dbenchy.stl")
+        File gcode
+        gcode:SetPath("Outputs/benchy.gcode")
+        ProfileManager profiles
+        profiles:Load("Profiles/profiles.json")
+        SliceJob job
+        File written = job:RunFile(model, profiles:Require("ender3-v2"), gcode)
+    */
+    action RunFile(File modelFile, Profile profile, File gcodeFile) returns File
+        if modelFile = undefined
+            alert("SliceJob:RunFile was given no model file (undefined).")
+        end
+        Begin(profile, gcodeFile, "RunFile")
+        pendingMesh = LoadModelFile(modelFile)
+        return SliceMesh(profile, gcodeFile)
+    end
+
+    // checks the arguments both Run and RunFile take, then reports the profile
+    private action Begin(Profile profile, File gcodeFile, text caller)
+        if profile = undefined
+            alert("SliceJob:" + caller + " was given no profile (undefined).")
+        end
+        if gcodeFile = undefined
+            alert("SliceJob:" + caller + " was given no file for the G-code (undefined).")
+        end
+        warnings:Empty()
+        activePaths = undefined
+        SetStage("Reading the model", 0)
+        Warn(profile:Validate(), "profile '" + profile:GetName() + "': ")
+        Log("Slicing with " + profile:Describe())
+    end
+
+    // The model data only lives inside this action, so it can be collected
+    // as soon as the mesh has its triangles.
+    private action LoadModelFile(File file) returns TriangleMesh
+        ModelLoader loader
+        ModelData data = loader:Load(file)
+        if data = undefined
+            alert("Could not load the model " + file:GetPath() + ". SliceJob reads the formats ModelLoader does, such as .stl and .obj.")
+        end
+        TriangleMesh mesh
+        mesh:Load(data)
+        return mesh
+    end
+
+    // The mesh comes in through the pendingMesh field rather than a
+    // parameter, so that once this action lets go of it nothing else holds it.
+    private action SliceMesh(Profile profile, File gcodeFile) returns File
+        TriangleMesh mesh = pendingMesh
+        pendingMesh = undefined
+        Log("model: " + mesh:GetTriangleCount() + " triangles, " + mesh:GetVertexCount() + " vertices")
+
+        SetStage("Cutting it into layers", 0.05)
+        MeshSlicer slicer
+        ConfigureSlicer(profile, slicer)
+        slicer:SetTriangles(mesh)
+        // the slicer now has its own copy of the vertices (it shares only the
+        // corner list), so the mesh's coordinates can go before slicing
+        mesh = undefined
+        text placed = "base faced " + slicer:GetBaseDirection() + " in the file"
+        if profile:GetText("upAxis") not= "auto"
+            placed = "kept the file's orientation (upAxis is " + profile:GetText("upAxis") + ")"
+        elseif not profile:GetBoolean("autoOrient")
+            placed = "kept the file's orientation (autoOrient is off)"
+        end
+        if profile:GetNumber("rotateX") not= 0 or profile:GetNumber("rotateY") not= 0 or profile:GetNumber("rotateZ") not= 0
+            placed = placed + ", then turned " + format:Short(profile:GetNumber("rotateX")) + " degrees about X, "
+                + format:Short(profile:GetNumber("rotateY")) + " about Y and " + format:Short(profile:GetNumber("rotateZ")) + " about Z"
+        end
+        Log(placed + ", unit scale " + format:Short(slicer:GetUnitScale()) + ", " + slicer:GetUniqueVertexCount() + " distinct vertices")
+        NumberBuffer planeRange = slicer:GetSliceRange()
+        number layerHeight = profile:GetNumber("layerHeight")
+        number cutAmount = profile:GetNumber("cutAmount")
+        NumberBuffer planes = slicer:BuildPlanes(planeRange:Get(0) + cutAmount, planeRange:Get(1), layerHeight)
+        integer planeCount = planes:GetSize()
+        Log("height " + format:Fixed(planeRange:Get(1) - planeRange:Get(0), 2) + " mm: " + planeCount + " layers")
+
+        Array<Segment> segments = slicer:Slice(planes)
+        Warn(slicer:GetWarnings(), "")
+        Log("segments: " + segments:GetSize())
+
+        SetStage("Finding outlines", 0.15)
+        ContourGenerator conGen
+        ConfigureContours(profile, conGen)
+        Array<Contour> contours = conGen:Build(segments, planeCount, profile:GetNumber("contourMaxGap"))
+        if contours:GetSize() = 0
+            alert("Slicing produced no outlines. The model may be broken (not a closed surface), or cutAmount may cut all of it away.")
+        end
+        if conGen:GetOpenCount() > 0
+            Report(conGen:GetOpenCount() + " outlines stayed open even after bridging gaps up to " + profile:GetText("contourMaxGap")
+                + " mm: the mesh has holes. Open outlines get no walls or fill; repairing the model usually fixes this.")
+        end
+        if conGen:GetMergedCount() > 0
+            Report(conGen:GetMergedCount() + " outlines on " + conGen:GetMergedPlaneCount() + " layers crossed each other or themselves "
+                + "(parts of the model overlap, or the mesh intersects itself), so each of those layers was merged into one shape. "
+                + "Joining the parts into one solid, or repairing the mesh, avoids this.")
+        end
+        droppedSpecks = conGen:GetDroppedCount()
+        Log("outlines: " + contours:GetSize() + " (" + conGen:GetFlippedCount() + " reoriented, " + conGen:GetDroppedCount()
+            + " specks dropped, points " + conGen:GetPointsBefore() + " -> " + conGen:GetPointsAfter() + ")")
+
+        // SliceMesh keeps every local until it returns, so let go of each
+        // stage's data once the next stage has what it needs: the slicer and
+        // the raw slice segments are done once the outlines exist.
+        segments = undefined
+        slicer = undefined
+        conGen = undefined
+        planes = undefined
+        planeRange = undefined
+
+        SetStage("Planning walls and fill", 0.25)
+        PathGenerator paths
+        ConfigurePaths(profile, paths)
+        paths:SetProgress(verbose and not quiet)
+        // GetProgress follows the planes while this, the longest stage, runs
+        activePaths = paths
+        paths:Generate(contours, planeCount)
+        activePaths = undefined
+        if paths:GetAdaptiveFallbackCount() > 0
+            Report(paths:GetAdaptiveFallbackIslandCount() + " islands on " + paths:GetAdaptiveFallbackCount() + " of "
+                + planeCount + " layers fell back from adaptive to uniform walls; the rest of those layers kept "
+                + "adaptive walls (verbose output gives each island's reason)")
+        end
+        Array<Contour> walls = paths:GetWalls()
+        Array<Contour> skin = paths:GetSkin()
+        Array<Contour> infill = paths:GetInfill()
+        Log("paths: " + walls:GetSize() + " walls, " + skin:GetSize() + " solid lines, " + infill:GetSize()
+            + " infill lines (" + paths:GetDroppedLoopCount() + " bad inset loops dropped, " + paths:GetTrimmedLoopCount()
+            + " trimmed, " + paths:GetRebuiltIslandCount() + " thin islands rebuilt)")
+        Array<Contour> topSurface = paths:GetTopSurface()
+        Array<Contour> ironing = paths:GetIroning()
+        if topSurface:GetSize() > 0 or ironing:GetSize() > 0
+            Log("top surfaces: " + topSurface:GetSize() + " top surface paths, " + ironing:GetSize() + " ironing paths")
+        end
+
+        // everything on the first layer, for the skirt / brim to go around
+        Array<Contour> base = contours:CopyToArray()
+        Array<Contour> supportAreas
+        boolean brimClearOfSupports = (profile:GetText("adhesionType") = "brim") and (profile:GetNumber("brimSupportGap") > 0)
+
+        PathOrderer orderer
+        ConfigureOrderer(profile, orderer)
+        orderer:SetTopSurface(topSurface)
+        orderer:SetIroning(ironing)
+
+        if profile:GetBoolean("supportsEnabled")
+            SetStage("Growing supports", 0.5)
+            TreeSupport trees
+            ConfigureSupports(profile, trees)
+            trees:Generate(contours, planeCount)
+            Log("support: " + trees:GetTipCount() + " tines (" + trees:GetDroppedTips() + " dropped for lack of room, up to "
+                + trees:GetMaxTrunkLoad() + " per trunk), "
+                + trees:GetReachedBed() + " trunks reach the bed, " + trees:GetRestedOnModel() + " branches rest on the model; skipped "
+                + trees:GetSkippedBridgeCount() + " bridgeable, " + trees:GetSkippedSmallCount() + " tiny-overhang and "
+                + trees:GetSkippedLowCount() + " near-bed tine spots")
+            supportAreas = trees:GetAreas()
+            // a brim kept off the supports goes around the model alone
+            if not brimClearOfSupports
+                integer i = 0
+                repeat while i < supportAreas:GetSize()
+                    base:Add(supportAreas:Get(i))
+                    i = i + 1
+                end
+            end
+            orderer:SetSupport(trees:GetPaths())
+            trees = undefined
+        end
+
+        if profile:GetText("adhesionType") not= "none"
+            SetStage("Adding the brim or skirt", 0.65)
+            SkirtGenerator skirtGen
+            ConfigureAdhesion(profile, skirtGen)
+            if brimClearOfSupports and supportAreas:GetSize() > 0
+                skirtGen:SetSupportGap(profile:GetNumber("brimSupportGap"), supportAreas)
+            end
+            orderer:SetSkirt(skirtGen:Generate(base))
+            Warn(skirtGen:GetWarnings(), "")
+            skirtGen = undefined
+        end
+
+        SetStage("Ordering the paths", 0.7)
+        Array<Contour> ordered = orderer:Order(contours, walls, skin, infill, planeCount)
+        droppedPaths = orderer:GetDroppedCount()
+        Log("ordered: " + ordered:GetSize() + " paths (" + orderer:GetDroppedCount() + " too short to print)")
+        if ordered:GetSize() = 0
+            alert("Nothing is left to print: every path was too short. Check lineWidth, wallCount and the minLoopLength / minLineLength settings against the model's size.")
+        end
+        // PathOrderer made new contours for everything it ordered, so the
+        // unordered paths (and the generators holding them) can go before
+        // the G-code is written.
+        walls = undefined
+        skin = undefined
+        infill = undefined
+        topSurface = undefined
+        ironing = undefined
+        paths = undefined
+        base = undefined
+        supportAreas = undefined
+        orderer = undefined
+
+        SetStage("Writing G-code", 0.8)
+        GcodeWriter gcode
+        ConfigureGcode(profile, gcode)
+        gcode:SetModelOutlines(contours, planeCount)
+        gcode:Write(ordered, gcodeFile)
+        Warn(gcode:GetWarnings(), "")
+        Log("Wrote " + gcodeFile:GetPath() + ": " + format:Fixed(gcode:GetFilamentLength() / 1000.0, 2) + " m of filament, about "
+            + format:Fixed(gcode:GetMoveSeconds() / 60.0, 0) + " min of moves (real prints run slower: acceleration isn't counted)")
+        if gcode:GetSlowedLayerCount() > 0
+            Log("  " + gcode:GetSlowedLayerCount() + " small layers slowed down to get at least " + profile:GetText("minLayerTime") + " s to cool")
+        end
+        if gcode:GetPausedLayerCount() > 0
+            Log("  " + gcode:GetPausedLayerCount() + " layers still too quick at " + profile:GetText("minPrintSpeed")
+                + " mm/s: the nozzle parks beside the model and waits after them")
+        end
+        if gcode:GetSkippedRetractCount() > 0
+            Log("  " + gcode:GetSkippedRetractCount() + " retracts skipped to avoid grinding the filament")
+        end
+        // the G-code file holds everything from here on
+        ordered = undefined
+        contours = undefined
+        gcode = undefined
+
+        if profile:GetBoolean("write3mf")
+            SetStage("Packing for Bambu", 0.95)
+            BambuPackager packer
+            packer:SetGeneratorName(generatorName)
+            ConfigurePacker(profile, packer)
+            File archive = packer:Pack(gcodeFile)
+            Warn(packer:GetWarnings(), "")
+            Log("Wrote " + archive:GetPath() + ": " + packer:GetPrintTime() + ", " + format:Fixed(packer:GetFilamentGrams(), 1) + " g "
+                + profile:GetText("filamentType") + ", " + packer:GetLayerCount() + " layers, settings from Bambu Studio " + packer:GetSettingsVersion())
+            SetStage("Done", 1)
+            return archive
+        end
+        SetStage("Done", 1)
+        return gcodeFile
+    end
+
+    /*
+    How far the current or last Run is, from 0 (starting) to 1 (done). It
+    moves in steps, one for each stage of slicing, and plane by plane while
+    the walls and fill are planned, so another thread can show it on a
+    progress bar while Run works.
+
+    Attribute: Returns The progress, from 0 to 1.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.SliceJob
+
+        SliceJob job
+        // another thread runs job:Run(model, profile, "Outputs/part.gcode")
+        output (job:GetProgress() * 100) + "% done: " + job:GetStage()
+    */
+    action GetProgress returns number
+        PathGenerator paths = activePaths
+        if paths not= undefined
+            return progress + PLANNING_SHARE * paths:GetProgress()
+        end
+        return progress
+    end
+
+    /*
+    What the current or last Run is doing, in a few words, such as
+    "Writing G-code", or "Done" when it has finished.
+
+    Attribute: Returns The stage.
+
+    Attribute: Example
+
+        use Libraries.Fabrication.SliceJob
+
+        SliceJob job
+        output job:GetStage()
+    */
+    action GetStage returns text
+        return stage
+    end
+
+    private action SetStage(text name, number amount)
+        stage = name
+        progress = amount
+    end
+
+    private action ConfigureSlicer(Profile profile, MeshSlicer slicer)
+        slicer:SetUnitScale(profile:GetNumber("unitScale"))
+        slicer:SetUpAxis(profile:GetText("upAxis"))
+        slicer:SetAutoOrient(profile:GetBoolean("autoOrient"))
+        slicer:SetMinBaseShare(profile:GetNumber("minBaseShare"))
+        slicer:SetRotation(profile:GetNumber("rotateX"), profile:GetNumber("rotateY"), profile:GetNumber("rotateZ"))
+        number width = profile:GetNumber("bedWidth")
+        number depth = profile:GetNumber("bedDepth")
+        if depth > width
+            width = depth
+        end
+        slicer:SetBedSize(width)
+    end
+
+    private action ConfigureContours(Profile profile, ContourGenerator conGen)
+        conGen:SetSimplifyTolerance(profile:GetNumber("simplifyTolerance"))
+        conGen:SetMinArea(profile:GetNumber("minContourArea"))
+        conGen:SetMergeCrossings(profile:GetBoolean("mergeCrossingLoops"))
+    end
+
+    private action ConfigurePaths(Profile profile, PathGenerator paths)
+        paths:SetLineWidth(profile:GetNumber("lineWidth"))
+        paths:SetWallCount(profile:GetInteger("wallCount"))
+        paths:SetInfillDensity(profile:GetNumber("infillDensity"))
+        paths:SetInfillOverlap(profile:GetNumber("infillOverlap"))
+        paths:SetAdaptiveFillOverlap(profile:GetNumber("adaptiveFillOverlap"))
+        paths:SetTopLayers(profile:GetInteger("topLayers"))
+        paths:SetBottomLayers(profile:GetInteger("bottomLayers"))
+        paths:SetJoinFirstLayer(profile:GetBoolean("joinFirstLayer"))
+        paths:SetJoinSkin(profile:GetBoolean("joinSkin"))
+        paths:SetJoinInfill(profile:GetBoolean("joinInfill"))
+        paths:SetTopSurfaceLayers(profile:GetInteger("topSurfaceLayers"))
+        paths:SetGapFill(profile:GetBoolean("gapFill"))
+        paths:SetIroning(profile:GetBoolean("ironing"), profile:GetNumber("ironingSpacing"), profile:GetNumber("ironingInset"))
+        paths:SetAdaptive(profile:GetBoolean("adaptive"))
+    end
+
+    private action ConfigureSupports(Profile profile, TreeSupport trees)
+        trees:SetLayerHeight(profile:GetNumber("layerHeight"))
+        trees:SetLineWidth(profile:GetNumber("lineWidth"))
+        trees:SetOverhangAngle(profile:GetNumber("supportOverhangAngle"))
+        trees:SetBranchAngle(profile:GetNumber("supportBranchAngle"))
+        trees:SetTipSpacing(profile:GetNumber("supportTipSpacing"))
+        trees:SetBranchGrowth(profile:GetNumber("supportGrowthAngle"), profile:GetNumber("supportMaxRadius"))
+        trees:SetGaps(profile:GetNumber("supportXYGap"), profile:GetNumber("supportTineXYGap"), profile:GetInteger("supportTopGapLayers"))
+        trees:SetBottomGap(profile:GetInteger("supportBottomGapLayers"))
+        trees:SetWallCount(profile:GetInteger("supportWallCount"))
+        trees:SetDensity(profile:GetNumber("supportDensity"))
+        trees:SetFirstLayerDensity(profile:GetNumber("supportFirstLayerDensity"))
+        trees:SetRoof(profile:GetInteger("supportRoofLayers"), profile:GetNumber("supportRoofDensity"))
+        trees:SetBase(profile:GetNumber("supportBaseFlare"), profile:GetInteger("supportBaseLayers"))
+        trees:SetTip(profile:GetNumber("supportTipDiameter"), profile:GetNumber("supportTipLength"))
+        trees:SetRestRules(profile:GetNumber("supportRestWidth"), profile:GetNumber("supportRestLookAhead"))
+        trees:SetBedRouting(profile:GetBoolean("supportBedRouting"))
+        trees:SetBridging(profile:GetNumber("supportMaxBridge"))
+        trees:SetMinOverhangArea(profile:GetNumber("supportMinOverhangArea"))
+        trees:SetMinHeight(profile:GetNumber("supportMinHeight"))
+        trees:SetBranching(profile:GetInteger("supportMaxBranches"), profile:GetNumber("supportBranchGap"))
+        // a brim kept off the supports needs room: branches land outside the
+        // brim, brimSupportGap beyond it (their own xyGap counts towards that,
+        // their base flare doesn't)
+        if (profile:GetText("adhesionType") = "brim") and (profile:GetNumber("brimSupportGap") > 0)
+            number brimWidth = profile:GetNumber("lineWidth") * cast(number, profile:GetInteger("brimLoops"))
+            number spare = profile:GetNumber("brimSupportGap") + profile:GetNumber("supportBaseFlare") - profile:GetNumber("supportXYGap")
+            if spare < 0
+                spare = 0
+            end
+            trees:SetBedKeepOut(profile:GetNumber("brimGap") + brimWidth + spare)
+        end
+    end
+
+    private action ConfigureAdhesion(Profile profile, SkirtGenerator skirtGen)
+        skirtGen:SetLineWidth(profile:GetNumber("lineWidth"))
+        if profile:GetText("adhesionType") = "brim"
+            skirtGen:SetBrim(profile:GetInteger("brimLoops"), profile:GetNumber("brimGap"))
+        else
+            skirtGen:SetSkirt(profile:GetInteger("skirtLoops"), profile:GetNumber("skirtDistance"), profile:GetInteger("skirtLayers"))
+        end
+    end
+
+    private action ConfigureOrderer(Profile profile, PathOrderer orderer)
+        orderer:SetSeamPoint(profile:GetNumber("seamX"), profile:GetNumber("seamY"))
+        orderer:SetSeamCorners(profile:GetBoolean("seamCorners"))
+        orderer:SetCleanup(profile:GetNumber("minLoopLength"), profile:GetNumber("minLineLength"), profile:GetNumber("minSegmentLength"))
+    end
+
+    private action ConfigureGcode(Profile profile, GcodeWriter gcode)
+        gcode:SetGeneratorName(generatorName)
+        gcode:SetLayerHeight(profile:GetNumber("layerHeight"))
+        gcode:SetLineWidth(profile:GetNumber("lineWidth"))
+        gcode:SetNozzleDiameter(profile:GetNumber("nozzleDiameter"))
+        gcode:SetFilamentDiameter(profile:GetNumber("filamentDiameter"))
+        gcode:SetFlow(profile:GetNumber("flow"))
+        gcode:SetFirstLayerFlow(profile:GetNumber("firstLayerFlow"))
+        gcode:SetMaxFlow(profile:GetNumber("maxFlow"))
+        gcode:SetFilamentType(profile:GetText("filamentType"))
+        gcode:SetTemperatures(profile:GetInteger("nozzleTemperature"), profile:GetInteger("bedTemperature"))
+        gcode:SetBed(profile:GetNumber("bedWidth"), profile:GetNumber("bedDepth"))
+        gcode:SetBedHeight(profile:GetNumber("bedHeight"))
+
+        gcode:SetSpeeds(profile:GetNumber("outerWallSpeed"), profile:GetNumber("innerWallSpeed"),
+            profile:GetNumber("skinSpeed"), profile:GetNumber("infillSpeed"),
+            profile:GetNumber("supportSpeed"), profile:GetNumber("firstLayerSpeed"))
+        gcode:SetTravelSpeed(profile:GetNumber("travelSpeed"))
+        gcode:SetTopSurface(profile:GetNumber("topSurfaceSpeed"), profile:GetNumber("topSurfaceFlow"),
+            profile:GetNumber("accelTopSurface"))
+        gcode:SetIroning(profile:GetNumber("ironingSpeed"), profile:GetNumber("ironingFlow"),
+            profile:GetNumber("ironingSpacing"))
+        gcode:SetSeam(profile:GetNumber("seamGap"), profile:GetNumber("wipeDistance"))
+        gcode:SetOverhangSpeeds(profile:GetNumber("overhangSpeed25"), profile:GetNumber("overhangSpeed50"),
+            profile:GetNumber("overhangSpeed75"))
+        gcode:SetInfillTravel(profile:GetNumber("infillTravelLimit"))
+        gcode:SetAccelerations(profile:GetNumber("accelOuterWall"), profile:GetNumber("accelInnerWall"),
+            profile:GetNumber("accelSkin"), profile:GetNumber("accelInfill"),
+            profile:GetNumber("accelSupport"), profile:GetNumber("accelFirstLayer"),
+            profile:GetNumber("accelTravel"))
+
+        // SetRetraction also resets the retraction window, so the limit comes after it
+        number retractLength = profile:GetNumber("retractLength")
+        gcode:SetRetraction(retractLength, profile:GetNumber("retractSpeed"))
+        gcode:SetMinTravelForRetract(profile:GetNumber("retractMinTravel"))
+        number window = profile:GetNumber("retractLimitWindow")
+        if window <= 0
+            window = retractLength
+        end
+        gcode:SetRetractionLimit(profile:GetInteger("retractLimitCount"), window)
+        gcode:SetZHop(profile:GetNumber("zHop"))
+        gcode:SetZHopMinTravel(profile:GetNumber("zHopMinTravel"))
+        gcode:SetZHopNeedsRetract(profile:GetBoolean("zHopNeedsRetract"))
+
+        gcode:SetMinLayerTime(profile:GetNumber("minLayerTime"), profile:GetNumber("minPrintSpeed"))
+        gcode:SetFan(profile:GetInteger("fanMax"), profile:GetInteger("fanOffLayers"), profile:GetInteger("fanFullLayer"))
+        gcode:SetCoolingPause(profile:GetNumber("coolingLift"), profile:GetNumber("coolingClearance"))
+
+        gcode:SetBambuExtras(profile:GetBoolean("bambuExtras"))
+        gcode:SetBrim(profile:GetText("adhesionType") = "brim")
+        gcode:SetStartGCodeFile(profile:GetText("startGcodeFile"))
+        gcode:SetEndGCodeFile(profile:GetText("endGcodeFile"))
+        // A printer class's own G-code text wins over the files.
+        gcode:SetStartGCode(profile:GetStartGcode())
+        gcode:SetEndGCode(profile:GetEndGcode())
+        gcode:SetDryRun(profile:GetBoolean("dryRun"), profile:GetNumber("dryRunLift"))
+    end
+
+    /*
+    Sets up the 3MF packer: its own options from the profile, plus a
+    project_settings template already filled in by BambuSettingsMap, so the
+    3MF shows the settings the print was actually sliced with.
+    */
+    private action ConfigurePacker(Profile profile, BambuPackager packer)
+        text templatePath = profile:GetText("bambuSettingsTemplate")
+        packer:SetSettingsTemplate(templatePath)
+        packer:SetPrinterModelId(profile:GetText("printerModelId"))
+        packer:SetNozzleDiameter(profile:GetNumber("nozzleDiameter"))
+        packer:SetFilamentType(profile:GetText("filamentType"))
+        packer:SetFilamentColor(profile:GetText("filamentColor"))
+        packer:SetFilamentId(profile:GetText("filamentId"))
+        packer:SetBedType(profile:GetText("bedType"))
+        packer:SetLayerHeight(profile:GetNumber("layerHeight"))
+
+        BambuSettingsMap map
+        packer:SetSettingsText(map:FilledTemplate(profile, profile:GetBambuSettingsFile()))
+        Warn(map:GetWarnings(), "")
+    end
+
+    private action Log(text message)
+        if verbose and not quiet
+            logger:Log(message)
+        end
+    end
+
+    private action Report(text message)
+        warnings:Add(message)
+        if not quiet
+            logger:Log("warning: " + message)
+        end
+    end
+
+    private action Warn(Array<text> messages, text prefix)
+        integer i = 0
+        repeat while i < messages:GetSize()
+            Report(prefix + messages:Get(i))
+            i = i + 1
+        end
+    end
+end

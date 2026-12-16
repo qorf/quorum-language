@@ -1,0 +1,265 @@
+package Libraries.Data.Formats.Markdown
+
+use Libraries.Containers.Array
+use Libraries.System.File
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.TextEncoding
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.all
+
+use Libraries.Data.Formats.Images.ImageAddress
+
+/*
+    MarkdownWriter writes a Document as Markdown. The output is normalized:
+    number signs for headings, hyphens for bullets, a number and a period
+    for numbered items, two stars on each side for strong text, one for
+    emphasis, fenced code, and GitHub tables, task lists, strikethrough
+    and footnotes. Characters
+    that would otherwise turn into formatting are escaped with a backslash,
+    so reading the result back with MarkdownReader gives the same document.
+
+    A document read by MarkdownReader keeps the text it was read from: if
+    it isn't edited, it is written back exactly, and if it is, every block
+    that wasn't edited is written as it was read. SetSourceKept(false)
+    writes every block in the writer's own style instead.
+
+    Markdown has no underline, highlight, superscript, subscript, fonts,
+    colors, page breaks or table captions. Their text is kept without the
+    formatting, and each kind is reported once in GetProblems.
+
+    Attribute: Example
+    use Libraries.Data.Documents.Document
+    use Libraries.Data.Formats.Markdown.MarkdownWriter
+
+    Document document
+    document:Title("Notes")
+    document:Paragraph("Some "):Strong("rich"):Text(" text.")
+    MarkdownWriter writer
+    text markdown = writer:Write(document)
+*/
+class MarkdownWriter is DocumentWriter
+    RichTextConstants constants
+    ProblemList problems
+    ImageAddress addresses
+    text lineFeed = ""
+    boolean sourceKept = true
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+    end
+
+    /*
+        Sets whether a document read by MarkdownReader keeps the text it was
+        read from: if it isn't edited, it is written back exactly, and if it
+        is, each block that wasn't edited is written as it was read. This is
+        the default. When false, every document is written in this writer's
+        own style.
+
+        Attribute: Parameter keep True to keep the source text.
+    */
+    action SetSourceKept(boolean keep)
+        sourceKept = keep
+    end
+
+    /*
+        Returns whether a document read by MarkdownReader is written using
+        the text it was read from. This is true by default.
+
+        Attribute: Returns True if the source text is kept.
+        Attribute: Example
+        use Libraries.Data.Formats.Markdown.MarkdownWriter
+
+        MarkdownWriter writer
+        writer:SetSourceKept(false)
+        output writer:IsSourceKept()
+    */
+    action IsSourceKept returns boolean
+        return sourceKept
+    end
+
+    /*
+        Writes pictures that hold only bytes, such as those read from a
+        Word file, as files in a folder, instead of putting the bytes in
+        the Markdown as data addresses. See ImageAddress.
+
+        Attribute: Parameter folder The folder to write pictures in, or
+        undefined for data addresses.
+        Attribute: Parameter address How the Markdown file refers to the
+        folder, such as pictures for a folder named pictures beside it.
+    */
+    action SetPictureFolder(File folder, text address)
+        addresses:SetPictureFolder(folder, address)
+    end
+
+    /*
+        Returns the problems found by the last Write, such as formatting
+        Markdown can't hold.
+
+        Attribute: Returns The problems.
+    */
+    action GetProblems returns Array<DocumentProblem>
+        return problems:GetProblems()
+    end
+
+    /*
+        Writes a document as Markdown text.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns The Markdown.
+    */
+    action Write(Document document) returns text
+        problems:Empty()
+        addresses:Restart()
+        /*
+            A document read from Markdown and not edited is written back
+            exactly as it was read.
+        */
+        if sourceKept and document:IsSameAsSourceText()
+            return document:GetSourceText()
+        end
+        if sourceKept and document:GetSourceFormat() = constants:SOURCE_MARKDOWN and HasBlockSources(document)
+            return WriteKeepingSources(document)
+        end
+        MarkdownBlockWriter blocks
+        blocks:SetImageAddresses(addresses)
+        return JoinLines(blocks:Write(document, problems))
+    end
+
+    /*
+        Joins lines into one text, with a line feed after each.
+
+        Attribute: Parameter lines The lines.
+        Attribute: Returns The joined text.
+    */
+    private action JoinLines(Array<text> lines) returns text
+        TextBuilder builder
+        integer i = 0
+        repeat while i < lines:GetSize()
+            builder:Append(lines:Get(i))
+            builder:Append(lineFeed)
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Returns whether any top-level block of a document kept the Markdown
+        it was read from.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns True if a block has its source.
+    */
+    private action HasBlockSources(Document document) returns boolean
+        integer i = 0
+        repeat while i < document:GetChildCount()
+            if not document:GetChild(i):GetSource():IsEmpty()
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        Writes an edited document that was read from Markdown: each block
+        that wasn't edited is written as it was read, so only the edited
+        blocks take this writer's style. Footnote definitions are written
+        at the end.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns The Markdown.
+    */
+    private action WriteKeepingSources(Document document) returns text
+        TextBuilder builder
+        builder:Append(document:GetLeadingSource())
+        text written = document:GetLeadingSource()
+        /*
+            Blocks written as they were read follow each other as in the source.
+        */
+        boolean lastKept = true
+        Array<DocumentNode> notes
+        integer i = 0
+        repeat while i < document:GetChildCount()
+            DocumentNode block = document:GetChild(i)
+            text part = ""
+            boolean kept = false
+            if block is FootnoteDefinition
+                notes:Add(block)
+            elseif block:IsSameAsSource()
+                part = block:GetSource()
+                kept = true
+            else
+                MarkdownBlockWriter blocks
+                blocks:SetImageAddresses(addresses)
+                part = JoinLines(blocks:Write(block, problems))
+                if not block:GetSourceKept():IsEmpty()
+                    part = part + lineFeed + block:GetSourceKept()
+                end
+            end
+            if not part:IsEmpty()
+                text gap = ""
+                if not (kept and lastKept)
+                    gap = Separator(written)
+                end
+                builder:Append(gap + part)
+                written = written + gap + part
+                lastKept = kept
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < notes:GetSize()
+            MarkdownBlockWriter blocks
+            blocks:SetImageAddresses(addresses)
+            text part = JoinLines(blocks:Write(notes:Get(i), problems))
+            text gap = Separator(written)
+            builder:Append(gap + part)
+            written = written + gap + part
+            i = i + 1
+        end
+        text result = builder:ToText()
+        text ending = document:GetLineEnding()
+        if not ending:IsEmpty() and ending not= lineFeed
+            result = result:Replace(lineFeed, ending)
+        end
+        return result
+    end
+
+    /*
+        What goes before the next block so a blank line separates it.
+
+        Attribute: Parameter written The Markdown written so far.
+        Attribute: Returns Empty text, one line feed or two line feeds.
+    */
+    private action Separator(text written) returns text
+        if written:IsEmpty() or written:EndsWith(lineFeed + lineFeed)
+            return ""
+        elseif written:EndsWith(lineFeed)
+            return lineFeed
+        end
+        return lineFeed + lineFeed
+    end
+
+    /*
+        Writes a document to a Markdown file.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter file The file to write.
+        Attribute: Returns True, once the file is written.
+    */
+    action Write(Document document, File file) returns boolean
+        file:Write(Write(document))
+        return true
+    end
+
+    /*
+        Returns the bytes of a Markdown file holding a document, in UTF-8.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns The file's bytes.
+    */
+    action GetBytes(Document document) returns ByteArray
+        TextEncoding encoding
+        return encoding:ToUtf8(Write(document))
+    end
+end

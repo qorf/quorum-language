@@ -54,8 +54,14 @@ class DesktopApplication is Application
         parent:Application:game:CreateGame()
 
         GameStateManager manager
-        if manager:GetOperatingSystem():Contains("Windows 10")
-            display:FirstTimeShowWindow()
+        // The window starts hidden on Windows when accessibility is on
+        // (DesktopDisplay), and is shown here once the game is built.
+        // Java names Windows 11 "Windows 11", which a check for
+        // "Windows 10" missed.
+        if manager:GetOperatingSystem():Contains("Windows")
+            if parent:Application:game:GetDesktopConfiguration():enableAccessibility
+                display:FirstTimeShowWindow()
+            end
         end
         
         display:SetResize(true)
