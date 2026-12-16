@@ -47,6 +47,14 @@ corners 0, 1 and 2, then the end of the strip, become one Emit Triangle.
 A Set of a pass that no emit follows stays a statement, which a graph
 can't show.
 
+A color or texture coordinates value that only copies the emitted
+corner's own value is left unwired when raised, since that is the
+default. So a graph that wires such a copy explicitly loses the wire in a
+round trip, though the code it makes is the same.
+
+FindRepeatedWrites finds buffer writes of an element an earlier write
+already wrote, which ShaderGraphDocument reports as warnings.
+
 Attribute: Example
 use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderGraphRoots
 use Libraries.Containers.AbstractConceptTree.ConceptNode
@@ -243,6 +251,43 @@ class ShaderGraphRoots is ShaderVisitorDefault
             i = i + 1
         end
         return block
+    end
+
+    /*
+    This action finds the buffer writes that write the same element as an
+    earlier write in the same statements: the same buffer, at an index
+    that is the same value, such as the same box or the same number. The
+    later write replaces the earlier one's value, which is usually a
+    mistake, so a graph warns about it.
+    Attribute: Parameter block The statements, such as a compute stage's.
+    Attribute: Returns The later write of each such pair, in order.
+    */
+    action FindRepeatedWrites(ConceptNode block) returns Array<ShaderNode>
+        Array<ShaderNode> repeated
+        Array<text> names
+        Array<ShaderNode> indexes
+        integer i = 0
+        repeat while i < block:GetSize()
+            ShaderNode statement = cast(ShaderNode, block:Get(i))
+            Classify(statement)
+            if found = BUFFER_WRITE and foundIndex not= undefined
+                boolean earlier = false
+                integer j = 0
+                repeat while j < names:GetSize() and not earlier
+                    if names:Get(j) = foundName and indexes:Get(j):IsSameTree(foundIndex)
+                        earlier = true
+                    end
+                    j = j + 1
+                end
+                if earlier
+                    repeated:Add(statement)
+                end
+                names:Add(foundName)
+                indexes:Add(foundIndex)
+            end
+            i = i + 1
+        end
+        return repeated
     end
 
     // Corners 0, 1 and 2 emitted in a row, then the end of the strip.

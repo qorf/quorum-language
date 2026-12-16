@@ -1,0 +1,205 @@
+package Libraries.Game.Graphics.Shaders.Tree.Support
+
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+use Libraries.Game.Graphics.Shaders.Tree.ShaderVisitorDefault
+use Libraries.Game.Graphics.Shaders.Tree.Statements.EmitVertexNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.IfNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.RepeatNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.IntegerLiteralNode
+
+/*
+The ShaderEmitCounter class works out the most vertices one run of a
+geometry stage can emit, so a shader that emits more than its
+SetGeometryOutput maximum is reported before the graphics driver sees it.
+
+It walks the stage's statements:
+- each EmitVertex counts one;
+- an If counts the larger of its two branches, since only one runs;
+- a Repeat whose start and finish are whole numbers written in the
+  shader, such as Repeat("corner", 0, 3), counts its body that many times;
+- a Repeat whose bounds are only known when the shader runs, with an
+  EmitVertex inside, can't be counted, and IsKnown is then false.
+
+It also remembers the first EmitVertex that can take the count past a
+limit, so a graph can point at the box that emits one vertex too many.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderEmitCounter
+
+ShaderEmitCounter counter
+counter:Count(definition:GetBlock(stages:GEOMETRY), definition:GetGeometryMaximumVertices())
+if counter:IsKnown() and counter:GetMost() > definition:GetGeometryMaximumVertices()
+    output "Too many vertices."
+end
+*/
+class ShaderEmitCounter is ShaderVisitorDefault
+    // What a visit does: count emits, read a whole number, or find the first emit.
+    constant integer COUNTING = 1
+    constant integer READING = 2
+    constant integer FINDING = 3
+    // A Repeat bound that isn't a whole number written in the shader.
+    constant integer NOT_WRITTEN = -1
+
+    integer mode = COUNTING
+    integer literal = NOT_WRITTEN
+    EmitVertexNode found = undefined
+    // The most vertices emitted so far, along the path that emits the most.
+    integer most = 0
+    boolean known = true
+    integer limit = 0
+    EmitVertexNode passing = undefined
+
+    /*
+    This action counts the most vertices a block of statements can emit.
+    Attribute: Parameter block The geometry stage's statements.
+    Attribute: Parameter limitValue The most vertices allowed, used to find the emit that passes it.
+    */
+    action Count(ShaderNode block, integer limitValue)
+        most = 0
+        known = true
+        limit = limitValue
+        passing = undefined
+        if block not= undefined
+            block:AcceptShader(me)
+        end
+    end
+
+    /*
+    This action returns the most vertices one run can emit, as counted by
+    Count. It is only the whole count when IsKnown is true.
+    Attribute: Returns The most vertices.
+    */
+    action GetMost returns integer
+        return most
+    end
+
+    /*
+    This action says whether the count is complete: false when an
+    EmitVertex is inside a Repeat whose bounds aren't written in the shader.
+    Attribute: Returns True if GetMost is the whole count.
+    */
+    action IsKnown returns boolean
+        return known
+    end
+
+    /*
+    This action returns the first EmitVertex that can take the count past
+    the limit given to Count, or undefined if none does.
+    Attribute: Returns The EmitVertex, or undefined.
+    */
+    action GetPassing returns EmitVertexNode
+        return passing
+    end
+
+    action VisitEmitVertex(EmitVertexNode node)
+        if mode = FINDING
+            if found = undefined
+                found = node
+            end
+            return now
+        end
+        most = most + 1
+        if most > limit and passing = undefined
+            passing = node
+        end
+    end
+
+    action VisitIntegerLiteral(IntegerLiteralNode node)
+        if mode = READING
+            literal = node:GetValue()
+        end
+    end
+
+    action VisitIf(IfNode node)
+        if mode not= COUNTING
+            Visit(node)
+            return now
+        end
+        integer before = most
+        Walk(node:GetThen())
+        integer thenMost = most
+        most = before
+        Walk(node:GetElse())
+        if thenMost > most
+            most = thenMost
+        end
+    end
+
+    action VisitRepeat(RepeatNode node)
+        if mode not= COUNTING
+            Visit(node)
+            return now
+        end
+        integer before = most
+        Walk(node:GetBlock())
+        integer once = most - before
+        if once = 0
+            return now
+        end
+        integer runs = Runs(node)
+        if runs = NOT_WRITTEN
+            known = false
+            return now
+        end
+        most = before + once * runs
+        // The body's first pass stayed under the limit, but its later ones pass it.
+        if most > limit and passing = undefined
+            passing = FirstEmit(node:GetBlock())
+        end
+    end
+
+    // Statements and blocks: their children, in order.
+    action Visit(ConceptNode node)
+        integer i = 0
+        repeat while i < node:GetSize()
+            Walk(node:Get(i))
+            i = i + 1
+        end
+    end
+
+    private action Walk(ConceptNode node)
+        if node = undefined
+            return now
+        end
+        ShaderNode shaderNode = cast(ShaderNode, node)
+        if shaderNode:IsExpression()
+            return now
+        end
+        shaderNode:AcceptShader(me)
+    end
+
+    // How many times a Repeat runs, or NOT_WRITTEN when its bounds aren't whole numbers written in the shader.
+    private action Runs(RepeatNode node) returns integer
+        integer first = Literal(node:GetStart())
+        integer last = Literal(node:GetFinish())
+        if first = NOT_WRITTEN or last = NOT_WRITTEN
+            return NOT_WRITTEN
+        end
+        if last < first
+            return 0
+        end
+        return last - first
+    end
+
+    // The value of a whole number written in the shader, or NOT_WRITTEN for anything else.
+    private action Literal(ShaderNode node) returns integer
+        literal = NOT_WRITTEN
+        if node = undefined or node:GetSize() > 0
+            return literal
+        end
+        mode = READING
+        node:AcceptShader(me)
+        mode = COUNTING
+        return literal
+    end
+
+    // The first EmitVertex in a block, searched in order.
+    private action FirstEmit(ShaderNode node) returns EmitVertexNode
+        found = undefined
+        mode = FINDING
+        Walk(node)
+        mode = COUNTING
+        return found
+    end
+end

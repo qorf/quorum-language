@@ -24,6 +24,9 @@ use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplate
 use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplates
 use Libraries.Containers.Iterator
 
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderGraphRoots
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderEmitCounter
+use Libraries.Game.Graphics.Shaders.Tree.Statements.EmitVertexNode
 /*
 The ShaderGraphDocument class is a shader described as graphs, as a
 shader graph file holds it: a name, the kind of shader, the inputs, and a
@@ -415,7 +418,8 @@ class ShaderGraphDocument
     end
 
     /*
-    This action says whether the last ToDefinition found problems.
+    This action says whether the last ToDefinition found problems, errors
+    or warnings.
     Attribute: Returns True if there were problems.
     */
     action HasProblems returns boolean
@@ -423,10 +427,29 @@ class ShaderGraphDocument
     end
 
     /*
+    This action says whether the last ToDefinition found errors: problems
+    that aren't only warnings, which stop it making a definition.
+    Attribute: Returns True if there were errors.
+    */
+    action HasErrors returns boolean
+        integer i = 0
+        repeat while i < problems:GetSize()
+            if not problems:Get(i):IsWarning()
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
     This action makes a ShaderDefinition from the document. Problems, read
-    with GetProblems, include a required input with no wire, a cycle, and
-    a type that doesn't fit, such as a Vector3 into Output Color.
-    Attribute: Returns The definition, or undefined if there are problems.
+    with GetProblems, include a required input with no wire, a cycle, a
+    type that doesn't fit, such as a Vector3 into Output Color, and a
+    geometry stage that emits more vertices than its settings allow.
+    Warnings, such as two Write Buffer boxes that write the same element,
+    are problems too, but don't stop the definition being made.
+    Attribute: Returns The definition, or undefined if there are errors.
     */
     action ToDefinition returns ShaderDefinition
         problems:Empty()
@@ -468,10 +491,10 @@ class ShaderGraphDocument
             ConvertStage(definition, stage, GetGraph(stage), "stages." + stages:GetKey(stage))
             s = s + 1
         end
-        if problems:IsEmpty()
-            return definition
+        if HasErrors()
+            return undefined
         end
-        return undefined
+        return definition
     end
 
     private action ApplySettings(ShaderDefinition definition)
@@ -531,10 +554,47 @@ class ShaderGraphDocument
         if not typeProblems:IsEmpty()
             return now
         end
+        if stage = stages:GEOMETRY and not CheckEmits(block, place)
+            return now
+        end
+        if stage = stages:COMPUTE
+            WarnRepeatedWrites(block, place)
+        end
         check
             definition:AddStatements(stage, block)
         detect problemError
             Problem(undefined, "", place, problemError:GetErrorMessage())
+        end
+    end
+
+    // Whether the geometry stage emits no more vertices than its settings allow.
+    private action CheckEmits(ShaderNode block, text place) returns boolean
+        if geometryOutput = 0
+            return true
+        end
+        ShaderEmitCounter counter
+        counter:Count(block, geometryMaximumVertices)
+        if not counter:IsKnown() or counter:GetMost() <= geometryMaximumVertices
+            return true
+        end
+        EmitVertexNode passing = counter:GetPassing()
+        ConceptGraphNode box = undefined
+        if passing not= undefined
+            box = passing:GetOrigin()
+        end
+        Problem(box, "", place, "This box takes the geometry stage past its maximumVertices setting of " + geometryMaximumVertices + ": one run emits " + counter:GetMost() + " vertices. Raise maximumVertices in the stage's settings, or emit fewer.")
+        return false
+    end
+
+    private action WarnRepeatedWrites(ShaderNode block, text place)
+        ShaderGraphRoots roots
+        Array<ShaderNode> repeated = roots:FindRepeatedWrites(block)
+        integer i = 0
+        repeat while i < repeated:GetSize()
+            ShaderNode write = repeated:Get(i)
+            Problem(write:GetOrigin(), "", place, "This Write Buffer box writes the same element as one that runs before it, so it replaces that value. If that isn't meant, give them different indexes.")
+            problems:Get(problems:GetSize() - 1):SetWarning(true)
+            i = i + 1
         end
     end
 

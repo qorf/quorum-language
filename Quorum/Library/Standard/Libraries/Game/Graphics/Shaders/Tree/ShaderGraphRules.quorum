@@ -506,30 +506,21 @@ class ShaderGraphRules is ConceptGraphRules
     /*
     This action says whether a value is the same as an input's default: the
     same kinds of node, with the same labels, such as the same number, in
-    the same shape.
+    the same shape (ShaderNode:IsSameTree).
+
+    A value that is the same as the default is left unwired when a tree
+    becomes a graph, whether or not a graph had wired it. So a Corner
+    Value box that reads corner 1's color, wired into Emit Triangle's
+    second corner color, which reads the same by default, is gone after a
+    round trip from graph to tree to graph. The generated code is the same
+    either way.
     */
     action IsDefaultValue(ConceptNode node, ConceptPortDescription inputPort) returns boolean
         ConceptNode fallback = inputPort:GetDefaultValue()
         if fallback = undefined or not (node is ShaderNode) or not (fallback is ShaderNode)
             return false
         end
-        Array<ShaderNode> given
-        Array<ShaderNode> expected
-        given:Add(cast(ShaderNode, node))
-        expected:Add(cast(ShaderNode, fallback))
-        repeat while not given:IsEmpty()
-            ShaderNode left = given:RemoveFromEnd()
-            ShaderNode right = expected:RemoveFromEnd()
-            if left:GetSignature() not= right:GetSignature() or left:GetLabel() not= right:GetLabel() or left:GetSize() not= right:GetSize()
-                return false
-            end
-            integer i = 0
-            repeat while i < left:GetSize()
-                given:Add(cast(ShaderNode, left:Get(i)))
-                expected:Add(cast(ShaderNode, right:Get(i)))
-                i = i + 1
-            end
-        end
-        return true
+        ShaderNode given = cast(ShaderNode, node)
+        return given:IsSameTree(cast(ShaderNode, fallback))
     end
 end

@@ -24,8 +24,7 @@ have, with their ports:
   Fragment Position, Position, Item Texture, and Sample;
 - compute sources: Global Indices, Local Index, Work Group, Work Group
   Count, Run Size, Read Buffer and Buffer Length;
-- geometry sources: Corner Value, Input Count, Primitive, Invocation and
-  Triangle Of Item;
+- geometry sources: Corner Value, Input Count, Primitive and Invocation;
 - one for each input the shader declares, added with AddInputKind;
 - the roots: Output Color in the fragment stage, Output Position in the
   vertex stage, Emit Triangle, Emit Vertex and End Strip in the geometry
@@ -444,7 +443,6 @@ class ShaderKindCatalog is ConceptKindCatalog
         AddProvidedValue("shader.inputCount", "Input Count", "How many corners the input has: 3 for a triangle.", providedValues:INPUT_COUNT)
         AddProvidedValue("shader.primitive", "Primitive", "The input triangle's number in the draw.", providedValues:PRIMITIVE)
         AddProvidedValue("shader.invocation", "Invocation", "Which run of the geometry stage this is, when it runs several times per triangle.", providedValues:INVOCATION)
-        AddProvidedValue("shader.triangleOfItem", "Triangle Of Item", "Which of a rectangular item's two triangles this is, 0 or 1.", providedValues:TRIANGLE_OF_ITEM)
     end
 
     private action AddIntegerVector(integer size)
@@ -480,7 +478,7 @@ class ShaderKindCatalog is ConceptKindCatalog
             // argument's port also serves the arguments of the same type.
             integer main = operation:GetArgumentKind(operation:GetMainArgument())
             text mainType = ANY
-            if main = operation:MAIN_NUMBER_OR_VECTOR
+            if main = operation:MAIN_NUMBER_OR_VECTOR or main = operation:MAIN_NUMERIC
                 mainType = NUMBER_OR_VECTOR
             elseif main = operation:MAIN_VECTOR3
                 mainType = types:Vector(3):GetName()

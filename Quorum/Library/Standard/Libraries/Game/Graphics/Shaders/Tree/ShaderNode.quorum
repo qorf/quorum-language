@@ -1,5 +1,6 @@
 package Libraries.Game.Graphics.Shaders.Tree
 
+use Libraries.Containers.Array
 use Libraries.Containers.AbstractConceptTree.ConceptNode
 use Libraries.Containers.AbstractConceptTree.ConceptVisitor
 
@@ -140,6 +141,38 @@ class ShaderNode is ConceptNode
     */
     action GetSignature returns text
         return GetName()
+    end
+
+    /*
+    This action says whether another tree is the same as this one: the
+    same kinds of node, with the same labels, in the same places. Two
+    reads of one variable are the same, and so are two literals with the
+    same value. Origins, parents and types aren't compared.
+    Attribute: Parameter other The other tree.
+    Attribute: Returns True if the trees are the same.
+    */
+    action IsSameTree(ShaderNode other) returns boolean
+        if other = undefined
+            return false
+        end
+        Array<ShaderNode> given
+        Array<ShaderNode> expected
+        given:Add(me)
+        expected:Add(other)
+        repeat while not given:IsEmpty()
+            ShaderNode left = given:RemoveFromEnd()
+            ShaderNode right = expected:RemoveFromEnd()
+            if left:GetSignature() not= right:GetSignature() or left:GetLabel() not= right:GetLabel() or left:GetSize() not= right:GetSize()
+                return false
+            end
+            integer i = 0
+            repeat while i < left:GetSize()
+                given:Add(cast(ShaderNode, left:Get(i)))
+                expected:Add(cast(ShaderNode, right:Get(i)))
+                i = i + 1
+            end
+        end
+        return true
     end
 
     /*

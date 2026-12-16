@@ -321,7 +321,7 @@ class ShaderTreeBuilder is ShaderOperationBuilder
                     Fail("the " + stages:GetName(stageValue) + " stage has no output.")
                 end
                 if value:GetShaderType() = undefined or not value:GetShaderType():IsSameAs(outputType)
-                    Fail("an output needs a " + outputType:GetName() + ".")
+                    Fail("an output needs " + Article(outputType:GetName()) + ".")
                 end
                 AddStatement(cast(ShaderNode, outputNode:CopyTree()))
             elseif statements:IsOrderedStatement()
@@ -963,11 +963,19 @@ class ShaderTreeBuilder is ShaderOperationBuilder
         if not type:IsSameAs(node:GetShaderType())
             text given = "nothing"
             if node:GetShaderType() not= undefined
-                given = node:GetShaderType():GetName()
+                given = Article(node:GetShaderType():GetName())
             end
-            Fail(where + " needs a " + type:GetName() + ", but it was given a " + given + ".")
+            Fail(where + " needs " + Article(type:GetName()) + ", but it was given " + given + ".")
         end
         return node
+    end
+
+    // A type's name after "a" or "an": "an Integer", but "a Number".
+    private action Article(text typeName) returns text
+        if typeName:StartsWith("A") or typeName:StartsWith("E") or typeName:StartsWith("I") or typeName:StartsWith("O") or typeName:StartsWith("U")
+            return "an " + typeName
+        end
+        return "a " + typeName
     end
 
     private action Resolve(ShaderNode node, text where)
@@ -1424,28 +1432,6 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     end
 
     /*
-    This action reads which of a rectangular item's two triangles the
-    geometry stage has, an Integer, 0 or 1. Drawable2D draws a rectangle as
-    two triangles, so effects on the item's outline can tell its outer
-    edges from the diagonal between them.
-    Attribute: Example
-
-    use Libraries.Game.Graphics.Shaders.ShaderDefinition
-    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
-    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
-
-    ShaderDefinition shader
-    ShaderPrimitive primitives
-    shader:SetName("Example")
-    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
-    shader:Geometry()
-    ShaderExpression half = shader:TriangleOfItem()
-    */
-    action TriangleOfItem returns ShaderExpression
-        return Provided(providedValues:TRIANGLE_OF_ITEM, "TriangleOfItem")
-    end
-
-    /*
     This action reads the position the vertex stage gave a corner of the
     input triangle, a Vector4, before the camera: in the item's own pixels,
     as Position is in the vertex stage.
@@ -1850,9 +1836,27 @@ class ShaderTreeBuilder is ShaderOperationBuilder
 
     // Vectors
 
+    // A vector of integers when every part is an Integer or an integer
+    // vector, and a vector of numbers otherwise.
     private action MakeVector(Array<ShaderExpression> parts, integer size) returns ShaderExpression
         VectorNode node
-        node:SetShaderType(types:Vector(size))
+        boolean integers = true
+        integer i = 0
+        repeat while i < parts:GetSize()
+            ShaderExpression part = parts:Get(i)
+            if part not= undefined and part:GetType() not= undefined
+                ShaderType type = part:GetType()
+                if not (type:IsInteger() or type:IsIntegerVector())
+                    integers = false
+                end
+            end
+            i = i + 1
+        end
+        if integers
+            node:SetShaderType(types:IntegerVector(size))
+        else
+            node:SetShaderType(types:Vector(size))
+        end
         return Make(node, parts, "Vector")
     end
 
@@ -1873,6 +1877,8 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     /*
     This action makes a vector from numbers and smaller vectors, such as
     Vector(color:RGB(), 1). Its size is the number of components given.
+    When every part is an Integer or an integer vector, it makes an integer
+    vector, such as Vector(Integer(1), Integer(2)) for an IntegerVector2.
     */
     action Vector(ShaderExpression a, ShaderExpression b) returns ShaderExpression
         Array<ShaderExpression> parts

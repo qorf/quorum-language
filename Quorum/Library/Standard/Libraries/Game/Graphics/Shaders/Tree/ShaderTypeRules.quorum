@@ -80,7 +80,12 @@ class ShaderTypeRules is ShaderVisitorDefault
         if type = undefined
             return "nothing"
         end
-        return "a " + type:GetName()
+        text typeName = type:GetName()
+        // "an Integer", but "a Number".
+        if typeName:StartsWith("A") or typeName:StartsWith("E") or typeName:StartsWith("I") or typeName:StartsWith("O") or typeName:StartsWith("U")
+            return "an " + typeName
+        end
+        return "a " + typeName
     end
 
     private action Arithmetic(ShaderNode node, text verb, boolean matrixProduct)
@@ -488,6 +493,11 @@ class ShaderTypeRules is ShaderVisitorDefault
             Fail(what + " needs " + DescribeMain(operation) + " for its " + names:Get(mainIndex) + ", but it was given " + Name(main) + ".")
             return now
         end
+        // A single value of the main argument's kind: an Integer for integers.
+        ShaderType single = types:Number()
+        if main:IsInteger() or main:IsIntegerVector()
+            single = types:Integer()
+        end
         integer i = 0
         repeat while i < node:GetSize()
             integer kind = operation:GetArgumentKind(i)
@@ -495,8 +505,12 @@ class ShaderTypeRules is ShaderVisitorDefault
             if kind = operation:SAME_AS_MAIN and (given = undefined or not main:IsSameAs(given))
                 Fail(what + " needs " + Name(main) + " for its " + names:Get(i) + ", the same as its " + names:Get(mainIndex) + ", but it was given " + Name(given) + ".")
                 return now
-            elseif kind = operation:SAME_AS_MAIN_OR_NUMBER and (given = undefined or not (main:IsSameAs(given) or given:IsNumber()))
-                Fail(what + " needs " + Name(main) + " or a Number for its " + names:Get(i) + ", but it was given " + Name(given) + ".")
+            elseif kind = operation:SAME_AS_MAIN_OR_NUMBER and (given = undefined or not (main:IsSameAs(given) or single:IsSameAs(given)))
+                text allowed = Name(main) + " or " + Name(single)
+                if main:IsSameAs(single)
+                    allowed = Name(main)
+                end
+                Fail(what + " needs " + allowed + " for its " + names:Get(i) + ", but it was given " + Name(given) + ".")
                 return now
             elseif kind = operation:NUMBER_ONLY and (given = undefined or not given:IsNumber())
                 Fail(what + " needs a Number for its " + names:Get(i) + ", but it was given " + Name(given) + ".")
@@ -529,6 +543,10 @@ class ShaderTypeRules is ShaderVisitorDefault
             return type:IsBooleanVector()
         elseif kind = operation:MAIN_MATRIX
             return type:IsMatrix()
+        elseif kind = operation:MAIN_NUMERIC
+            return type:IsNumberOrVector() or type:IsInteger() or type:IsIntegerVector()
+        elseif kind = operation:MAIN_NUMERIC_VECTOR
+            return type:IsAnyVector()
         end
         return type:IsNumberOrVector()
     end
@@ -543,6 +561,10 @@ class ShaderTypeRules is ShaderVisitorDefault
             return "a boolean vector"
         elseif kind = operation:MAIN_MATRIX
             return "a matrix"
+        elseif kind = operation:MAIN_NUMERIC
+            return "a Number, an Integer, or a vector of either"
+        elseif kind = operation:MAIN_NUMERIC_VECTOR
+            return "a vector of numbers or of integers"
         end
         return "a Number or a vector"
     end

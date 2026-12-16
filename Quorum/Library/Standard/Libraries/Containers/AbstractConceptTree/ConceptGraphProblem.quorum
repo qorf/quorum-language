@@ -6,6 +6,10 @@ between a graph and a tree, such as a required input with nothing wired.
 It names the box and port it concerns, so an editor can point at them,
 and says what is wrong in a sentence.
 
+Most problems are errors: they stop the conversion. A warning is a
+problem worth showing that doesn't, such as two writes to the same place,
+where the later one wins.
+
 Attribute: Example
 use Libraries.Containers.AbstractConceptTree.ConceptGraphProblem
 
@@ -16,6 +20,7 @@ class ConceptGraphProblem
     ConceptGraphNode node = undefined
     text port = ""
     text message = ""
+    boolean warning = false
 
     /*
     This action returns the box the problem concerns, or undefined for a
@@ -65,5 +70,23 @@ class ConceptGraphProblem
     */
     action SetMessage(text value)
         message = value
+    end
+
+    /*
+    This action says whether the problem is only a warning, which doesn't
+    stop the conversion, rather than an error.
+    Attribute: Returns True for a warning, false for an error.
+    */
+    action IsWarning returns boolean
+        return warning
+    end
+
+    /*
+    This action sets whether the problem is only a warning. Problems are
+    errors unless this is set.
+    Attribute: Parameter value True for a warning, false for an error.
+    */
+    action SetWarning(boolean value)
+        warning = value
     end
 end

@@ -15,6 +15,7 @@ use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
 use Libraries.Game.Graphics.Shaders.Tree.ShaderTypeRules
 use Libraries.Game.Graphics.Shaders.Tree.ShaderTreeFactory
 use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderEmitCounter
 use Libraries.Game.Graphics.Shaders.Tree.Structure.all
 use Libraries.Game.Graphics.Shaders.ShaderValueType
 use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
@@ -112,12 +113,23 @@ class Drawable2DKind is ShaderKindTemplate
     end
 
     /*
-    This action checks that a geometry stage has said what it emits.
+    This action checks that a geometry stage has said what it emits, and
+    that it can't emit more vertices in one run than it said, when that
+    can be counted (ShaderEmitCounter).
     Attribute: Parameter definition The shader.
     */
     action Check(ShaderDefinition definition)
-        if UsesGeometry(definition) and definition:GetGeometryOutput() = 0
+        if not UsesGeometry(definition)
+            return now
+        end
+        if definition:GetGeometryOutput() = 0
             alert("I can't generate the shader " + definition:GetName() + ": its geometry stage doesn't say what it emits. Call SetGeometryOutput with the primitive and the most vertices one run emits.")
+        end
+        integer maximum = definition:GetGeometryMaximumVertices()
+        ShaderEmitCounter counter
+        counter:Count(definition:GetBlock(stages:GEOMETRY), maximum)
+        if counter:IsKnown() and counter:GetMost() > maximum
+            alert("I can't generate the shader " + definition:GetName() + ": its geometry stage can emit " + counter:GetMost() + " vertices in one run, but SetGeometryOutput allows " + maximum + ". Raise the maximum, or emit fewer.")
         end
     end
 
