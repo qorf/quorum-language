@@ -13,8 +13,10 @@ use Libraries.Language.Support.TextBuilder
     PortableDocumentCharacterMap turns the codes in a PDF string shown with
     a font into text, using the font's ToUnicode CMap: its code space ranges
     (how many bytes each code takes), its single mappings (bfchar) and its
-    ranges (bfrange). Codes the map does not name are read as Latin-1 for
-    one-byte fonts, and left out for others.
+    ranges (bfrange). Decode reads codes the map does not name as Latin-1
+    for one-byte fonts, and leaves them out for others;
+    PortableDocumentTextFont reads them through a simple font's encoding
+    instead, with GetCodeLength and GetMappedText.
 
     Ported from Apache FontBox (part of PDFBox): org.apache.fontbox.cmap
     CMapParser, CMap and CodespaceRange. Changed: translated to Quorum,
@@ -163,24 +165,51 @@ class PortableDocumentCharacterMap
         integer at = 0
         integer size = bytes:GetSize()
         repeat while at < size
-            integer length = CodeLength(bytes, at)
+            integer length = GetCodeLength(bytes, at)
             if at + length > size
                 length = size - at
             end
-            text key = KeyOf(bytes, at, length)
-            if singles:HasKey(key)
-                builder:Append(singles:GetValue(key))
-            else
-                text ranged = FromRange(bytes, at, length)
-                if not ranged:IsEmpty()
-                    builder:Append(ranged)
-                elseif length = 1
-                    encoding:AppendCode(builder, bytes:GetUnsigned(at))
-                end
+            text mapped = GetMappedText(bytes, at, length)
+            if not mapped:IsEmpty()
+                builder:Append(mapped)
+            elseif length = 1
+                encoding:AppendCode(builder, bytes:GetUnsigned(at))
             end
             at = at + length
         end
         return builder:ToText()
+    end
+
+    /*
+        Returns the text the map gives one code, from its single mappings
+        (bfchar) or its ranges (bfrange), with no Latin-1 fallback.
+
+        Attribute: Parameter bytes The string's bytes.
+        Attribute: Parameter at Where the code starts in the bytes.
+        Attribute: Parameter length The code's length in bytes, as
+            GetCodeLength gives it.
+        Attribute: Returns The text, or an empty text if the map doesn't
+            name the code.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentCharacterMap
+        use Libraries.Data.Formats.ByteArrayBuilder
+
+        ByteArrayBuilder map
+        map:AddByteText("1 begincodespacerange <00> <FF> endcodespacerange ")
+        map:AddByteText("1 beginbfchar <01> <2022> endbfchar")
+        PortableDocumentCharacterMap characters
+        characters:Read(map:ToByteArray())
+        ByteArrayBuilder shown
+        shown:Add(1)
+        output characters:GetMappedText(shown:ToByteArray(), 0, 1)
+    */
+    action GetMappedText(ByteArray bytes, integer at, integer length) returns text
+        text key = KeyOf(bytes, at, length)
+        if singles:HasKey(key)
+            return singles:GetValue(key)
+        end
+        return FromRange(bytes, at, length)
     end
 
     /*
@@ -198,16 +227,28 @@ class PortableDocumentCharacterMap
     end
 
     /*
-        How many bytes the code at a place takes: the shortest length whose
-        bytes fall inside a code space range, or else the shortest range
-        length, as Adobe Reader and PDFBox do. With no code space ranges it is
-        the default code length.
+        Returns how many bytes the code at a place takes: the shortest
+        length whose bytes fall inside a code space range, or else the
+        shortest range length, as Adobe Reader and PDFBox do. With no code
+        space ranges it is the default code length. The code may run past
+        the string's end; the caller cuts it short.
 
         Attribute: Parameter bytes The string's bytes.
         Attribute: Parameter at Where the code starts in the bytes.
         Attribute: Returns The code's length in bytes.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentCharacterMap
+        use Libraries.Data.Formats.ByteArrayBuilder
+
+        PortableDocumentCharacterMap characters
+        characters:SetDefaultCodeLength(2)
+        ByteArrayBuilder shown
+        shown:Add(0)
+        shown:Add(65)
+        output characters:GetCodeLength(shown:ToByteArray(), 0)
     */
-    private action CodeLength(ByteArray bytes, integer at) returns integer
+    action GetCodeLength(ByteArray bytes, integer at) returns integer
         if spaceLows:IsEmpty()
             return defaultLength
         end

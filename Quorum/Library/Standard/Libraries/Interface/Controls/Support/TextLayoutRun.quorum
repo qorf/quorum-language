@@ -36,6 +36,13 @@ class TextLayoutRun
     boolean footnoteMark = false
 
     /*
+        The text the run stands for when it is drawn as other characters,
+        such as small capitals drawn as capital letters, or empty when it
+        is drawn as it is.
+    */
+    text actualText = ""
+
+    /*
         Returns the run's text.
 
         Attribute: Returns The text.
@@ -301,5 +308,52 @@ class TextLayoutRun
     */
     action SetFootnoteMark(boolean newValue)
         footnoteMark = newValue
+    end
+
+    /*
+        Returns the text the run stands for when its own text is drawn in
+        its place, such as "William" for small capitals drawn as "WILLIAM",
+        or an empty text when the run is drawn as it is. Its characters
+        match the run's text one for one, so a PDF file can say what each
+        drawn piece stands for.
+
+        Attribute: Returns The text, or an empty text.
+    */
+    action GetActualText returns text
+        return actualText
+    end
+
+    /*
+        Sets the text the run stands for when its own text is drawn in its
+        place, with as many characters as the run's text.
+
+        Attribute: Parameter newValue The text, or an empty text.
+    */
+    action SetActualText(text newValue)
+        actualText = newValue
+    end
+
+    /*
+        Returns a new run with the same font (copied), place, colors, lines,
+        link, baseline shift, style and footnote mark, and the same text.
+        A picture is not copied.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns TextLayoutRun
+        TextLayoutRun copy
+        copy:SetText(value)
+        copy:SetFont(font:Copy())
+        copy:SetStart(start)
+        copy:SetColor(color)
+        copy:SetBackgroundColor(backgroundColor)
+        copy:SetUnderline(underline)
+        copy:SetStrikeThrough(strikeThrough)
+        copy:SetLinkAddress(linkAddress)
+        copy:SetBaselineShift(baselineShift)
+        copy:SetStyle(style)
+        copy:SetFootnoteMark(footnoteMark)
+        copy:SetActualText(actualText)
+        return copy
     end
 end

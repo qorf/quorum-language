@@ -2,8 +2,9 @@ package Libraries.Data.Documents
 
 /*
     StyledSpan gives its children a look that Markdown can't say but Word
-    and Pages can: a font, a size, a color, a background color or a
-    language. Settings left empty don't change anything.
+    and Pages can: a font, a size, small capitals, the regular weight, a
+    color, a background color or a language. Settings left empty don't
+    change anything.
 
     Attribute: Example
     use Libraries.Data.Documents.all
@@ -18,6 +19,8 @@ class StyledSpan is DocumentNode
     text color = ""
     text backgroundColor = ""
     text language = ""
+    boolean smallCaps = false
+    boolean regularWeight = false
 
     /*
         Returns the font's name, or an empty text.
@@ -110,6 +113,47 @@ class StyledSpan is DocumentNode
     end
 
     /*
+        Returns true if the text is shown in small capitals: lowercase
+        letters drawn as smaller capital letters. The text itself keeps its
+        lowercase letters.
+
+        Attribute: Returns Whether the text is in small capitals.
+    */
+    action IsSmallCaps returns boolean
+        return smallCaps
+    end
+
+    /*
+        Sets whether the text is shown in small capitals.
+
+        Attribute: Parameter newValue True for small capitals.
+    */
+    action SetSmallCaps(boolean newValue)
+        smallCaps = newValue
+    end
+
+    /*
+        Returns true if the text is drawn in the regular weight, not bold,
+        even where it would otherwise be bold, as in a heading or a table's
+        header cell. Strong text inside it is still bold.
+
+        Attribute: Returns Whether the text is in the regular weight.
+    */
+    action IsRegularWeight returns boolean
+        return regularWeight
+    end
+
+    /*
+        Sets whether the text is drawn in the regular weight, not bold,
+        even where it would otherwise be bold.
+
+        Attribute: Parameter newValue True for the regular weight.
+    */
+    action SetRegularWeight(boolean newValue)
+        regularWeight = newValue
+    end
+
+    /*
         Tells a listener about this node and, if it asks, everything inside.
 
         Attribute: Parameter listener The listener.
@@ -142,7 +186,8 @@ class StyledSpan is DocumentNode
 
     /*
         Returns StyledSpan, followed by each setting that is set: font
-        family, font size, color, background color and language.
+        family, font size, small capitals, regular weight, color,
+        background color and language.
 
         Attribute: Returns The description.
     */
@@ -153,6 +198,12 @@ class StyledSpan is DocumentNode
         end
         if fontSize not= 0
             result = result + " fontSize=" + fontSize
+        end
+        if smallCaps
+            result = result + " smallCaps=true"
+        end
+        if regularWeight
+            result = result + " regularWeight=true"
         end
         if not color:IsEmpty()
             result = result + " color=" + EscapeText(color)
@@ -180,6 +231,8 @@ class StyledSpan is DocumentNode
         copy:SetColor(color)
         copy:SetBackgroundColor(backgroundColor)
         copy:SetLanguage(language)
+        copy:SetSmallCaps(smallCaps)
+        copy:SetRegularWeight(regularWeight)
         CopyContentsInto(copy)
         return copy
     end

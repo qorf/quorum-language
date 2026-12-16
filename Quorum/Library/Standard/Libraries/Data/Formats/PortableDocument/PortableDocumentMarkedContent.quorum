@@ -31,6 +31,14 @@ class PortableDocumentMarkedContent is PortableDocumentStructureNode
     text contentText = ""
     PortableDocumentConstants pdf
     Array<PortableDocumentPlacedImage> images
+    /*
+        Where the content first draws on its page, if the page's content
+        was read and it draws text or an image there.
+    */
+    boolean hasStart = false
+    Array<PortableDocumentShownText> shownTexts
+    number startX = 0
+    number startY = 0
 
     /*
         Tells a listener about this content: calls EnterMarkedContent, walks
@@ -158,5 +166,68 @@ class PortableDocumentMarkedContent is PortableDocumentStructureNode
     */
     action SetContentText(text value)
         contentText = value
+    end
+
+    /*
+        Sets where the content first draws on its page: where its first
+        text starts, or the top left corner of its first image.
+
+        Attribute: Parameter x The point's x, in page coordinates.
+        Attribute: Parameter y The point's y, in page coordinates.
+    */
+    action SetStart(number x, number y)
+        hasStart = true
+        startX = x
+        startY = y
+    end
+
+    /*
+        Returns true if the content's page was read and it draws text or an
+        image there, so GetStartX and GetStartY say where.
+
+        Attribute: Returns Whether its start is known.
+    */
+    action HasStart returns boolean
+        return hasStart
+    end
+
+    /*
+        Returns the x of where the content first draws, in page coordinates.
+
+        Attribute: Returns The x, or 0 if HasStart is false.
+    */
+    action GetStartX returns number
+        return startX
+    end
+
+    /*
+        Returns the y of where the content first draws, in page coordinates,
+        which grow up the page.
+
+        Attribute: Returns The y, or 0 if HasStart is false.
+    */
+    action GetStartY returns number
+        return startY
+    end
+
+    /*
+        Sets each piece of text the content shows, with its font, size and
+        place (PortableDocumentContentReader:GetFormShownText).
+
+        Attribute: Parameter shown The pieces, in the order shown.
+    */
+    action SetShownText(Array<PortableDocumentShownText> shown)
+        shownTexts = shown
+    end
+
+    /*
+        Returns each piece of text the content shows, with its font, size
+        and place, in the order shown. Their places in the text are places
+        in GetContentText's text.
+
+        Attribute: Returns The pieces, which may be none.
+    */
+    action GetShownText returns Array<PortableDocumentShownText>
+        return shownTexts
     end
 end

@@ -33,6 +33,10 @@ class MarkupTreeReader
     public constant text CHARACTER_DATA_START = "<![CDATA["
     public constant text CHARACTER_DATA_END = "]]>"
     constant text NAMESPACE_PREFIX = "xmlns:"
+    /*
+        The start of an end tag, such as </a>.
+    */
+    constant text END_TAG_START = "</"
     constant integer LARGEST_CODE_POINT = 1114111
     HashTable<text, text> chosenPrefixes
     Array<HashTable<text, text>> scopes
@@ -117,10 +121,20 @@ class MarkupTreeReader
                     position = SkipPast("?>")
                 elseif StartsHere("<!")
                     SkipDeclaration()
-                elseif StartsHere("</")
+                elseif StartsHere(END_TAG_START)
                     integer close = source:IndexOf(">", position)
                     if close < 0 or open:IsEmpty()
                         Fail("An end tag doesn't match an open element.")
+                        return undefined
+                    end
+                    integer nameEnd = position + END_TAG_START:GetSize()
+                    repeat while nameEnd < close and not IsSpace(source:GetCharacter(nameEnd))
+                        nameEnd = nameEnd + 1
+                    end
+                    text endName = source:GetSubtext(position + END_TAG_START:GetSize(), nameEnd)
+                    MarkupNode closing = open:Get(open:GetSize() - 1)
+                    if not IsOnlySpace(nameEnd, close) or Resolve(endName, true) not= closing:GetName()
+                        Fail("The end tag " + endName + " doesn't match the open element " + closing:GetName() + ".")
                         return undefined
                     end
                     position = close + 1
@@ -147,6 +161,11 @@ class MarkupTreeReader
             end
         end
         if not problem:IsEmpty()
+            return undefined
+        end
+        if not open:IsEmpty()
+            MarkupNode unclosed = open:Get(open:GetSize() - 1)
+            Fail("The element " + unclosed:GetName() + " is never closed.")
             return undefined
         end
         integer i = 0
@@ -258,6 +277,24 @@ class MarkupTreeReader
     end
 
     /*
+        Returns true if the XML has only spaces between two places.
+
+        Attribute: Parameter start The first place.
+        Attribute: Parameter finish The place after the last.
+        Attribute: Returns Whether every character between them is a space.
+    */
+    private action IsOnlySpace(integer start, integer finish) returns boolean
+        integer i = start
+        repeat while i < finish
+            if not IsSpace(source:GetCharacter(i))
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
         Reads a start tag, from its first less than sign, into an element
         with its name and attributes. Names are given their chosen prefixes,
         and declarations of namespaces whose prefixes aren't renamed are
@@ -289,16 +326,24 @@ class MarkupTreeReader
                 position = position + 1
                 reading = false
             elseif character = "/"
+                if position + 1 >= size or source:GetCharacter(position + 1) not= ">"
+                    Fail("The tag " + rawName + " has a slash that isn't followed by >.")
+                    return undefined
+                end
                 position = position + 2
                 reading = false
             else
                 integer nameStart = position
-                repeat while position < size and not IsSpace(source:GetCharacter(position)) and source:GetCharacter(position) not= "="
+                repeat while position < size and not IsSpace(source:GetCharacter(position)) and source:GetCharacter(position) not= "=" and source:GetCharacter(position) not= ">" and source:GetCharacter(position) not= "/"
                     position = position + 1
                 end
                 text attributeName = source:GetSubtext(nameStart, position)
-                repeat while position < size and source:GetCharacter(position) not= "="
+                repeat while position < size and IsSpace(source:GetCharacter(position))
                     position = position + 1
+                end
+                if position >= size or source:GetCharacter(position) not= "="
+                    Fail("The attribute " + attributeName + " has no value.")
+                    return undefined
                 end
                 position = position + 1
                 repeat while position < size and IsSpace(source:GetCharacter(position))

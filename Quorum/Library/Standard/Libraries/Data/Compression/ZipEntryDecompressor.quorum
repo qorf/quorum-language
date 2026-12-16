@@ -93,6 +93,7 @@ class ZipEntryDecompressor
         2 bytes each (section 3.2.4).
     */
     constant integer STORED_HEADER_SIZE = 4
+    constant integer STORED_LENGTH_SIZE = 2
 
     /*
         Literal and length symbols (section 3.2.5): 0 to 255 are bytes, 256
@@ -363,7 +364,8 @@ class ZipEntryDecompressor
     /*
         Copies a stored block, whose bytes are not compressed. The block
         starts at the next whole byte with its length, 2 bytes lowest first,
-        and the length's complement, which is not checked.
+        and the length's one's complement. If the complement does not match,
+        the data is damaged and decompressing fails.
     */
     private action CopyStoredBlock
         bitBuffer = 0
@@ -372,9 +374,12 @@ class ZipEntryDecompressor
             Fail("A stored block's header is cut off.")
             return now
         end
-        integer low = bits:And(source:Get(position), binaryConstants:BYTE_MASK)
-        integer high = bits:And(source:Get(position + 1), binaryConstants:BYTE_MASK)
-        integer length = low + high * (binaryConstants:BYTE_MASK + 1)
+        integer length = ReadStoredNumber(position)
+        integer complement = ReadStoredNumber(position + STORED_LENGTH_SIZE)
+        if length + complement not= binaryConstants:WORD_VALUES - 1
+            Fail("A stored block's length does not match its complement.")
+            return now
+        end
         position = position + STORED_HEADER_SIZE
         if position + length > finish
             Fail("A stored block is cut off.")
@@ -386,6 +391,19 @@ class ZipEntryDecompressor
             i = i + 1
         end
         position = position + length
+    end
+
+    /*
+        Reads a 2 byte number from a stored block's header, lowest byte
+        first.
+
+        Attribute: Parameter at Where the number starts in the source.
+        Attribute: Returns The number, from 0 to 65535.
+    */
+    private action ReadStoredNumber(integer at) returns integer
+        integer low = bits:And(source:Get(at), binaryConstants:BYTE_MASK)
+        integer high = bits:And(source:Get(at + 1), binaryConstants:BYTE_MASK)
+        return low + high * binaryConstants:BYTE_VALUES
     end
 
     /*

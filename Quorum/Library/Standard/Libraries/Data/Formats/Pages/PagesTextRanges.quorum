@@ -13,23 +13,9 @@ use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
 */
 class PagesTextRanges
     /*
-        The attribute table message: its repeated entries.
+        The field numbers of attribute tables and their entries.
     */
-    constant integer TABLE_ENTRIES = 1
-
-    /*
-        One table entry: the character index it starts at, and its value,
-        which is a reference to an object for object tables and a number
-        for paragraph data tables.
-    */
-    constant integer ENTRY_START_INDEX = 1
-    constant integer ENTRY_OBJECT_REFERENCE = 2
-    constant integer ENTRY_PARAGRAPH_VALUE = 2
-
-    /*
-        A reference message: the identifier of the object it points at.
-    */
-    constant integer REFERENCE_IDENTIFIER = 1
+    PagesConstants pages
 
     Array<integer> indexes
     Array<integer> values
@@ -48,19 +34,19 @@ class PagesTextRanges
         if table = undefined
             return now
         end
-        Array<ProtocolBufferMessage> entries = table:GetMessages(TABLE_ENTRIES)
+        Array<ProtocolBufferMessage> entries = table:GetMessages(pages:TABLE_ENTRIES)
         integer i = 0
         repeat while i < entries:GetSize()
             ProtocolBufferMessage entry = entries:Get(i)
-            indexes:Add(entry:GetInteger(ENTRY_START_INDEX))
+            indexes:Add(entry:GetInteger(pages:ENTRY_START_INDEX))
             if paragraphData
-                values:Add(entry:GetInteger(ENTRY_PARAGRAPH_VALUE))
+                values:Add(entry:GetInteger(pages:ENTRY_PARAGRAPH_VALUE))
             else
-                ProtocolBufferMessage reference = entry:GetMessage(ENTRY_OBJECT_REFERENCE)
-                if reference = undefined or not reference:Has(REFERENCE_IDENTIFIER)
+                ProtocolBufferMessage reference = entry:GetMessage(pages:ENTRY_OBJECT_REFERENCE)
+                if reference = undefined or not reference:Has(pages:REFERENCE_IDENTIFIER)
                     values:Add(-1)
                 else
-                    values:Add(reference:GetInteger(REFERENCE_IDENTIFIER))
+                    values:Add(reference:GetInteger(pages:REFERENCE_IDENTIFIER))
                 end
             end
             i = i + 1
@@ -142,6 +128,34 @@ class PagesTextRanges
             return -1
         end
         return values:Get(entry)
+    end
+
+    /*
+        Returns each object the table's entries point at, once, in the
+        order first found.
+
+        Attribute: Returns The objects' identifiers.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesTextRanges
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+        use Libraries.Containers.Array
+
+        ProtocolBufferMessage storage = undefined // a TSWP.StorageArchive message
+        PagesTextRanges styles
+        styles:Read(storage, 5, false)
+        Array<integer> objects = styles:GetObjects()
+    */
+    action GetObjects returns Array<integer>
+        Array<integer> result
+        integer i = 0
+        repeat while i < values:GetSize()
+            integer value = values:Get(i)
+            if value >= 0 and not result:Has(value)
+                result:Add(value)
+            end
+            i = i + 1
+        end
+        return result
     end
 
     /*

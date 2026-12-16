@@ -325,7 +325,7 @@ class PortableDocumentIncrementalWriter
             */
             integer count = HighestNumber() + 1
             out:AddByteText(pdf:FREE_LIST_HEAD + " " + count + LineFeed())
-            out:AddByteText(TableEntry(pdf:FREE_LIST_HEAD, pdf:FREE_LIST_HEAD_GENERATION, pdf:KEYWORD_FREE_ENTRY))
+            out:AddByteText(TableEntry(pdf:FREE_LIST_HEAD, FreeGeneration(pdf:FREE_LIST_HEAD), pdf:KEYWORD_FREE_ENTRY))
             integer identifier = pdf:FREE_LIST_HEAD + 1
             repeat while identifier < count
                 integer offset = ChangedOffset(identifier, offsets)
@@ -334,7 +334,7 @@ class PortableDocumentIncrementalWriter
                 elseif reader:IsInFile(identifier)
                     out:AddByteText(TableEntry(reader:GetEntryPlace(identifier), reader:GetEntryDetail(identifier), pdf:KEYWORD_IN_USE_ENTRY))
                 else
-                    out:AddByteText(TableEntry(pdf:FREE_LIST_HEAD, pdf:FIRST_GENERATION, pdf:KEYWORD_FREE_ENTRY))
+                    out:AddByteText(TableEntry(pdf:FREE_LIST_HEAD, FreeGeneration(identifier), pdf:KEYWORD_FREE_ENTRY))
                 end
                 identifier = identifier + 1
             end
@@ -380,6 +380,21 @@ class PortableDocumentIncrementalWriter
         out:AddByteText(pdf:KEYWORD_TRAILER + LineFeed())
         WriteValue(out, trailer)
         out:AddByteText(LineFeed())
+    end
+
+    /*
+        The generation a complete section gives a free object: object 0, the
+        head of the free list, always has generation 65535, and other free
+        objects generation 0 (ISO 32000-1, 7.5.4).
+
+        Attribute: Parameter identifier The object number.
+        Attribute: Returns The generation for its free entry.
+    */
+    private action FreeGeneration(integer identifier) returns integer
+        if identifier = pdf:FREE_LIST_HEAD
+            return pdf:FREE_LIST_HEAD_GENERATION
+        end
+        return pdf:FIRST_GENERATION
     end
 
     /*
@@ -429,7 +444,7 @@ class PortableDocumentIncrementalWriter
                 elseif reader:IsCompressed(identifier)
                     AddRow(rows, pdf:ENTRY_TYPE_COMPRESSED, reader:GetEntryPlace(identifier), reader:GetEntryDetail(identifier))
                 else
-                    AddRow(rows, pdf:ENTRY_TYPE_FREE, pdf:FREE_LIST_HEAD, pdf:FIRST_GENERATION)
+                    AddRow(rows, pdf:ENTRY_TYPE_FREE, pdf:FREE_LIST_HEAD, FreeGeneration(identifier))
                 end
                 identifier = identifier + 1
             end

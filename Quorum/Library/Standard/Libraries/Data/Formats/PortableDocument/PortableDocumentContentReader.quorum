@@ -15,6 +15,7 @@ use Libraries.Data.Formats.Vector.VectorDrawing
 use Libraries.Data.Formats.Vector.VectorItem
 use Libraries.Data.Formats.Vector.VectorPath
 use Libraries.Data.Formats.Vector.VectorText
+use Libraries.Data.Documents.RichTextConstants
 
 /*
     PortableDocumentContentReader reads a page's content streams and finds
@@ -25,27 +26,56 @@ use Libraries.Data.Formats.Vector.VectorText
     text the page draws, so GetDrawing can give back what one area shows,
     such as a chart drawn as paths.
 
-    It follows the marked-content operators (BMC, BDC and EMC), the font
-    (Tf), the text operators (Tj, TJ, ' and "), the transformation matrix
-    (q, Q and cm) for the size images are drawn at, and Do for images. A
-    space goes between pieces of text shown at new positions, and for large
-    gaps in TJ. Content in form XObjects is not read.
+    It follows the marked-content operators (BMC, BDC and EMC), the text
+    state (Tf, Tc, Tw, Tz, TL, Ts and Tr), the text operators (Tj, TJ, '
+    and "), the transformation matrix (q, Q and cm), and Do for images and
+    form XObjects. Text is read through each font's ToUnicode CMap or, for
+    simple fonts, its encoding (PortableDocumentTextFont). Text drawn
+    outside marked content with an identifier is kept too
+    (GetUntaggedText), except in pagination artifacts. Text drawn inside
+    marked content with /ActualText is kept as the text it stands for.
+
+    After each glyph the text position moves on by the glyph's width and
+    the text state (ISO 32000-1, 9.4.4): tx = ((w0 - Tj / 1000) * Tfs +
+    Tc + Tw) * Th, where w0 is the width, Tj a number in a TJ array, Tfs
+    the font size, Tc the character spacing, Tw the word spacing (for the
+    single-byte code 32 only) and Th the horizontal scaling. A space goes
+    between two pieces of text in the same marked content when the second
+    starts more than WORD_GAP from where the first ended, as when it is
+    moved to another place, or a TJ number leaves a gap, but not when it
+    is placed exactly at the first's end. When the second starts a new
+    line and the first ends with a soft hyphen, the word was broken there:
+    the soft hyphen goes and no space is added. After a hyphen at the end
+    of a line, the hyphen stays and no space is added, as
+    PortableDocumentStructureDocumentBuilder joins marked contents. Each
+    piece of text shown is also
+    kept with its font, size and place (PortableDocumentShownText), which
+    GetShownText and GetFormShownText give.
+
+    A form XObject's content is read as part of the page, in the graphics
+    state at its Do, with its /Matrix, and with its own /Resources; a form
+    without them, or a name they don't hold, uses those of the stream that
+    draws it, as viewers do for older files (ISO 32000-1, 8.10). Forms
+    may be nested. Marked content around a Do holds what the form draws
+    (ISO 32000-1, 14.6), and marked content with an /MCID inside a form
+    has the form's own identifiers, which GetFormText and GetFormImages
+    give (ISO 32000-1, 14.7.4.3).
 
     For drawings it follows the path operators (m, l, c, v, y, h and re),
     the painting operators (f, F, f*, S, s, B, B*, b, b* and n), the colors
     (rg, RG, g, G, k, K, sc, SC, scn and SCN, as gray, RGB or CMYK by how
     many numbers they give), the line width (w), the dash pattern (d), the
-    text rendering mode (Tr) and the text matrix (Tm, Td and TD). Clipping,
-    shadings, patterns and text scaling (Tz) are not followed, and text is
-    placed where its text matrix starts it, which is enough for text
-    shown one string per Tm, as PortableDocumentWriter writes it.
+    text rendering mode (Tr) and the text matrix (Tm, Td, TD, T*, ' and ",
+    with the leading TL and TD set). Text is kept where each string shown
+    starts, raised by the text rise. Clipping, shadings, patterns, form
+    bounding boxes and the glyphs' horizontal stretching are not followed.
 
     The operators follow Apache PDFBox's
     org.apache.pdfbox.contentstream.PDFStreamEngine and its operator
-    classes, and the PDF specification (ISO 32000-1, 9.4 and 14.6).
-    Changed: translated to Quorum and cut down to the text and images in
-    marked content, with no text positions. The ported parts are licensed under the
-    Apache License, Version 2.0; see ThirdParty/PDFBox/LICENSE.txt and
+    classes, and the PDF specification (ISO 32000-1, 8.10, 9.4 and 14.6).
+    Changed: translated to Quorum and cut down to the text, its positions
+    and the images in marked content. The ported parts are licensed under
+    the Apache License, Version 2.0; see ThirdParty/PDFBox/LICENSE.txt and
     NOTICE.txt.
 
     Attribute: Example
@@ -67,15 +97,71 @@ use Libraries.Data.Formats.Vector.VectorText
 */
 class PortableDocumentContentReader
     PortableDocumentReader reader = undefined
-    HashTable<integer, TextBuilder> builders
-    IntegerArrayBuilder openedIdentifiers
+    /*
+        The text, images and text ends of each piece of marked content, by
+        its key (ContentKey): the stream it is in and its identifier.
+    */
+    HashTable<text, TextBuilder> builders
+    Array<text> openedKeys
+    HashTable<text, text> texts
+    HashTable<text, Array<PortableDocumentPlacedImage>> images
+    /*
+        Where the last text each piece of marked content shows ended, in
+        page coordinates, to tell whether the next text starts a new word.
+    */
+    HashTable<text, Vector2> textEnds
+    /*
+        Where each piece of marked content first draws, in page
+        coordinates: the start of its first text, or the top left corner
+        of its first image, so a document can be put in the order its
+        parts are drawn.
+    */
+    HashTable<text, Vector2> starts
+    /*
+        Each piece of text each piece of marked content shows, with its
+        font, size and place, in the order shown.
+    */
+    HashTable<text, Array<PortableDocumentShownText>> shownTexts
+    /*
+        The open marked content, innermost last: each one's identifier, or
+        NO_IDENTIFIER, and the stream it is in, PAGE_STREAM or a form's
+        object number. EMC inside a form doesn't close content opened
+        outside it: the first contentFloor are the outer stream's.
+    */
     IntegerArrayBuilder openContent
-    HashTable<text, PortableDocumentCharacterMap> maps
-    PortableDocumentValue fonts = undefined
-    PortableDocumentValue properties = undefined
-    PortableDocumentValue objects = undefined
-    HashTable<integer, text> texts
-    HashTable<integer, Array<PortableDocumentPlacedImage>> images
+    IntegerArrayBuilder openStreams
+    /*
+        For each open marked content, PAGINATION_ARTIFACT if it is an
+        artifact of /Type /Pagination, such as a page number, or 0.
+    */
+    IntegerArrayBuilder openPagination
+    /*
+        For each open marked content with /ActualText in its properties
+        (ISO 32000-1, 14.9.4): the text it stands for, the content it is
+        in, and how much of that content's text and shown pieces there were
+        when it opened. NO_ACTUAL_TEXT in openActualStarts marks one
+        without it.
+    */
+    Array<text> openActualTexts
+    Array<text> openActualKeys
+    IntegerArrayBuilder openActualStarts
+    IntegerArrayBuilder openActualPieces
+    PortableDocumentTextString strings
+    RichTextConstants documentConstants
+    integer contentFloor = 0
+    /*
+        The resource dictionaries in use, the page's first and the
+        innermost form's last, and the forms being drawn, innermost last.
+    */
+    Array<PortableDocumentValue> resourceStack
+    IntegerArrayBuilder formStack
+    /*
+        Fonts already read, by their object number, the glyph names their
+        encodings use, and the font used before any Tf.
+    */
+    HashTable<integer, PortableDocumentTextFont> fonts
+    PortableDocumentGlyphList glyphs
+    PortableDocumentTextFont plainFont
     /*
         The graphics state, and the states q saved.
     */
@@ -86,34 +172,58 @@ class PortableDocumentContentReader
     */
     Array<VectorItem> drawn
     /*
-        The marked-content identifier each drawn item was drawn in, or
-        NO_IDENTIFIER, in the same order as drawn.
+        The page's marked-content identifier each drawn item was drawn in,
+        or NO_IDENTIFIER, in the same order as drawn.
     */
     IntegerArrayBuilder drawnIdentifiers
     VectorPath path = undefined
     number currentX = 0
     number currentY = 0
     /*
-        The text matrix and the start of its line (ISO 32000-1, 9.4.2),
-        and the font's size and whether it is bold.
+        The text matrix and the start of its line (ISO 32000-1, 9.4.2).
     */
     Affine2 textMatrix
     Affine2 lineMatrix
-    number fontSize = 0
-    boolean fontBold = false
-    HashTable<text, boolean> boldFonts
     Math math
-    PortableDocumentCharacterMap font = undefined
-    boolean moved = false
 
     /*
-        In thousandths of a text space unit; a bigger gap in TJ is a space.
+        A gap wider than this between where one piece of text ends and the
+        next starts is a space between words, in thousandths of the font
+        size: a fifth of it, about a narrow space's width.
     */
-    constant number WORD_GAP = -200
+    constant number WORD_GAP = 200
+    /*
+        Text starting further above or below where the last text ended
+        than this share of the font size starts a new line.
+    */
+    constant number NEW_LINE_SHARE = 0.5
+    /*
+        The soft hyphen, U+00AD, which marks where a word may break, and the
+        hyphen.
+    */
+    constant integer SOFT_HYPHEN_CODE = 173
+    constant text HYPHEN = "-"
+    /*
+        TJ's numbers, and glyph widths, are in thousandths of a text space
+        unit (ISO 32000-1, 9.4.3), and Tz gives the horizontal scaling in
+        percent (ISO 32000-1, 9.3.4).
+    */
+    constant number THOUSANDTHS = 1000
+    constant number PERCENT = 100
+    /*
+        Word spacing is added only for the single-byte code 32, the space
+        (ISO 32000-1, 9.3.3).
+    */
+    constant integer SPACE_CODE = 32
     /*
         Deeper page trees than this are taken as damage.
     */
     constant integer MAXIMUM_DEPTH = 64
+    /*
+        Forms nested deeper than this are not drawn, which also ends forms
+        that draw themselves.
+    */
+    constant integer MAXIMUM_FORM_DEPTH = 32
     constant integer LINE_FEED = 10
     constant integer GRAY = 1
     constant integer RED_GREEN_BLUE = 3
@@ -131,12 +241,12 @@ class PortableDocumentContentReader
     constant integer SHORT_CURVE_NUMBERS = 4
 
     /*
-        How many numbers a matrix operand list has: a b c d e f, for cm and
-        Tm (ISO 32000-1, 8.3.3).
+        How many numbers a matrix has: a b c d e f, for cm, Tm and a
+        form's /Matrix (ISO 32000-1, 8.3.3).
     */
     constant integer MATRIX_NUMBERS = 6
     /*
-        Where each of a b c d e f is in a matrix operand list.
+        Where each of a b c d e f is in a matrix's numbers.
     */
     constant integer MATRIX_A = 0
     constant integer MATRIX_B = 1
@@ -145,7 +255,8 @@ class PortableDocumentContentReader
     constant integer MATRIX_E = 4
     constant integer MATRIX_F = 5
     /*
-        Tr, w and the gray color operators take one number.
+        Tr, w, Tc, Tw, Tz, Ts, TL and the gray color operators take one
+        number.
     */
     constant integer SINGLE_NUMBER = 1
     /*
@@ -155,10 +266,38 @@ class PortableDocumentContentReader
     */
     constant integer LAST_TWO_OPERANDS = 2
     /*
+        The double quote operator takes three operands: the word spacing,
+        the character spacing and the string (ISO 32000-1, 9.4.3).
+    */
+    constant integer SPACED_SHOW_OPERANDS = 3
+    /*
         The marked-content identifier used for marked content that has
         none, such as BMC's (ISO 32000-1, 14.6).
     */
     constant integer NO_IDENTIFIER = -1
+    /*
+        The stream number of the page's own content, which is not a form
+        XObject, as PortableDocumentMarkedContent has it.
+    */
+    constant integer PAGE_STREAM = -1
+    /*
+        Goes between the stream number and the identifier in a piece of
+        marked content's key.
+    */
+    constant text KEY_SEPARATOR = ":"
+    /*
+        The key text drawn outside marked content with an identifier is
+        kept by, unless it is in a pagination artifact.
+    */
+    constant text UNTAGGED_KEY = "untagged"
+    /*
+        Marks open marked content that is a pagination artifact.
+    */
+    constant integer PAGINATION_ARTIFACT = 1
+    /*
+        Marks open marked content with no /ActualText.
+    */
+    constant integer NO_ACTUAL_TEXT = -1
     /*
         Where each color part is in a list of numbers: red, green, blue,
         or cyan, magenta, yellow, black.
@@ -184,42 +323,57 @@ class PortableDocumentContentReader
     constant integer RECTANGLE_HEIGHT = 3
 
     /*
-        The code length assumed for a composite (Type0) font: two bytes, as
-        its usual Identity-H encoding uses (ISO 32000-1, 9.7.5.2). The code
-        space ranges of the font's ToUnicode map can say otherwise.
-    */
-    constant integer COMPOSITE_CODE_LENGTH = 2
-
-    /*
-        The key of a page's resource dictionary of marked-content property
-        lists, which a BDC operator can name (ISO 32000-1, 14.6.2).
+        The key of a resource dictionary of marked-content property lists,
+        which a BDC operator can name (ISO 32000-1, 14.6.2).
     */
     constant text KEY_PROPERTIES = "Properties"
-
-    /*
-        A font is taken as bold if its base font name holds this word, as
-        in Arial-BoldMT. The font descriptor's FontWeight entry is optional
-        (ISO 32000-1, 9.8.1), so the name is the sign used here.
-    */
-    constant text BOLD_NAME_PART = "Bold"
 
     PortableDocumentConstants pdf
 
     /*
-        Reads a page's content. GetText and GetImages then say what each
-        piece of marked content shows.
+        Reads a page's content, and the form XObjects it draws. GetText,
+        GetImages, GetFormText and GetFormImages then say what each piece
+        of marked content shows.
 
         Attribute: Parameter fileReader The reader holding the file's objects.
         Attribute: Parameter page The page dictionary.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentContentReader
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureReader
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+        use Libraries.System.File
+
+        File file
+        file:SetPath("report.pdf")
+        PortableDocumentReader reader
+        if reader:Read(file)
+            PortableDocumentStructureReader structure
+            structure:Read(reader)
+            PortableDocumentContentReader content
+            content:Read(reader, structure:GetPage(1))
+        end
     */
     action Read(PortableDocumentReader fileReader, PortableDocumentValue page)
         reader = fileReader
         builders:Empty()
-        openedIdentifiers:Empty()
-        openContent:Empty()
-        maps:Empty()
+        openedKeys:Empty()
         texts:Empty()
         images:Empty()
+        textEnds:Empty()
+        starts:Empty()
+        shownTexts:Empty()
+        openContent:Empty()
+        openStreams:Empty()
+        openPagination:Empty()
+        openActualTexts:Empty()
+        openActualKeys:Empty()
+        openActualStarts:Empty()
+        openActualPieces:Empty()
+        contentFloor = 0
+        resourceStack:Empty()
+        formStack:Empty()
+        fonts:Empty()
         savedStates:Empty()
         PortableDocumentGraphicsState freshState
         state = freshState
@@ -228,63 +382,271 @@ class PortableDocumentContentReader
         path = undefined
         textMatrix:Identity()
         lineMatrix:Identity()
-        fontSize = 0
-        fontBold = false
-        boldFonts:Empty()
-        font = undefined
-        moved = false
         if page = undefined or not page:IsDictionary()
             return now
         end
         PortableDocumentValue resources = InheritedResources(page)
-        fonts = undefined
-        properties = undefined
-        objects = undefined
         if resources not= undefined and resources:IsDictionary()
-            fonts = reader:Resolve(resources:Get(pdf:KEY_FONT))
-            properties = reader:Resolve(resources:Get(KEY_PROPERTIES))
-            objects = reader:Resolve(resources:Get(pdf:KEY_EXTERNAL_OBJECTS))
+            resourceStack:Add(resources)
         end
-        PortableDocumentOperationReader operations
-        operations:SetSource(ContentBytes(page))
-        repeat while operations:ReadOperation()
-            Perform(operations)
-        end
+        PerformAll(ContentBytes(page))
         integer i = 0
-        repeat while i < openedIdentifiers:GetSize()
-            integer identifier = openedIdentifiers:Get(i)
-            if not texts:HasKey(identifier)
-                texts:Add(identifier, builders:GetValue(identifier):ToText():Trim())
+        repeat while i < openedKeys:GetSize()
+            text key = openedKeys:Get(i)
+            text whole = builders:GetValue(key):ToText()
+            text trimmed = whole:Trim()
+            texts:Add(key, trimmed)
+            if shownTexts:HasKey(key) and not trimmed:IsEmpty()
+                MoveShownText(shownTexts:GetValue(key), whole:IndexOf(trimmed), trimmed:GetSize())
             end
             i = i + 1
         end
     end
 
     /*
-        Returns the text a piece of marked content shows.
+        Moves the places of shown text back by the spaces trimmed from the
+        start of their content's text, and keeps them inside the trimmed
+        text.
+
+        Attribute: Parameter shown The content's shown text.
+        Attribute: Parameter leading How many characters were trimmed from
+        the start.
+        Attribute: Parameter size The trimmed text's size.
+    */
+    private action MoveShownText(Array<PortableDocumentShownText> shown, integer leading, integer size)
+        integer i = 0
+        repeat while i < shown:GetSize()
+            PortableDocumentShownText piece = shown:Get(i)
+            integer start = piece:GetStart() - leading
+            integer finish = piece:GetFinish() - leading
+            if start < 0
+                start = 0
+            end
+            if finish > size
+                finish = size
+            end
+            if finish < start
+                finish = start
+            end
+            piece:SetRange(start, finish)
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns each piece of text a piece of the page's marked content
+        shows, with its font, size and place, in the order shown. Their
+        places in the text are places in GetText's text.
 
         Attribute: Parameter identifier The marked-content identifier.
-        Attribute: Returns The text, or an empty text.
+        Attribute: Returns The pieces, which may be none.
+
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentContentReader
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentShownText
+
+        PortableDocumentContentReader content
+        Array<PortableDocumentShownText> shown = content:GetShownText(0)
     */
-    action GetText(integer identifier) returns text
-        if texts:HasKey(identifier)
-            return texts:GetValue(identifier)
+    action GetShownText(integer identifier) returns Array<PortableDocumentShownText>
+        return GetFormShownText(PAGE_STREAM, identifier)
+    end
+
+    /*
+        Returns whether the page draws any text or image in marked content
+        with an identifier, which structure elements can name.
+
+        Attribute: Returns True if it does.
+    */
+    action HasMarkedContent returns boolean
+        integer i = 0
+        repeat while i < openedKeys:GetSize()
+            if openedKeys:Get(i) not= UNTAGGED_KEY
+                return true
+            end
+            i = i + 1
+        end
+        return not images:IsEmpty()
+    end
+
+    /*
+        Returns the text the page draws outside marked content with an
+        identifier, such as text a file marks only as an artifact, leaving
+        out pagination artifacts (page numbers, headers and footers).
+
+        Attribute: Returns The text, trimmed, or an empty text.
+    */
+    action GetUntaggedText returns text
+        if texts:HasKey(UNTAGGED_KEY)
+            return texts:GetValue(UNTAGGED_KEY)
         end
         return ""
     end
 
     /*
-        Returns the images a piece of marked content draws.
+        Returns each piece of the text GetUntaggedText gives, with its font,
+        size and place, as GetShownText does for marked content.
+
+        Attribute: Returns The pieces, which may be none.
+    */
+    action GetUntaggedShownText returns Array<PortableDocumentShownText>
+        if shownTexts:HasKey(UNTAGGED_KEY)
+            return shownTexts:GetValue(UNTAGGED_KEY)
+        end
+        Array<PortableDocumentShownText> none
+        return none
+    end
+
+    /*
+        Returns each piece of text a piece of marked content inside a form
+        XObject shows, by the form's own identifier, as GetShownText does.
+
+        Attribute: Parameter form The form XObject's object number, or -1
+            for the page's own content.
+        Attribute: Parameter identifier The marked-content identifier in the form.
+        Attribute: Returns The pieces, which may be none.
+
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentContentReader
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentShownText
+
+        PortableDocumentContentReader content
+        Array<PortableDocumentShownText> shown = content:GetFormShownText(16, 0)
+    */
+    action GetFormShownText(integer form, integer identifier) returns Array<PortableDocumentShownText>
+        text key = ContentKey(form, identifier)
+        if shownTexts:HasKey(key)
+            return shownTexts:GetValue(key)
+        end
+        Array<PortableDocumentShownText> none
+        return none
+    end
+
+    /*
+        Returns the text a piece of the page's marked content shows,
+        including what the form XObjects drawn inside it show.
+
+        Attribute: Parameter identifier The marked-content identifier.
+        Attribute: Returns The text, or an empty text.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentContentReader
+
+        PortableDocumentContentReader content
+        output content:GetText(0)
+    */
+    action GetText(integer identifier) returns text
+        return GetFormText(PAGE_STREAM, identifier)
+    end
+
+    /*
+        Returns the text a piece of marked content inside a form XObject
+        shows, by the form's own identifier, as a marked-content reference
+        with /Stm names it (ISO 32000-1, 14.7.4.3).
+
+        Attribute: Parameter form The form XObject's object number, or -1
+            for the page's own content.
+        Attribute: Parameter identifier The marked-content identifier in the form.
+        Attribute: Returns The text, or an empty text.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentContentReader
+
+        PortableDocumentContentReader content
+        output content:GetFormText(16, 0)
+    */
+    action GetFormText(integer form, integer identifier) returns text
+        text key = ContentKey(form, identifier)
+        if texts:HasKey(key)
+            return texts:GetValue(key)
+        end
+        return ""
+    end
+
+    /*
+        Returns the images a piece of the page's marked content draws,
+        including those of the form XObjects drawn inside it.
 
         Attribute: Parameter identifier The marked-content identifier.
         Attribute: Returns The images, in the order they are drawn; empty if there are none.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentContentReader
+
+        PortableDocumentContentReader content
+        output content:GetImages(0):GetSize()
     */
     action GetImages(integer identifier) returns Array<PortableDocumentPlacedImage>
-        if images:HasKey(identifier)
-            return images:GetValue(identifier)
+        return GetFormImages(PAGE_STREAM, identifier)
+    end
+
+    /*
+        Returns the images a piece of marked content inside a form XObject
+        draws, by the form's own identifier.
+
+        Attribute: Parameter form The form XObject's object number, or -1
+            for the page's own content.
+        Attribute: Parameter identifier The marked-content identifier in the form.
+        Attribute: Returns The images, in the order they are drawn; empty if there are none.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentContentReader
+
+        PortableDocumentContentReader content
+        output content:GetFormImages(16, 0):GetSize()
+    */
+    action GetFormImages(integer form, integer identifier) returns Array<PortableDocumentPlacedImage>
+        text key = ContentKey(form, identifier)
+        if images:HasKey(key)
+            return images:GetValue(key)
         end
         Array<PortableDocumentPlacedImage> none
         return none
+    end
+
+    /*
+        Returns where a piece of the page's marked content first draws, in
+        page coordinates: where its first text starts, or the top left
+        corner of its first image.
+
+        Attribute: Parameter identifier The marked-content identifier.
+        Attribute: Returns The point, or undefined if it draws no text or image.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentContentReader
+        use Libraries.Compute.Vector2
+
+        PortableDocumentContentReader content
+        Vector2 start = content:GetStart(0)
+    */
+    action GetStart(integer identifier) returns Vector2
+        return GetFormStart(PAGE_STREAM, identifier)
+    end
+
+    /*
+        Returns where a piece of marked content inside a form XObject first
+        draws, by the form's own identifier, in page coordinates.
+
+        Attribute: Parameter form The form XObject's object number, or -1
+            for the page's own content.
+        Attribute: Parameter identifier The marked-content identifier in the form.
+        Attribute: Returns The point, or undefined if it draws no text or image.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentContentReader
+        use Libraries.Compute.Vector2
+
+        PortableDocumentContentReader content
+        Vector2 start = content:GetFormStart(16, 0)
+    */
+    action GetFormStart(integer form, integer identifier) returns Vector2
+        text key = ContentKey(form, identifier)
+        if starts:HasKey(key)
+            return starts:GetValue(key)
+        end
+        return undefined
     end
 
     /*
@@ -328,12 +690,26 @@ class PortableDocumentContentReader
     end
 
     /*
+        Carries out every operator in a content stream.
+
+        Attribute: Parameter bytes The decoded content stream.
+    */
+    private action PerformAll(ByteArray bytes)
+        PortableDocumentOperationReader operations
+        operations:SetSource(bytes)
+        repeat while operations:ReadOperation()
+            Perform(operations)
+        end
+    end
+
+    /*
         Carries out one content stream operator. It follows marked content
-        (BDC and BMC open a piece, EMC closes it), the font (Tf), the text
-        object and text matrix (BT, Tm, Td, TD and T*), shown text (Tj, ', "
-        and TJ), the text rendering mode (Tr), saving and restoring the
-        graphics state (q and Q), the transformation matrix (cm) and images
-        (Do). Any other operator goes to PerformDrawing.
+        (BDC and BMC open a piece, EMC closes it), the text state (Tf, Tc,
+        Tw, Tz, Ts, TL and Tr), the text object, text matrix and leading
+        (BT, Tm, Td, TD and T*), shown text (Tj, ', " and TJ), saving and
+        restoring the graphics state (q and Q), the transformation matrix
+        (cm), and images and forms (Do). Any other operator goes to
+        PerformDrawing.
 
         Attribute: Parameter operations The operation reader, holding the
             operator just read and its operands.
@@ -342,58 +718,78 @@ class PortableDocumentContentReader
         text operator = operations:GetOperator()
         if operator = pdf:OPERATOR_BEGIN_MARKED_CONTENT_PROPERTIES
             openContent:Add(IdentifierOf(operations))
+            openStreams:Add(CurrentStream())
+            openPagination:Add(PaginationOf(operations))
+            OpenActualText(operations)
         elseif operator = pdf:OPERATOR_BEGIN_MARKED_CONTENT
             openContent:Add(NO_IDENTIFIER)
+            openStreams:Add(CurrentStream())
+            openPagination:Add(0)
+            OpenActualText(undefined)
         elseif operator = pdf:OPERATOR_END_MARKED_CONTENT
-            if not openContent:IsEmpty()
+            if openContent:GetSize() > contentFloor
                 openContent:RemoveLast()
+                openStreams:RemoveLast()
+                integer removed = openPagination:RemoveLast()
+                CloseActualText()
             end
         elseif operator = pdf:OPERATOR_TEXT_FONT
             if operations:GetOperandCount() >= LAST_TWO_OPERANDS
                 PortableDocumentValue name = operations:GetOperand(operations:GetOperandCount() - LAST_TWO_OPERANDS)
-                if name:IsName()
-                    font = MapFor(name:GetNameText())
-                    fontBold = boldFonts:GetValue(name:GetNameText())
-                end
                 PortableDocumentValue size = operations:GetLastOperand()
+                PortableDocumentTextFont chosen = state:GetFont()
+                number fontSize = state:GetFontSize()
+                if name:IsName()
+                    chosen = FontFor(name:GetNameText())
+                end
                 if size:IsNumber()
                     fontSize = size:GetNumber()
                 end
+                state:SetFont(chosen, fontSize)
             end
+        elseif operator = pdf:OPERATOR_CHARACTER_SPACING or operator = pdf:OPERATOR_WORD_SPACING or operator = pdf:OPERATOR_HORIZONTAL_SCALING or operator = pdf:OPERATOR_TEXT_RISE or operator = pdf:OPERATOR_TEXT_LEADING
+            SetTextState(operator, Numbers(operations, SINGLE_NUMBER))
         elseif operator = pdf:OPERATOR_BEGIN_TEXT
-            moved = true
             textMatrix:Identity()
             lineMatrix:Identity()
         elseif operator = pdf:OPERATOR_TEXT_MATRIX
-            moved = true
-            Affine2 given = MatrixOf(operations)
+            Affine2 given = MatrixOf(Numbers(operations, MATRIX_NUMBERS))
             if given not= undefined
                 textMatrix:Set(given)
                 lineMatrix:Set(given)
             end
         elseif operator = pdf:OPERATOR_MOVE_TEXT or operator = pdf:OPERATOR_MOVE_TEXT_SET_LEADING
-            moved = true
             Number64BitArray offset = Numbers(operations, POINT_NUMBERS)
             if offset not= undefined
                 /*
-                    Td moves the start of the line by the offset, in the
-                    line's own coordinates (ISO 32000-1, 9.4.2): Affine2's
-                    Translate applies the offset before the line matrix.
+                    TD also sets the leading to the negative of its vertical
+                    offset (ISO 32000-1, 9.4.2).
                 */
-                lineMatrix:Translate(offset:Get(FIRST_X), offset:Get(FIRST_Y))
-                textMatrix:Set(lineMatrix)
+                if operator = pdf:OPERATOR_MOVE_TEXT_SET_LEADING
+                    state:SetLeading(-offset:Get(FIRST_Y))
+                end
+                MoveTextLine(offset:Get(FIRST_X), offset:Get(FIRST_Y))
             end
         elseif operator = pdf:OPERATOR_NEXT_LINE
-            moved = true
+            MoveToNextLine()
         elseif operator = pdf:OPERATOR_SHOW_TEXT
-            text value = Decode(operations:GetLastOperand())
-            Show(value)
-            AddText(value)
+            ShowAndKeep(operations:GetLastOperand())
         elseif operator = pdf:OPERATOR_NEXT_LINE_SHOW or operator = operator:GetDoubleQuote()
-            moved = true
-            text value = Decode(operations:GetLastOperand())
-            Show(value)
-            AddText(value)
+            /*
+                The double quote's operands are the word spacing, the
+                character spacing and the string (ISO 32000-1, 9.4.3).
+            */
+            integer total = operations:GetOperandCount()
+            if operator not= pdf:OPERATOR_NEXT_LINE_SHOW and total >= SPACED_SHOW_OPERANDS
+                PortableDocumentValue wordValue = operations:GetOperand(total - SPACED_SHOW_OPERANDS)
+                PortableDocumentValue characterValue = operations:GetOperand(total - SPACED_SHOW_OPERANDS + 1)
+                if wordValue:IsNumber() and characterValue:IsNumber()
+                    state:SetWordSpacing(wordValue:GetNumber())
+                    state:SetCharacterSpacing(characterValue:GetNumber())
+                end
+            end
+            MoveToNextLine()
+            ShowAndKeep(operations:GetLastOperand())
         elseif operator = pdf:OPERATOR_TEXT_RENDERING_MODE
             Number64BitArray mode = Numbers(operations, SINGLE_NUMBER)
             if mode not= undefined
@@ -406,32 +802,61 @@ class PortableDocumentContentReader
                 state = savedStates:RemoveAt(savedStates:GetSize() - 1)
             end
         elseif operator = pdf:OPERATOR_CONCATENATE_MATRIX
-            Affine2 given = MatrixOf(operations)
+            Affine2 given = MatrixOf(Numbers(operations, MATRIX_NUMBERS))
             if given not= undefined
                 state:Concatenate(given)
             end
         elseif operator = pdf:OPERATOR_DRAW_OBJECT
-            PlaceImage(operations:GetLastOperand())
+            DrawObject(operations:GetLastOperand())
         elseif operator = pdf:OPERATOR_SHOW_TEXT_ARRAY
             PortableDocumentValue items = operations:GetLastOperand()
             if items not= undefined and items:IsArray()
+                Affine2 start
+                start:Set(textMatrix)
                 TextBuilder shown
                 integer i = 0
                 repeat while i < items:GetItemCount()
                     PortableDocumentValue item = items:GetItem(i)
                     if item:IsString()
-                        text value = Decode(item)
-                        Show(value)
-                        shown:Append(value)
-                    elseif item:IsNumber() and item:GetNumber() < WORD_GAP
-                        moved = true
+                        shown:Append(Show(item))
+                    elseif item:IsNumber()
+                        /*
+                            A positive number moves the next glyph to the
+                            left (ISO 32000-1, 9.4.3).
+                        */
+                        Advance(-item:GetNumber() / THOUSANDTHS * state:GetFontSize())
                     end
                     i = i + 1
                 end
-                AddText(shown:ToText())
+                AddText(shown:ToText(), start)
             end
         else
             PerformDrawing(operator, operations)
+        end
+    end
+
+    /*
+        Sets one number of the text state: Tc, Tw, Tz, Ts or TL.
+
+        Attribute: Parameter operator The operator.
+        Attribute: Parameter given The operator's number, or undefined if
+            it has none.
+    */
+    private action SetTextState(text operator, Number64BitArray given)
+        if given = undefined
+            return now
+        end
+        number value = given:Get(0)
+        if operator = pdf:OPERATOR_CHARACTER_SPACING
+            state:SetCharacterSpacing(value)
+        elseif operator = pdf:OPERATOR_WORD_SPACING
+            state:SetWordSpacing(value)
+        elseif operator = pdf:OPERATOR_HORIZONTAL_SCALING
+            state:SetHorizontalScaling(value)
+        elseif operator = pdf:OPERATOR_TEXT_RISE
+            state:SetRise(value)
+        else
+            state:SetLeading(value)
         end
     end
 
@@ -639,48 +1064,72 @@ class PortableDocumentContentReader
                 path:SetDashes(scaled)
             end
             drawn:Add(path)
-            drawnIdentifiers:Add(CurrentIdentifier())
+            drawnIdentifiers:Add(CurrentPageIdentifier())
         end
         path = undefined
     end
 
     /*
-        Keeps text where the text matrix starts it on the page, its size and
-        its turn: a positive angle turns clockwise, as VectorText has it.
-        Text that is only white space is not kept.
+        Keeps text where it starts on the page, raised by the text rise, its
+        size and its turn: a positive angle turns clockwise, as VectorText
+        has it. Text that is only white space is not kept.
 
         Attribute: Parameter value The text shown.
+        Attribute: Parameter start The text matrix where the text starts.
     */
-    private action AddText(text value)
+    private action AddText(text value, Affine2 start)
         if value:Trim():IsEmpty()
             return now
         end
         /*
-            The text matrix moves a point first, then the current
-            transformation matrix (ISO 32000-1, 9.4.2), so the product is
-            the current matrix times the text matrix.
+            The rise moves the glyphs up in text space, then the text
+            matrix and the current transformation matrix move them onto
+            the page (ISO 32000-1, 9.4.2 and 9.4.4).
         */
-        Affine2 placed
-        placed:Set(state:GetMatrix())
-        placed:Multiply(textMatrix)
-        /*
-            In the Affine2, a and b are row0column0 and row1column0, c and d
-            are row0column1 and row1column1, and e and f, the translation,
-            are row0column2 and row1column2.
-        */
-        number c = placed:row0column1
-        number d = placed:row1column1
+        Affine2 raised
+        raised:Set(start)
+        raised:Translate(0, state:GetRise())
+        Affine2 placed = PlacedMatrix(raised)
         VectorText item
         item:SetValue(value)
         item:SetPosition(placed:row0column2, placed:row1column2)
-        item:SetSize(fontSize * math:SquareRoot(c * c + d * d))
+        item:SetSize(PlacedFontSize(placed))
         item:SetAngle(math:RadiansToDegrees(math:InverseTangent(placed:row0column0, -placed:row1column0)))
-        item:SetBold(fontBold)
+        item:SetBold(CurrentFont():IsBold())
         item:SetHidden(state:IsTextHidden())
         Color color = state:GetFill()
         item:SetFill(color:GetRed(), color:GetGreen(), color:GetBlue())
         drawn:Add(item)
-        drawnIdentifiers:Add(CurrentIdentifier())
+        drawnIdentifiers:Add(CurrentPageIdentifier())
+    end
+
+    /*
+        The text matrix moves a point first, then the current
+        transformation matrix (ISO 32000-1, 9.4.2), so a text matrix is
+        placed on the page by the current matrix times it.
+
+        Attribute: Parameter matrix The text matrix.
+        Attribute: Returns A new matrix from text space to the page.
+    */
+    private action PlacedMatrix(Affine2 matrix) returns Affine2
+        Affine2 placed
+        placed:Set(state:GetMatrix())
+        placed:Multiply(matrix)
+        return placed
+    end
+
+    /*
+        The font size on the page: the font size times how much a matrix
+        from text space to the page stretches the text's height. In the
+        Affine2, c and d are row0column1 and row1column1.
+
+        Attribute: Parameter placed The matrix from text space to the page.
+        Attribute: Returns The size.
+    */
+    private action PlacedFontSize(Affine2 placed) returns number
+        number c = placed:row0column1
+        number d = placed:row1column1
+        return state:GetFontSize() * math:SquareRoot(c * c + d * d)
     end
 
     /*
@@ -724,6 +1173,28 @@ class PortableDocumentContentReader
     end
 
     /*
+        Moves to the start of a new line, offset from the start of the
+        current one in the line's own coordinates, as Td does
+        (ISO 32000-1, 9.4.2): Affine2's Translate applies the offset before
+        the line matrix.
+
+        Attribute: Parameter x How far right the new line starts.
+        Attribute: Parameter y How far up the new line starts.
+    */
+    private action MoveTextLine(number x, number y)
+        lineMatrix:Translate(x, y)
+        textMatrix:Set(lineMatrix)
+    end
+
+    /*
+        Moves to the start of the next line, one leading down, as T* does:
+        the same as 0 -leading Td (ISO 32000-1, 9.4.2).
+    */
+    private action MoveToNextLine
+        MoveTextLine(0, -state:GetLeading())
+    end
+
+    /*
         The last count operands as numbers, or undefined if there are fewer
         or one is not a number.
 
@@ -752,15 +1223,39 @@ class PortableDocumentContentReader
     end
 
     /*
-        The six operands of cm or Tm, a b c d e f, as a matrix.
+        The numbers of an array, such as a form's /Matrix.
 
-        Attribute: Parameter operations The operation reader, holding the
-            operator's operands.
-        Attribute: Returns The matrix, or undefined if there are fewer than
-            six numbers.
+        Attribute: Parameter given The array, or a value that isn't one.
+        Attribute: Parameter count How many numbers it must have.
+        Attribute: Returns The numbers, in order, or undefined if the value
+            isn't an array of that many numbers.
     */
-    private action MatrixOf(PortableDocumentOperationReader operations) returns Affine2
-        Number64BitArray numbers = Numbers(operations, MATRIX_NUMBERS)
+    private action NumbersIn(PortableDocumentValue given, integer count) returns Number64BitArray
+        if given = undefined or not given:IsArray() or given:GetItemCount() not= count
+            return undefined
+        end
+        Number64BitArray result
+        result:SetSize(count)
+        integer i = 0
+        repeat while i < count
+            PortableDocumentValue value = reader:Resolve(given:GetItem(i))
+            if value = undefined or not value:IsNumber()
+                return undefined
+            end
+            result:Set(i, value:GetNumber())
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Six numbers, a b c d e f, as a matrix: the operands of cm or Tm, or
+        a form's /Matrix (ISO 32000-1, 8.3.3).
+
+        Attribute: Parameter numbers The six numbers, or undefined.
+        Attribute: Returns The matrix, or undefined if there are no numbers.
+    */
+    private action MatrixOf(Number64BitArray numbers) returns Affine2
         if numbers = undefined
             return undefined
         end
@@ -775,20 +1270,278 @@ class PortableDocumentContentReader
     end
 
     /*
-        Do: an image is drawn in the unit square, so the matrix gives its size.
-        The image is kept with the innermost open marked content that has an
-        identifier; images outside marked content, and form XObjects, are not
-        kept.
+        Shows a string, as Tj, ' and the double quote do, and keeps it to
+        be drawn where it starts.
 
-        Attribute: Parameter name The XObject's name in the page's resources.
+        Attribute: Parameter shown The string operand.
     */
-    private action PlaceImage(PortableDocumentValue name)
-        integer identifier = CurrentIdentifier()
-        if identifier = NO_IDENTIFIER or name = undefined or not name:IsName() or objects = undefined or not objects:IsDictionary()
+    private action ShowAndKeep(PortableDocumentValue shown)
+        Affine2 start
+        start:Set(textMatrix)
+        AddText(Show(shown), start)
+    end
+
+    /*
+        Shows a string: reads its text through the font, moves the text
+        position on after each glyph (ISO 32000-1, 9.4.4), and adds the
+        text to the open marked content.
+
+        Attribute: Parameter shown The string operand.
+        Attribute: Returns The text, or an empty text if the operand is not
+            a string.
+    */
+    private action Show(PortableDocumentValue shown) returns text
+        if shown = undefined or not shown:IsString()
+            return ""
+        end
+        PortableDocumentTextFont font = CurrentFont()
+        ByteArray bytes = shown:GetStringBytes()
+        Vector2 start = TextPosition()
+        TextBuilder builder
+        integer at = 0
+        repeat while at < bytes:GetSize()
+            integer length = font:GetCodeLength(bytes, at)
+            builder:Append(font:GetText(bytes, at, length))
+            number advance = font:GetWidth(bytes, at, length) * state:GetFontSize() + state:GetCharacterSpacing()
+            if length = 1 and bytes:GetUnsigned(at) = SPACE_CODE
+                advance = advance + state:GetWordSpacing()
+            end
+            Advance(advance)
+            at = at + length
+        end
+        text value = builder:ToText()
+        AddToContent(value, start)
+        return value
+    end
+
+    /*
+        Moves the text position along the line, scaled by the horizontal
+        scaling (ISO 32000-1, 9.4.4).
+
+        Attribute: Parameter distance How far, in unscaled text space units.
+    */
+    private action Advance(number distance)
+        textMatrix:Translate(distance * state:GetHorizontalScaling() / PERCENT, 0)
+    end
+
+    /*
+        Where the text position is on the page, without the rise.
+
+        Attribute: Returns A new point, on the page.
+    */
+    private action TextPosition returns Vector2
+        Affine2 placed = PlacedMatrix(textMatrix)
+        Vector2 point
+        point:Set(placed:row0column2, placed:row1column2)
+        return point
+    end
+
+    /*
+        The font Tf chose, or a plain font, which reads one-byte codes as
+        Latin-1, before any Tf.
+
+        Attribute: Returns The font.
+    */
+    private action CurrentFont returns PortableDocumentTextFont
+        if state:GetFont() = undefined
+            return plainFont
+        end
+        return state:GetFont()
+    end
+
+    /*
+        Adds shown text to the open marked content's text. A space goes
+        before it if it starts more than WORD_GAP from where the content's
+        last text ended, and neither side already has one, unless it starts
+        a new line after a soft hyphen, which is removed, or a hyphen.
+
+        Attribute: Parameter value The text shown.
+        Attribute: Parameter start Where the text starts on the page.
+    */
+    private action AddToContent(text value, Vector2 start)
+        text key = TextKey()
+        if key:IsEmpty()
             return now
         end
-        PortableDocumentValue stream = reader:Resolve(objects:Get(name:GetNameText()))
-        if stream = undefined or not stream:IsStream() or stream:GetName(pdf:KEY_SUBTYPE) not= pdf:NAME_IMAGE
+        if not builders:HasKey(key)
+            TextBuilder fresh
+            builders:Add(key, fresh)
+            openedKeys:Add(key)
+        end
+        KeepStart(key, start:GetX(), start:GetY())
+        TextBuilder builder = builders:GetValue(key)
+        text before = builder:ToText()
+        if textEnds:HasKey(key) and not before:IsEmpty() and not before:EndsWith(" ") and not value:StartsWith(" ")
+            number size = PlacedFontSize(PlacedMatrix(textMatrix))
+            Vector2 lastEnd = textEnds:GetValue(key)
+            boolean newLine = math:AbsoluteValue(lastEnd:GetY() - start:GetY()) > size * NEW_LINE_SHARE
+            boolean afterHyphen = newLine and before:EndsWith(HYPHEN)
+            if newLine and before:EndsWith(before:GetUnicodeValue(SOFT_HYPHEN_CODE))
+                builder = WithoutLastCharacter(key, before)
+            elseif not afterHyphen and lastEnd:Distance(start) > size * WORD_GAP / THOUSANDTHS
+                builder:Append(" ")
+            end
+        end
+        integer from = builder:GetSize()
+        builder:Append(value)
+        Vector2 finish = TextPosition()
+        textEnds:Set(key, finish)
+        KeepShownText(key, from, builder:GetSize(), start, finish)
+    end
+
+    /*
+        Replaces a marked content's text with the same text less its last
+        character, and shortens the last piece of shown text to match.
+
+        Attribute: Parameter key The content's key (ContentKey).
+        Attribute: Parameter before The content's text so far.
+        Attribute: Returns The new builder holding the shorter text.
+    */
+    private action WithoutLastCharacter(text key, text before) returns TextBuilder
+        TextBuilder shorter
+        shorter:Append(before:GetSubtext(0, before:GetSize() - 1))
+        builders:Set(key, shorter)
+        if shownTexts:HasKey(key)
+            Array<PortableDocumentShownText> pieces = shownTexts:GetValue(key)
+            if not pieces:IsEmpty()
+                PortableDocumentShownText last = pieces:Get(pieces:GetSize() - 1)
+                if last:GetFinish() > shorter:GetSize()
+                    last:SetRange(last:GetStart(), shorter:GetSize())
+                end
+            end
+        end
+        return shorter
+    end
+
+    /*
+        Keeps a piece of text a piece of marked content shows, with the
+        current font and size and where it is drawn.
+
+        Attribute: Parameter key The content's key (ContentKey).
+        Attribute: Parameter from Where the text starts in the content's text.
+        Attribute: Parameter to Where the text ends in the content's text.
+        Attribute: Parameter start Where the text starts on the page.
+        Attribute: Parameter finish Where the text ends on the page.
+    */
+    private action KeepShownText(text key, integer from, integer to, Vector2 start, Vector2 finish)
+        if not shownTexts:HasKey(key)
+            Array<PortableDocumentShownText> fresh
+            shownTexts:Add(key, fresh)
+        end
+        PortableDocumentTextFont font = CurrentFont()
+        PortableDocumentShownText shown
+        shown:SetRange(from, to)
+        shown:SetFont(font:GetFamily(), font:IsBold(), font:IsItalic(), font:IsSmallCaps())
+        shown:SetSize(PlacedFontSize(PlacedMatrix(textMatrix)))
+        shown:SetPlace(start:GetX(), start:GetY(), finish:GetX())
+        shownTexts:GetValue(key):Add(shown)
+    end
+
+    /*
+        Keeps where a piece of marked content first draws, if nothing was
+        kept for it yet.
+
+        Attribute: Parameter key The content's key (ContentKey).
+        Attribute: Parameter x The point's x, in page coordinates.
+        Attribute: Parameter y The point's y, in page coordinates.
+    */
+    private action KeepStart(text key, number x, number y)
+        if not starts:HasKey(key)
+            Vector2 point
+            point:Set(x, y)
+            starts:Add(key, point)
+        end
+    end
+
+    /*
+        Do: draws an image or a form XObject named in the resources.
+
+        Attribute: Parameter name The XObject's name in the resources.
+    */
+    private action DrawObject(PortableDocumentValue name)
+        if name = undefined or not name:IsName()
+            return now
+        end
+        PortableDocumentValue entry = FindResource(pdf:KEY_EXTERNAL_OBJECTS, name:GetNameText())
+        PortableDocumentValue stream = reader:Resolve(entry)
+        if stream = undefined or not stream:IsStream()
+            return now
+        end
+        text subtype = stream:GetName(pdf:KEY_SUBTYPE)
+        if subtype = pdf:NAME_IMAGE
+            PlaceImage(stream)
+        elseif subtype = pdf:NAME_FORM and entry:IsReference()
+            DrawForm(stream, entry:GetObjectNumber())
+        end
+    end
+
+    /*
+        Draws a form XObject: its content is read as part of the page, as
+        if between q and Q, after its /Matrix, with its own /Resources
+        (ISO 32000-1, 8.10.1). Marked content it leaves open is closed at
+        its end. A form already being drawn, or nested too deep, is not
+        drawn again.
+
+        Attribute: Parameter form The form XObject's stream.
+        Attribute: Parameter objectNumber The form's object number, which
+            its own marked content is kept by.
+    */
+    private action DrawForm(PortableDocumentValue form, integer objectNumber)
+        if formStack:GetSize() >= MAXIMUM_FORM_DEPTH
+            return now
+        end
+        integer i = 0
+        repeat while i < formStack:GetSize()
+            if formStack:Get(i) = objectNumber
+                return now
+            end
+            i = i + 1
+        end
+        ByteArray bytes = reader:DecodeStream(form)
+        if bytes = undefined
+            return now
+        end
+        integer savedDepth = savedStates:GetSize()
+        savedStates:Add(state:Copy())
+        Affine2 matrix = MatrixOf(NumbersIn(reader:Resolve(form:Get(pdf:KEY_MATRIX)), MATRIX_NUMBERS))
+        if matrix not= undefined
+            state:Concatenate(matrix)
+        end
+        PortableDocumentValue resources = reader:Resolve(form:Get(pdf:KEY_RESOURCES))
+        boolean ownResources = resources not= undefined and resources:IsDictionary()
+        if ownResources
+            resourceStack:Add(resources)
+        end
+        integer outerFloor = contentFloor
+        contentFloor = openContent:GetSize()
+        formStack:Add(objectNumber)
+        PerformAll(bytes)
+        formStack:RemoveLast()
+        repeat while openContent:GetSize() > contentFloor
+            openContent:RemoveLast()
+            openStreams:RemoveLast()
+        end
+        contentFloor = outerFloor
+        if ownResources
+            resourceStack:RemoveAt(resourceStack:GetSize() - 1)
+        end
+        repeat while savedStates:GetSize() > savedDepth + 1
+            savedStates:RemoveAt(savedStates:GetSize() - 1)
+        end
+        state = savedStates:RemoveAt(savedDepth)
+    end
+
+    /*
+        Do with an image: an image is drawn in the unit square, so the
+        matrix gives its size. The image is kept with the innermost open
+        marked content that has an identifier; images outside marked
+        content are not kept.
+
+        Attribute: Parameter stream The image XObject.
+    */
+    private action PlaceImage(PortableDocumentValue stream)
+        text key = CurrentKey()
+        if key:IsEmpty()
             return now
         end
         PortableDocumentPlacedImage placed
@@ -800,28 +1553,33 @@ class PortableDocumentContentReader
         number width = math:SquareRoot(matrix:row0column0 * matrix:row0column0 + matrix:row1column0 * matrix:row1column0)
         number height = math:SquareRoot(matrix:row0column1 * matrix:row0column1 + matrix:row1column1 * matrix:row1column1)
         placed:SetUp(stream, width, height)
-        if not images:HasKey(identifier)
+        /*
+            The unit square's corner (0, 1) is the image's top left when it
+            isn't turned: (e, f) moved by (c, d).
+        */
+        KeepStart(key, matrix:row0column2 + matrix:row0column1, matrix:row1column2 + matrix:row1column1)
+        if not images:HasKey(key)
             Array<PortableDocumentPlacedImage> list
-            images:Add(identifier, list)
+            images:Add(key, list)
         end
-        images:GetValue(identifier):Add(placed)
+        images:GetValue(key):Add(placed)
     end
 
     /*
         A BDC's identifier: /MCID in its properties, written in place or
-        named from the page's /Properties.
+        named from the resources' /Properties.
 
         Attribute: Parameter operations The operation reader, holding the BDC
             operator's operands.
-        Attribute: Returns The identifier, or -1 if there is none.
+        Attribute: Returns The identifier, or NO_IDENTIFIER if there is none.
     */
     private action IdentifierOf(PortableDocumentOperationReader operations) returns integer
         PortableDocumentValue list = operations:GetLastOperand()
         if list = undefined
             return NO_IDENTIFIER
         end
-        if list:IsName() and properties not= undefined and properties:IsDictionary()
-            list = reader:Resolve(properties:Get(list:GetNameText()))
+        if list:IsName()
+            list = reader:Resolve(FindResource(KEY_PROPERTIES, list:GetNameText()))
         end
         if list = undefined or not list:IsDictionary()
             return NO_IDENTIFIER
@@ -834,14 +1592,201 @@ class PortableDocumentContentReader
     end
 
     /*
-        The innermost open marked content with an identifier, or -1.
+        Whether a BDC opens a pagination artifact: /Artifact with /Type
+        /Pagination in its properties, such as a page number, header or
+        footer (ISO 32000-1, 14.8.2.2.2).
 
-        Attribute: Returns The identifier, or -1.
+        Attribute: Parameter operations The operation reader, holding the BDC
+            operator's operands.
+        Attribute: Returns PAGINATION_ARTIFACT, or 0.
     */
-    private action CurrentIdentifier returns integer
+    private action PaginationOf(PortableDocumentOperationReader operations) returns integer
+        if operations:GetOperandCount() < LAST_TWO_OPERANDS
+            return 0
+        end
+        PortableDocumentValue tag = operations:GetOperand(operations:GetOperandCount() - LAST_TWO_OPERANDS)
+        if tag = undefined or not tag:IsName() or tag:GetNameText() not= pdf:NAME_ARTIFACT
+            return 0
+        end
+        PortableDocumentValue list = operations:GetLastOperand()
+        if list not= undefined and list:IsName()
+            list = reader:Resolve(FindResource(KEY_PROPERTIES, list:GetNameText()))
+        end
+        if list = undefined or not list:IsDictionary()
+            return 0
+        end
+        PortableDocumentValue kind = reader:Resolve(list:Get(pdf:KEY_TYPE))
+        if kind not= undefined and kind:IsName() and kind:GetNameText() = pdf:NAME_PAGINATION
+            return PAGINATION_ARTIFACT
+        end
+        return 0
+    end
+
+    /*
+        Notes the /ActualText of marked content being opened, if it has
+        one, with where its text will start.
+
+        Attribute: Parameter operations The operation reader, holding the BDC
+            operator's operands, or undefined for BMC.
+    */
+    private action OpenActualText(PortableDocumentOperationReader operations)
+        PortableDocumentValue list = undefined
+        if operations not= undefined
+            list = operations:GetLastOperand()
+            if list not= undefined and list:IsName()
+                list = reader:Resolve(FindResource(KEY_PROPERTIES, list:GetNameText()))
+            end
+        end
+        PortableDocumentValue actual = undefined
+        if list not= undefined and list:IsDictionary()
+            actual = reader:Resolve(list:Get(pdf:KEY_ACTUAL_TEXT))
+        end
+        text key = TextKey()
+        if actual = undefined or not actual:IsString() or key:IsEmpty()
+            openActualTexts:Add("")
+            openActualKeys:Add("")
+            openActualStarts:Add(NO_ACTUAL_TEXT)
+            openActualPieces:Add(0)
+            return now
+        end
+        integer start = 0
+        if builders:HasKey(key)
+            start = builders:GetValue(key):GetSize()
+        end
+        integer pieces = 0
+        if shownTexts:HasKey(key)
+            pieces = shownTexts:GetValue(key):GetSize()
+        end
+        openActualTexts:Add(strings:Decode(actual:GetStringBytes()))
+        openActualKeys:Add(key)
+        openActualStarts:Add(start)
+        openActualPieces:Add(pieces)
+    end
+
+    /*
+        Closes the innermost marked content's /ActualText, if it has one:
+        the text drawn inside it is replaced by the text it stands for, as
+        one piece. When the text drawn is the text it stands for in
+        capitals, as small capitals are drawn without a small capitals
+        font, the piece is kept as small capitals at the size of the text
+        around it (RichTextConstants:SMALL_CAPITAL_SCALE).
+    */
+    private action CloseActualText
+        if openActualStarts:IsEmpty()
+            return now
+        end
+        integer start = openActualStarts:RemoveLast()
+        integer firstPiece = openActualPieces:RemoveLast()
+        text key = openActualKeys:RemoveFromEnd()
+        text actual = openActualTexts:RemoveFromEnd()
+        if start = NO_ACTUAL_TEXT or not builders:HasKey(key)
+            return now
+        end
+        text whole = builders:GetValue(key):ToText()
+        if start > whole:GetSize()
+            return now
+        end
+        text drawn = whole:GetSubtext(start)
+        if drawn:IsEmpty()
+            return now
+        end
+        TextBuilder replaced
+        replaced:Append(whole:GetSubtext(0, start))
+        replaced:Append(actual)
+        builders:Set(key, replaced)
+        if not shownTexts:HasKey(key)
+            return now
+        end
+        Array<PortableDocumentShownText> pieces = shownTexts:GetValue(key)
+        if firstPiece >= pieces:GetSize()
+            return now
+        end
+        PortableDocumentShownText first = pieces:Get(firstPiece)
+        PortableDocumentShownText last = pieces:Get(pieces:GetSize() - 1)
+        first:SetPlace(first:GetLeft(), first:GetBaseline(), last:GetRight())
+        first:SetRange(start, start + actual:GetSize())
+        if actual not= drawn and actual:ToUpperCase() = drawn
+            first:SetFont(first:GetFamily(), first:IsBold(), first:IsItalic(), true)
+            first:SetSize(first:GetSize() / documentConstants:SMALL_CAPITAL_SCALE)
+        end
+        repeat while pieces:GetSize() > firstPiece + 1
+            PortableDocumentShownText dropped = pieces:RemoveAt(pieces:GetSize() - 1)
+        end
+    end
+
+    /*
+        The key text drawn now is kept by: the innermost marked content
+        with an identifier, else UNTAGGED_KEY outside pagination
+        artifacts.
+
+        Attribute: Returns The key, or an empty text if the text isn't kept.
+    */
+    private action TextKey returns text
+        text key = CurrentKey()
+        if key:IsEmpty() and not InPagination()
+            return UNTAGGED_KEY
+        end
+        return key
+    end
+
+    /*
+        Whether text being drawn is inside a pagination artifact.
+
+        Attribute: Returns True if any open marked content is one.
+    */
+    private action InPagination returns boolean
+        integer i = 0
+        repeat while i < openPagination:GetSize()
+            if openPagination:Get(i) = PAGINATION_ARTIFACT
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        The stream being read: the innermost form's object number, or
+        PAGE_STREAM.
+
+        Attribute: Returns The stream number.
+    */
+    private action CurrentStream returns integer
+        if formStack:IsEmpty()
+            return PAGE_STREAM
+        end
+        return formStack:GetLast()
+    end
+
+    /*
+        The key of the innermost open marked content with an identifier,
+        which its text and images are kept by.
+
+        Attribute: Returns The key, or an empty text if no open marked
+            content has an identifier.
+    */
+    private action CurrentKey returns text
         integer i = openContent:GetSize() - 1
         repeat while i >= 0
             if openContent:Get(i) not= NO_IDENTIFIER
+                return ContentKey(openStreams:Get(i), openContent:Get(i))
+            end
+            i = i - 1
+        end
+        return ""
+    end
+
+    /*
+        The identifier of the innermost open marked content of the page's
+        own content stream, which drawn items are matched to structure
+        elements by.
+
+        Attribute: Returns The identifier, or NO_IDENTIFIER.
+    */
+    private action CurrentPageIdentifier returns integer
+        integer i = openContent:GetSize() - 1
+        repeat while i >= 0
+            if openContent:Get(i) not= NO_IDENTIFIER and openStreams:Get(i) = PAGE_STREAM
                 return openContent:Get(i)
             end
             i = i - 1
@@ -850,84 +1795,64 @@ class PortableDocumentContentReader
     end
 
     /*
-        The text a string shows, through the font's character map.
+        The key a piece of marked content's text and images are kept by:
+        its stream and its identifier, since each form XObject numbers its
+        marked content apart from the page (ISO 32000-1, 14.7.4.3).
 
-        Attribute: Parameter shown The string operand.
-        Attribute: Returns The text, or an empty text if the operand is not a
-            string.
+        Attribute: Parameter stream The stream number: PAGE_STREAM or a
+            form's object number.
+        Attribute: Parameter identifier The marked-content identifier.
+        Attribute: Returns The key.
     */
-    private action Decode(PortableDocumentValue shown) returns text
-        if shown = undefined or not shown:IsString()
-            return ""
-        end
-        if font = undefined
-            PortableDocumentCharacterMap plain
-            return plain:Decode(shown:GetStringBytes())
-        end
-        return font:Decode(shown:GetStringBytes())
+    private action ContentKey(integer stream, integer identifier) returns text
+        return "" + stream + KEY_SEPARATOR + identifier
     end
 
     /*
-        Adds shown text to the open marked content's text. A space goes before
-        it if the text position moved since the last text and neither side
-        already has one.
+        The font a name in the resources' /Font stands for. Fonts are kept
+        by object number, so each is read once even when several forms
+        name it.
 
-        Attribute: Parameter value The text shown.
+        Attribute: Parameter name The font's name in the /Font resources.
+        Attribute: Returns The font; a plain font if the name isn't found.
     */
-    private action Show(text value)
-        integer identifier = CurrentIdentifier()
-        if identifier = NO_IDENTIFIER
-            return now
+    private action FontFor(text name) returns PortableDocumentTextFont
+        PortableDocumentValue entry = FindResource(pdf:KEY_FONT, name)
+        if entry = undefined
+            return plainFont
         end
-        if not builders:HasKey(identifier)
-            TextBuilder builder
-            builders:Add(identifier, builder)
-            openedIdentifiers:Add(identifier)
+        if entry:IsReference() and fonts:HasKey(entry:GetObjectNumber())
+            return fonts:GetValue(entry:GetObjectNumber())
         end
-        TextBuilder builder = builders:GetValue(identifier)
-        text before = builder:ToText()
-        if moved and not before:IsEmpty() and not before:EndsWith(" ") and not value:StartsWith(" ")
-            builder:Append(" ")
+        PortableDocumentTextFont font
+        font:SetUp(reader, reader:Resolve(entry), glyphs)
+        if entry:IsReference()
+            fonts:Add(entry:GetObjectNumber(), font)
         end
-        builder:Append(value)
-        moved = false
+        return font
     end
 
     /*
-        The character map for a font named in the page's resources. It also
-        notes whether the font is bold, from Bold in its base font name. Maps
-        are kept, so each font is read once.
+        Finds a named resource, such as a font or an XObject, in the
+        innermost resource dictionary that has it: a form's own first,
+        then those of the streams that draw it, out to the page's.
 
-        Attribute: Parameter name The font's name in the page's /Font
-            resources.
-        Attribute: Returns The character map; it maps nothing if the font has
-            no ToUnicode CMap.
+        Attribute: Parameter kind The resource kind's key, such as Font
+            or XObject.
+        Attribute: Parameter name The resource's name.
+        Attribute: Returns The entry, which may be a reference, or
+            undefined if no resource dictionary has it.
     */
-    private action MapFor(text name) returns PortableDocumentCharacterMap
-        if maps:HasKey(name)
-            return maps:GetValue(name)
-        end
-        PortableDocumentCharacterMap map
-        boolean bold = false
-        if fonts not= undefined and fonts:IsDictionary()
-            PortableDocumentValue fontDictionary = reader:Resolve(fonts:Get(name))
-            if fontDictionary not= undefined and fontDictionary:IsDictionary()
-                bold = fontDictionary:GetName(pdf:KEY_BASE_FONT):Contains(BOLD_NAME_PART)
-                if fontDictionary:GetName(pdf:KEY_SUBTYPE) = pdf:NAME_TYPE_0_FONT
-                    map:SetDefaultCodeLength(COMPOSITE_CODE_LENGTH)
-                end
-                PortableDocumentValue toUnicode = reader:Resolve(fontDictionary:Get(pdf:KEY_TO_UNICODE))
-                if toUnicode not= undefined and toUnicode:IsStream()
-                    ByteArray bytes = reader:DecodeStream(toUnicode)
-                    if bytes not= undefined
-                        map:Read(bytes)
-                    end
-                end
+    private action FindResource(text kind, text name) returns PortableDocumentValue
+        integer i = resourceStack:GetSize() - 1
+        repeat while i >= 0
+            PortableDocumentValue named = reader:Resolve(resourceStack:Get(i):Get(kind))
+            if named not= undefined and named:IsDictionary() and named:Has(name)
+                return named:Get(name)
             end
+            i = i - 1
         end
-        maps:Add(name, map)
-        boldFonts:Add(name, bold)
-        return map
+        return undefined
     end
 
     /*

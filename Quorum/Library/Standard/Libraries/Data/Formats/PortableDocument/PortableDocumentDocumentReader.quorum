@@ -3,7 +3,10 @@ package Libraries.Data.Formats.PortableDocument
 use Libraries.Containers.Array
 use Libraries.Containers.ByteArray
 use Libraries.System.File
+use Libraries.Containers.HashTable
 use Libraries.Data.Documents.Document
+use Libraries.Data.Documents.DocumentNode
+use Libraries.Data.Documents.StyledSpan
 use Libraries.Data.Documents.DocumentProblem
 use Libraries.Data.Documents.DocumentReader
 use Libraries.Data.Documents.ProblemList
@@ -15,12 +18,26 @@ use Libraries.Data.Documents.ProblemList
     and builds the document with PortableDocumentStructureDocumentBuilder.
 
     A PDF file holds drawn pages, not a document tree, so only its tags say
-    what its parts are. Headings become headings, every other element that
-    holds text becomes a paragraph, and each figure becomes a picture with
-    its alternate description and the image it draws. Lists and tables are
-    read as their paragraphs. A file with no tags can't be read: the
-    document is empty and GetProblems says why. To show the tags too, use
-    PortableDocumentStructureDocumentBuilder with SetTagsShown(true).
+    what its parts are. Headings become headings, lists and tables become
+    lists and tables, block quotes and code become block quotes and code
+    blocks, Em, Strong and Link become emphasized, strong and linked text,
+    every other element that holds text becomes a paragraph, and each
+    figure becomes a picture with its alternate description and the image
+    it draws. A figure tagged out of place, after text on later pages,
+    moves to where it is drawn, and a heading level whose headings each
+    start a page gets page breaks; PortableDocumentStructureDocumentBuilder
+    says more, including the fonts, sizes, alignment and spacing it
+    keeps. A file with no tags can't be read: the document is empty and
+    GetProblems says why.
+
+    Each font family the document's text keeps (StyledSpan) that isn't
+    installed on this computer is noted in GetProblems, once, since a
+    document shown or written from it draws that text in another font.
+    Families are found as PortableDocumentFontSet finds them
+    (IsInstalled). SetFontsChecked(false) leaves this out.
+
+    To show the tags too, use PortableDocumentStructureDocumentBuilder
+    with SetTagsShown(true).
 
     Attribute: Example
     use Libraries.Data.Formats.PortableDocument.PortableDocumentDocumentReader
@@ -36,6 +53,32 @@ use Libraries.Data.Documents.ProblemList
 class PortableDocumentDocumentReader is DocumentReader
     ProblemList problems
     PortableDocumentReader fileReader = undefined
+    boolean fontsChecked = true
+
+    /*
+        Sets whether Read notes each font the document uses that isn't
+        installed on this computer. It does by default.
+
+        Attribute: Parameter checked True to note missing fonts.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentDocumentReader
+
+        PortableDocumentDocumentReader reader
+        reader:SetFontsChecked(false)
+    */
+    action SetFontsChecked(boolean checked)
+        fontsChecked = checked
+    end
+
+    /*
+        Returns whether Read notes fonts that aren't installed.
+
+        Attribute: Returns True if it does.
+    */
+    action IsFontsChecked returns boolean
+        return fontsChecked
+    end
 
     /*
         Reads a tagged PDF file.
@@ -97,7 +140,38 @@ class PortableDocumentDocumentReader is DocumentReader
         builder:SetTagsShown(false)
         Document document = builder:Build(tree, fileReader)
         document:SetTitleFromHeading()
+        if fontsChecked
+            PortableDocumentFontSet fonts
+            HashTable<text, boolean> checked
+            CheckFonts(document, fonts, checked)
+        end
         return document
+    end
+
+    /*
+        Notes each font family a node and the nodes inside it use that
+        isn't installed, once per family.
+
+        Attribute: Parameter node The node.
+        Attribute: Parameter fonts The font set that finds installed fonts.
+        Attribute: Parameter checked The families checked already.
+    */
+    private action CheckFonts(DocumentNode node, PortableDocumentFontSet fonts, HashTable<text, boolean> checked)
+        if node is StyledSpan
+            StyledSpan span = cast(StyledSpan, node)
+            text family = span:GetFontFamily()
+            if not family:IsEmpty() and not checked:HasKey(family)
+                checked:Add(family, true)
+                if not fonts:IsInstalled(family)
+                    problems:Add("The font " + family + " is used in the file but isn't installed on this computer, so its text will be drawn in another font.")
+                end
+            end
+        end
+        integer i = 0
+        repeat while i < node:GetChildCount()
+            CheckFonts(node:GetChild(i), fonts, checked)
+            i = i + 1
+        end
     end
 
     /*

@@ -11,7 +11,11 @@ use Libraries.Data.Documents.RichTextConstants
     can page with it; both measure through a TextMeasurer.
 
     Lines break after spaces, at line feeds, and inside a word only when
-    the word is wider than the line.
+    the word is wider than the line. Each block's lines line up as the
+    block says: on the left, centered, on the right, or justified, where
+    the spaces between words grow so a line reaches both edges. A
+    justified block's last line, and a line ending in a line break, stay
+    on the left.
 
     Laying out needs a measurer, such as FontTextMeasurer, which measures
     the text: for example, layout:Layout(blocks, 300, measurer).
@@ -236,7 +240,10 @@ class TextLayout
         TextLayoutLine line = NewLine(block, blockIndex, left, available, top)
         line:SetStart(block:GetTextStart())
         line:SetFinish(block:GetTextStart())
-        number x = 0
+        number x = block:GetFirstLineIndent()
+        if x < 0
+            x = 0
+        end
         number y = top
         Array<TextLayoutRun> runs = block:GetRuns()
         integer r = 0
@@ -248,7 +255,7 @@ class TextLayout
                     pictureWidth = available
                 end
                 if x > 0 and x + pictureWidth > available
-                    y = FinishLine(line, block, y)
+                    y = FinishLine(line, block, y, true)
                     line = NewLine(block, blockIndex, left, available, y)
                     line:SetStart(run:GetStart())
                     line:SetFinish(run:GetStart())
@@ -271,7 +278,7 @@ class TextLayout
                     */
                     if value:GetCharacter(i) = lineFeed or value:GetCharacter(i) = lineSeparator
                         line:SetFinish(run:GetStart() + i + 1)
-                        y = FinishLine(line, block, y)
+                        y = FinishLine(line, block, y, false)
                         line = NewLine(block, blockIndex, left, available, y)
                         line:SetStart(run:GetStart() + i + 1)
                         line:SetFinish(run:GetStart() + i + 1)
@@ -289,7 +296,7 @@ class TextLayout
                         text word = value:GetSubtext(i, wordEnd)
                         number wordWidth = measurer:GetWidth(word, font)
                         if x > 0 and x + wordWidth > available
-                            y = FinishLine(line, block, y)
+                            y = FinishLine(line, block, y, true)
                             line = NewLine(block, blockIndex, left, available, y)
                             line:SetStart(run:GetStart() + i)
                             line:SetFinish(run:GetStart() + i)
@@ -303,7 +310,7 @@ class TextLayout
                             repeat while k < wordEnd
                                 number characterWidth = measurer:GetAdvance(value:GetCharacter(k), font)
                                 if x > 0 and x + characterWidth > available
-                                    y = FinishLine(line, block, y)
+                                    y = FinishLine(line, block, y, true)
                                     line = NewLine(block, blockIndex, left, available, y)
                                     line:SetStart(run:GetStart() + k)
                                     line:SetFinish(run:GetStart() + k)
@@ -329,7 +336,7 @@ class TextLayout
             end
             r = r + 1
         end
-        return FinishLine(line, block, y)
+        return FinishLine(line, block, y, false)
     end
 
     /*
@@ -400,23 +407,30 @@ class TextLayout
 
     /*
         Sets the line's height and baseline from its tallest piece, counting
-        any shift above or below the baseline, and adds the line to the
-        layout. The block's line spacing adds height, split evenly above and
-        below the text. An empty line takes its height from the block's font.
+        any shift above or below the baseline, lines it up as its block
+        says, and adds the line to the layout. The block's line spacing adds
+        height, split evenly above and below the text; a block with a line
+        height instead makes the line that many times its largest font size,
+        but never shorter than its natural height. An empty line takes its
+        height from the block's font.
 
         Attribute: Parameter line The line.
         Attribute: Parameter block The block the line belongs to.
         Attribute: Parameter y The top of the line.
+        Attribute: Parameter wrapped True if the line ends because the next
+        word didn't fit, so a justified line is spread to both edges.
         Attribute: Returns The Y just below the line.
     */
-    private action FinishLine(TextLayoutLine line, TextLayoutBlock block, number y) returns number
+    private action FinishLine(TextLayoutLine line, TextLayoutBlock block, number y, boolean wrapped) returns number
         number ascent = 0
         number descent = 0
+        number largestSize = 0
         Array<TextLayoutPiece> pieces = line:GetPieces()
         if pieces:IsEmpty()
             TextLayoutFont font = FontOf(block)
             ascent = measurer:GetAscent(font)
             descent = measurer:GetDescent(font)
+            largestSize = font:GetSize()
         end
         integer i = 0
         repeat while i < pieces:GetSize()
@@ -428,6 +442,9 @@ class TextLayout
             else
                 pieceAscent = measurer:GetAscent(run:GetFont()) + run:GetBaselineShift()
                 pieceDescent = measurer:GetDescent(run:GetFont()) - run:GetBaselineShift()
+                if run:GetFont():GetSize() > largestSize
+                    largestSize = run:GetFont():GetSize()
+                end
             end
             if pieceAscent > ascent
                 ascent = pieceAscent
@@ -439,11 +456,190 @@ class TextLayout
         end
         number natural = ascent + descent
         number height = natural * block:GetLineSpacing()
+        if block:GetLineHeight() > 0
+            height = largestSize * block:GetLineHeight()
+            if height < natural
+                height = natural
+            end
+        end
         line:SetY(y)
         line:SetHeight(height)
         line:SetBaseline(ascent + (height - natural) / 2)
+        AlignLine(line, block, wrapped)
         lines:Add(line)
         return y + height
+    end
+
+    /*
+        Lines a line up as its block says: moves its pieces right to center
+        it or put it on the right, or spreads its words to both edges if it
+        is justified and wrapped.
+
+        Attribute: Parameter line The line.
+        Attribute: Parameter block The block the line belongs to.
+        Attribute: Parameter wrapped True if the line ends because the next
+        word didn't fit.
+    */
+    private action AlignLine(TextLayoutLine line, TextLayoutBlock block, boolean wrapped)
+        integer alignment = block:GetAlignment()
+        if alignment = constants:ALIGN_NONE or alignment = constants:ALIGN_LEFT or line:GetPieces():IsEmpty()
+            return now
+        end
+        number extra = line:GetLeft() + line:GetWidth() - DrawnRight(line)
+        if extra <= 0
+            return now
+        end
+        if alignment = constants:ALIGN_CENTER
+            MovePieces(line, extra / 2)
+        elseif alignment = constants:ALIGN_RIGHT
+            MovePieces(line, extra)
+        elseif alignment = constants:ALIGN_JUSTIFY and wrapped
+            Justify(line, extra)
+        end
+    end
+
+    /*
+        Returns where a line's drawn text ends: the right edge of its last
+        piece, without the spaces at its end.
+
+        Attribute: Parameter line The line, which has pieces.
+        Attribute: Returns The X.
+    */
+    private action DrawnRight(TextLayoutLine line) returns number
+        Array<TextLayoutPiece> pieces = line:GetPieces()
+        TextLayoutPiece last = pieces:Get(pieces:GetSize() - 1)
+        number right = last:GetX() + last:GetWidth()
+        if last:GetRun():IsPicture()
+            return right
+        end
+        text value = last:GetText()
+        integer textEnd = value:GetSize()
+        repeat while textEnd > 0 and value:GetCharacter(textEnd - 1) = " "
+            textEnd = textEnd - 1
+        end
+        if textEnd < value:GetSize()
+            right = right - measurer:GetWidth(value:GetSubtext(textEnd, value:GetSize()), last:GetRun():GetFont())
+        end
+        return right
+    end
+
+    /*
+        Moves every piece of a line to the right.
+
+        Attribute: Parameter line The line.
+        Attribute: Parameter distance How far.
+    */
+    private action MovePieces(TextLayoutLine line, number distance)
+        Array<TextLayoutPiece> pieces = line:GetPieces()
+        integer i = 0
+        repeat while i < pieces:GetSize()
+            TextLayoutPiece piece = pieces:Get(i)
+            piece:SetX(piece:GetX() + distance)
+            i = i + 1
+        end
+    end
+
+    /*
+        Spreads a line's words so it reaches the right edge: each piece of
+        text is split into words, each with the spaces after it, and every
+        space between words but the last grows by the same amount. A line
+        with no space between words is left as it is.
+
+        Attribute: Parameter line The line.
+        Attribute: Parameter extra The width to share among the spaces.
+    */
+    private action Justify(TextLayoutLine line, number extra)
+        Array<TextLayoutPiece> words = SplitIntoWords(line)
+        integer gaps = 0
+        integer i = 0
+        repeat while i < words:GetSize() - 1
+            if EndsWithSpace(words:Get(i))
+                gaps = gaps + 1
+            end
+            i = i + 1
+        end
+        if gaps = 0
+            return now
+        end
+        number share = extra / gaps
+        number shift = 0
+        i = 0
+        repeat while i < words:GetSize()
+            TextLayoutPiece word = words:Get(i)
+            word:SetX(word:GetX() + shift)
+            if i < words:GetSize() - 1 and EndsWithSpace(word)
+                word:SetWidth(word:GetWidth() + share)
+                shift = shift + share
+            end
+            i = i + 1
+        end
+        Array<TextLayoutPiece> pieces = line:GetPieces()
+        pieces:Empty()
+        i = 0
+        repeat while i < words:GetSize()
+            pieces:Add(words:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns whether a piece is text ending in a space.
+
+        Attribute: Parameter piece The piece.
+        Attribute: Returns True if it ends in a space.
+    */
+    private action EndsWithSpace(TextLayoutPiece piece) returns boolean
+        return not piece:GetRun():IsPicture() and piece:GetText():EndsWith(" ")
+    end
+
+    /*
+        Returns a line's pieces with each piece of text split into words,
+        each word with the spaces after it, placed where they were drawn.
+        Pictures stay as they are.
+
+        Attribute: Parameter line The line.
+        Attribute: Returns The pieces, in order.
+    */
+    private action SplitIntoWords(TextLayoutLine line) returns Array<TextLayoutPiece>
+        Array<TextLayoutPiece> words
+        Array<TextLayoutPiece> pieces = line:GetPieces()
+        integer i = 0
+        repeat while i < pieces:GetSize()
+            TextLayoutPiece piece = pieces:Get(i)
+            if piece:GetRun():IsPicture()
+                words:Add(piece)
+            else
+                TextLayoutFont font = piece:GetRun():GetFont()
+                text value = piece:GetText()
+                integer from = 0
+                number x = piece:GetX()
+                repeat while from < value:GetSize()
+                    integer wordEnd = from
+                    repeat while wordEnd < value:GetSize() and value:GetCharacter(wordEnd) not= " "
+                        wordEnd = wordEnd + 1
+                    end
+                    repeat while wordEnd < value:GetSize() and value:GetCharacter(wordEnd) = " "
+                        wordEnd = wordEnd + 1
+                    end
+                    text part = value:GetSubtext(from, wordEnd)
+                    TextLayoutPiece word
+                    word:SetRun(piece:GetRun())
+                    word:SetText(part)
+                    word:SetStart(piece:GetStart() + from)
+                    word:SetX(x)
+                    number width = measurer:GetWidth(part, font)
+                    if wordEnd = value:GetSize()
+                        width = piece:GetX() + piece:GetWidth() - x
+                    end
+                    word:SetWidth(width)
+                    words:Add(word)
+                    x = x + width
+                    from = wordEnd
+                end
+            end
+            i = i + 1
+        end
+        return words
     end
 
     /* ----- Finding characters ----- */

@@ -1,16 +1,15 @@
 package Libraries.Data.Formats.Images
 
 use Libraries.Containers.ByteArray
-use Libraries.Data.Compression.ZipEntryCompressor
+use Libraries.Data.Compression.DeflateStreamCompressor
 use Libraries.Data.Compression.CyclicRedundancyCheck
-use Libraries.Data.Formats.BinaryConstants
 use Libraries.Data.Formats.ByteArrayBuilder
 
 /*
     PortableNetworkGraphicsEncoder writes pixels as a PNG picture, 8 bits
     for each of red, green, blue and, if asked for, alpha. The reverse of
     PortableNetworkGraphicsDecoder. Rows are stored with no filter and
-    compressed with ZipEntryCompressor.
+    compressed with DeflateStreamCompressor.
 
     The format is described in the PNG specification (W3C, third edition),
     and the zlib wrapper around the compressed data in RFC 1950.
@@ -31,8 +30,7 @@ use Libraries.Data.Formats.ByteArrayBuilder
     ByteArray picture = encoder:Encode(1, 1, pixels:ToByteArray(), false)
 */
 class PortableNetworkGraphicsEncoder
-    BinaryConstants binaryConstants
-    ZipEntryCompressor compressor
+    DeflateStreamCompressor compressor
     CyclicRedundancyCheck crc
 
     /*
@@ -43,12 +41,6 @@ class PortableNetworkGraphicsEncoder
     constant integer COLOR_TYPE_RGBA = 6
     constant integer FILTER_NONE = 0
     constant integer RGBA_SIZE = 4
-    /*
-        RFC 1950: deflate with a 32K window, and Adler-32's modulus.
-    */
-    constant integer ZLIB_METHOD = 120
-    constant integer ZLIB_FLAGS = 1
-    constant integer ADLER_MODULUS = 65521
 
     /*
         Returns a PNG picture of pixels given as red, green, blue and alpha
@@ -102,12 +94,7 @@ class PortableNetworkGraphicsEncoder
         header:Add(0)
         AddChunk(out, "IHDR", header:ToByteArray())
 
-        ByteArrayBuilder data
-        data:Add(ZLIB_METHOD)
-        data:Add(ZLIB_FLAGS)
-        data:AddBytes(compressor:Compress(raw))
-        data:AddBigEndian32(Adler(raw))
-        AddChunk(out, "IDAT", data:ToByteArray())
+        AddChunk(out, "IDAT", compressor:Compress(raw))
 
         ByteArrayBuilder empty
         AddChunk(out, "IEND", empty:ToByteArray())
@@ -132,26 +119,5 @@ class PortableNetworkGraphicsEncoder
         ByteArray typeAndData = checked:ToByteArray()
         out:AddBytes(typeAndData)
         out:AddBigEndian32(crc:Compute(typeAndData))
-    end
-
-    /*
-        Adler-32 (RFC 1950, section 8), as its two 16-bit halves. Adler-32
-        is a checksum of the bytes before compression: two running sums,
-        kept below 65521, that let a reader find damage.
-
-        Attribute: Parameter bytes The bytes to check.
-        Attribute: Returns The checksum, with the high half above the low
-        half.
-    */
-    private action Adler(ByteArray bytes) returns integer
-        integer low = 1
-        integer high = 0
-        integer i = 0
-        repeat while i < bytes:GetSize()
-            low = (low + bytes:GetUnsigned(i)) mod ADLER_MODULUS
-            high = (high + low) mod ADLER_MODULUS
-            i = i + 1
-        end
-        return high * binaryConstants:WORD_VALUES + low
     end
 end

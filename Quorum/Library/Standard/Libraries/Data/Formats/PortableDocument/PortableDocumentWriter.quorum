@@ -11,6 +11,7 @@ use Libraries.System.BinaryFileWriter
 use Libraries.Language.Support.TextBuilder
 use Libraries.Data.Documents.all
 use Libraries.Data.Formats.Images.PortableNetworkGraphicsDecoder
+use Libraries.Data.Compression.DeflateStreamCompressor
 use Libraries.Data.Formats.Images.ImageSource
 use Libraries.Data.Formats.Images.ImageHeader
 use Libraries.Data.Formats.TextEncoding
@@ -162,6 +163,7 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     number margin = 0
     number baseSize = 0
     ImageSource pictures
+    DeflateStreamCompressor deflate
     boolean undescribedPicturesTagged = false
     text defaultLanguage = ""
     PortableDocumentFontSet fontSet
@@ -801,17 +803,23 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
 
         Attribute: Parameter document The document.
         Attribute: Parameter file The file to write.
-        Attribute: Returns True if the file was written.
+        Attribute: Returns True if the file was written; if not, GetProblems
+            says why.
     */
     action Write(Document document, File file) returns boolean
         ByteArray result = GetBytes(document)
         if result = undefined
             return false
         end
-        BinaryFileWriter writer
-        writer:OpenForWrite(file)
-        writer:WriteBytes(result)
-        writer:Close()
+        check
+            BinaryFileWriter writer
+            writer:OpenForWrite(file)
+            writer:WriteBytes(result)
+            writer:Close()
+        detect failure
+            problems:Add("The file " + file:GetPath() + " could not be written: " + failure:GetErrorMessage())
+            return false
+        end
         return true
     end
 
@@ -1366,9 +1374,38 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     end
 
     /*
+        Returns the space above a piece of the layout that starts a block:
+        its block's space before, so a block after a page break keeps the
+        space the document gives it, as a chapter title set lower on its
+        page does. A piece that doesn't start its block has none.
+
+        Attribute: Parameter unit The piece's index.
+        Attribute: Returns The space, in layout coordinates.
+    */
+    private action SpaceAboveUnit(integer unit) returns number
+        integer kind = unitKinds:Get(unit)
+        integer blockIndex = unitFirst:Get(unit)
+        if kind = LINE_UNIT
+            integer lineIndex = unitFirst:Get(unit)
+            blockIndex = lines:Get(lineIndex):GetBlockIndex()
+            if lineIndex > 0 and lines:Get(lineIndex - 1):GetBlockIndex() = blockIndex
+                return 0
+            end
+        elseif kind not= ROW_UNIT
+            return 0
+        end
+        number space = blocks:Get(blockIndex):GetSpaceBefore()
+        if space < 0
+            return 0
+        end
+        return space
+    end
+
+    /*
         Splits the layout into pieces that can't be split across pages: a
         line, a table row or a divider. Then gives each a page, starting a
-        new page when a piece doesn't fit or after a page break.
+        new page when a piece doesn't fit or after a page break, keeping the
+        space above the first block after a page break.
     */
     private action BreakPages
         integer lineCursor = 0
@@ -1424,6 +1461,9 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
                 if not pageEmpty and (breakWanted or tooLow)
                     page = page + 1
                     top = unitTops:Get(u)
+                    if breakWanted
+                        top = top - SpaceAboveUnit(u)
+                    end
                     pageTops:Add(top)
                 end
                 breakWanted = false
@@ -1772,7 +1812,20 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         end
 
         BeginMarked(target, target:GetType())
-        DrawText(piece:GetText(), font, run:GetColor(), piece:GetX(), y)
+        text actual = run:GetActualText()
+        if actual:IsEmpty()
+            DrawText(piece:GetText(), font, run:GetColor(), piece:GetX(), y)
+        else
+            /*
+                Text drawn as other characters, such as small capitals,
+                says what it stands for (ISO 32000-1, 14.9.4).
+            */
+            integer from = piece:GetStart() - run:GetStart()
+            text standsFor = actual:GetSubtext(from, from + piece:GetText():GetSize())
+            Emit(objects:Name(pdf:NAME_SPAN) + " << " + objects:Entry(pdf:KEY_ACTUAL_TEXT, objects:TextString(standsFor)) + " >> " + pdf:OPERATOR_BEGIN_MARKED_CONTENT_PROPERTIES)
+            DrawText(piece:GetText(), font, run:GetColor(), piece:GetX(), y)
+            EndMarked()
+        end
         EndMarked()
 
         text lineColor = run:GetColor()
@@ -2419,8 +2472,9 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
 
         JPEG pictures are copied as they are. PNG pictures are decoded and
         written as 8 bit RGB, with a soft mask (a gray image of the
-        transparency) if any pixel is not fully opaque. A picture that can't be
-        found or read adds a problem.
+        transparency) if any pixel is not fully opaque. Both are compressed
+        with the FlateDecode filter, as PNG's own pixels are. A picture that
+        can't be found or read adds a problem.
 
         Attribute: Parameter picture The picture in the document.
         Attribute: Returns The image object's number, or -1.
@@ -2469,10 +2523,10 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         text entries = ImageEntries(width, height, objects:Name(pdf:NAME_DEVICE_RGB))
         if transparent
             integer mask = objects:Allocate()
-            objects:SetBinaryStream(mask, ImageEntries(width, height, objects:Name(pdf:NAME_DEVICE_GRAY)), "", alpha)
+            objects:SetBinaryStream(mask, ImageEntries(width, height, objects:Name(pdf:NAME_DEVICE_GRAY)), objects:Name(pdf:NAME_FLATE_DECODE), deflate:Compress(alpha))
             entries = entries + " " + objects:Entry(pdf:KEY_SOFT_MASK, objects:Reference(mask))
         end
-        objects:SetBinaryStream(image, entries, "", colors)
+        objects:SetBinaryStream(image, entries, objects:Name(pdf:NAME_FLATE_DECODE), deflate:Compress(colors))
         return image
     end
 

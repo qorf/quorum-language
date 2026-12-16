@@ -25,14 +25,18 @@ use Libraries.Data.Compression.ZipEntryDecompressor
     changes to the end of the file, so everything else stays byte for byte
     the same.
 
-    Encrypted files are read only far enough to say they are encrypted
-    (IsEncrypted): their strings and streams cannot be read.
+    Encrypted files are decrypted as their objects are read, with
+    PortableDocumentDecrypter, if they use the standard security handler
+    and the password opens them: the empty password, which most encrypted
+    files have, or one given with SetPassword. Otherwise Read returns false
+    and GetProblem says why.
 
     Ported from Apache PDFBox: org.apache.pdfbox.pdfparser.XrefParser,
     XrefTrailerResolver, PDFXrefStreamParser, PDFObjectStreamParser,
     BruteForceParser and the object loading in COSParser. Changed:
-    translated to Quorum, cut down to what reading objects needs, with no
-    decryption and only the Flate and ASCIIHex filters. The ported parts
+    translated to Quorum, cut down to what reading objects needs, with only
+    the Flate and ASCIIHex filters. Decryption is not ported; it is written
+    from ISO 32000-1 and ISO 32000-2. The ported parts
     are licensed under the Apache License, Version 2.0; see
     ThirdParty/PDFBox/LICENSE.txt and NOTICE.txt.
 
@@ -64,6 +68,15 @@ class PortableDocumentReader
     boolean crossReferenceStream = false
     boolean hybrid = false
     boolean repaired = false
+    /*
+        The password to decrypt with, and the decrypter once Read has
+        worked out the file's key; undefined if the file isn't encrypted.
+        The encryption dictionary's own object, if it has a number, is
+        never decrypted (ISO 32000-1, 7.6.1).
+    */
+    text password = ""
+    PortableDocumentDecrypter decrypter = undefined
+    integer encryptionNumber = -1
 
     /*
         For each object number: its entry type, and two fields. Type 1 is
@@ -72,6 +85,21 @@ class PortableDocumentReader
     IntegerArrayBuilder entryTypes
     IntegerArrayBuilder entryFirst
     IntegerArrayBuilder entrySecond
+    /*
+        For each object number: whether a section has given its entry yet.
+        Sections are read newest first, and the newest entry wins, even a
+        free one (ISO 32000-1, 7.5.6), so a decided entry is never replaced.
+    */
+    Array<boolean> entryDecided
+    /*
+        The object numbers a cross-reference table marks free. They are
+        recorded after the table's /XRefStm stream, if it has one, because
+        a hybrid file's table can mark free the objects its stream places in
+        object streams (ISO 32000-1, 7.5.8.4).
+    */
+    IntegerArrayBuilder tableFreeNumbers
+    IntegerArrayBuilder tableFreeNext
+    IntegerArrayBuilder tableFreeGenerations
     HashTable<integer, PortableDocumentValue> loaded
     HashTable<integer, ByteArray> objectStreamBytes
     HashTable<integer, integer> loading
@@ -115,20 +143,6 @@ class PortableDocumentReader
         file can make them loop; this reader's own limit stops that.
     */
     constant integer MAXIMUM_REFERENCE_CHAIN = 32
-
-    /*
-        The trailer key whose presence means the file is encrypted; its
-        value is the encryption dictionary (ISO 32000-1, 7.5.5, Table 15,
-        and 7.6.1). This reader does not decrypt, so it only checks for it.
-    */
-    constant text KEY_ENCRYPT = "Encrypt"
-
-    /*
-        The stream key holding the parameters for the stream's filters, such
-        as the predictor for FlateDecode (ISO 32000-1, 7.3.8.2, Table 5).
-        The name is the PDF spelling, short for decode parameters.
-    */
-    constant text KEY_DECODE_PARAMETERS = "DecodeParms"
 
     /*
         The stream key giving the length of the stream's data after all
@@ -241,9 +255,12 @@ class PortableDocumentReader
         entryTypes:Empty()
         entryFirst:Empty()
         entrySecond:Empty()
+        entryDecided:Empty()
         loaded:Empty()
         objectStreamBytes:Empty()
         loading:Empty()
+        decrypter = undefined
+        encryptionNumber = -1
 
         if not parser:IsAtPlace(FindHeader(), pdf:KEYWORD_HEADER)
             problem = "This is not a PDF file: it does not start with %PDF-."
@@ -257,12 +274,39 @@ class PortableDocumentReader
                 return false
             end
         end
+        if IsEncrypted() and not SetUpDecryption()
+            return false
+        end
         if GetCatalog() = undefined
             problem = "The file has no document catalog (/Root)."
             return false
         end
         problem = ""
         return true
+    end
+
+    /*
+        Sets the password that opens an encrypted file, for the files read
+        after this. It may be the user password or the owner password. Most
+        encrypted files open with the empty password, which is used if none
+        is set.
+
+        Attribute: Parameter value The password.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+        use Libraries.System.File
+
+        File file
+        file:SetPath("report.pdf")
+        PortableDocumentReader reader
+        reader:SetPassword("secret")
+        if not reader:Read(file)
+            output reader:GetProblem()
+        end
+    */
+    action SetPassword(text value)
+        password = value
     end
 
     /*
@@ -310,13 +354,42 @@ class PortableDocumentReader
     end
 
     /*
-        Returns true if the file is encrypted. Its strings and streams can't
-        be read.
+        Returns true if the file is encrypted. If Read returned true, its
+        strings and streams are decrypted as they are read.
 
         Attribute: Returns Whether it is encrypted.
     */
     action IsEncrypted returns boolean
-        return trailer not= undefined and trailer:Has(KEY_ENCRYPT)
+        return trailer not= undefined and trailer:Has(pdf:KEY_ENCRYPT)
+    end
+
+    /*
+        Reads the encryption dictionary and works out the file's key from
+        the password, so the objects read after are decrypted. Objects read
+        before, while finding the cross-reference data, are read again.
+
+        Attribute: Returns True if the file can be decrypted; if not, the
+            problem says why.
+    */
+    private action SetUpDecryption returns boolean
+        PortableDocumentValue reference = trailer:Get(pdf:KEY_ENCRYPT)
+        if reference not= undefined and reference:IsReference()
+            encryptionNumber = reference:GetObjectNumber()
+        end
+        PortableDocumentValue encryption = Resolve(reference)
+        if encryption = undefined or not encryption:IsDictionary()
+            problem = "The file is encrypted, but its encryption dictionary (/Encrypt) is missing or damaged."
+            return false
+        end
+        PortableDocumentDecrypter handler
+        if not handler:Setup(me, encryption, trailer, password)
+            problem = handler:GetProblem()
+            return false
+        end
+        loaded:Empty()
+        objectStreamBytes:Empty()
+        decrypter = handler
+        return true
     end
 
     /*
@@ -472,6 +545,13 @@ class PortableDocumentReader
             if result not= undefined and parser:GetLastObjectNumber() not= identifier
                 result = undefined
             end
+            /*
+                Only objects in the file are decrypted; those in an object
+                stream were decrypted with it (ISO 32000-1, 7.6.1).
+            */
+            if result not= undefined and decrypter not= undefined and identifier not= encryptionNumber
+                decrypter:DecryptObject(me, result, identifier, entrySecond:Get(identifier))
+            end
         elseif type = pdf:ENTRY_TYPE_COMPRESSED
             result = ReadCompressedObject(entryFirst:Get(identifier), entrySecond:Get(identifier))
         end
@@ -503,7 +583,8 @@ class PortableDocumentReader
     end
 
     /*
-        Returns a stream's bytes as they are in the file, still encoded.
+        Returns a stream's bytes as they are in the file, still encoded by
+        its filters. If the file is encrypted, they are already decrypted.
 
         Attribute: Parameter stream The stream.
         Attribute: Returns The bytes.
@@ -536,7 +617,7 @@ class PortableDocumentReader
             return undefined
         end
         PortableDocumentValue filters = Resolve(stream:Get(pdf:KEY_FILTER))
-        PortableDocumentValue parameters = Resolve(stream:Get(KEY_DECODE_PARAMETERS))
+        PortableDocumentValue parameters = Resolve(stream:Get(pdf:KEY_DECODE_PARAMETERS))
         if filters = undefined or filters:IsNull()
             return data
         end
@@ -564,7 +645,8 @@ class PortableDocumentReader
 
     /*
         Decodes data with one filter. Only FlateDecode and ASCIIHexDecode, and
-        their short names Fl and AHx, are decoded.
+        their short names Fl and AHx, are decoded. A Crypt filter leaves the
+        data as it is, since the stream was decrypted when it was read.
 
         Attribute: Parameter data The encoded data.
         Attribute: Parameter filter The filter's name.
@@ -578,6 +660,8 @@ class PortableDocumentReader
             return Inflate(data, parameters)
         elseif filter = pdf:NAME_ASCII_HEX_DECODE or filter = NAME_ASCII_HEX_DECODE_SHORT
             return HexDecode(data)
+        elseif filter = pdf:NAME_CRYPT
+            return data
         end
         return undefined
     end
@@ -771,6 +855,7 @@ class PortableDocumentReader
                     end
                     ReadStreamSection(streamOffset:GetInteger())
                 end
+                RecordTableFreeEntries()
             else
                 sectionTrailer = ReadStreamSection(previous)
                 if sectionTrailer = undefined
@@ -844,18 +929,21 @@ class PortableDocumentReader
         Attribute: Returns True if it is one of them.
     */
     private action IsStreamOnlyKey(text key) returns boolean
-        return key = pdf:KEY_TYPE or key = pdf:KEY_FIELD_WIDTHS or key = pdf:KEY_INDEX or key = pdf:KEY_LENGTH or key = pdf:KEY_FILTER or key = KEY_DECODE_PARAMETERS or key = KEY_DECODED_LENGTH
+        return key = pdf:KEY_TYPE or key = pdf:KEY_FIELD_WIDTHS or key = pdf:KEY_INDEX or key = pdf:KEY_LENGTH or key = pdf:KEY_FILTER or key = pdf:KEY_DECODE_PARAMETERS or key = KEY_DECODED_LENGTH
     end
 
     /*
-        Records an entry unless a newer section already did. Object numbers
-        below 0 or above the largest allowed are ignored.
+        Records an entry unless a newer section already did. A free entry is
+        recorded too, so an older section can't bring back an object a newer
+        one freed (ISO 32000-1, 7.5.4, 7.5.6). Object numbers below 0 or
+        above the largest allowed are ignored.
 
         Attribute: Parameter identifier The object number.
-        Attribute: Parameter type Whether the object is in the file or in an
-            object stream.
-        Attribute: Parameter first The object's offset in the file, or the
-            number of the object stream that holds it.
+        Attribute: Parameter type Whether the object is free, in the file or
+            in an object stream.
+        Attribute: Parameter first The next free object number, the object's
+            offset in the file, or the number of the object stream that
+            holds it.
         Attribute: Parameter second The object's generation number, or its
             index in the object stream.
     */
@@ -867,8 +955,10 @@ class PortableDocumentReader
             entryTypes:Add(pdf:ENTRY_TYPE_FREE)
             entryFirst:Add(0)
             entrySecond:Add(0)
+            entryDecided:Add(false)
         end
-        if entryTypes:Get(identifier) = pdf:ENTRY_TYPE_FREE
+        if not entryDecided:Get(identifier)
+            entryDecided:Set(identifier, true)
             entryTypes:Set(identifier, type)
             entryFirst:Set(identifier, first)
             entrySecond:Set(identifier, second)
@@ -876,10 +966,28 @@ class PortableDocumentReader
     end
 
     /*
+        Records the free entries the last cross-reference table read held,
+        unless a newer section, or the table's own /XRefStm stream, already
+        gave those objects an entry.
+    */
+    private action RecordTableFreeEntries
+        integer i = 0
+        repeat while i < tableFreeNumbers:GetSize()
+            SetEntry(tableFreeNumbers:Get(i), pdf:ENTRY_TYPE_FREE, tableFreeNext:Get(i), tableFreeGenerations:Get(i))
+            i = i + 1
+        end
+        tableFreeNumbers:Empty()
+        tableFreeNext:Empty()
+        tableFreeGenerations:Empty()
+    end
+
+    /*
         Reads a cross-reference table, from the xref keyword: subsections of
         a first object number and a count, then an entry for each object of
         an offset, a generation number, and n for objects in use or f for
-        free ones. Only entries in use are recorded.
+        free ones. Entries in use are recorded; free ones are kept for
+        RecordTableFreeEntries, which records them after the table's
+        /XRefStm stream, if any.
 
         Attribute: Returns The trailer dictionary after the table, or undefined
             if the table is damaged; the problem then says why.
@@ -889,6 +997,9 @@ class PortableDocumentReader
         text trailerWord = pdf:KEYWORD_TRAILER
         parser:SetPosition(parser:GetPosition() + tableWord:GetSize())
         parser:SkipSpaces()
+        tableFreeNumbers:Empty()
+        tableFreeNext:Empty()
+        tableFreeGenerations:Empty()
         repeat while parser:IsDigit(parser:Peek())
             integer first = parser:ReadUnsigned()
             parser:SkipSpaces()
@@ -913,7 +1024,11 @@ class PortableDocumentReader
                         if offset > 0
                             SetEntry(first + i, pdf:ENTRY_TYPE_IN_FILE, offset, generationNumber)
                         end
-                    elseif kind not= pdf:KEYWORD_FREE_ENTRY
+                    elseif kind = pdf:KEYWORD_FREE_ENTRY
+                        tableFreeNumbers:Add(first + i)
+                        tableFreeNext:Add(offset)
+                        tableFreeGenerations:Add(generationNumber)
+                    else
                         problem = "A cross-reference table entry is damaged."
                         return undefined
                     end
@@ -938,9 +1053,9 @@ class PortableDocumentReader
 
     /*
         Reads a cross-reference stream: binary entries whose field widths /W
-        gives, for the object numbers /Index gives (or 0 to /Size). Type 1
-        entries are objects in the file and type 2 entries objects in object
-        streams; free entries (type 0) are not recorded.
+        gives, for the object numbers /Index gives (or 0 to /Size). Type 0
+        entries are free objects, type 1 entries objects in the file and
+        type 2 entries objects in object streams (ISO 32000-1, 7.5.8.3).
 
         Attribute: Parameter offset Where the stream's object starts in the file.
         Attribute: Returns The stream, whose dictionary is the section's trailer,
@@ -1001,10 +1116,8 @@ class PortableDocumentReader
                 end
                 integer first = data:GetBigEndian(place + typeWidth, firstWidth)
                 integer second = data:GetBigEndian(place + typeWidth + firstWidth, secondWidth)
-                if type = pdf:ENTRY_TYPE_IN_FILE
-                    SetEntry(identifier + i, pdf:ENTRY_TYPE_IN_FILE, first, second)
-                elseif type = pdf:ENTRY_TYPE_COMPRESSED
-                    SetEntry(identifier + i, pdf:ENTRY_TYPE_COMPRESSED, first, second)
+                if type = pdf:ENTRY_TYPE_FREE or type = pdf:ENTRY_TYPE_IN_FILE or type = pdf:ENTRY_TYPE_COMPRESSED
+                    SetEntry(identifier + i, type, first, second)
                 end
                 place = place + entryWidth
                 i = i + 1
@@ -1099,6 +1212,7 @@ class PortableDocumentReader
         entryTypes:Empty()
         entryFirst:Empty()
         entrySecond:Empty()
+        entryDecided:Empty()
         loaded:Empty()
         objectStreamBytes:Empty()
         IntegerArrayBuilder numbers

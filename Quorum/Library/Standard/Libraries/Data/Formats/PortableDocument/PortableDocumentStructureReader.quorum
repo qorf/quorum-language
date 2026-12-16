@@ -2,6 +2,7 @@ package Libraries.Data.Formats.PortableDocument
 
 use Libraries.Containers.Array
 use Libraries.Containers.HashTable
+use Libraries.Compute.Vector2
 
 /*
     PortableDocumentStructureReader reads a tagged PDF file's structure
@@ -13,7 +14,20 @@ use Libraries.Containers.HashTable
     With SetContentRead(true), it also reads the pages' content streams
     and gives each piece of marked content the text it shows and the images
     it draws, so an element's GetText says what a screen reader would read
-    and a figure's GetImages finds its picture.
+    and a figure's GetImages finds its picture. That includes what form
+    XObjects draw, and marked content inside a form, which a
+    marked-content reference names with /Stm (PortableDocumentContentReader).
+
+    Each element's standard type comes from its type and its namespace.
+    An element with no namespace (/NS) is in the default namespace, the
+    PDF 1.7 standard structure namespace, and the tree's role map
+    (/RoleMap) maps its type, step by step, to a standard type. In a PDF
+    2.0 file an element may name another namespace, such as LaTeX's; that
+    namespace's own role map (/RoleMapNS) maps its type to a type in
+    another namespace, and so on, until a standard namespace is reached:
+    PDF 1.7's, PDF 2.0's or MathML's (ISO 32000-2, 14.7.4). A type that a
+    namespace's role map has no entry for is not mapped: the tree's role
+    map is only for the default namespace.
 
     Elements the tree's /K does not reach, but the parent tree (/ParentTree)
     lists, are added at the end of the tree: some writers, such as
@@ -84,6 +98,24 @@ class PortableDocumentStructureReader
     private constant text ROLE_MAP = "RoleMap"
 
     /*
+        The keys for an element's namespace, a namespace's name (a URI) and
+        its role map, and the names of the standard namespaces, whose types
+        are standard (ISO 32000-2, 14.7.4.2 and 14.8.6).
+    */
+    private constant text NAMESPACE = "NS"
+    private constant text NAMESPACE_ROLE_MAP = "RoleMapNS"
+    private constant text PDF_1_7_NAMESPACE = "http://iso.org/pdf/ssn"
+    private constant text PDF_2_0_NAMESPACE = "http://iso.org/pdf2/ssn"
+    private constant text MATHML_NAMESPACE = "http://www.w3.org/1998/Math/MathML"
+    /*
+        A role map entry that names a type and its namespace is an array of
+        the two, the type first.
+    */
+    private constant integer MAPPED_TYPE = 0
+    private constant integer MAPPED_NAMESPACE = 1
+    private constant integer MAPPED_PAIR = 2
+
+    /*
         The key in a marked-content reference (MCR) for the content stream
         that holds the marked content, when it is not the page's own
         content, such as a form XObject (ISO 32000-1, 14.7.4.2).
@@ -91,6 +123,7 @@ class PortableDocumentStructureReader
     private constant text CONTENT_STREAM = "Stm"
 
     PortableDocumentConstants pdf
+    PortableDocumentTextString strings
 
     /*
         Sets whether Read also reads the pages' content, to give each piece
@@ -116,7 +149,7 @@ class PortableDocumentStructureReader
         Reads the structure tree of a file the reader has read.
 
         Attribute: Parameter fileReader The reader holding the file's objects.
-        Attribute: Returns The tree, or undefined if the file has none or is encrypted; GetProblem says why.
+        Attribute: Returns The tree, or undefined if the file has none; GetProblem says why.
     */
     action Read(PortableDocumentReader fileReader) returns PortableDocumentStructureTree
         reader = fileReader
@@ -125,10 +158,10 @@ class PortableDocumentStructureReader
         visited:Empty()
         markedContent:Empty()
         problem = ""
-        if reader:IsEncrypted()
-            problem = "The file is encrypted, so its structure can't be read."
-            return undefined
-        end
+        /*
+            An encrypted file reaches here only if PortableDocumentReader
+            could decrypt it; one it can't decrypt fails to read.
+        */
         PortableDocumentValue catalog = reader:GetCatalog()
         if catalog = undefined
             problem = "The file has no catalog."
@@ -182,8 +215,10 @@ class PortableDocumentStructureReader
     end
 
     /*
-        Returns the standard type the file's role map gives a structure
-        type, or the type itself.
+        Returns the standard type the file's role map (/RoleMap) gives a
+        structure type in the default namespace, or the type itself. An
+        element in another namespace is mapped through that namespace's
+        role map instead, as the class description says.
 
         Attribute: Parameter type The type.
         Attribute: Returns The standard type.
@@ -203,9 +238,78 @@ class PortableDocumentStructureReader
     end
 
     /*
+        Returns the standard type of a structure element: its type mapped
+        through its namespace's role map, and on through the namespaces
+        each step names, until a standard namespace is reached, or through
+        the tree's role map if it has no namespace (see the class
+        description).
+
+        Attribute: Parameter element The element's dictionary.
+        Attribute: Returns The standard type.
+    */
+    private action StandardTypeOf(PortableDocumentValue element) returns text
+        text current = element:GetName(pdf:KEY_STRUCTURE_TYPE)
+        PortableDocumentValue namespace = reader:Resolve(element:Get(NAMESPACE))
+        integer steps = 0
+        repeat while namespace not= undefined and namespace:IsDictionary() and steps < MAXIMUM_ROLE_STEPS
+            if IsStandardNamespace(namespace)
+                return current
+            end
+            PortableDocumentValue map = reader:Resolve(namespace:Get(NAMESPACE_ROLE_MAP))
+            if map = undefined or not map:IsDictionary() or not map:Has(current)
+                return current
+            end
+            PortableDocumentValue mapped = reader:Resolve(map:Get(current))
+            if mapped = undefined
+                return current
+            elseif mapped:IsName()
+                /*
+                    A name alone is a type in the default namespace, PDF
+                    1.7's, which is standard.
+                */
+                return mapped:GetNameText()
+            elseif mapped:IsArray() and mapped:GetItemCount() = MAPPED_PAIR
+                PortableDocumentValue type = reader:Resolve(mapped:GetItem(MAPPED_TYPE))
+                if type = undefined or not type:IsName()
+                    return current
+                end
+                current = type:GetNameText()
+                namespace = reader:Resolve(mapped:GetItem(MAPPED_NAMESPACE))
+            else
+                return current
+            end
+            steps = steps + 1
+        end
+        if namespace = undefined
+            return GetStandardType(current)
+        end
+        return current
+    end
+
+    /*
+        Returns whether a namespace is a standard one: PDF 1.7's, PDF 2.0's
+        or MathML's.
+
+        Attribute: Parameter namespace The namespace dictionary.
+        Attribute: Returns True if its types are standard.
+    */
+    private action IsStandardNamespace(PortableDocumentValue namespace) returns boolean
+        PortableDocumentValue name = reader:Resolve(namespace:Get(NAMESPACE))
+        if name = undefined or not name:IsString()
+            return false
+        end
+        text uri = strings:Decode(name:GetStringBytes())
+        return uri = PDF_1_7_NAMESPACE or uri = PDF_2_0_NAMESPACE or uri = MATHML_NAMESPACE
+    end
+
+    /*
         Gives each piece of marked content its text and images, reading
-        each page once, and gives the tree each page's content. Marked content
-        inside a form XObject (with /Stm) is not read.
+        each page once, and gives the tree each page's content. Marked
+        content inside a form XObject, which a marked-content reference
+        names with /Stm, is found by the form's own identifiers, in the
+        content of the page the reference names (ISO 32000-1, 14.7.4.3).
+        Pages with no marked content are read too, for the text they draw
+        without tags (PortableDocumentContentReader:GetUntaggedText).
 
         Attribute: Parameter tree The structure tree being read.
     */
@@ -215,7 +319,7 @@ class PortableDocumentStructureReader
         repeat while i < markedContent:GetSize()
             PortableDocumentMarkedContent content = markedContent:Get(i)
             integer page = content:GetPageNumber()
-            if page > 0 and content:GetStreamObjectNumber() < 0
+            if page > 0
                 if not pageContent:HasKey(page)
                     PortableDocumentContentReader contentReader
                     contentReader:Read(reader, GetPage(page))
@@ -223,10 +327,25 @@ class PortableDocumentStructureReader
                     tree:SetPageContent(page, contentReader)
                 end
                 PortableDocumentContentReader found = pageContent:GetValue(page)
-                content:SetContentText(found:GetText(content:GetIdentifier()))
-                content:SetImages(found:GetImages(content:GetIdentifier()))
+                content:SetContentText(found:GetFormText(content:GetStreamObjectNumber(), content:GetIdentifier()))
+                content:SetImages(found:GetFormImages(content:GetStreamObjectNumber(), content:GetIdentifier()))
+                content:SetShownText(found:GetFormShownText(content:GetStreamObjectNumber(), content:GetIdentifier()))
+                Vector2 start = found:GetFormStart(content:GetStreamObjectNumber(), content:GetIdentifier())
+                if start not= undefined
+                    content:SetStart(start:GetX(), start:GetY())
+                end
             end
             i = i + 1
+        end
+        tree:SetPageCount(GetPageCount())
+        integer pageNumber = 1
+        repeat while pageNumber <= GetPageCount()
+            if not pageContent:HasKey(pageNumber)
+                PortableDocumentContentReader untagged
+                untagged:Read(reader, GetPage(pageNumber))
+                tree:SetPageContent(pageNumber, untagged)
+            end
+            pageNumber = pageNumber + 1
         end
     end
 
@@ -437,7 +556,7 @@ class PortableDocumentStructureReader
             return now
         end
         integer elementOwner = OwnerOf(kid, owner)
-        text standardType = GetStandardType(value:GetName(pdf:KEY_STRUCTURE_TYPE))
+        text standardType = StandardTypeOf(value)
         PortableDocumentStructureElement element = undefined
         if standardType = pdf:NAME_FIGURE
             PortableDocumentFigure figure

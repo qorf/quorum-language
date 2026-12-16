@@ -41,7 +41,7 @@ public class ByteArray {
     }
     
     public void Set(int index, int value) throws InvalidLocationError {
-        if(bytes == null || index > bytes.length || index < 0) {
+        if(bytes == null || index >= bytes.length || index < 0) {
             throw new InvalidLocationError();
         }
         bytes[index] = (byte) value;
@@ -92,6 +92,9 @@ public class ByteArray {
     }
     
     public int GetSize() {
+        if(bytes == null) {
+            return 0;
+        }
         return bytes.length;
     }
     

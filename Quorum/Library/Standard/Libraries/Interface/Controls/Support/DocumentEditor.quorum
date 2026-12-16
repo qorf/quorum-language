@@ -943,15 +943,23 @@ class DocumentEditor
         boolean removed = lastOwner:Remove(lastContainer)
         /*
             Nested lists under the joined item move to the item joined into.
+            In a list item they go after its own nested lists. Anywhere else,
+            such as a paragraph in the document, they go right after the
+            joined block, so they stay before the blocks that follow it.
         */
         if lastOwner is ListItem and lastOwner:GetChildCount() > 0
             DocumentNode target = firstOwner
-            if target = undefined or not IsListItem(target)
-                target = firstOwner
-            end
             if target not= undefined and target not= lastOwner
-                repeat while lastOwner:GetChildCount() > 0
-                    target:Add(lastOwner:RemoveAt(0))
+                if IsListItem(target)
+                    repeat while lastOwner:GetChildCount() > 0
+                        target:Add(lastOwner:RemoveAt(0))
+                    end
+                else
+                    integer position = target:GetChildIndex(firstContainer) + 1
+                    repeat while lastOwner:GetChildCount() > 0
+                        target:Add(position, lastOwner:RemoveAt(0))
+                        position = position + 1
+                    end
                 end
             end
         end

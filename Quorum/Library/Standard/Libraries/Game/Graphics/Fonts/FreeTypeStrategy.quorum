@@ -4,6 +4,7 @@ use Libraries.System.File
 use Libraries.Containers.HashTable
 use Libraries.Containers.Array
 use Libraries.Game.Graphics.Glyph
+use Libraries.Game.Graphics.ShapedText
 use Libraries.Game.Graphics.Color
 use Libraries.Game.Graphics.Drawable
 use Libraries.System.Properties
@@ -54,6 +55,9 @@ class FreeTypeStrategy is FontStrategy
     private boolean bordered = false
     private boolean initialized = false
     private HashTable<text, Glyph> glyphTable
+
+    /* Glyphs loaded by the font's number for them, for shaped text. */
+    private HashTable<integer, Glyph> numberedGlyphTable
 
     private FontImageSheet imageSheet = undefined
     private boolean loadedImageSheet = false
@@ -643,6 +647,43 @@ initialized = true
         return GetBorderedGlyphNative(character)
     end
 
+    /*
+    This action shapes a text with HarfBuzz: it finds the glyphs the font
+    draws for it, and where each one goes. Shaping joins Arabic letters,
+    forms Devanagari conjuncts, places accents and other marks, applies the
+    font's ligatures, and puts right-to-left text in the order it is drawn.
+
+    Attribute: Parameter value The text to shape.
+    Attribute: Parameter direction ShapedText's GUESS_DIRECTION, LEFT_TO_RIGHT or RIGHT_TO_LEFT.
+    Attribute: Parameter language A language tag such as "ar" or "hi", or "" to guess from the text.
+    Attribute: Parameter features Font features such as "-liga,-calt", or "" for the font's defaults.
+    Attribute: Returns The shaped text.
+    */
+    action Shape(text value, integer direction, text language, text features) returns ShapedText
+        return ShapeNative(value, direction, language, features)
+    end
+
+    private system action ShapeNative(text value, integer direction, text language, text features) returns ShapedText
+
+    /*
+    This action returns a glyph by the font's number for it, from a
+    ShapedText, as a bordered glyph if the font is bordered. Glyphs are kept,
+    so each one is made once.
+
+    Attribute: Parameter glyphNumber The font's number for the glyph.
+    Attribute: Returns The glyph.
+    */
+    action GetGlyphByNumber(integer glyphNumber) returns Glyph
+        if numberedGlyphTable:HasKey(glyphNumber)
+            return numberedGlyphTable:GetValue(glyphNumber)
+        end
+        Glyph glyph = GetGlyphByNumberNative(glyphNumber, bordered)
+        numberedGlyphTable:Add(glyphNumber, glyph)
+        return glyph
+    end
+
+    private system action GetGlyphByNumberNative(integer glyphNumber, boolean bordered) returns Glyph
+
     private system action GetGlyphNative(text character) returns Glyph
 
     private system action GetBorderedGlyphNative(text character) returns Glyph
@@ -813,18 +854,10 @@ initialized = true
     end
 
     private action EmptyGlyphTable
-        Iterator<Glyph> glyphs = glyphTable:GetValueIterator()
-        Glyph temp = undefined
-        TextureRegion tempDrawable = undefined
-        repeat while glyphs:HasNext()
-            temp = glyphs:Next()
-            tempDrawable = temp:texture
-
-            if tempDrawable not= undefined
-                tempDrawable:Dispose()
-            end
-        end
+        DisposeTextures(glyphTable:GetValueIterator())
         glyphTable:Empty()
+        DisposeTextures(numberedGlyphTable:GetValueIterator())
+        numberedGlyphTable:Empty()
 
         // Reset the FontImageSheet as well, if one was made.
         if imageSheet not= undefined
@@ -832,6 +865,17 @@ initialized = true
         end
         imageSheet = undefined
         loadedImageSheet = false
+    end
+
+    /* Disposes the texture of each glyph, for glyphs a table no longer keeps. */
+    private action DisposeTextures(Iterator<Glyph> glyphs)
+        repeat while glyphs:HasNext()
+            Glyph glyph = glyphs:Next()
+            TextureRegion texture = glyph:texture
+            if texture not= undefined
+                texture:Dispose()
+            end
+        end
     end
 
     action GetMaximumAscent returns integer

@@ -13,17 +13,29 @@ package Libraries.Data.Documents
     paragraph:Add(words)
 */
 class Paragraph is DocumentNode
-    integer alignment = 0
+    BlockFormat format
+
+    /*
+        Returns how the paragraph is set on the page: its alignment, line
+        spacing, space before and after, and first line indent. Changing the
+        format changes the paragraph.
+
+        Attribute: Returns The format.
+    */
+    action GetFormat returns BlockFormat
+        return format
+    end
 
     /*
         Returns how the paragraph's lines line up: a value from
         RichTextConstants, ALIGN_NONE (the reader's default), ALIGN_LEFT,
-        ALIGN_CENTER, ALIGN_RIGHT or ALIGN_JUSTIFY.
+        ALIGN_CENTER, ALIGN_RIGHT or ALIGN_JUSTIFY. It is the format's
+        alignment.
 
         Attribute: Returns The value.
     */
     action GetAlignment returns integer
-        return alignment
+        return format:GetAlignment()
     end
 
     /*
@@ -34,7 +46,7 @@ class Paragraph is DocumentNode
         Attribute: Parameter newValue The value.
     */
     action SetAlignment(integer newValue)
-        alignment = newValue
+        format:SetAlignment(newValue)
     end
 
     /*
@@ -89,15 +101,13 @@ class Paragraph is DocumentNode
     end
 
     /*
-        Returns Paragraph, followed by its alignment when it is not 0.
+        Returns Paragraph, followed by the format's settings that are set,
+        such as Paragraph alignment=4 lineSpacing=1.5.
 
         Attribute: Returns The description.
     */
     action GetDebugDescription returns text
-        if alignment not= 0
-            return "Paragraph alignment=" + alignment
-        end
-        return "Paragraph"
+        return "Paragraph" + format:GetDebugSettings()
     end
 
     /*
@@ -109,7 +119,7 @@ class Paragraph is DocumentNode
     */
     action Copy returns DocumentNode
         Paragraph copy
-        copy:SetAlignment(alignment)
+        copy:GetFormat():CopyFrom(format)
         CopyContentsInto(copy)
         return copy
     end

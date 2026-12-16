@@ -95,6 +95,11 @@ class MarkdownInlineParser
         A domain name's labels have at most 63 characters (RFC 1035).
     */
     constant integer DOMAIN_LABEL_LIMIT = 63
+    /*
+        An extended automatic link's domain has no underscores in its last
+        two segments (GitHub Flavored Markdown, "Autolinks (extension)").
+    */
+    constant integer SEGMENTS_WITHOUT_UNDERSCORES = 2
     constant text SECURE_WEB_PREFIX = "https://"
     constant text WEB_PREFIX = "http://"
     /*
@@ -1320,8 +1325,8 @@ class MarkdownInlineParser
         commas, colons, stars, underscores, tildes and quotes, a closing
         parenthesis that has no opening one in the link, and an ampersand,
         letters and a semicolon that look like a character reference. Its
-        domain, the part before the first slash, must have a period and not
-        end with one.
+        domain, the part before the first slash, must have a period, not
+        end with one, and have no underscores in its last two segments.
 
         Attribute: Parameter at The position where the link starts.
         Attribute: Returns The position after the link, or at if there isn't
@@ -1381,12 +1386,48 @@ class MarkdownInlineParser
         if slash >= 0
             domain = domain:GetSubtext(0, slash)
         end
-        if not domain:Contains(".") or domain:EndsWith(".") or domain:Contains("_")
-            if not (domain:Contains(".") and not domain:EndsWith("."))
-                return at
-            end
+        if not domain:Contains(".") or domain:EndsWith(".") or HasUnderscoreInLastSegments(at + domainStart, finish)
+            return at
         end
         return finish
+    end
+
+    /*
+        Returns true if an extended automatic link's domain has an
+        underscore in its last two segments, which makes it not a valid
+        domain. Underscores in earlier segments are allowed. As in GitHub
+        Flavored Markdown, the domain ends at the first white space or
+        punctuation other than a period, underscore or hyphen.
+
+        Attribute: Parameter start The position where the domain starts.
+        Attribute: Parameter finish The position after the link.
+        Attribute: Returns Whether the last two segments have an underscore.
+    */
+    private action HasUnderscoreInLastSegments(integer start, integer finish) returns boolean
+        integer domainEnd = start
+        boolean reading = true
+        repeat while reading and domainEnd < finish
+            integer code = Peek(domainEnd)
+            if code = constants:CODE_DOT or code = constants:CODE_UNDERSCORE or code = constants:CODE_MINUS
+                domainEnd = domainEnd + 1
+            elseif characters:IsUnicodeWhitespace(code) or characters:IsPunctuation(code)
+                reading = false
+            else
+                domainEnd = domainEnd + 1
+            end
+        end
+        integer periods = 0
+        integer i = domainEnd - 1
+        repeat while i >= start and periods < SEGMENTS_WITHOUT_UNDERSCORES
+            integer segmentCode = Peek(i)
+            if segmentCode = constants:CODE_UNDERSCORE
+                return true
+            elseif segmentCode = constants:CODE_DOT
+                periods = periods + 1
+            end
+            i = i - 1
+        end
+        return false
     end
 
     /*

@@ -16,8 +16,9 @@ use Libraries.Data.Documents.all
 /*
     WordDocumentReader reads a Word file (.docx) into a Document. It reads
     headings and the title from paragraph styles, lists from Word's
-    numbering, block quotes and code from their styles, bold, italic,
-    underline, strikethrough, superscript, subscript and highlight, links,
+    numbering, block quotes and code from their styles, each paragraph's
+    own alignment, spacing and indents, bold, italic, underline,
+    strikethrough, small capitals, superscript, subscript and highlight, links,
     pictures with their descriptions, tables with header rows and merged
     cells, footnotes and endnotes, text boxes, and the title, author,
     description and language of the document.
@@ -1342,6 +1343,7 @@ class WordDocumentReader is DocumentReader
         if level > 0 and not empty
             Heading heading
             heading:SetLevel(level)
+            ReadFormat(properties, heading:GetFormat(), true)
             Build(runs, heading)
             AddBookmarks(paragraphNode, heading)
             if keepable
@@ -1356,7 +1358,7 @@ class WordDocumentReader is DocumentReader
             integer start = CountListItem(numberingIdentifier, numberingLevel, levelDefinition)
             ListItem item = gatherer:AddListItem(numberingIdentifier, numberingLevel, ordered, start)
             Paragraph inside
-            inside:SetAlignment(ParagraphAlignment(properties))
+            ReadFormat(properties, inside:GetFormat(), false)
             Build(runs, inside)
             AddBookmarks(paragraphNode, inside)
             MarkTask(inside, item)
@@ -1393,19 +1395,19 @@ class WordDocumentReader is DocumentReader
                 A later paragraph of a list item.
             */
             Paragraph continued
-            continued:SetAlignment(ParagraphAlignment(properties))
+            ReadFormat(properties, continued:GetFormat(), false)
             Build(runs, continued)
             AddBookmarks(paragraphNode, continued)
             gatherer:AddToLastItem(continued)
         elseif IsQuoteStyle(styleIdentifier)
             Paragraph quoted
-            quoted:SetAlignment(ParagraphAlignment(properties))
+            ReadFormat(properties, quoted:GetFormat(), true)
             Build(runs, quoted)
             AddBookmarks(paragraphNode, quoted)
             gatherer:AddQuoteParagraph(quoted)
         else
             Paragraph paragraph
-            paragraph:SetAlignment(ParagraphAlignment(properties))
+            ReadFormat(properties, paragraph:GetFormat(), true)
             Build(runs, paragraph)
             AddBookmarks(paragraphNode, paragraph)
             if keepable
@@ -1671,6 +1673,63 @@ class WordDocumentReader is DocumentReader
             end
             i = i + 1
         end
+    end
+
+    /*
+        Sets a paragraph's or heading's format from its own w:pPr: its
+        alignment (w:jc), the space above and below it and its line
+        spacing (w:spacing's w:before, w:after, and w:line when w:lineRule
+        is auto or missing, in 240ths of a line), and its left and first
+        line indents (w:ind's w:left and w:firstLine). Lengths are in
+        twips, twentieths of a point. Settings from styles aren't read.
+
+        Attribute: Parameter properties The paragraph's w:pPr, or undefined.
+        Attribute: Parameter format The format to set.
+        Attribute: Parameter withLeft False for a list item's paragraph,
+        whose left indent is the list's.
+    */
+    private action ReadFormat(MarkupNode properties, BlockFormat format, boolean withLeft)
+        format:SetAlignment(ParagraphAlignment(properties))
+        if properties = undefined
+            return now
+        end
+        if properties:HasChild(word:ELEMENT_SPACING)
+            MarkupNode spacing = properties:GetChild(word:ELEMENT_SPACING)
+            text before = spacing:GetAttribute(word:ATTRIBUTE_SPACE_BEFORE)
+            if not before:IsEmpty()
+                format:SetSpaceBefore(Points(before))
+            end
+            text after = spacing:GetAttribute(word:ATTRIBUTE_SPACE_AFTER)
+            if not after:IsEmpty()
+                format:SetSpaceAfter(Points(after))
+            end
+            text line = spacing:GetAttribute(word:ATTRIBUTE_LINE)
+            text rule = spacing:GetAttribute(word:ATTRIBUTE_LINE_RULE)
+            if not line:IsEmpty() and (rule:IsEmpty() or rule = word:VALUE_AUTOMATIC)
+                format:SetLineSpacing(cast(number, ParseWhole(line)) / word:LINE_PARTS)
+            end
+        end
+        if properties:HasChild(word:ELEMENT_INDENTATION)
+            MarkupNode indentation = properties:GetChild(word:ELEMENT_INDENTATION)
+            text left = indentation:GetAttribute(word:ATTRIBUTE_LEFT)
+            if withLeft and not left:IsEmpty()
+                format:SetLeftIndent(Points(left))
+            end
+            text first = indentation:GetAttribute(word:ATTRIBUTE_FIRST_LINE)
+            if not first:IsEmpty()
+                format:SetFirstLineIndent(Points(first))
+            end
+        end
+    end
+
+    /*
+        Returns a length in twips, written as a whole number, in points.
+
+        Attribute: Parameter twips The length, such as 360.
+        Attribute: Returns The length in points, such as 18.
+    */
+    private action Points(text twips) returns number
+        return cast(number, ParseWhole(twips)) / word:TWIPS_PER_POINT
     end
 
     /*
@@ -1959,8 +2018,8 @@ class WordDocumentReader is DocumentReader
 
     /*
         A character style's bold, italic, strikethrough and raised or lowered
-        text. Its colors and underlines, such as a link style's, are looks
-        and are left out.
+        text, and its font when formatting is kept. Its colors and
+        underlines, such as a link style's, are looks and are left out.
 
         Attribute: Parameter styleIdentifier The character style's
         identifier.
@@ -1987,15 +2046,15 @@ class WordDocumentReader is DocumentReader
             if properties not= undefined
                 ApplyToggles(properties, style)
                 ApplyVerticalAlignment(properties, style)
-                ApplyFont(properties, style, false)
+                ApplyFont(properties, style, formattingKept)
             end
             i = i - 1
         end
     end
 
     /*
-        Bold, italic and strike-through, which a style and a run's own
-        properties both turn on or off.
+        Bold, italic, strike-through and small capitals, which a style and
+        a run's own properties both turn on or off.
 
         Attribute: Parameter properties The w:rPr element.
         Attribute: Parameter style The run's style, which is changed.
@@ -2009,6 +2068,9 @@ class WordDocumentReader is DocumentReader
         end
         if properties:HasChild(word:ELEMENT_STRIKETHROUGH)
             style:SetStrikeThrough(IsOn(properties:GetChild(word:ELEMENT_STRIKETHROUGH)))
+        end
+        if properties:HasChild(word:ELEMENT_SMALL_CAPS)
+            style:SetSmallCaps(IsOn(properties:GetChild(word:ELEMENT_SMALL_CAPS)))
         end
     end
 

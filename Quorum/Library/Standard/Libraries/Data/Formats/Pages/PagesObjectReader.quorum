@@ -4,7 +4,6 @@ use Libraries.Containers.Array
 use Libraries.Containers.HashTable
 use Libraries.Containers.ByteArray
 use Libraries.Data.Compression.ZipArchiveReader
-use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
 
 /*
     PagesObjectReader reads the objects in the .iwa files of an iWork
@@ -12,6 +11,8 @@ use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
     a series of Snappy chunks, each with a one byte type and a three byte
     little-endian length; the expanded stream is a series of objects, each
     a length, an ArchiveInfo message and the object's own message.
+    PagesArchiveFile reads each file; this class gathers the objects of
+    all of them, so they can be found by identifier.
 
     The format is described in iWorkFileFormat by Sean Patrick O'Brien
     (MIT license, https://github.com/obriensp/iWorkFileFormat).
@@ -33,45 +34,13 @@ use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
 */
 class PagesObjectReader
     /*
-        The ending of the archive files read from the document.
+        The .iwa file ending and the other numbers of the format.
     */
-    constant text ARCHIVE_ENDING = ".iwa"
-
-    /*
-        A chunk's header: a one byte type, then a three byte length.
-    */
-    constant integer CHUNK_HEADER_SIZE = 4
-    constant integer CHUNK_LENGTH_OFFSET = 1
-    /*
-        The chunk type that holds Snappy-compressed data; others are skipped.
-    */
-    constant integer COMPRESSED_CHUNK = 0
-
-    /*
-        Variable-length integers: each byte holds 7 bits of the value, so a
-        byte's value part is the byte mod this, and bytes at or above
-        VARIABLE_CONTINUE have more bytes after them.
-    */
-    constant integer VARIABLE_PART_RANGE = 128
-    constant integer VARIABLE_CONTINUE = 128
-
-    /*
-        The ArchiveInfo message: the object's identifier and its message
-        descriptions.
-    */
-    constant integer INFO_IDENTIFIER = 1
-    constant integer INFO_MESSAGES = 2
-
-    /*
-        A message description: the message's type number and its length.
-    */
-    constant integer MESSAGE_TYPE = 1
-    constant integer MESSAGE_LENGTH = 3
+    PagesConstants pages
 
     HashTable<integer, PagesObject> objects
     Array<PagesObject> order
     Array<text> problems
-    PagesBlockDecompressor snappy
 
     /*
         Reads every Index/*.iwa file in a document's zip archive.
@@ -86,7 +55,7 @@ class PagesObjectReader
         integer i = 0
         repeat while i < names:GetSize()
             text name = names:Get(i)
-            if name:EndsWith(ARCHIVE_ENDING)
+            if name:EndsWith(pages:ARCHIVE_ENDING)
                 ReadArchive(name, zip:GetBytes(name))
             end
             i = i + 1
@@ -153,126 +122,41 @@ class PagesObjectReader
     end
 
     /*
-        Reads one .iwa file's bytes.
+        Reads one .iwa file's bytes with PagesArchiveFile, and keeps the
+        first message of each object; objects have one message in
+        practice. If the file is damaged, the objects before the damage
+        are kept and a problem is added.
 
         Attribute: Parameter name The file's name, for problem reports.
         Attribute: Parameter bytes The file's bytes.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesObjectReader
+
+        ByteArray bytes = undefined // the bytes of an .iwa file
+        PagesObjectReader archive
+        archive:ReadArchive("Index/Document.iwa", bytes)
     */
     action ReadArchive(text name, ByteArray bytes)
         if bytes = undefined
             return now
         end
-        /*
-            Expand every chunk into one stream.
-        */
-        Array<ByteArray> pieces
-        integer total = 0
-        integer at = 0
-        repeat while at + CHUNK_HEADER_SIZE <= bytes:GetSize()
-            integer chunkType = bytes:GetUnsigned(at)
-            integer length = bytes:GetLittleEndian24(at + CHUNK_LENGTH_OFFSET)
-            integer start = at + CHUNK_HEADER_SIZE
-            if start + length > bytes:GetSize()
-                problems:Add(name + " is cut short.")
-                return now
+        PagesArchiveFile file
+        boolean whole = file:Read(name, bytes)
+        Array<PagesArchiveSegment> segments = file:GetSegments()
+        integer i = 0
+        repeat while i < segments:GetSize()
+            PagesArchiveSegment segment = segments:Get(i)
+            if segment:GetMessageCount() > 0
+                PagesObject item
+                item:Set(segment:GetIdentifier(), segment:GetType(0), segment:GetData(0), segment:GetStart(0), segment:GetFinish(0))
+                objects:Set(segment:GetIdentifier(), item)
+                order:Add(item)
             end
-            if chunkType = COMPRESSED_CHUNK
-                ByteArray expanded = snappy:Decompress(bytes, start, start + length)
-                if expanded = undefined
-                    problems:Add(name + ": " + snappy:GetProblem())
-                    return now
-                end
-                pieces:Add(expanded)
-                total = total + expanded:GetSize()
-            end
-            at = start + length
+            i = i + 1
         end
-        ByteArray stream = undefined
-        if pieces:GetSize() = 1
-            stream = pieces:Get(0)
-        else
-            ByteArray joined
-            joined:SetSize(total)
-            integer offset = 0
-            integer p = 0
-            repeat while p < pieces:GetSize()
-                ByteArray piece = pieces:Get(p)
-                integer k = 0
-                repeat while k < piece:GetSize()
-                    joined:Set(offset + k, piece:Get(k))
-                    k = k + 1
-                end
-                offset = offset + piece:GetSize()
-                p = p + 1
-            end
-            stream = joined
-        end
-        ReadObjects(name, stream)
-    end
-
-    /*
-        Reads the objects from one .iwa file's expanded stream. Each object
-        starts with a variable-length integer giving the length of its
-        ArchiveInfo message: each byte holds 7 bits of the length, lowest
-        first, and every byte but the last is 128 or more. The ArchiveInfo
-        gives the object's identifier and its messages' types and lengths,
-        and the messages follow it. Only the first message of each object is
-        kept. Damage stops the reading and adds a problem.
-
-        Attribute: Parameter name The file's name, for problem reports.
-        Attribute: Parameter stream The file's bytes, with every chunk
-        expanded.
-    */
-    private action ReadObjects(text name, ByteArray stream)
-        integer at = 0
-        integer size = stream:GetSize()
-        repeat while at < size
-            /*
-                The ArchiveInfo's length, as a varint.
-            */
-            integer infoLength = 0
-            integer multiplier = 1
-            boolean reading = true
-            repeat while reading and at < size
-                integer byte = stream:GetUnsigned(at)
-                at = at + 1
-                infoLength = infoLength + (byte mod VARIABLE_PART_RANGE) * multiplier
-                multiplier = multiplier * VARIABLE_PART_RANGE
-                reading = byte >= VARIABLE_CONTINUE
-            end
-            if at + infoLength > size
-                problems:Add(name + " has an object that runs past its end.")
-                return now
-            end
-            ProtocolBufferMessage info
-            if not info:Read(stream, at, at + infoLength)
-                problems:Add(name + " has an object that can't be read.")
-                return now
-            end
-            at = at + infoLength
-            integer identifier = info:GetInteger(INFO_IDENTIFIER, 0)
-            Array<ProtocolBufferMessage> messages = info:GetMessages(INFO_MESSAGES)
-            integer m = 0
-            repeat while m < messages:GetSize()
-                ProtocolBufferMessage messageInfo = messages:Get(m)
-                integer messageType = messageInfo:GetInteger(MESSAGE_TYPE, 0)
-                integer length = messageInfo:GetInteger(MESSAGE_LENGTH, 0)
-                if at + length > size
-                    problems:Add(name + " has a message that runs past its end.")
-                    return now
-                end
-                /*
-                    Objects have one message in practice; the first is kept.
-                */
-                if m = 0
-                    PagesObject item
-                    item:Set(identifier, messageType, stream, at, at + length)
-                    objects:Set(identifier, item)
-                    order:Add(item)
-                end
-                at = at + length
-                m = m + 1
-            end
+        if not whole
+            problems:Add(file:GetProblem())
         end
     end
 end

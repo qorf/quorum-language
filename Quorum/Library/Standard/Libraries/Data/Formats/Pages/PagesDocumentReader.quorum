@@ -44,12 +44,18 @@ use Libraries.Data.Documents.all
 class PagesDocumentReader is DocumentReader
     BitwiseOperations bitwise
     /*
+        The message types, field numbers and special characters that the
+        reader and PagesDocumentWriter share.
+    */
+    PagesConstants pages
+    /*
         How these numbers were found: Apple doesn't publish the format. A
         Pages file is a zip of objects stored as protocol buffer messages,
-        and each number below is a message type or a field number in one of
-        those messages. They come from the message definitions recovered by
-        iWorkFileFormat (MIT license, https://github.com/obriensp/iWorkFileFormat,
-        its .proto files and the type lists Common.json and Pages.json).
+        and each number below, like those in PagesConstants, is a message
+        type or a field number in one of those messages. They come from the
+        message definitions recovered by iWorkFileFormat (MIT license,
+        https://github.com/obriensp/iWorkFileFormat, its .proto files and
+        the type lists Common.json and Pages.json).
         Fields added in newer versions of Pages, which those 2013
         definitions don't have, come from the format notes of pnk (MIT
         license, docs/format/pages.md, text.md and tables.md) and the Rust
@@ -60,104 +66,10 @@ class PagesDocumentReader is DocumentReader
     */
 
     /*
-        Message types: the number each object's header gives for the kind
-        of message it holds (Common.json and Pages.json). 2001 and 2005 are
-        both TSWP.StorageArchive, a run of text with its styles.
-    */
-    constant integer DOCUMENT_TYPE = 10000
-    constant integer SETTINGS_TYPE = 10012
-    constant integer STORAGE_TYPE = 2001
-    constant integer STORAGE_TYPE_OTHER = 2005
-    constant integer DRAWABLE_ATTACHMENT_TYPE = 2003
-    constant integer FOOTNOTE_REFERENCE_TYPE = 2008
-    constant integer HYPERLINK_TYPE = 2032
-    constant integer UNSUPPORTED_HYPERLINK_TYPE = 2039
-    constant integer LIST_STYLE_TYPE = 2023
-    constant integer IMAGE_TYPE = 3005
-    constant integer TABLE_TYPE = 6000
-    constant integer TEXT_BOX_TYPE = 2011
-    constant integer PACKAGE_METADATA_TYPE = 11006
-    constant integer RICH_TEXT_PAYLOAD_TYPE = 6218
-
-    /*
-        TSWP.StorageArchive: text (3), then attribute tables, each saying
-        what applies from which character on: paragraph styles (5),
-        paragraph data such as list levels (6), list styles (7), character
-        styles (8), attachments such as pictures (9), smart fields such as
-        links (11), paragraph starts (14), footnotes (16), tracked
-        deletions (22) and comment highlights (23). Overlapping highlights
-        (25) are from pnk's text.md.
-    */
-    constant integer TEXT_FIELD = 3
-    constant integer PARAGRAPH_STYLE_TABLE = 5
-    constant integer PARAGRAPH_DATA_TABLE = 6
-    constant integer LIST_STYLE_TABLE = 7
-    constant integer CHARACTER_STYLE_TABLE = 8
-    constant integer ATTACHMENT_TABLE = 9
-    constant integer SMART_FIELD_TABLE = 11
-    constant integer PARAGRAPH_STARTS_TABLE = 14
-    constant integer FOOTNOTE_TABLE = 16
-    constant integer DELETION_TABLE = 22
-    constant integer HIGHLIGHT_TABLE = 23
-    constant integer OVERLAPPING_HIGHLIGHT_TABLE = 25
-
-    /*
-        The objects looked for first: the document object as object 1 and
-        the package metadata, TSP.PackageMetadata, as object 2. If either
-        isn't there, the first object of its type is used instead.
-    */
-    constant integer ROOT_IDENTIFIER = 1
-    constant integer METADATA_IDENTIFIER = 2
-
-    /*
-        TSP.Reference, a link to another object: identifier (1).
-    */
-    constant integer REFERENCE_IDENTIFIER = 1
-
-    /*
-        TP.DocumentArchive, the document object: body_storage (4), its
-        main text; settings (7); and super (15), the TSA.DocumentArchive it
-        extends. That one's super (1) is a TSK.DocumentArchive, whose
-        locale_identifier (4) gives the language.
-    */
-    constant integer ROOT_BODY_STORAGE = 4
-    constant integer ROOT_SETTINGS = 7
-    constant integer ROOT_APPLICATION_PART = 15
-    constant integer APPLICATION_COMMON_PART = 1
-    constant integer COMMON_LOCALE = 4
-    /*
-        TP.SettingsArchive: body (1), true for a word processing document
-        and false for a page layout one, whose text sits in boxes instead.
-    */
-    constant integer SETTINGS_WORD_PROCESSING = 1
-
-    /*
-        TSP.PackageMetadata: datas (4), the files in the package's Data
-        folder, such as pictures. Each TSP.DataInfo has an identifier (1), a
-        preferred_file_name (3) and a file_name (4); file_name is used
-        when it is there.
-    */
-    constant integer METADATA_DATA_FILES = 4
-    constant integer DATA_IDENTIFIER = 1
-    constant integer DATA_FILE_NAME = 4
-    constant integer DATA_OTHER_FILE_NAME = 3
-    /*
         The folder in the zip that holds the data files.
     */
     constant text DATA_FOLDER = "Data/"
 
-    /*
-        TSWP.CharacterStyleArchive and TSWP.ParagraphStyleArchive: super
-        (1), a TSS.StyleArchive with name (1), style_identifier (2) and
-        parent (3), the style this one inherits from; char_properties (11);
-        and, for paragraph styles, para_properties (12).
-    */
-    constant integer STYLE_BASE = 1
-    constant integer BASE_NAME = 1
-    constant integer BASE_IDENTIFIER = 2
-    constant integer BASE_PARENT = 3
-    constant integer CHARACTER_PROPERTIES = 11
-    constant integer PARAGRAPH_PROPERTIES = 12
     /*
         This reader's choice: a chain of parent styles longer than this is
         taken as damage, so a loop of styles can't run forever.
@@ -165,38 +77,11 @@ class PagesDocumentReader is DocumentReader
     constant integer MAXIMUM_STYLE_DEPTH = 32
 
     /*
-        TSWP.CharacterStylePropertiesArchive: bold (1), italic (2),
-        superscript (10), underline (11) and strikethru (12). Superscript
-        holds a SuperscriptType: kSuperscript (1) or kSubscript (2).
-    */
-    constant integer BOLD_PROPERTY = 1
-    constant integer ITALIC_PROPERTY = 2
-    constant integer SUPERSCRIPT_PROPERTY = 10
-    constant integer UNDERLINE_PROPERTY = 11
-    constant integer STRIKETHROUGH_PROPERTY = 12
-    constant integer SUPERSCRIPT = 1
-    constant integer SUBSCRIPT = 2
-    /*
         TSWP.ParagraphStylePropertiesArchive: outline_level (27), used as
         the heading level.
     */
     constant integer OUTLINE_LEVEL_PROPERTY = 27
 
-    /*
-        TSWP.ListStyleArchive: label_types (11), one for each level, and
-        indents (13), each level's indent in points.
-    */
-    constant integer LIST_LABEL_TYPES = 11
-    constant integer LIST_INDENTS = 13
-    /*
-        TSWP.ListStyleArchive.LabelType: kNone (0), kImage (1), a picture
-        bullet; kString (2), a text bullet; and kNumber (3). ListLabelType
-        returns NO_LABEL, BULLET_LABEL or NUMBER_LABEL.
-    */
-    constant integer NO_LABEL = 0
-    constant integer BULLET_LABEL = 1
-    constant integer OTHER_BULLET_LABEL = 2
-    constant integer NUMBER_LABEL = 3
     /*
         This reader's choices, for finding a list item's level. A list style
         without indents gets 36 points, half an inch, a level. The level is
@@ -207,26 +92,6 @@ class PagesDocumentReader is DocumentReader
     constant number LEVEL_WEIGHT = 100000.0
     constant number INDENT_TOLERANCE = 0.5
 
-    /*
-        Characters in the text with special meanings, from pnk's text.rs:
-        U+0004 is a section break and U+0005 a page break, and both end a
-        paragraph. pages2md's notes read U+0004 as the page break instead;
-        this reader follows pnk and python-pages. U+000B is a line
-        break within a paragraph, and U+000E marks a footnote reference.
-        Soft hyphens (U+00AD) are left out, and U+2029, Unicode's paragraph
-        separator, ends a paragraph.
-    */
-    constant integer CODE_OTHER_PARAGRAPH_END = 4
-    constant integer CODE_PAGE_BREAK = 5
-    constant integer CODE_LINE_TABULATION = 11
-    constant integer CODE_FOOTNOTE_MARK = 14
-    constant integer CODE_SOFT_HYPHEN = 173
-    constant integer CODE_PARAGRAPH_SEPARATOR = 8233
-
-    /*
-        TSWP.HyperlinkFieldArchive: url_ref (2), the address.
-    */
-    constant integer HYPERLINK_ADDRESS = 2
     /*
         TSWP.FootnoteReferenceAttachmentArchive: contained_storage (2), the
         note's text.
@@ -535,10 +400,10 @@ class PagesDocumentReader is DocumentReader
             return -1
         end
         ProtocolBufferMessage reference = message:GetMessage(fieldNumber)
-        if reference = undefined or not reference:Has(REFERENCE_IDENTIFIER)
+        if reference = undefined or not reference:Has(pages:REFERENCE_IDENTIFIER)
             return -1
         end
-        return reference:GetInteger(REFERENCE_IDENTIFIER)
+        return reference:GetInteger(pages:REFERENCE_IDENTIFIER)
     end
 
     /* ----- The package ----- */
@@ -567,9 +432,9 @@ class PagesDocumentReader is DocumentReader
             i = i + 1
         end
 
-        integer rootIdentifier = ROOT_IDENTIFIER
-        if TypeOf(ROOT_IDENTIFIER) not= DOCUMENT_TYPE
-            PagesObject found = archive:FindFirst(DOCUMENT_TYPE)
+        integer rootIdentifier = pages:ROOT_IDENTIFIER
+        if TypeOf(pages:ROOT_IDENTIFIER) not= pages:DOCUMENT_TYPE
+            PagesObject found = archive:FindFirst(pages:DOCUMENT_TYPE)
             if found = undefined
                 problems:AddSerious("The file has no Pages document object.")
                 return now
@@ -580,15 +445,15 @@ class PagesDocumentReader is DocumentReader
         ReadDataFiles()
         ReadLanguage(root)
 
-        integer settings = Reference(root, ROOT_SETTINGS)
-        if settings >= 0 and TypeOf(settings) = SETTINGS_TYPE
+        integer settings = Reference(root, pages:ROOT_SETTINGS)
+        if settings >= 0 and TypeOf(settings) = pages:SETTINGS_TYPE
             ProtocolBufferMessage settingsMessage = Message(settings)
-            if settingsMessage:Has(SETTINGS_WORD_PROCESSING) and not settingsMessage:GetBoolean(SETTINGS_WORD_PROCESSING)
+            if settingsMessage:Has(pages:SETTINGS_WORD_PROCESSING) and not settingsMessage:GetBoolean(pages:SETTINGS_WORD_PROCESSING)
                 problems:Add("This is a page layout document; its text boxes, pictures and shapes were left out.")
             end
         end
 
-        integer body = Reference(root, ROOT_BODY_STORAGE)
+        integer body = Reference(root, pages:ROOT_BODY_STORAGE)
         if body < 0 or Message(body) = undefined
             problems:AddSerious("The document has no body text.")
             return now
@@ -614,15 +479,15 @@ class PagesDocumentReader is DocumentReader
         Attribute: Parameter root The document's root message.
     */
     private action ReadLanguage(ProtocolBufferMessage root)
-        ProtocolBufferMessage application = root:GetMessage(ROOT_APPLICATION_PART)
+        ProtocolBufferMessage application = root:GetMessage(pages:ROOT_APPLICATION_PART)
         if application = undefined
             return now
         end
-        ProtocolBufferMessage common = application:GetMessage(APPLICATION_COMMON_PART)
+        ProtocolBufferMessage common = application:GetMessage(pages:APPLICATION_COMMON_PART)
         if common = undefined
             return now
         end
-        text locale = common:GetText(COMMON_LOCALE)
+        text locale = common:GetText(pages:COMMON_LOCALE)
         if locale:IsEmpty()
             return now
         end
@@ -641,23 +506,23 @@ class PagesDocumentReader is DocumentReader
         metadata (object 2 of Index/Metadata.iwa).
     */
     private action ReadDataFiles
-        PagesObject metadata = archive:GetObject(METADATA_IDENTIFIER)
-        if metadata = undefined or metadata:GetType() not= PACKAGE_METADATA_TYPE
-            metadata = archive:FindFirst(PACKAGE_METADATA_TYPE)
+        PagesObject metadata = archive:GetObject(pages:METADATA_IDENTIFIER)
+        if metadata = undefined or metadata:GetType() not= pages:PACKAGE_METADATA_TYPE
+            metadata = archive:FindFirst(pages:PACKAGE_METADATA_TYPE)
         end
         if metadata = undefined
             return now
         end
-        Array<ProtocolBufferMessage> datas = metadata:GetMessage():GetMessages(METADATA_DATA_FILES)
+        Array<ProtocolBufferMessage> datas = metadata:GetMessage():GetMessages(pages:METADATA_DATA_FILES)
         integer i = 0
         repeat while i < datas:GetSize()
             ProtocolBufferMessage info = datas:Get(i)
-            text name = info:GetText(DATA_FILE_NAME)
+            text name = info:GetText(pages:DATA_FILE_NAME)
             if name:IsEmpty()
-                name = info:GetText(DATA_OTHER_FILE_NAME)
+                name = info:GetText(pages:DATA_OTHER_FILE_NAME)
             end
             if not name:IsEmpty()
-                dataFiles:Set(info:GetInteger(DATA_IDENTIFIER), name)
+                dataFiles:Set(info:GetInteger(pages:DATA_IDENTIFIER), name)
             end
             i = i + 1
         end
@@ -675,11 +540,11 @@ class PagesDocumentReader is DocumentReader
     private action ReadTables(ProtocolBufferMessage storage) returns Array<PagesTextRanges>
         Array<PagesTextRanges> tables
         integer i = 0
-        repeat while i <= OVERLAPPING_HIGHLIGHT_TABLE
+        repeat while i <= pages:OVERLAPPING_HIGHLIGHT_TABLE
             PagesTextRanges table
-            if i = PARAGRAPH_DATA_TABLE or i = PARAGRAPH_STARTS_TABLE
+            if i = pages:PARAGRAPH_DATA_TABLE or i = pages:PARAGRAPH_STARTS_TABLE
                 table:Read(storage, i, true)
-            elseif i = PARAGRAPH_STYLE_TABLE or i = LIST_STYLE_TABLE or i = CHARACTER_STYLE_TABLE or i = ATTACHMENT_TABLE or i = SMART_FIELD_TABLE or i = FOOTNOTE_TABLE or i = DELETION_TABLE or i = HIGHLIGHT_TABLE or i = OVERLAPPING_HIGHLIGHT_TABLE
+            elseif i = pages:PARAGRAPH_STYLE_TABLE or i = pages:LIST_STYLE_TABLE or i = pages:CHARACTER_STYLE_TABLE or i = pages:ATTACHMENT_TABLE or i = pages:SMART_FIELD_TABLE or i = pages:FOOTNOTE_TABLE or i = pages:DELETION_TABLE or i = pages:HIGHLIGHT_TABLE or i = pages:OVERLAPPING_HIGHLIGHT_TABLE
                 table:Read(storage, i, false)
             end
             tables:Add(table)
@@ -701,7 +566,7 @@ class PagesDocumentReader is DocumentReader
         if message = undefined
             return -1
         end
-        return Reference(message:GetMessage(STYLE_BASE), BASE_PARENT)
+        return Reference(message:GetMessage(pages:STYLE_BASE), pages:BASE_PARENT)
     end
 
     /*
@@ -721,9 +586,9 @@ class PagesDocumentReader is DocumentReader
             if message = undefined
                 return ""
             end
-            ProtocolBufferMessage base = message:GetMessage(STYLE_BASE)
+            ProtocolBufferMessage base = message:GetMessage(pages:STYLE_BASE)
             if base not= undefined
-                text identifier = base:GetText(BASE_IDENTIFIER)
+                text identifier = base:GetText(pages:BASE_IDENTIFIER)
                 if not identifier:IsEmpty()
                     return identifier
                 end
@@ -749,9 +614,9 @@ class PagesDocumentReader is DocumentReader
             if message = undefined
                 return ""
             end
-            ProtocolBufferMessage base = message:GetMessage(STYLE_BASE)
+            ProtocolBufferMessage base = message:GetMessage(pages:STYLE_BASE)
             if base not= undefined
-                text name = base:GetText(BASE_NAME)
+                text name = base:GetText(pages:BASE_NAME)
                 if not name:IsEmpty()
                     return name
                 end
@@ -799,8 +664,8 @@ class PagesDocumentReader is DocumentReader
                 return undefined
             end
             if anonymousOnly
-                ProtocolBufferMessage base = message:GetMessage(STYLE_BASE)
-                if base not= undefined and not base:GetText(BASE_IDENTIFIER):IsEmpty()
+                ProtocolBufferMessage base = message:GetMessage(pages:STYLE_BASE)
+                if base not= undefined and not base:GetText(pages:BASE_IDENTIFIER):IsEmpty()
                     return undefined
                 end
             end
@@ -828,9 +693,9 @@ class PagesDocumentReader is DocumentReader
         Attribute: Returns The property's value.
     */
     private action CharacterValue(integer characterStyle, integer paragraphStyle, integer property) returns integer
-        ProtocolBufferMessage found = FindProperties(characterStyle, CHARACTER_PROPERTIES, property)
+        ProtocolBufferMessage found = FindProperties(characterStyle, pages:CHARACTER_PROPERTIES, property)
         if found = undefined
-            found = FindProperties(paragraphStyle, CHARACTER_PROPERTIES, property, true)
+            found = FindProperties(paragraphStyle, pages:CHARACTER_PROPERTIES, property, true)
         end
         if found = undefined
             return 0
@@ -866,7 +731,7 @@ class PagesDocumentReader is DocumentReader
         if identifier:EndsWith("paragraphstyle-Heading") or name = "heading"
             return constants:MINIMUM_HEADING_LEVEL
         end
-        ProtocolBufferMessage found = FindProperties(paragraphStyle, PARAGRAPH_PROPERTIES, OUTLINE_LEVEL_PROPERTY)
+        ProtocolBufferMessage found = FindProperties(paragraphStyle, pages:PARAGRAPH_PROPERTIES, OUTLINE_LEVEL_PROPERTY)
         if found not= undefined
             integer outline = found:GetInteger(OUTLINE_LEVEL_PROPERTY)
             if outline >= constants:MINIMUM_HEADING_LEVEL and outline <= constants:MAXIMUM_HEADING_LEVEL
@@ -928,27 +793,27 @@ class PagesDocumentReader is DocumentReader
         Attribute: Returns The kind of label.
     */
     private action ListLabelType(integer listStyle, integer level) returns integer
-        if listStyle < 0 or TypeOf(listStyle) not= LIST_STYLE_TYPE
-            return NO_LABEL
+        if listStyle < 0 or TypeOf(listStyle) not= pages:LIST_STYLE_TYPE
+            return pages:NO_LABEL
         end
         if StyleIdentifier(listStyle):EndsWith("liststyle-None")
-            return NO_LABEL
+            return pages:NO_LABEL
         end
-        Array<integer> labelTypes = ListArray(listStyle, LIST_LABEL_TYPES)
+        Array<integer> labelTypes = ListArray(listStyle, pages:LIST_LABEL_TYPES)
         if labelTypes = undefined
-            return NO_LABEL
+            return pages:NO_LABEL
         end
         integer at = level
         if at >= labelTypes:GetSize()
             at = labelTypes:GetSize() - 1
         end
         integer label = labelTypes:Get(at)
-        if label = NUMBER_LABEL
-            return NUMBER_LABEL
-        elseif label = BULLET_LABEL or label = OTHER_BULLET_LABEL
-            return BULLET_LABEL
+        if label = pages:NUMBER_LABEL
+            return pages:NUMBER_LABEL
+        elseif label = pages:BULLET_LABEL or label = pages:OTHER_BULLET_LABEL
+            return pages:BULLET_LABEL
         end
-        return NO_LABEL
+        return pages:NO_LABEL
     end
 
     /*
@@ -964,7 +829,7 @@ class PagesDocumentReader is DocumentReader
     */
     private action NestingLevel(integer listStyle, integer level) returns integer
         number indent = level * LEVEL_INDENT
-        Array<number> indents = ListFloats(listStyle, LIST_INDENTS)
+        Array<number> indents = ListFloats(listStyle, pages:LIST_INDENTS)
         if indents not= undefined and not indents:IsEmpty()
             integer at = level
             if at >= indents:GetSize()
@@ -1026,7 +891,7 @@ class PagesDocumentReader is DocumentReader
         Attribute: Returns Whether the character ends a paragraph.
     */
     private action IsParagraphEnd(integer code) returns boolean
-        return code = constants:CODE_LINE_FEED or code = CODE_OTHER_PARAGRAPH_END or code = CODE_PAGE_BREAK or code = CODE_PARAGRAPH_SEPARATOR or code = constants:CODE_FORM_FEED
+        return code = constants:CODE_LINE_FEED or code = pages:CODE_OTHER_PARAGRAPH_END or code = pages:CODE_PAGE_BREAK or code = pages:CODE_PARAGRAPH_SEPARATOR or code = constants:CODE_FORM_FEED
     end
 
     /*
@@ -1037,7 +902,7 @@ class PagesDocumentReader is DocumentReader
     */
     private action ReadStorage(ProtocolBufferMessage storage, BlockGatherer gatherer)
         TextBuilder textBuilder
-        Array<ProtocolBufferField> pieces = storage:GetFields(TEXT_FIELD)
+        Array<ProtocolBufferField> pieces = storage:GetFields(pages:TEXT_FIELD)
         integer i = 0
         repeat while i < pieces:GetSize()
             textBuilder:Append(storage:GetText(pieces:Get(i)))
@@ -1046,10 +911,10 @@ class PagesDocumentReader is DocumentReader
         text value = textBuilder:ToText()
 
         Array<PagesTextRanges> tables = ReadTables(storage)
-        if tables:Get(HIGHLIGHT_TABLE):HasObjects() or tables:Get(OVERLAPPING_HIGHLIGHT_TABLE):HasObjects()
+        if tables:Get(pages:HIGHLIGHT_TABLE):HasObjects() or tables:Get(pages:OVERLAPPING_HIGHLIGHT_TABLE):HasObjects()
             problems:AddOnce("comments", "The document's comments were left out.")
         end
-        if tables:Get(DELETION_TABLE):HasObjects()
+        if tables:Get(pages:DELETION_TABLE):HasObjects()
             problems:AddOnce("changes", "The document has tracked changes; they were read as if accepted.")
         end
 
@@ -1070,7 +935,7 @@ class PagesDocumentReader is DocumentReader
                 start = size + 1
             else
                 ReadParagraph(tables, value, start, finish, gatherer)
-                if finish < size and value:GetUnicodeInteger(finish) = CODE_PAGE_BREAK
+                if finish < size and value:GetUnicodeInteger(finish) = pages:CODE_PAGE_BREAK
                     AddPageBreak(gatherer)
                 end
                 start = finish + 1
@@ -1109,7 +974,7 @@ class PagesDocumentReader is DocumentReader
         Attribute: Parameter gatherer Where the blocks go.
     */
     private action ReadParagraph(Array<PagesTextRanges> tables, text value, integer start, integer finish, BlockGatherer gatherer)
-        integer paragraphStyle = tables:Get(PARAGRAPH_STYLE_TABLE):CarriedValueAt(start)
+        integer paragraphStyle = tables:Get(pages:PARAGRAPH_STYLE_TABLE):CarriedValueAt(start)
         Array<DocumentNode> boxes
         pendingBlocks = boxes
         Array<TextRun> runs = ReadRuns(tables, value, start, finish, paragraphStyle)
@@ -1117,12 +982,12 @@ class PagesDocumentReader is DocumentReader
         boolean empty = blankCheck:IsBlank(runs)
 
         integer level = HeadingLevel(paragraphStyle)
-        integer listStyle = tables:Get(LIST_STYLE_TABLE):ValueAt(start)
-        integer listLevel = tables:Get(PARAGRAPH_DATA_TABLE):ValueAt(start)
+        integer listStyle = tables:Get(pages:LIST_STYLE_TABLE):ValueAt(start)
+        integer listLevel = tables:Get(pages:PARAGRAPH_DATA_TABLE):ValueAt(start)
         if listLevel < 0
             listLevel = 0
         end
-        integer labelType = NO_LABEL
+        integer labelType = pages:NO_LABEL
         if level = 0
             labelType = ListLabelType(listStyle, listLevel)
         end
@@ -1132,11 +997,11 @@ class PagesDocumentReader is DocumentReader
             heading:SetLevel(level)
             Build(runs, heading)
             gatherer:AddBlock(heading)
-        elseif labelType not= NO_LABEL and not empty
+        elseif labelType not= pages:NO_LABEL and not empty
             listLevel = NestingLevel(listStyle, listLevel)
-            boolean ordered = labelType = NUMBER_LABEL
+            boolean ordered = labelType = pages:NUMBER_LABEL
             integer firstNumber = 1
-            integer restart = tables:Get(PARAGRAPH_STARTS_TABLE):ValueExactlyAt(start)
+            integer restart = tables:Get(pages:PARAGRAPH_STARTS_TABLE):ValueExactlyAt(start)
             if restart > 1 and ordered
                 firstNumber = restart
             end
@@ -1158,7 +1023,7 @@ class PagesDocumentReader is DocumentReader
             gatherer:AddBlock(paragraph)
         end
 
-        if labelType = NO_LABEL and not empty
+        if labelType = pages:NO_LABEL and not empty
             listIndents:Empty()
         end
         integer i = 0
@@ -1183,11 +1048,11 @@ class PagesDocumentReader is DocumentReader
         edges left out.
     */
     private action ReadRuns(Array<PagesTextRanges> tables, text value, integer start, integer finish, integer paragraphStyle) returns Array<TextRun>
-        PagesTextRanges characterStyles = tables:Get(CHARACTER_STYLE_TABLE)
-        PagesTextRanges fields = tables:Get(SMART_FIELD_TABLE)
-        PagesTextRanges attachments = tables:Get(ATTACHMENT_TABLE)
-        PagesTextRanges footnotes = tables:Get(FOOTNOTE_TABLE)
-        PagesTextRanges deletions = tables:Get(DELETION_TABLE)
+        PagesTextRanges characterStyles = tables:Get(pages:CHARACTER_STYLE_TABLE)
+        PagesTextRanges fields = tables:Get(pages:SMART_FIELD_TABLE)
+        PagesTextRanges attachments = tables:Get(pages:ATTACHMENT_TABLE)
+        PagesTextRanges footnotes = tables:Get(pages:FOOTNOTE_TABLE)
+        PagesTextRanges deletions = tables:Get(pages:DELETION_TABLE)
 
         Array<TextRun> runs
         text pending = ""
@@ -1201,10 +1066,10 @@ class PagesDocumentReader is DocumentReader
                 RunStyle style = StyleFor(characterStyle, paragraphStyle, fields:ValueAt(at))
                 DocumentNode node = undefined
                 boolean skip = false
-                if code = constants:CODE_LINE_SEPARATOR or code = CODE_LINE_TABULATION
+                if code = constants:CODE_LINE_SEPARATOR or code = pages:CODE_LINE_TABULATION
                     LineBreak lineBreak
                     node = lineBreak
-                elseif code = CODE_FOOTNOTE_MARK
+                elseif code = pages:CODE_FOOTNOTE_MARK
                     integer reference = footnotes:ValueExactlyAt(at)
                     if reference >= 0
                         node = ReadFootnote(reference)
@@ -1216,7 +1081,7 @@ class PagesDocumentReader is DocumentReader
                         node = ReadAttachment(attachment)
                     end
                     skip = node = undefined
-                elseif code = CODE_SOFT_HYPHEN or (code < constants:CODE_SPACE and code not= constants:CODE_TAB)
+                elseif code = pages:CODE_SOFT_HYPHEN or (code < constants:CODE_SPACE and code not= constants:CODE_TAB)
                     skip = true
                 end
 
@@ -1331,17 +1196,17 @@ class PagesDocumentReader is DocumentReader
     */
     private action StyleFor(integer characterStyle, integer paragraphStyle, integer field) returns RunStyle
         RunStyle style
-        style:SetStrong(CharacterValue(characterStyle, paragraphStyle, BOLD_PROPERTY) not= 0)
-        style:SetEmphasis(CharacterValue(characterStyle, paragraphStyle, ITALIC_PROPERTY) not= 0)
-        style:SetUnderline(CharacterValue(characterStyle, paragraphStyle, UNDERLINE_PROPERTY) not= 0)
-        style:SetStrikeThrough(CharacterValue(characterStyle, paragraphStyle, STRIKETHROUGH_PROPERTY) not= 0)
-        integer shift = CharacterValue(characterStyle, paragraphStyle, SUPERSCRIPT_PROPERTY)
-        style:SetSuperscript(shift = SUPERSCRIPT)
-        style:SetSubscript(shift = SUBSCRIPT)
+        style:SetStrong(CharacterValue(characterStyle, paragraphStyle, pages:BOLD_PROPERTY) not= 0)
+        style:SetEmphasis(CharacterValue(characterStyle, paragraphStyle, pages:ITALIC_PROPERTY) not= 0)
+        style:SetUnderline(CharacterValue(characterStyle, paragraphStyle, pages:UNDERLINE_PROPERTY) not= 0)
+        style:SetStrikeThrough(CharacterValue(characterStyle, paragraphStyle, pages:STRIKETHROUGH_PROPERTY) not= 0)
+        integer shift = CharacterValue(characterStyle, paragraphStyle, pages:SUPERSCRIPT_PROPERTY)
+        style:SetSuperscript(shift = pages:SUPERSCRIPT)
+        style:SetSubscript(shift = pages:SUBSCRIPT)
         if field >= 0
             integer fieldType = TypeOf(field)
-            if fieldType = HYPERLINK_TYPE or fieldType = UNSUPPORTED_HYPERLINK_TYPE
-                text address = Message(field):GetText(HYPERLINK_ADDRESS)
+            if fieldType = pages:HYPERLINK_TYPE or fieldType = pages:UNSUPPORTED_HYPERLINK_TYPE
+                text address = Message(field):GetText(pages:HYPERLINK_ADDRESS)
                 if not address:IsEmpty()
                     style:SetLinkAddress(address)
                     /*
@@ -1378,7 +1243,7 @@ class PagesDocumentReader is DocumentReader
         footnote can't be read.
     */
     private action ReadFootnote(integer reference) returns DocumentNode
-        if TypeOf(reference) not= FOOTNOTE_REFERENCE_TYPE
+        if TypeOf(reference) not= pages:FOOTNOTE_REFERENCE_TYPE
             return undefined
         end
         integer contained = Reference(Message(reference), FOOTNOTE_STORAGE)
@@ -1420,19 +1285,19 @@ class PagesDocumentReader is DocumentReader
         Attribute: Returns The picture, or undefined for anything else.
     */
     private action ReadAttachment(integer attachment) returns DocumentNode
-        if TypeOf(attachment) not= DRAWABLE_ATTACHMENT_TYPE
+        if TypeOf(attachment) not= pages:DRAWABLE_ATTACHMENT_TYPE
             return undefined
         end
         integer drawable = Reference(Message(attachment), ATTACHMENT_DRAWABLE)
         integer drawableType = TypeOf(drawable)
-        if drawableType = IMAGE_TYPE
+        if drawableType = pages:IMAGE_TYPE
             return ReadImage(drawable)
-        elseif drawableType = TABLE_TYPE
+        elseif drawableType = pages:TABLE_TYPE
             Table table = ReadTableDrawable(drawable)
             if table not= undefined
                 pendingBlocks:Add(table)
             end
-        elseif drawableType = TEXT_BOX_TYPE
+        elseif drawableType = pages:TEXT_BOX_TYPE
             ReadTextBox(drawable)
         elseif drawableType >= 0
             problems:AddOnce("shapes", "The document's shapes, charts and other drawings were left out.")
@@ -1449,10 +1314,10 @@ class PagesDocumentReader is DocumentReader
     private action ReadTextBox(integer drawable)
         ProtocolBufferMessage box = Message(drawable)
         integer storage = Reference(box, TEXT_BOX_STORAGE)
-        if TypeOf(storage) not= STORAGE_TYPE and TypeOf(storage) not= STORAGE_TYPE_OTHER
+        if TypeOf(storage) not= pages:STORAGE_TYPE and TypeOf(storage) not= pages:STORAGE_TYPE_OTHER
             storage = Reference(box, TEXT_BOX_OTHER_STORAGE)
         end
-        if TypeOf(storage) not= STORAGE_TYPE and TypeOf(storage) not= STORAGE_TYPE_OTHER
+        if TypeOf(storage) not= pages:STORAGE_TYPE and TypeOf(storage) not= pages:STORAGE_TYPE_OTHER
             return now
         end
         Array<DocumentNode> savedPending = pendingBlocks
@@ -1700,7 +1565,8 @@ class PagesDocumentReader is DocumentReader
 
     /*
         Reads one version 5 cell record: a type byte, flags saying which
-        values follow, and then the values.
+        values follow, and then the values. A record too short for the
+        values its flags name is left out with a problem.
 
         Attribute: Parameter buffer The row's bytes.
         Attribute: Parameter start Where the cell record begins.
@@ -1714,7 +1580,14 @@ class PagesDocumentReader is DocumentReader
         read.
     */
     private action ReadCell(ByteArray buffer, integer start, integer finish, HashTable<integer, text> strings, HashTable<integer, text> richTexts, HashTable<integer, integer> payloads) returns TableCell
-        if finish - start < CELL_HEADER_SIZE or buffer:Get(start) not= CELL_VERSION
+        /*
+            A damaged offset can put the record's end past the row's bytes.
+        */
+        integer last = finish
+        if last > buffer:GetSize()
+            last = buffer:GetSize()
+        end
+        if last - start < CELL_HEADER_SIZE or buffer:Get(start) not= CELL_VERSION
             return undefined
         end
         integer cellType = buffer:Get(start + CELL_TYPE_OFFSET)
@@ -1723,8 +1596,8 @@ class PagesDocumentReader is DocumentReader
         integer decimalAt = -1
         integer doubleAt = -1
         integer secondsAt = -1
-        integer stringKey = -1
-        integer richKey = -1
+        integer stringKeyAt = -1
+        integer richKeyAt = -1
         if bitwise:And(flags, HAS_DECIMAL) not= 0
             decimalAt = at
             at = at + DECIMAL_SIZE
@@ -1738,15 +1611,27 @@ class PagesDocumentReader is DocumentReader
             at = at + DOUBLE_SIZE
         end
         if bitwise:And(flags, HAS_STRING_KEY) not= 0
-            stringKey = buffer:GetLittleEndian32(at)
+            stringKeyAt = at
             at = at + KEY_SIZE
         end
         if bitwise:And(flags, HAS_RICH_TEXT_KEY) not= 0
-            richKey = buffer:GetLittleEndian32(at)
+            richKeyAt = at
             at = at + KEY_SIZE
         end
-        if at > finish
+        /*
+            Every value is read only after this check that they all fit.
+        */
+        if at > last
+            problems:AddOnce("cut-cells", "A table cell that is cut off was left out.")
             return undefined
+        end
+        integer stringKey = -1
+        if stringKeyAt >= 0
+            stringKey = buffer:GetLittleEndian32(stringKeyAt)
+        end
+        integer richKey = -1
+        if richKeyAt >= 0
+            richKey = buffer:GetLittleEndian32(richKeyAt)
         end
 
         PagesCellFormatter formatter
@@ -1774,7 +1659,7 @@ class PagesDocumentReader is DocumentReader
         elseif cellType = RICH_TEXT_CELL
             if payloads:HasKey(richKey)
                 integer payload = payloads:GetValue(richKey)
-                if TypeOf(payload) = RICH_TEXT_PAYLOAD_TYPE
+                if TypeOf(payload) = pages:RICH_TEXT_PAYLOAD_TYPE
                     ProtocolBufferMessage storage = Message(Reference(Message(payload), PAYLOAD_STORAGE))
                     if storage not= undefined
                         TableCell rich

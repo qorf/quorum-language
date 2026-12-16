@@ -20,7 +20,11 @@ use Libraries.Interface.Controls.Support.FontFileChooser
     regular face by its name, and its bold and italic faces by the names
     FontFaceNames lists. The files are found in the system's font folder,
     which the standard library's FontManager searches (FindFontFile), and
-    on Linux the folders inside it. By default the text font is the first of Arial
+    on Linux the folders inside it, and in the folders where users install
+    fonts. A name with no file of its own matches a file named the same
+    way without case, spaces, dashes and underscores, with or without a
+    -regular ending, so LM Roman 10 finds lmroman10-regular.otf and LM
+    Roman 10 Bold finds lmroman10-bold.otf. By default the text font is the first of Arial
     and DejaVuSans that is installed, the code font the first of Courier
     New, cour (Courier New's file name on Windows) and DejaVuSansMono, and
     the fallback font the first of Arial Unicode, seguisym (Segoe UI
@@ -42,8 +46,11 @@ use Libraries.Interface.Controls.Support.FontFileChooser
     embedded whole, since they can't be subset yet; one inside a
     collection can't be embedded.
 
-    Each character is drawn in the font its style asks for. When that font
-    has no glyph for it, the fallback font is tried. Characters outside the
+    Each character is drawn in the font its style asks for. Text whose
+    style names a font family, as a document's StyledSpan can, uses that
+    family's faces when the family is installed, found the same way, and
+    the text font otherwise. When that font has no glyph for a character,
+    the fallback font is tried. Characters outside the
     Basic Multilingual Plane, such as most emoji, aren't drawn.
 
     Attribute: Example
@@ -66,6 +73,11 @@ class PortableDocumentFontSet is FontFileChooser
     constant integer BOLD_ITALIC = 3
     constant integer CODE = 4
     constant integer FALLBACK = 8
+
+    /*
+        A family a style names that isn't installed, in familySlots.
+    */
+    constant integer NOT_INSTALLED = -1
 
     /*
         How many slots each kind, text or code, has: regular, bold, italic
@@ -124,6 +136,23 @@ class PortableDocumentFontSet is FontFileChooser
     constant text NAME_DASH = "-"
     constant text NAME_SPACE = " "
     constant text NAME_JOINED = ""
+    constant text NAME_UNDERSCORE = "_"
+
+    /*
+        The ending of a regular face's file in families that name every
+        face, such as lmroman10-regular.otf for LM Roman 10, joined as
+        names are compared.
+    */
+    constant text JOINED_REGULAR = "regular"
+
+    /*
+        The font files on this computer by their joined names (JoinedName),
+        such as lmroman10regular for lmroman10-regular.otf, for names
+        FontManager doesn't find exactly. Filled the first time it's
+        needed.
+    */
+    HashTable<text, text> joinedFiles
+    boolean hasJoinedFiles = false
 
     Array<text> paths
     /*
@@ -137,6 +166,13 @@ class PortableDocumentFontSet is FontFileChooser
     Array<text> failures
     integer nextName = 1
     FontFaceNames faceNames
+    /*
+        The first slot of each family a style named, other than the text
+        and code fonts: its four faces' slots follow FALLBACK, each family's
+        starting at a multiple of STYLES_PER_KIND. NOT_INSTALLED for a
+        family with no regular face installed.
+    */
+    HashTable<text, integer> familySlots
 
     on create
         integer i = 0
@@ -256,6 +292,24 @@ class PortableDocumentFontSet is FontFileChooser
     end
 
     /*
+        Returns whether a font family's regular face is installed on this
+        computer, found as this set finds a family a style names (see the
+        class description).
+
+        Attribute: Parameter family The family, such as LM Roman 10.
+        Attribute: Returns True if a file for it is found.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentFontSet
+
+        PortableDocumentFontSet fonts
+        output fonts:IsInstalled("Arial")
+    */
+    action IsInstalled(text family) returns boolean
+        return not FindFace(family, false, false):IsEmpty()
+    end
+
+    /*
         Returns the first family in a list whose regular face is installed.
 
         Attribute: Parameter families The names, separated by
@@ -277,7 +331,11 @@ class PortableDocumentFontSet is FontFileChooser
     /*
         Returns the file of a font by its name, the file's name without its
         extension, as FontManager:FindFontFile finds it. Only TrueType fonts,
-        collections and OpenType fonts are used.
+        collections and OpenType fonts are used. When no file has the name
+        itself, a file whose name is the same without case, spaces, dashes
+        and underscores is used, such as lmroman10-bold.otf for LM Roman 10
+        Bold; or one with a regular ending, such as lmroman10-regular.otf
+        for LM Roman 10.
 
         Attribute: Parameter name The font's name, such as Arial Bold.
         Attribute: Returns The file's path, or "" if no TrueType font file
@@ -287,14 +345,67 @@ class PortableDocumentFontSet is FontFileChooser
         GameStateManager manager
         FontManager fontManager = manager:GetFontManager()
         File file = fontManager:FindFontFile(name)
-        if file = undefined
-            return ""
+        if file not= undefined and IsUsableFile(file)
+            return file:GetAbsolutePath()
         end
+        IndexJoinedFiles(fontManager)
+        text joined = JoinedName(name)
+        if joinedFiles:HasKey(joined)
+            return joinedFiles:GetValue(joined)
+        end
+        if joinedFiles:HasKey(joined + JOINED_REGULAR)
+            return joinedFiles:GetValue(joined + JOINED_REGULAR)
+        end
+        return ""
+    end
+
+    /*
+        Returns whether a font file is one this set can use: a TrueType
+        font, collection or OpenType font.
+
+        Attribute: Parameter file The font file.
+        Attribute: Returns True if its extension is ttf, ttc or otf.
+    */
+    private action IsUsableFile(File file) returns boolean
         text extension = file:GetFileExtension():ToLowerCase()
-        if extension not= TRUE_TYPE_EXTENSION and extension not= COLLECTION_EXTENSION and extension not= OPEN_TYPE_EXTENSION
-            return ""
+        return extension = TRUE_TYPE_EXTENSION or extension = COLLECTION_EXTENSION or extension = OPEN_TYPE_EXTENSION
+    end
+
+    /*
+        Fills joinedFiles the first time it's needed, from the font files
+        FontManager finds. When two files have one joined name, the first
+        found is kept, as FontManager keeps its system folder's.
+
+        Attribute: Parameter fontManager The font manager.
+    */
+    private action IndexJoinedFiles(FontManager fontManager)
+        if hasJoinedFiles
+            return now
         end
-        return file:GetAbsolutePath()
+        hasJoinedFiles = true
+        Array<File> files = fontManager:GetAvailableFonts()
+        integer i = 0
+        repeat while i < files:GetSize()
+            File file = files:Get(i)
+            if IsUsableFile(file)
+                text key = JoinedName(file:GetNameNoExtension())
+                if not joinedFiles:HasKey(key)
+                    joinedFiles:Add(key, file:GetAbsolutePath())
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns a font name as names are compared: in lower case, without
+        spaces, dashes and underscores.
+
+        Attribute: Parameter name The name, such as LM Roman 10 Bold.
+        Attribute: Returns The joined name, such as lmroman10bold.
+    */
+    private action JoinedName(text name) returns text
+        return name:ToLowerCase():Replace(NAME_DASH, NAME_JOINED):Replace(NAME_SPACE, NAME_JOINED):Replace(NAME_UNDERSCORE, NAME_JOINED)
     end
 
     /*
@@ -483,7 +594,7 @@ class PortableDocumentFontSet is FontFileChooser
             Array<text> names = faceNames:GetFaceNames(family, bold, italic)
             integer n = 0
             repeat while n < names:GetSize()
-                wanted:Add(names:Get(n):ToLowerCase():Replace(NAME_DASH, NAME_JOINED):Replace(NAME_SPACE, NAME_JOINED))
+                wanted:Add(JoinedName(names:Get(n)))
                 n = n + 1
             end
         end
@@ -501,7 +612,7 @@ class PortableDocumentFontSet is FontFileChooser
             FontFileReader candidate
             if candidate:Read(collection:GetBytes(), face)
                 text fullName = candidate:GetFullName()
-                if wanted:Has(fullName:ToLowerCase():Replace(NAME_DASH, NAME_JOINED):Replace(NAME_SPACE, NAME_JOINED))
+                if wanted:Has(JoinedName(fullName))
                     return face
                 end
                 if candidate:IsBold() = bold and candidate:IsItalic() = italic
@@ -540,6 +651,18 @@ class PortableDocumentFontSet is FontFileChooser
         if style:IsItalic()
             slot = slot + ITALIC
         end
+        if not style:IsMonospace()
+            integer first = FamilySlot(style:GetFamily())
+            if first not= NOT_INSTALLED
+                PortableDocumentFont familyFont = Load(first + slot)
+                if familyFont = undefined
+                    familyFont = Load(first + REGULAR)
+                end
+                if familyFont not= undefined
+                    return familyFont
+                end
+            end
+        end
         if style:IsMonospace()
             slot = slot + CODE
         end
@@ -554,6 +677,56 @@ class PortableDocumentFontSet is FontFileChooser
             font = Load(REGULAR)
         end
         return font
+    end
+
+    /*
+        Returns the first slot of a family a style names, finding its faces
+        the first time it is asked for.
+
+        Attribute: Parameter family The family, such as Times New Roman.
+        Attribute: Returns The slot of its regular face, or NOT_INSTALLED
+        if the family is empty, is the text font's, or isn't installed.
+    */
+    private action FamilySlot(text family) returns integer
+        if family:IsEmpty() or family = requestedFamilies:Get(REGULAR)
+            return NOT_INSTALLED
+        end
+        if familySlots:HasKey(family)
+            return familySlots:GetValue(family)
+        end
+        if FindFile(family):IsEmpty() and FindFace(family, false, false):IsEmpty()
+            familySlots:Add(family, NOT_INSTALLED)
+            return NOT_INSTALLED
+        end
+        repeat while paths:GetSize() mod STYLES_PER_KIND not= 0
+            AddSlot()
+        end
+        integer first = paths:GetSize()
+        integer i = 0
+        repeat while i < STYLES_PER_KIND
+            AddSlot()
+            i = i + 1
+        end
+        SetFace(first + REGULAR, family, false, false)
+        if paths:Get(first + REGULAR):IsEmpty()
+            SetPath(first + REGULAR, FindFile(family))
+            requestedFamilies:Set(first + REGULAR, family)
+        end
+        SetFace(first + BOLD, family, true, false)
+        SetFace(first + ITALIC, family, false, true)
+        SetFace(first + BOLD_ITALIC, family, true, true)
+        familySlots:Add(family, first)
+        return first
+    end
+
+    /*
+        Adds an empty slot to the end of the font arrays.
+    */
+    private action AddSlot
+        paths:Add("")
+        requestedFamilies:Add("")
+        fonts:Add(undefined)
+        loaded:Add(false)
     end
 
     /*

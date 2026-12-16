@@ -16,6 +16,13 @@ use Libraries.Data.Documents.all
     List markers, quote bars and table borders are drawn, not part of the
     text.
 
+    A paragraph's or heading's format (BlockFormat) sets its block's
+    alignment, line spacing, space before and after, and first line
+    indent, where it sets them; sizes in points become layout units through
+    the style. A table cell's alignment lines up its block. Text in small
+    capitals is drawn with its lowercase letters as smaller capitals, while
+    the plain text keeps them as they are.
+
     The builder is a DocumentListener: each block adds its layout block when
     it is entered, and quotes, lists and footnotes change the indent while
     their blocks are walked. The look, such as sizes and colors, comes from
@@ -160,6 +167,7 @@ class DocumentLayoutBuilder is DocumentBlockListener
         number size = style:GetHeadingSize(level)
         block:SetSpaceBefore(style:GetHeadingSpaceBefore(size))
         block:SetSpaceAfter(style:GetHeadingSpaceAfter(size))
+        ApplyFormat(block, heading:GetFormat(), false)
         AddRuns(block, flattener:GetRuns(heading), Font(size, true, false, false))
         return false
     end
@@ -176,6 +184,7 @@ class DocumentLayoutBuilder is DocumentBlockListener
         if IsItemParagraph(paragraph)
             TextLayoutBlock block = NewBlock(constants:ROLE_LIST_ITEM, paragraph)
             block:SetSpaceAfter(style:GetListItemSpaceAfter())
+            ApplyFormat(block, paragraph:GetFormat(), paragraph:HoldsOnlyPicture())
             AddRuns(block, flattener:GetRuns(paragraph), BodyFont())
             return false
         end
@@ -185,6 +194,7 @@ class DocumentLayoutBuilder is DocumentBlockListener
         end
         TextLayoutBlock block = NewBlock(role, paragraph)
         block:SetSpaceAfter(style:GetParagraphSpaceAfter())
+        ApplyFormat(block, paragraph:GetFormat(), paragraph:HoldsOnlyPicture())
         AddRuns(block, flattener:GetRuns(paragraph), BodyFont())
         return false
     end
@@ -409,6 +419,36 @@ class DocumentLayoutBuilder is DocumentBlockListener
     /* ----- Helpers ----- */
 
     /*
+        Gives a block the settings its format sets: alignment, line spacing,
+        space before and after, and first line indent. Spacing in points
+        becomes layout units through the style.
+
+        Attribute: Parameter block The block.
+        Attribute: Parameter format The paragraph's or heading's format.
+        Attribute: Parameter pictureOnly True for a paragraph holding only a
+        picture, which gets no line spacing: it would put space around the
+        picture, not between lines.
+    */
+    private action ApplyFormat(TextLayoutBlock block, BlockFormat format, boolean pictureOnly)
+        block:SetAlignment(format:GetAlignment())
+        if format:GetLineSpacing() > 0 and not pictureOnly
+            block:SetLineHeight(format:GetLineSpacing() * constants:SINGLE_LINE_HEIGHT)
+        end
+        if format:HasSpaceBefore()
+            block:SetSpaceBefore(style:GetSizeOfPoints(format:GetSpaceBefore()))
+        end
+        if format:HasSpaceAfter()
+            block:SetSpaceAfter(style:GetSizeOfPoints(format:GetSpaceAfter()))
+        end
+        if format:GetFirstLineIndent() not= 0
+            block:SetFirstLineIndent(style:GetSizeOfPoints(format:GetFirstLineIndent()))
+        end
+        if format:GetLeftIndent() not= 0
+            block:SetIndent(block:GetIndent() + style:GetSizeOfPoints(format:GetLeftIndent()))
+        end
+    end
+
+    /*
         Starts keeping count of a list's items and indents them.
 
         Attribute: Parameter list The list.
@@ -590,6 +630,7 @@ class DocumentLayoutBuilder is DocumentBlockListener
                 if header
                     block:SetBackgroundColor(style:GetHeaderCellBackground())
                 end
+                block:SetAlignment(CellAlignment(cell))
                 AddCellRuns(block, cell, header)
                 column = column + cell:GetColumnSpan()
                 c = c + 1
@@ -606,6 +647,29 @@ class DocumentLayoutBuilder is DocumentBlockListener
             blocks:Get(b):SetSpaceAfter(style:GetParagraphSpaceAfter())
             b = b - 1
         end
+    end
+
+    /*
+        Returns how a cell's text lines up: the cell's alignment, or if it
+        has none, its first paragraph's.
+
+        Attribute: Parameter cell The cell.
+        Attribute: Returns A RichTextConstants alignment.
+    */
+    private action CellAlignment(TableCell cell) returns integer
+        if cell:GetAlignment() not= constants:ALIGN_NONE
+            return cell:GetAlignment()
+        end
+        integer i = 0
+        repeat while i < cell:GetChildCount()
+            DocumentNode child = cell:GetChild(i)
+            if child is Paragraph
+                Paragraph paragraph = cast(Paragraph, child)
+                return paragraph:GetAlignment()
+            end
+            i = i + 1
+        end
+        return constants:ALIGN_NONE
     end
 
     /*
@@ -728,6 +792,8 @@ class DocumentLayoutBuilder is DocumentBlockListener
                 run:SetPicture(picture, pictureWidth, pictureHeight)
                 run:SetText(objectCharacter)
                 AddRun(block, run, objectCharacter)
+            elseif runStyle:IsSmallCaps()
+                AddSmallCapitals(block, run, source:GetValue())
             else
                 text value = source:GetValue()
                 run:SetText(value)
@@ -738,7 +804,56 @@ class DocumentLayoutBuilder is DocumentBlockListener
     end
 
     /*
-        Makes a run's font from the base font and the run's style: bold, italic,
+        Adds text in small capitals: runs of capital letters and other
+        characters as they are, and runs of lowercase letters drawn as
+        capitals RichTextConstants:SMALL_CAPITAL_SCALE times the size. The plain text keeps the
+        lowercase letters, and each drawn run says what it stands for
+        (TextLayoutRun:GetActualText). A letter whose capital is more than
+        one character, such as ß, stays as it is.
+
+        Attribute: Parameter block The block.
+        Attribute: Parameter template A run with the text's font and look.
+        Attribute: Parameter value The text.
+    */
+    private action AddSmallCapitals(TextLayoutBlock block, TextLayoutRun template, text value)
+        integer from = 0
+        repeat while from < value:GetSize()
+            boolean small = IsSmallLetter(value:GetCharacter(from))
+            integer to = from + 1
+            repeat while to < value:GetSize() and IsSmallLetter(value:GetCharacter(to)) = small
+                to = to + 1
+            end
+            text part = value:GetSubtext(from, to)
+            TextLayoutRun run = template:Copy()
+            if small
+                TextLayoutFont font = run:GetFont()
+                font:SetSize(font:GetSize() * constants:SMALL_CAPITAL_SCALE)
+                run:SetText(part:ToUpperCase())
+                run:SetActualText(part)
+            else
+                run:SetText(part)
+            end
+            AddRun(block, run, part)
+            from = to
+        end
+    end
+
+    /*
+        Returns whether a character is a lowercase letter that small
+        capitals draw as a smaller capital: one whose capital is a different
+        single character.
+
+        Attribute: Parameter character The character.
+        Attribute: Returns True if it is drawn as a smaller capital.
+    */
+    private action IsSmallLetter(text character) returns boolean
+        text capital = character:ToUpperCase()
+        return capital:GetSize() = 1 and capital not= character
+    end
+
+    /*
+        Makes a run's font from the base font and the run's style: bold, or
+        not bold for the regular weight unless the run is strong, italic,
         code, a size in points, and a font family.
 
         Attribute: Parameter runStyle The run's style.
@@ -749,6 +864,8 @@ class DocumentLayoutBuilder is DocumentBlockListener
         TextLayoutFont font = base:Copy()
         if runStyle:IsStrong()
             font:SetBold(true)
+        elseif runStyle:IsRegularWeight()
+            font:SetBold(false)
         end
         if runStyle:IsEmphasis()
             font:SetItalic(true)

@@ -31,6 +31,8 @@ class RunStyle
     text color = ""
     text backgroundColor = ""
     text language = ""
+    boolean smallCaps = false
+    boolean regularWeight = false
 
     /*
         Returns true if the run is strong.
@@ -344,13 +346,51 @@ class RunStyle
     end
 
     /*
+        Returns true if the run is in small capitals.
+
+        Attribute: Returns Whether the run is in small capitals.
+    */
+    action IsSmallCaps returns boolean
+        return smallCaps
+    end
+
+    /*
+        Sets whether the run is in small capitals.
+
+        Attribute: Parameter value True for small capitals.
+    */
+    action SetSmallCaps(boolean value)
+        smallCaps = value
+    end
+
+    /*
+        Returns true if the run is in the regular weight, not bold, even
+        where it would otherwise be bold (StyledSpan:IsRegularWeight).
+
+        Attribute: Returns Whether the run is in the regular weight.
+    */
+    action IsRegularWeight returns boolean
+        return regularWeight
+    end
+
+    /*
+        Sets whether the run is in the regular weight.
+
+        Attribute: Parameter value True for the regular weight.
+    */
+    action SetRegularWeight(boolean value)
+        regularWeight = value
+    end
+
+    /*
         Returns true if any of the settings a StyledSpan holds are set: font,
-        size, color, background color or language.
+        size, small capitals, regular weight, color, background color or
+        language.
 
         Attribute: Returns Whether the run needs a StyledSpan.
     */
     action HasSpanStyle returns boolean
-        return not fontFamily:IsEmpty() or fontSize > 0 or not color:IsEmpty() or not backgroundColor:IsEmpty() or not language:IsEmpty()
+        return not fontFamily:IsEmpty() or fontSize > 0 or smallCaps or regularWeight or not color:IsEmpty() or not backgroundColor:IsEmpty() or not language:IsEmpty()
     end
 
     /*
@@ -360,7 +400,7 @@ class RunStyle
         Attribute: Returns Whether the settings match.
     */
     action HasSameSpanStyle(RunStyle other) returns boolean
-        return fontFamily = other:GetFontFamily() and fontSize = other:GetFontSize() and color = other:GetColor() and backgroundColor = other:GetBackgroundColor() and language = other:GetLanguage()
+        return fontFamily = other:GetFontFamily() and fontSize = other:GetFontSize() and smallCaps = other:IsSmallCaps() and regularWeight = other:IsRegularWeight() and color = other:GetColor() and backgroundColor = other:GetBackgroundColor() and language = other:GetLanguage()
     end
 
     /*
@@ -408,6 +448,8 @@ class RunStyle
         style:SetColor(color)
         style:SetBackgroundColor(backgroundColor)
         style:SetLanguage(language)
+        style:SetSmallCaps(smallCaps)
+        style:SetRegularWeight(regularWeight)
         return style
     end
 end

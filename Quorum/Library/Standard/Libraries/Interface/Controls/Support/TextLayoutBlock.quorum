@@ -12,6 +12,12 @@ use Libraries.Data.Documents.DocumentNode
     as a bullet, drawn in the space before it. Table cells set a column
     left and width; cells of one row share a row number, start at the same
     height, and the row is as tall as its tallest cell.
+
+    A block's lines can be lined up on the left (the default), centered, on
+    the right or justified, using the alignments in RichTextConstants. Its
+    first line can be indented past the others, and its lines can be a set
+    multiple of their font size apart (SetLineHeight) rather than of their
+    natural height (SetLineSpacing).
 */
 class TextLayoutBlock
     Array<TextLayoutRun> runs
@@ -29,6 +35,9 @@ class TextLayoutBlock
     boolean boxed = false
     boolean divider = false
     number lineSpacing = 1.2
+    number lineHeight = 0
+    integer alignment = 0
+    number firstLineIndent = 0
     integer textStart = 0
     number top = 0
     number bottom = 0
@@ -293,6 +302,70 @@ class TextLayoutBlock
     */
     action SetLineSpacing(number newValue)
         lineSpacing = newValue
+    end
+
+    /*
+        Returns how far apart the block's lines are as a multiple of their
+        largest font size, or 0, the default, to use the line spacing
+        instead. A line is never shorter than its natural height.
+
+        Attribute: Returns The line height.
+    */
+    action GetLineHeight returns number
+        return lineHeight
+    end
+
+    /*
+        Sets how far apart the block's lines are as a multiple of their
+        largest font size, such as 1.8 for one and a half times single
+        spacing, or 0 to use the line spacing instead.
+
+        Attribute: Parameter newValue The line height.
+    */
+    action SetLineHeight(number newValue)
+        lineHeight = newValue
+    end
+
+    /*
+        Returns how the block's lines line up: a value from
+        RichTextConstants, ALIGN_NONE or ALIGN_LEFT (the left edge),
+        ALIGN_CENTER, ALIGN_RIGHT or ALIGN_JUSTIFY. A justified block's
+        lines reach both edges, except a line that ends the block or a line
+        break.
+
+        Attribute: Returns The alignment.
+    */
+    action GetAlignment returns integer
+        return alignment
+    end
+
+    /*
+        Sets how the block's lines line up: a value from RichTextConstants,
+        ALIGN_NONE, ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT or ALIGN_JUSTIFY.
+
+        Attribute: Parameter newValue The alignment.
+    */
+    action SetAlignment(integer newValue)
+        alignment = newValue
+    end
+
+    /*
+        Returns how far the block's first line starts past its other lines.
+        The default is 0.
+
+        Attribute: Returns The indent.
+    */
+    action GetFirstLineIndent returns number
+        return firstLineIndent
+    end
+
+    /*
+        Sets how far the block's first line starts past its other lines.
+
+        Attribute: Parameter newValue The indent.
+    */
+    action SetFirstLineIndent(number newValue)
+        firstLineIndent = newValue
     end
 
     /*

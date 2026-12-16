@@ -17,7 +17,6 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.Reader;
 import java.io.UnsupportedEncodingException;
-import java.math.BigInteger;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.Charset;
@@ -147,27 +146,17 @@ public class NetworkExchange {
 
     public String HashString(String algorithm, String value) {
         try {
-            // getInstance() method is called with algorithm SHA-1
             MessageDigest md = MessageDigest.getInstance(algorithm);
 
-            // digest() method is called
-            // to calculate message digest of the input string
-            // returned as array of byte
-            byte[] messageDigest = md.digest(value.getBytes());
+            // Always UTF-8, so every computer gives the same hash.
+            byte[] digest = md.digest(value.getBytes(StandardCharsets.UTF_8));
 
-            // Convert byte array into signum representation
-            BigInteger no = new BigInteger(1, messageDigest);
-
-            // Convert message digest into hex value
-            String hashtext = no.toString(16);
-
-            // Add preceding 0s to make it 32 bit
-            while (hashtext.length() < 32) {
-                hashtext = "0" + hashtext;
+            // Two digits for every byte, so zeros at the start are kept.
+            StringBuilder hash = new StringBuilder(digest.length * 2);
+            for (byte one : digest) {
+                hash.append(String.format("%02x", one & 0xff));
             }
-
-            // return the HashText
-            return hashtext;
+            return hash.toString();
         }
 
         // For specifying wrong message digest algorithms

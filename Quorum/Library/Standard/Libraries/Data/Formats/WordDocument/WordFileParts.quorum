@@ -159,14 +159,10 @@ class WordFileParts
     constant text ATTRIBUTE_COMPLEX_SCRIPT_FONT = "w:cs"
 
     /*
-        Paragraph spacing (ECMA-376 Part 1, 17.3.1.33): the space before,
-        the line height and how it is measured; auto means in 240ths of a
-        line.
+        The default paragraph properties of styles.xml, and no space, for
+        paragraph spacing (ECMA-376 Part 1, 17.7.5.3 and 17.3.1.33).
     */
     constant text ELEMENT_PARAGRAPH_PROPERTIES_DEFAULT = "w:pPrDefault"
-    constant text ATTRIBUTE_SPACE_BEFORE = "w:before"
-    constant text ATTRIBUTE_LINE = "w:line"
-    constant text ATTRIBUTE_LINE_RULE = "w:lineRule"
     constant integer NO_SPACE = 0
 
     /*
@@ -465,7 +461,7 @@ class WordFileParts
             /*
                 Word's outline levels count from 0.
             */
-            text spacing = xml:Attribute(ATTRIBUTE_SPACE_BEFORE, "" + HEADING_SPACE_BEFORE) + xml:Attribute(word:ATTRIBUTE_SPACE_AFTER, "" + HEADING_SPACE_AFTER)
+            text spacing = xml:Attribute(word:ATTRIBUTE_SPACE_BEFORE, "" + HEADING_SPACE_BEFORE) + xml:Attribute(word:ATTRIBUTE_SPACE_AFTER, "" + HEADING_SPACE_AFTER)
             text keep = xml:EmptyTag(ELEMENT_KEEP_NEXT) + xml:EmptyTag(ELEMENT_KEEP_LINES)
             text paragraphProperties = keep + xml:EmptyTag(word:ELEMENT_SPACING, spacing) + xml:EmptyTag(ELEMENT_OUTLINE_LEVEL, word:ATTRIBUTE_VALUE, "" + (level - constants:MINIMUM_HEADING_LEVEL))
             text bold = xml:EmptyTag(word:ELEMENT_BOLD) + xml:EmptyTag(ELEMENT_COMPLEX_SCRIPT_BOLD)
@@ -587,8 +583,8 @@ class WordFileParts
         Attribute: Returns The attributes, starting with a space.
     */
     private action Spacing(integer after, integer line) returns text
-        text result = xml:Attribute(word:ATTRIBUTE_SPACE_AFTER, "" + after) + xml:Attribute(ATTRIBUTE_LINE, "" + line)
-        return result + xml:Attribute(ATTRIBUTE_LINE_RULE, word:VALUE_AUTOMATIC)
+        text result = xml:Attribute(word:ATTRIBUTE_SPACE_AFTER, "" + after) + xml:Attribute(word:ATTRIBUTE_LINE, "" + line)
+        return result + xml:Attribute(word:ATTRIBUTE_LINE_RULE, word:VALUE_AUTOMATIC)
     end
 
     /*

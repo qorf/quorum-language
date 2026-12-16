@@ -75,6 +75,20 @@ class WebInlineWriter is DocumentListener
     constant text BACKGROUND_COLOR_PROPERTY = "background-color"
 
     /*
+        The CSS property and value for small capitals (CSS Fonts Module
+        Level 3, font-variant).
+    */
+    constant text FONT_VARIANT_PROPERTY = "font-variant"
+    constant text SMALL_CAPS_VALUE = "small-caps"
+    /*
+        The CSS property and value for the regular weight in a heading or
+        header cell, which are bold otherwise (CSS Fonts Module Level 3,
+        font-weight).
+    */
+    constant text FONT_WEIGHT_PROPERTY = "font-weight"
+    constant text NORMAL_WEIGHT_VALUE = "normal"
+
+    /*
         The CSS unit of a font size in points, 1/72 of an inch (CSS Values
         and Units Module Level 3, absolute lengths). Documents give font
         sizes in points.
@@ -461,8 +475,9 @@ class WebInlineWriter is DocumentListener
     end
 
     /*
-        Returns a styled span's font family, font size in points, color and
-        background color as a style for its tag. Colors that can't be read
+        Returns a styled span's font family, font size in points, small
+        capitals, regular weight, color and background color as a style for
+        its tag. Colors that can't be read
         are left out.
 
         Attribute: Parameter span The styled span.
@@ -476,6 +491,12 @@ class WebInlineWriter is DocumentListener
         end
         if span:GetFontSize() > 0
             style = style + FONT_SIZE_PROPERTY + web:PROPERTY_SEPARATOR + span:GetFontSize() + POINT_UNIT + web:DECLARATION_END
+        end
+        if span:IsSmallCaps()
+            style = style + FONT_VARIANT_PROPERTY + web:PROPERTY_SEPARATOR + SMALL_CAPS_VALUE + web:DECLARATION_END
+        end
+        if span:IsRegularWeight()
+            style = style + FONT_WEIGHT_PROPERTY + web:PROPERTY_SEPARATOR + NORMAL_WEIGHT_VALUE + web:DECLARATION_END
         end
         RichTextColor color
         if color:Parse(span:GetColor())

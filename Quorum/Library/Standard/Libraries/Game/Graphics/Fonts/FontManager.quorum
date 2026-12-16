@@ -6,6 +6,7 @@ use Libraries.Game.GameStateManager
 use Libraries.Game.Graphics.Color
 use Libraries.Game.Graphics.Font
 use Libraries.Game.Graphics.Glyph
+use Libraries.Game.Graphics.ShapedText
 use Libraries.Game.Graphics.Texture
 use Libraries.System.File
 use Libraries.System.Properties
@@ -105,6 +106,20 @@ class FontManager
     */
     constant integer LINUX_FOLDER_DEPTH = 3
 
+    /*
+        The folders for fonts installed outside the system's font folder:
+        on Mac, for all users and in the user's home folder; on Windows, for
+        one user in the local application data folder; on Linux, in the
+        user's home folder.
+    */
+    constant text MAC_SHARED_FONTS = "/Library/Fonts"
+    constant text MAC_USER_FONTS = "/Library/Fonts"
+    constant text WINDOWS_USER_FONTS = "\Microsoft\Windows\Fonts"
+    constant text LINUX_USER_FONTS = "/.local/share/fonts"
+    constant text LINUX_OLD_USER_FONTS = "/.fonts"
+    constant text HOME_PROPERTY = "user.home"
+    constant text LOCAL_APPLICATION_DATA = "LOCALAPPDATA"
+
     on create
         availableWebFonts:Add("FiraMono-Regular")
 availableWebFonts:Add("FiraMono-Bold")
@@ -122,6 +137,16 @@ availableWebFonts:Add("FiraSans-BoldItalic")
     action GetGlyph(Font font, text character) returns Glyph
         FontStrategy strategy = GetFontStrategy(font:GetIdentifier())
         return strategy:GetGlyph(character)
+    end
+
+    action Shape(Font font, text value, integer direction, text language, text features) returns ShapedText
+        FontStrategy strategy = GetFontStrategy(font:GetIdentifier())
+        return strategy:Shape(value, direction, language, features)
+    end
+
+    action GetGlyphByNumber(Font font, integer glyphNumber) returns Glyph
+        FontStrategy strategy = GetFontStrategy(font:GetIdentifier())
+        return strategy:GetGlyphByNumber(glyphNumber)
     end
 
     action GetLineHeight(Font font) returns integer
@@ -336,9 +361,15 @@ availableWebFonts:Add("FiraSans-BoldItalic")
     which is its file name without the extension, such as "Arial" for
     Arial.ttf. It looks in the system's font folder (see GetFontLocation),
     and on Linux also in the folders inside it, where fonts such as
-    /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf are kept. Capital
-    letters in the name don't matter. A .ttf file is preferred to a .ttc,
-    .otf or .dfont file of the same name. In a web browser there are no font
+    /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf are kept. Unless the
+    font folder was overridden, it then looks in the folders where users
+    install fonts: /Library/Fonts and Library/Fonts in the home folder on
+    Mac, Microsoft\Windows\Fonts in the local application data folder on
+    Windows, and .local/share/fonts and .fonts in the home folder on Linux.
+    A font in the system's folder is used before one of the same name in
+    another folder. Capital letters in the name don't matter. In the
+    system's folder, a .ttf file is preferred to a .ttc, .otf or .dfont
+    file of the same name; elsewhere the first file found is used. In a web browser there are no font
     files, so it returns undefined.
 
     Attribute: Parameter fontName The font's name, such as "Arial".
@@ -371,7 +402,8 @@ availableWebFonts:Add("FiraSans-BoldItalic")
 
     /*
     This action fills the index of font files the first time it is needed:
-    the font folder, and on Linux the folders inside it.
+    the font folder, and on Linux the folders inside it, then the folders
+    where users install fonts (see FindFontFile).
     */
     private action IndexFontFiles
         if hasIndexedFontFiles
@@ -387,7 +419,44 @@ availableWebFonts:Add("FiraSans-BoldItalic")
         if properties:GetOperatingSystemName():Contains("Linux")
             depth = LINUX_FOLDER_DEPTH
         end
-        IndexFolder(folder, depth)
+        IndexFolder(folder, depth, true)
+        if overrideFontLocation not= undefined
+            return now
+        end
+        text home = properties:GetProperty(HOME_PROPERTY)
+        text systemName = properties:GetOperatingSystemName()
+        if systemName:Contains("Mac OS X")
+            IndexUserFolder(MAC_SHARED_FONTS, depth)
+            if home not= undefined
+                IndexUserFolder(home + MAC_USER_FONTS, depth)
+            end
+        elseif systemName:Contains("Windows")
+            text local = properties:GetEnvironmentVariable(LOCAL_APPLICATION_DATA)
+            if local not= undefined
+                IndexUserFolder(local + WINDOWS_USER_FONTS, depth)
+            end
+        elseif systemName:Contains("Linux") and home not= undefined
+            IndexUserFolder(home + LINUX_USER_FONTS, depth)
+            IndexUserFolder(home + LINUX_OLD_USER_FONTS, depth)
+        end
+    end
+
+    /*
+    This action adds the font files of a folder where users install fonts
+    to the index, unless it is the font folder, which is indexed already.
+
+    Attribute: Parameter path The folder's absolute path.
+
+    Attribute: Parameter depth How many levels of folders inside it to
+    search.
+    */
+    private action IndexUserFolder(text path, integer depth)
+        if path = GetFontLocation()
+            return now
+        end
+        File folder
+        folder:SetAbsolutePath(path)
+        IndexFolder(folder, depth, false)
     end
 
     /*
@@ -398,8 +467,12 @@ availableWebFonts:Add("FiraSans-BoldItalic")
 
     Attribute: Parameter depth How many more levels of folders to search; 0
     searches only this folder.
+
+    Attribute: Parameter replaces Whether a file may take the place of one
+    of the same name already indexed, when its extension is preferred;
+    false keeps the files of folders indexed earlier.
     */
-    private action IndexFolder(File folder, integer depth)
+    private action IndexFolder(File folder, integer depth, boolean replaces)
         if not folder:Exists() or not folder:IsDirectory()
             return now
         end
@@ -409,7 +482,7 @@ availableWebFonts:Add("FiraSans-BoldItalic")
             File file = files:Get(i)
             if file:IsDirectory()
                 if depth > 0
-                    IndexFolder(file, depth - 1)
+                    IndexFolder(file, depth - 1, replaces)
                 end
             else
                 integer rank = ExtensionRank(file:GetFileExtension():ToLowerCase())
@@ -418,7 +491,7 @@ availableWebFonts:Add("FiraSans-BoldItalic")
                     text key = file:GetNameNoExtension():ToLowerCase()
                     if not fontFiles:HasKey(key)
                         fontFiles:Add(key, file)
-                    elseif rank < ExtensionRank(fontFiles:GetValue(key):GetFileExtension():ToLowerCase())
+                    elseif replaces and rank < ExtensionRank(fontFiles:GetValue(key):GetFileExtension():ToLowerCase())
                         fontFiles:Add(key, file)
                     end
                 end
@@ -451,7 +524,8 @@ availableWebFonts:Add("FiraSans-BoldItalic")
     /*
     This action will return an array of all font files (.ttf, .ttc, .otf
     and .dfont) found in the system's default font folder, and on Linux in
-    the folders inside it.
+    the folders inside it, and in the folders where users install fonts
+    (see FindFontFile).
 
     Attribute: Returns Returns an array with all the font files on the system.
 

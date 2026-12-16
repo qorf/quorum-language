@@ -54,6 +54,11 @@ class WordRunWriter
         the nearest one.
     */
     constant number ROUNDING_HALF = 0.5
+    /*
+        The value that turns bold off for a run whose paragraph style is
+        bold, such as a heading's (ECMA-376 Part 1, 17.3.2.1 and 17.17.4).
+    */
+    constant text BOLD_OFF = "0"
 
     /*
         Pictures are stored in the media folder inside word/, named image1,
@@ -327,9 +332,14 @@ class WordRunWriter
         end
         if style:IsStrong()
             builder:Append(xml:EmptyTag(word:ELEMENT_BOLD))
+        elseif style:IsRegularWeight()
+            builder:Append(xml:EmptyTag(word:ELEMENT_BOLD, word:ATTRIBUTE_VALUE, BOLD_OFF))
         end
         if style:IsEmphasis()
             builder:Append(xml:EmptyTag(word:ELEMENT_ITALIC))
+        end
+        if style:IsSmallCaps()
+            builder:Append(xml:EmptyTag(word:ELEMENT_SMALL_CAPS))
         end
         if style:IsStrikeThrough()
             builder:Append(xml:EmptyTag(word:ELEMENT_STRIKETHROUGH))

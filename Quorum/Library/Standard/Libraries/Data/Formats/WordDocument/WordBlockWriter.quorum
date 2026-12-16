@@ -74,6 +74,16 @@ class WordBlockWriter is DocumentBlockListener
     constant integer NO_SPACE_AFTER = 0
 
     /*
+        No left indentation, for a paragraph's w:ind.
+    */
+    constant integer NO_LEFT_INDENT = -1
+
+    /*
+        Added before a length is cut to a whole number, so it rounds.
+    */
+    constant number ROUNDING_HALF = 0.5
+
+    /*
         Inside a footnote, the element that Word replaces with the
         footnote's own number (ECMA-376 Part 1, 17.11), and the space
         written after it, before the footnote's text.
@@ -277,19 +287,23 @@ class WordBlockWriter is DocumentBlockListener
     /* ----- Paragraphs ----- */
 
     /*
-        Writes a heading as a paragraph with the Heading style of its level, such as Heading1, and its bookmarks.
+        Writes a heading as a paragraph with the Heading style of its level,
+        such as Heading1, its format's spacing, indent and alignment, and its
+        bookmarks.
 
         Attribute: Parameter heading The heading.
         Attribute: Returns False, since the heading's text is already written.
     */
     action EnterHeading(Heading heading) returns boolean
         StartItemContent(heading)
-        builder:Append(ParagraphXml(StyleProperty(word:STYLE_HEADING + heading:GetLevel()), Bookmarks(heading) + runs:GetRuns(heading)))
+        BlockFormat format = heading:GetFormat()
+        text properties = StyleProperty(word:STYLE_HEADING + heading:GetLevel()) + SpacingXml(format) + IndentationXml(NO_LEFT_INDENT, format) + Justification(format:GetAlignment())
+        builder:Append(ParagraphXml(properties, Bookmarks(heading) + runs:GetRuns(heading)))
         return false
     end
 
     /*
-        Writes a paragraph as a w:p with its alignment and bookmarks. The first paragraph of a list item carries the item's number and any task box, a later one is indented without a number, and one inside a quote gets the Quote style.
+        Writes a paragraph as a w:p with its format's spacing, indent and alignment, and its bookmarks. The first paragraph of a list item carries the item's number and any task box, a later one is indented without a number, and one inside a quote gets the Quote style.
 
         Attribute: Parameter paragraph The paragraph.
         Attribute: Returns False, since the paragraph's text is already written.
@@ -297,28 +311,97 @@ class WordBlockWriter is DocumentBlockListener
     action EnterParagraph(Paragraph paragraph) returns boolean
         WordListState state = ItemStateFor(paragraph)
         /*
-            w:jc comes after w:ind in a paragraph's properties.
+            In a paragraph's properties, w:numPr comes before w:spacing,
+            w:spacing before w:ind, and w:ind before w:jc.
         */
-        text justification = Justification(paragraph:GetAlignment())
+        BlockFormat format = paragraph:GetFormat()
+        text spacing = SpacingXml(format)
+        text layout = spacing + IndentationXml(NO_LEFT_INDENT, format) + Justification(format:GetAlignment())
         text marks = Bookmarks(paragraph)
         if state not= undefined and not state:IsNumberWritten()
             /*
                 An item's first paragraph carries its number.
             */
             state:SetNumberWritten(true)
-            builder:Append(ParagraphXml(state:GetNumberingProperties() + justification, marks + runs:GetTextRun(state:GetBox()) + runs:GetRuns(paragraph)))
+            builder:Append(ParagraphXml(state:GetNumberingProperties() + layout, marks + runs:GetTextRun(state:GetBox()) + runs:GetRuns(paragraph)))
         elseif state not= undefined
             /*
                 A later paragraph of the item: indented, without a number.
             */
-            text indent = xml:EmptyTag(word:ELEMENT_INDENTATION, word:ATTRIBUTE_LEFT, "" + parts:GetListIndent(state:GetLevel()))
-            builder:Append(ParagraphXml(StyleProperty(word:STYLE_LIST_PARAGRAPH) + indent + justification, marks + runs:GetRuns(paragraph)))
+            text indent = IndentationXml(parts:GetListIndent(state:GetLevel()), format)
+            builder:Append(ParagraphXml(StyleProperty(word:STYLE_LIST_PARAGRAPH) + spacing + indent + Justification(format:GetAlignment()), marks + runs:GetRuns(paragraph)))
         elseif quoteDepth > 0
-            builder:Append(ParagraphXml(StyleProperty(word:STYLE_QUOTE) + justification, marks + runs:GetRuns(paragraph)))
+            builder:Append(ParagraphXml(StyleProperty(word:STYLE_QUOTE) + layout, marks + runs:GetRuns(paragraph)))
         else
-            builder:Append(ParagraphXml(justification, marks + runs:GetRuns(paragraph)))
+            builder:Append(ParagraphXml(layout, marks + runs:GetRuns(paragraph)))
         end
         return false
+    end
+
+    /*
+        A paragraph's w:spacing for the space before and after and the line
+        spacing its format sets, or nothing if it sets none. Line spacing is
+        written in 240ths of a line, so double spacing is 480.
+
+        Attribute: Parameter format The paragraph's or heading's format.
+        Attribute: Returns The XML, or "".
+    */
+    private action SpacingXml(BlockFormat format) returns text
+        text attributes = ""
+        if format:HasSpaceBefore()
+            attributes = attributes + xml:Attribute(word:ATTRIBUTE_SPACE_BEFORE, "" + Twips(format:GetSpaceBefore()))
+        end
+        if format:HasSpaceAfter()
+            attributes = attributes + xml:Attribute(word:ATTRIBUTE_SPACE_AFTER, "" + Twips(format:GetSpaceAfter()))
+        end
+        if format:GetLineSpacing() > 0
+            integer line = cast(integer, format:GetLineSpacing() * word:LINE_PARTS + ROUNDING_HALF)
+            attributes = attributes + xml:Attribute(word:ATTRIBUTE_LINE, "" + line) + xml:Attribute(word:ATTRIBUTE_LINE_RULE, word:VALUE_AUTOMATIC)
+        end
+        if attributes:IsEmpty()
+            return ""
+        end
+        return xml:EmptyTag(word:ELEMENT_SPACING, attributes)
+    end
+
+    /*
+        A paragraph's w:ind with a left indent, its place's (such as a
+        list's) plus its format's own, and its format's first line indent,
+        or nothing if it has none.
+
+        Attribute: Parameter left The left indent in twips, or NO_LEFT_INDENT.
+        Attribute: Parameter format The paragraph's or heading's format.
+        Attribute: Returns The XML, or "".
+    */
+    private action IndentationXml(integer left, BlockFormat format) returns text
+        text attributes = ""
+        integer leftTwips = left
+        if format:GetLeftIndent() not= 0
+            if leftTwips = NO_LEFT_INDENT
+                leftTwips = 0
+            end
+            leftTwips = leftTwips + Twips(format:GetLeftIndent())
+        end
+        if leftTwips not= NO_LEFT_INDENT
+            attributes = attributes + xml:Attribute(word:ATTRIBUTE_LEFT, "" + leftTwips)
+        end
+        if format:GetFirstLineIndent() > 0
+            attributes = attributes + xml:Attribute(word:ATTRIBUTE_FIRST_LINE, "" + Twips(format:GetFirstLineIndent()))
+        end
+        if attributes:IsEmpty()
+            return ""
+        end
+        return xml:EmptyTag(word:ELEMENT_INDENTATION, attributes)
+    end
+
+    /*
+        Returns a length in points as whole twips.
+
+        Attribute: Parameter points The length, in points.
+        Attribute: Returns The length in twips.
+    */
+    private action Twips(number points) returns integer
+        return cast(integer, points * word:TWIPS_PER_POINT + ROUNDING_HALF)
     end
 
     /*
@@ -806,7 +889,7 @@ class WordBlockWriter is DocumentBlockListener
                 if own:IsEmpty()
                     own = justification
                 end
-                builder:Append(ParagraphXml(own, runs:GetRuns(child)))
+                builder:Append(ParagraphXml(own, Bookmarks(paragraph) + runs:GetRuns(paragraph)))
             else
                 child:Walk(me)
             end

@@ -5,6 +5,7 @@ use Libraries.Containers.HashTable
 use Libraries.Containers.Array
 use Libraries.Game.GameStateManager
 use Libraries.Game.Graphics.Glyph
+use Libraries.Game.Graphics.ShapedText
 use Libraries.Game.Graphics.Color
 use Libraries.System.Properties
 use Libraries.Containers.Iterator
@@ -549,6 +550,112 @@ Attribute: Example
     action GetGlyph(text character) returns Glyph
         FontManager manager = gameStateManager:GetFontManager()
         Glyph glyph = manager:GetGlyph(me, character)
+        glyph:color = color
+        return glyph
+    end
+
+    /*
+    This action shapes a text: it finds the glyphs this font draws for it,
+    in the order they are drawn, and where each one goes. Shaping is what
+    makes text in many of the world's writing systems come out right: it
+    joins Arabic letters, forms Devanagari conjuncts, places accents and
+    other marks on their letters, applies the font's ligatures, and puts
+    right-to-left text in the order it is drawn. The direction, script and
+    language are guessed from the text. Draw the glyphs with
+    GetGlyphByNumber.
+
+    Attribute: Parameter value The text to shape.
+    Attribute: Returns The glyphs for the text, left to right, with where each one goes.
+    Attribute: Example
+
+        use Libraries.Game.Graphics.Font
+        use Libraries.Game.Graphics.ShapedText
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Font font
+                font:LoadFont("Arial")
+                ShapedText shaped = font:Shape("Hello")
+                output "Hello shapes into " + shaped:GetSize() + " glyphs"
+            end
+        end
+    */
+    action Shape(text value) returns ShapedText
+        ShapedText directions
+        return Shape(value, directions:GUESS_DIRECTION, "", "")
+    end
+
+    /*
+    This action shapes a text with a direction, a language and font
+    features, instead of guessing them. A language changes how some
+    letters look: Serbian and Russian draw some Cyrillic letters
+    differently, for example, when the font has both forms.
+
+    Attribute: Parameter value The text to shape.
+    Attribute: Parameter direction ShapedText's GUESS_DIRECTION, LEFT_TO_RIGHT or RIGHT_TO_LEFT.
+    Attribute: Parameter language A language tag such as "ar" or "hi", or "" to guess from the text.
+    Attribute: Parameter features Font features separated by commas, such as "-liga,-calt" to turn ligatures off, or "" for the font's defaults.
+    Attribute: Returns The glyphs for the text, left to right, with where each one goes.
+    Attribute: Example
+
+        use Libraries.Game.Graphics.Font
+        use Libraries.Game.Graphics.ShapedText
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Font font
+                font:LoadFont("Arial")
+                ShapedText shaped
+                shaped = font:Shape("office", shaped:LEFT_TO_RIGHT, "en", "-liga")
+                output "Without ligatures, office shapes into " + shaped:GetSize() + " glyphs"
+            end
+        end
+    */
+    action Shape(text value, integer direction, text language, text features) returns ShapedText
+        FontManager manager = gameStateManager:GetFontManager()
+        return manager:Shape(me, value, direction, language, features)
+    end
+
+    /*
+    This action returns a glyph by this font's number for it, from a
+    ShapedGlyph. Fonts number their glyphs in their own way, so use a number
+    only with the font that shaped it.
+
+    Attribute: Parameter glyphNumber The font's number for the glyph.
+    Attribute: Returns The glyph, with its image.
+    Attribute: Example
+
+        use Libraries.Game.Graphics.Font
+        use Libraries.Game.Graphics.Glyph
+        use Libraries.Game.Graphics.ShapedText
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Font font
+                font:LoadFont("Arial")
+                ShapedText shaped = font:Shape("Hello")
+                Glyph first = font:GetGlyphByNumber(shaped:GetGlyph(0):GetGlyphNumber())
+            end
+        end
+    */
+    action GetGlyphByNumber(integer glyphNumber) returns Glyph
+        FontManager manager = gameStateManager:GetFontManager()
+        Glyph glyph = manager:GetGlyphByNumber(me, glyphNumber)
         glyph:color = color
         return glyph
     end

@@ -61,6 +61,8 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
 	};
 
 	this.DisposeNative = function () {
+		// The shaper holds a reference to the face, so it goes first.
+		Module.cwrap('DisposeShaperC', null, [])();
 		var DisposeC = Module.cwrap('DisposeC', null, null);
 		DisposeC();
 	};
@@ -266,6 +268,112 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
 
     		return glyph;
     	};
+
+	// Shapes a text with HarfBuzz into a ShapedText: the font's glyphs for
+	// it, left to right, with each one's advance and offset in pixels. The
+	// browser has one FreeType face for every font, so the shaper is made
+	// again each time, for the face loaded now.
+	this.ShapeNative$quorum_text$quorum_integer$quorum_text$quorum_text = function (value, direction, language, features) {
+		var GLYPH_SIZE = 6;
+		var UNITS_PER_PIXEL = 64.0;
+		this.SetSizeNative$quorum_integer(this.me_.GetSize());
+		Module.cwrap('DisposeShaperC', null, [])();
+		if (Module.cwrap('CreateShaperC', 'number', [])() != 0)
+			throw new Error("HarfBuzz could not shape text with this font.");
+
+		var shapeC = Module.cwrap('ShapeC', 'number', ['number', 'number', 'number', 'number', 'number', 'string', 'string', 'number', 'number']);
+		var textPointer = Module._malloc(Math.max(value.length, 1) * 2);
+		// UTF-16 units, low byte first, as WebAssembly stores them. The build
+		// exports only HEAPU8 and getValue from the heap.
+		for (var i = 0; i < value.length; i++) {
+			var unit = value.charCodeAt(i);
+			Module.HEAPU8[textPointer + i * 2] = unit & 0xFF;
+			Module.HEAPU8[textPointer + i * 2 + 1] = unit >> 8;
+		}
+
+		var room = value.length * 2 + 16;
+		var resultPointer = Module._malloc(room * GLYPH_SIZE * 4);
+		var count = shapeC(textPointer, value.length, 0, value.length, direction, language, features, resultPointer, room * GLYPH_SIZE);
+		if (count < 0) {
+			Module._free(resultPointer);
+			room = -count;
+			resultPointer = Module._malloc(room * GLYPH_SIZE * 4);
+			count = shapeC(textPointer, value.length, 0, value.length, direction, language, features, resultPointer, room * GLYPH_SIZE);
+		}
+
+		var shaped = new quorum_Libraries_Game_Graphics_ShapedText_();
+		shaped.SetText$quorum_text(value);
+		for (var g = 0; g < count; g++) {
+			var at = resultPointer + g * GLYPH_SIZE * 4;
+			shaped.AddGlyph$quorum_integer$quorum_integer$quorum_number$quorum_number$quorum_number$quorum_number(
+				Module.getValue(at, 'i32'), Module.getValue(at + 4, 'i32'),
+				Module.getValue(at + 8, 'i32') / UNITS_PER_PIXEL, Module.getValue(at + 12, 'i32') / UNITS_PER_PIXEL,
+				Module.getValue(at + 16, 'i32') / UNITS_PER_PIXEL, Module.getValue(at + 20, 'i32') / UNITS_PER_PIXEL);
+		}
+		Module._free(textPointer);
+		Module._free(resultPointer);
+		return shaped;
+	};
+
+	// A glyph by its number from ShapeNative, with its image as a texture: a
+	// signed distance field if bordered. A glyph with no image, such as a
+	// space, has no texture.
+	this.GetGlyphByNumberNative$quorum_integer$quorum_boolean = function (glyphNumber, bordered) {
+		var glyph = new quorum_Libraries_Game_Graphics_Glyph_();
+		this.SetSizeNative$quorum_integer(this.me_.GetSize());
+		var loadGlyph = Module.cwrap(bordered ? 'loadSDFGlyphC' : 'loadGlyphC', 'number', ['number']);
+		if (loadGlyph(glyphNumber) == 1)
+			console.log('Error loading glyph.');
+
+		// Glyph metrics: 7 numbers of 4 bytes, as getBitmapDataC writes them.
+		var offset = Module._malloc(28);
+		Module.cwrap('getBitmapDataC', 'number', ['number'])(offset);
+		var bitmapData = [];
+		for (var i = 0; i < 7; i++)
+			bitmapData[i] = Module.getValue(offset + i * 4, 'i32');
+		Module._free(offset);
+
+		var width = bitmapData[3];
+		var rows = bitmapData[2];
+		if (width > 0 && rows > 0) {
+			var size = Math.abs(bitmapData[6]) * rows;
+			var dataPointer = Module._malloc(size);
+			Module.cwrap('getBitmapC', null, ['number', 'number'])(dataPointer, size);
+			var bitmapBuffer = new Uint8Array(Module.HEAPU8.buffer, dataPointer, size);
+
+			var rgbaBuffer = new Uint8Array(size * 4);
+			for (var j = 0; j < rgbaBuffer.length; j += 4) {
+				rgbaBuffer[j] = 255;
+				rgbaBuffer[j + 1] = 255;
+				rgbaBuffer[j + 2] = 255;
+				rgbaBuffer[j + 3] = bitmapBuffer[j / 4];
+			}
+			Module._free(dataPointer);
+
+			var pixmap = new quorum_Libraries_Game_Graphics_PixelMap_();
+			var format = new quorum_Libraries_Game_Graphics_Format_();
+			format.SetValue$quorum_integer(format.Get_Libraries_Game_Graphics_Format__RGBA8888_());
+			pixmap.plugin_.LoadFromByteBuffer(rgbaBuffer, width, rows, format);
+
+			var texture = new quorum_Libraries_Game_Graphics_Texture_();
+			texture.LoadFromPixelMap$quorum_Libraries_Game_Graphics_PixelMap(pixmap);
+			var c = new quorum_Libraries_Game_Graphics_Color_();
+			c.SetColor$quorum_number$quorum_number$quorum_number$quorum_number(color.GetRed(), color.GetGreen(), color.GetBlue(), color.GetAlpha());
+			texture.plugin_.fontColor = c;
+
+			var region = new quorum_Libraries_Game_Graphics_TextureRegion_();
+			region.LoadTextureRegion$quorum_Libraries_Game_Graphics_Texture(texture);
+			glyph.texture = region;
+		} else {
+			glyph.texture = null;
+		}
+
+		glyph.Set_Libraries_Game_Graphics_Glyph__horizontalAdvance_(bitmapData[4] >> 6);
+		glyph.Set_Libraries_Game_Graphics_Glyph__verticalAdvance_(bitmapData[5] >> 6);
+		glyph.Set_Libraries_Game_Graphics_Glyph__lengthToGlyph_(bitmapData[0]);
+		glyph.Set_Libraries_Game_Graphics_Glyph__heightFromBaseLine_(bitmapData[1]);
+		return glyph;
+	};
 
 	this.GetKerning$quorum_text$quorum_text = function (currentCharacter, nextCharacter) {
 		var GetKerningC = Module.cwrap('GetKerningC', 'number', ['number', 'number']);

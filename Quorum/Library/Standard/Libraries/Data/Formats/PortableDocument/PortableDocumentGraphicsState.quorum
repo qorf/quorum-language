@@ -9,7 +9,9 @@ use Libraries.Game.Graphics.Color
     PortableDocumentGraphicsState is the part of a PDF page's graphics
     state that PortableDocumentContentReader follows while reading a
     content stream: the current transformation matrix, the fill and stroke
-    colors, the line width, the dash pattern and the text rendering mode.
+    colors, the line width, the dash pattern, and the text state: the
+    font and its size, the rendering mode, the leading, the character and
+    word spacing, the horizontal scaling and the rise (ISO 32000-1, 9.3.1).
     The q operator saves a copy and Q brings it back (ISO 32000-1, 8.4).
 
     The matrix is the standard library's Affine2. A PDF matrix is written
@@ -45,6 +47,11 @@ class PortableDocumentGraphicsState
         Colors are opaque: the content reader doesn't follow transparency.
     */
     constant number OPAQUE = 1
+    /*
+        A new graphics state's horizontal scaling: 100 percent, the glyphs'
+        normal width (ISO 32000-1, 9.3.4).
+    */
+    constant number NORMAL_SCALING = 100
 
     /*
         The current transformation matrix, from the coordinates the content
@@ -56,6 +63,26 @@ class PortableDocumentGraphicsState
     number lineWidth = DEFAULT_LINE_WIDTH
     Array<number> dashes
     integer renderMode = FILL_RENDER_MODE
+    /*
+        The text state's leading (TL), word spacing (Tw) and character
+        spacing (Tc), all 0 in a new graphics state (ISO 32000-1, 9.3.1,
+        Table 104).
+    */
+    number leading = 0
+    number wordSpacing = 0
+    number characterSpacing = 0
+    /*
+        The text state's horizontal scaling (Tz), in percent, and its rise
+        (Ts) (ISO 32000-1, 9.3.4 and 9.3.7).
+    */
+    number horizontalScaling = NORMAL_SCALING
+    number rise = 0
+    /*
+        The text state's font and size (Tf), or undefined before Tf
+        (ISO 32000-1, 9.3.1).
+    */
+    PortableDocumentTextFont font = undefined
+    number fontSize = 0
     Math math
 
     on create
@@ -76,6 +103,12 @@ class PortableDocumentGraphicsState
         copy:SetLineWidth(lineWidth)
         copy:SetDashes(dashes)
         copy:SetRenderMode(renderMode)
+        copy:SetLeading(leading)
+        copy:SetWordSpacing(wordSpacing)
+        copy:SetCharacterSpacing(characterSpacing)
+        copy:SetHorizontalScaling(horizontalScaling)
+        copy:SetRise(rise)
+        copy:SetFont(font, fontSize)
         return copy
     end
 
@@ -227,5 +260,176 @@ class PortableDocumentGraphicsState
     */
     action IsTextHidden returns boolean
         return renderMode = HIDDEN_RENDER_MODE
+    end
+
+    /*
+        Returns the leading: how far T*, ' and the double quote move down to
+        the next line, in unscaled text space units (ISO 32000-1, 9.3.5).
+
+        Attribute: Returns The leading.
+    */
+    action GetLeading returns number
+        return leading
+    end
+
+    /*
+        Sets the leading, as the TL and TD operators do.
+
+        Attribute: Parameter distance The distance between baselines.
+    */
+    action SetLeading(number distance)
+        leading = distance
+    end
+
+    /*
+        Returns the word spacing: space added after each single-byte space
+        character, in unscaled text space units (ISO 32000-1, 9.3.3).
+
+        Attribute: Returns The word spacing.
+    */
+    action GetWordSpacing returns number
+        return wordSpacing
+    end
+
+    /*
+        Sets the word spacing, as the Tw and double quote operators do.
+
+        Attribute: Parameter spacing The word spacing.
+    */
+    action SetWordSpacing(number spacing)
+        wordSpacing = spacing
+    end
+
+    /*
+        Returns the character spacing: space added after each glyph, in
+        unscaled text space units (ISO 32000-1, 9.3.2).
+
+        Attribute: Returns The character spacing.
+    */
+    action GetCharacterSpacing returns number
+        return characterSpacing
+    end
+
+    /*
+        Sets the character spacing, as the Tc and double quote operators do.
+
+        Attribute: Parameter spacing The character spacing.
+    */
+    action SetCharacterSpacing(number spacing)
+        characterSpacing = spacing
+    end
+
+    /*
+        Returns the horizontal scaling, in percent: how much glyph widths,
+        and so the text position's advance, are stretched (ISO 32000-1,
+        9.3.4).
+
+        Attribute: Returns The scaling, 100 for none.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentGraphicsState
+
+        PortableDocumentGraphicsState state
+        output state:GetHorizontalScaling()
+    */
+    action GetHorizontalScaling returns number
+        return horizontalScaling
+    end
+
+    /*
+        Sets the horizontal scaling, as the Tz operator does.
+
+        Attribute: Parameter percent The scaling, in percent.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentGraphicsState
+
+        PortableDocumentGraphicsState state
+        state:SetHorizontalScaling(50)
+    */
+    action SetHorizontalScaling(number percent)
+        horizontalScaling = percent
+    end
+
+    /*
+        Returns the text rise: how far above the baseline glyphs are drawn,
+        in unscaled text space units, without moving the text position
+        (ISO 32000-1, 9.3.7).
+
+        Attribute: Returns The rise.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentGraphicsState
+
+        PortableDocumentGraphicsState state
+        output state:GetRise()
+    */
+    action GetRise returns number
+        return rise
+    end
+
+    /*
+        Sets the text rise, as the Ts operator does.
+
+        Attribute: Parameter distance The rise; negative values lower the text.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentGraphicsState
+
+        PortableDocumentGraphicsState state
+        state:SetRise(5)
+    */
+    action SetRise(number distance)
+        rise = distance
+    end
+
+    /*
+        Returns the text font, as Tf sets it.
+
+        Attribute: Returns The font, or undefined before any Tf.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentGraphicsState
+
+        PortableDocumentGraphicsState state
+        output state:GetFont() = undefined
+    */
+    action GetFont returns PortableDocumentTextFont
+        return font
+    end
+
+    /*
+        Returns the text font size, in unscaled text space units.
+
+        Attribute: Returns The size, 0 before any Tf.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentGraphicsState
+
+        PortableDocumentGraphicsState state
+        output state:GetFontSize()
+    */
+    action GetFontSize returns number
+        return fontSize
+    end
+
+    /*
+        Sets the text font and its size, as the Tf operator does. The font
+        is shared with copies, not copied.
+
+        Attribute: Parameter textFont The font, or undefined.
+        Attribute: Parameter size The size.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentGraphicsState
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentTextFont
+
+        PortableDocumentGraphicsState state
+        PortableDocumentTextFont font
+        state:SetFont(font, 12)
+    */
+    action SetFont(PortableDocumentTextFont textFont, number size)
+        font = textFont
+        fontSize = size
     end
 end

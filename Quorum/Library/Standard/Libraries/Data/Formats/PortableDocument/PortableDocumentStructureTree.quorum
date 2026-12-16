@@ -28,6 +28,7 @@ class PortableDocumentStructureTree is PortableDocumentStructureNode
     PortableDocumentValue dictionary = undefined
     PortableDocumentConstants pdf
     HashTable<integer, PortableDocumentContentReader> pageContent
+    integer pageCount = 0
 
     /*
         Tells a listener about the tree: calls EnterStructureTree, walks the
@@ -77,13 +78,33 @@ class PortableDocumentStructureTree is PortableDocumentStructureNode
         PortableDocumentContentReader:GetDrawing).
 
         Attribute: Parameter pageNumber The page, counting from 1.
-        Attribute: Returns The page's content, or undefined if the tree was read without content or the page holds no marked content.
+        Attribute: Returns The page's content, or undefined if the tree was read without content.
     */
     action GetPageContent(integer pageNumber) returns PortableDocumentContentReader
         if pageContent:HasKey(pageNumber)
             return pageContent:GetValue(pageNumber)
         end
         return undefined
+    end
+
+    /*
+        Returns how many pages the file has, if the tree was read with
+        content.
+
+        Attribute: Returns The count, or 0.
+    */
+    action GetPageCount returns integer
+        return pageCount
+    end
+
+    /*
+        Sets how many pages the file has. PortableDocumentStructureReader
+        calls this.
+
+        Attribute: Parameter count The count.
+    */
+    action SetPageCount(integer count)
+        pageCount = count
     end
 
     /*

@@ -16,6 +16,8 @@ use Libraries.Interface.Controls.Support.TextLayoutBlock
     Containers push their element, so the elements inside them nest: a list
     is an L holding an LI for each item, with an Lbl for the marker and an
     LBody for the content; a footnote is a Note with an Lbl for its number.
+    A paragraph's or heading's format is written as layout attributes
+    (TextAlign, SpaceBefore, SpaceAfter, StartIndent and TextIndent).
 
     Attribute: Example
     use Libraries.Data.Documents.Document
@@ -148,6 +150,7 @@ class TaggedDocumentLayoutBuilder is DocumentLayoutBuilder
     */
     action EnterHeading(Heading heading) returns boolean
         PortableDocumentElement element = NewElement(constants:ROLE_HEADING + heading:GetLevel(), Owner())
+        AddLayoutAttributes(element, heading:GetFormat())
         integer start = BlockCount()
         boolean walk = parent:DocumentLayoutBuilder:EnterHeading(heading)
         Tag(start, element)
@@ -168,6 +171,9 @@ class TaggedDocumentLayoutBuilder is DocumentLayoutBuilder
     */
     action EnterParagraph(Paragraph paragraph) returns boolean
         PortableDocumentElement element = NewElement(constants:ROLE_PARAGRAPH, Owner())
+        if not paragraph:HoldsOnlyPicture()
+            AddLayoutAttributes(element, paragraph:GetFormat())
+        end
         integer start = BlockCount()
         boolean walk = parent:DocumentLayoutBuilder:EnterParagraph(paragraph)
         Tag(start, element)
@@ -176,6 +182,61 @@ class TaggedDocumentLayoutBuilder is DocumentLayoutBuilder
             block:SetLineSpacing(1)
         end
         return walk
+    end
+
+    /*
+        Gives a paragraph's or heading's element the layout attributes its
+        format sets (ISO 32000-1, 14.8.5.4): TextAlign, SpaceBefore,
+        SpaceAfter, StartIndent and TextIndent, in points, so a reader can
+        set the block the same way. A format that sets none adds nothing.
+        Line spacing isn't written: LineHeight is a length, not a multiple
+        of the font size, and readers measure it from the lines.
+
+        Attribute: Parameter element The element.
+        Attribute: Parameter format The block's format.
+    */
+    private action AddLayoutAttributes(PortableDocumentElement element, BlockFormat format)
+        text attributes = ""
+        text alignment = AlignmentName(format:GetAlignment())
+        if not alignment:IsEmpty()
+            attributes = attributes + " " + objects:Entry(pdf:KEY_TEXT_ALIGN, objects:Name(alignment))
+        end
+        if format:HasSpaceBefore()
+            attributes = attributes + " " + objects:Entry(pdf:KEY_SPACE_BEFORE, "" + format:GetSpaceBefore())
+        end
+        if format:HasSpaceAfter()
+            attributes = attributes + " " + objects:Entry(pdf:KEY_SPACE_AFTER, "" + format:GetSpaceAfter())
+        end
+        if format:GetLeftIndent() not= 0
+            attributes = attributes + " " + objects:Entry(pdf:KEY_START_INDENT, "" + format:GetLeftIndent())
+        end
+        if format:GetFirstLineIndent() not= 0
+            attributes = attributes + " " + objects:Entry(pdf:KEY_TEXT_INDENT, "" + format:GetFirstLineIndent())
+        end
+        if attributes:IsEmpty()
+            return now
+        end
+        element:AddEntries(objects:Entry(pdf:KEY_ATTRIBUTES, "<< " + objects:Entry(pdf:KEY_ATTRIBUTE_OWNER, objects:Name(pdf:NAME_LAYOUT_OWNER)) + attributes + " >>"))
+    end
+
+    /*
+        Returns the TextAlign value for an alignment.
+
+        Attribute: Parameter alignment A RichTextConstants alignment.
+        Attribute: Returns Start, Center, End or Justify, or an empty text
+        for ALIGN_NONE.
+    */
+    private action AlignmentName(integer alignment) returns text
+        if alignment = constants:ALIGN_LEFT
+            return pdf:NAME_ALIGN_START
+        elseif alignment = constants:ALIGN_CENTER
+            return pdf:NAME_ALIGN_CENTER
+        elseif alignment = constants:ALIGN_RIGHT
+            return pdf:NAME_ALIGN_END
+        elseif alignment = constants:ALIGN_JUSTIFY
+            return pdf:NAME_ALIGN_JUSTIFY
+        end
+        return ""
     end
 
     /*

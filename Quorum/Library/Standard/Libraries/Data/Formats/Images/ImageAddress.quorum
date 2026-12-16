@@ -1,12 +1,11 @@
 package Libraries.Data.Formats.Images
 
 use Libraries.Containers.ByteArray
-use Libraries.Language.Support.TextBuilder
 use Libraries.Data.Documents.Image
 use Libraries.Data.Formats.Images.ImageHeader
 use Libraries.System.File
 use Libraries.System.BinaryFileWriter
-use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.Base64
 
 /*
     ImageAddress gives a picture that holds only bytes, as every picture
@@ -39,11 +38,8 @@ use Libraries.Data.Formats.BinaryConstants
     output addresses:GetAddress(picture)
 */
 class ImageAddress
-    BinaryConstants binaryConstants
-    constant text DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    constant text PADDING = "="
+    Base64 base64
     constant text DEFAULT_MEDIA_TYPE = "image/png"
-    constant integer DIGIT_VALUES = 64
     constant text PICTURE_NAME = "picture"
 
     File pictureFolder = undefined
@@ -104,45 +100,7 @@ class ImageAddress
         if mediaType:IsEmpty()
             mediaType = DEFAULT_MEDIA_TYPE
         end
-        return "data:" + mediaType + ";base64," + ToBase64(bytes)
-    end
-
-    /*
-        Returns bytes as Base64 text, with = padding.
-
-        Attribute: Parameter bytes The bytes.
-        Attribute: Returns The text.
-    */
-    action ToBase64(ByteArray bytes) returns text
-        TextBuilder builder
-        integer size = bytes:GetSize()
-        integer i = 0
-        repeat while i < size
-            integer first = bytes:GetUnsigned(i)
-            integer second = 0
-            integer third = 0
-            if i + 1 < size
-                second = bytes:GetUnsigned(i + 1)
-            end
-            if i + 2 < size
-                third = bytes:GetUnsigned(i + 2)
-            end
-            integer group = (first * binaryConstants:BYTE_VALUES + second) * binaryConstants:BYTE_VALUES + third
-            builder:Append(DIGITS:GetCharacter(group / (DIGIT_VALUES * DIGIT_VALUES * DIGIT_VALUES)))
-            builder:Append(DIGITS:GetCharacter((group / (DIGIT_VALUES * DIGIT_VALUES)) mod DIGIT_VALUES))
-            if i + 1 < size
-                builder:Append(DIGITS:GetCharacter((group / DIGIT_VALUES) mod DIGIT_VALUES))
-            else
-                builder:Append(PADDING)
-            end
-            if i + 2 < size
-                builder:Append(DIGITS:GetCharacter(group mod DIGIT_VALUES))
-            else
-                builder:Append(PADDING)
-            end
-            i = i + 3
-        end
-        return builder:ToText()
+        return "data:" + mediaType + ";base64," + base64:Encode(bytes)
     end
 
     /*
