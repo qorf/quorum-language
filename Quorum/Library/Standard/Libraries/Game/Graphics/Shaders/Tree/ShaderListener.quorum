@@ -16,6 +16,7 @@ use Libraries.Game.Graphics.Shaders.Tree.Declarations.PassNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.StageOutputNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.ResourceNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.BufferNode
+use Libraries.Game.Graphics.Shaders.Tree.Declarations.GeometryLayoutNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.RunValuesNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.WorkGroupSizeNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.VariableNode
@@ -26,10 +27,13 @@ use Libraries.Game.Graphics.Shaders.Tree.Statements.RepeatNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.BreakNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.ContinueNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.ReturnNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.EmitVertexNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.EndPrimitiveNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.DiscardNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.CallStatementNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.RawCodeNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.BufferElementNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.InputPassNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.BufferLengthNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.NumberLiteralNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.IntegerLiteralNode
@@ -508,6 +512,37 @@ class ShaderListener is ConceptListener, ShaderVisitor
     end
 
     /*
+    This action calls EnterGeometryLayout or ExitGeometryLayout, as the walk enters or leaves the node.
+    Don't override it.
+    Attribute: Parameter node The node.
+    */
+    action VisitGeometryLayout(GeometryLayoutNode node)
+        if IsEntering()
+            EnterGeometryLayout(node)
+        else
+            ExitGeometryLayout(node)
+        end
+    end
+
+    /*
+    This action is called when the walk enters a GeometryLayoutNode, before its
+    children. By default it calls Enter.
+    Attribute: Parameter node The node.
+    */
+    action EnterGeometryLayout(GeometryLayoutNode node)
+        Enter(node)
+    end
+
+    /*
+    This action is called when the walk leaves a GeometryLayoutNode, after its
+    children. By default it calls Exit.
+    Attribute: Parameter node The node.
+    */
+    action ExitGeometryLayout(GeometryLayoutNode node)
+        Exit(node)
+    end
+
+    /*
     This action calls EnterRunValues or ExitRunValues, as the walk enters or leaves the node.
     Don't override it.
     Attribute: Parameter node The node.
@@ -818,6 +853,68 @@ class ShaderListener is ConceptListener, ShaderVisitor
     end
 
     /*
+    This action calls EnterEmitVertex or ExitEmitVertex, as the walk enters or leaves the node.
+    Don't override it.
+    Attribute: Parameter node The node.
+    */
+    action VisitEmitVertex(EmitVertexNode node)
+        if IsEntering()
+            EnterEmitVertex(node)
+        else
+            ExitEmitVertex(node)
+        end
+    end
+
+    /*
+    This action is called when the walk enters a EmitVertexNode, before its
+    children. By default it calls Enter.
+    Attribute: Parameter node The node.
+    */
+    action EnterEmitVertex(EmitVertexNode node)
+        Enter(node)
+    end
+
+    /*
+    This action is called when the walk leaves a EmitVertexNode, after its
+    children. By default it calls Exit.
+    Attribute: Parameter node The node.
+    */
+    action ExitEmitVertex(EmitVertexNode node)
+        Exit(node)
+    end
+
+    /*
+    This action calls EnterEndPrimitive or ExitEndPrimitive, as the walk enters or leaves the node.
+    Don't override it.
+    Attribute: Parameter node The node.
+    */
+    action VisitEndPrimitive(EndPrimitiveNode node)
+        if IsEntering()
+            EnterEndPrimitive(node)
+        else
+            ExitEndPrimitive(node)
+        end
+    end
+
+    /*
+    This action is called when the walk enters a EndPrimitiveNode, before its
+    children. By default it calls Enter.
+    Attribute: Parameter node The node.
+    */
+    action EnterEndPrimitive(EndPrimitiveNode node)
+        Enter(node)
+    end
+
+    /*
+    This action is called when the walk leaves a EndPrimitiveNode, after its
+    children. By default it calls Exit.
+    Attribute: Parameter node The node.
+    */
+    action ExitEndPrimitive(EndPrimitiveNode node)
+        Exit(node)
+    end
+
+    /*
     This action calls EnterDiscard or ExitDiscard, as the walk enters or leaves the node.
     Don't override it.
     Attribute: Parameter node The node.
@@ -938,6 +1035,37 @@ class ShaderListener is ConceptListener, ShaderVisitor
     Attribute: Parameter node The node.
     */
     action ExitBufferElement(BufferElementNode node)
+        Exit(node)
+    end
+
+    /*
+    This action calls EnterInputPass or ExitInputPass, as the walk enters or leaves the node.
+    Don't override it.
+    Attribute: Parameter node The node.
+    */
+    action VisitInputPass(InputPassNode node)
+        if IsEntering()
+            EnterInputPass(node)
+        else
+            ExitInputPass(node)
+        end
+    end
+
+    /*
+    This action is called when the walk enters a InputPassNode, before its
+    children. By default it calls Enter.
+    Attribute: Parameter node The node.
+    */
+    action EnterInputPass(InputPassNode node)
+        Enter(node)
+    end
+
+    /*
+    This action is called when the walk leaves a InputPassNode, after its
+    children. By default it calls Exit.
+    Attribute: Parameter node The node.
+    */
+    action ExitInputPass(InputPassNode node)
         Exit(node)
     end
 

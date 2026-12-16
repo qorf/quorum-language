@@ -16,6 +16,7 @@ use Libraries.Game.Graphics.Shaders.Tree.Declarations.PassNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.StageOutputNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.ResourceNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.BufferNode
+use Libraries.Game.Graphics.Shaders.Tree.Declarations.GeometryLayoutNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.RunValuesNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.WorkGroupSizeNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.VariableNode
@@ -26,10 +27,13 @@ use Libraries.Game.Graphics.Shaders.Tree.Statements.RepeatNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.BreakNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.ContinueNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.ReturnNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.EmitVertexNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.EndPrimitiveNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.DiscardNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.CallStatementNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.RawCodeNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.BufferElementNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.InputPassNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.BufferLengthNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.NumberLiteralNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.IntegerLiteralNode
@@ -145,7 +149,7 @@ class ShaderVisitor is ConceptVisitor
 
     /*
     This action is called by the AcceptShader action of a PassNode.
-    The node: a value the vertex stage passes to the fragment stage. The same declaration appears in both stages.
+    The node: a value one stage passes to the next. The same declaration appears in both stages. A geometry stage reads its input passes once for each corner of its input primitive.
     Attribute: Parameter node The node.
     */
     blueprint action VisitPass(PassNode node)
@@ -170,6 +174,13 @@ class ShaderVisitor is ConceptVisitor
     Attribute: Parameter node The node.
     */
     blueprint action VisitBuffer(BufferNode node)
+
+    /*
+    This action is called by the AcceptShader action of a GeometryLayoutNode.
+    The node: what a geometry stage receives and emits: its primitives, the most vertices one run emits, and how many times it runs per primitive.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitGeometryLayout(GeometryLayoutNode node)
 
     /*
     This action is called by the AcceptShader action of a RunValuesNode.
@@ -242,6 +253,20 @@ class ShaderVisitor is ConceptVisitor
     blueprint action VisitReturn(ReturnNode node)
 
     /*
+    This action is called by the AcceptShader action of a EmitVertexNode.
+    The node: emits a vertex from a geometry stage, at the position child 0, before the camera. Passes the stage never sets are copied from the input corner child 1.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitEmitVertex(EmitVertexNode node)
+
+    /*
+    This action is called by the AcceptShader action of a EndPrimitiveNode.
+    The node: ends the strip a geometry stage is emitting, so the next vertex starts a new one.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitEndPrimitive(EndPrimitiveNode node)
+
+    /*
     This action is called by the AcceptShader action of a DiscardNode.
     The node: draws nothing for this pixel. Fragment stage only.
     Attribute: Parameter node The node.
@@ -268,6 +293,13 @@ class ShaderVisitor is ConceptVisitor
     Attribute: Parameter node The node.
     */
     blueprint action VisitBufferElement(BufferElementNode node)
+
+    /*
+    This action is called by the AcceptShader action of a InputPassNode.
+    The node: reads a value the vertex stage passed for one corner of a geometry stage's input primitive, the corner child 0. Its type is the pass's type.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitInputPass(InputPassNode node)
 
     /*
     This action is called by the AcceptShader action of a BufferLengthNode.

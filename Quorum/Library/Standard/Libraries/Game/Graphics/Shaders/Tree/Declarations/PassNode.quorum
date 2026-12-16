@@ -5,7 +5,7 @@ use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
 use Libraries.Game.Graphics.Shaders.Tree.ShaderVisitor
 
 /*
-The PassNode class is a node of a shader tree, "Pass". A value the vertex stage passes to the fragment stage. The same declaration appears in both stages.
+The PassNode class is a node of a shader tree, "Pass". A value one stage passes to the next. The same declaration appears in both stages. A geometry stage reads its input passes once for each corner of its input primitive.
 */
 class PassNode is ShaderNode
     text passName = ""
@@ -13,10 +13,12 @@ class PassNode is ShaderNode
     integer location = -1
     boolean flat = false
     boolean textureTableOnly = false
+    boolean perCorner = false
+    boolean filledFromCorner = false
 
     on create
         SetName("Pass")
-        SetDescription("A value the vertex stage passes to the fragment stage. The same declaration appears in both stages.")
+        SetDescription("A value one stage passes to the next. The same declaration appears in both stages. A geometry stage reads its input passes once for each corner of its input primitive.")
     end
 
     action AcceptShader(ShaderVisitor visitor)
@@ -31,6 +33,8 @@ class PassNode is ShaderNode
         copy:SetLocation(location)
         copy:SetFlat(flat)
         copy:SetTextureTableOnly(textureTableOnly)
+        copy:SetPerCorner(perCorner)
+        copy:SetFilledFromCorner(filledFromCorner)
         return copy
     end
 
@@ -110,6 +114,34 @@ class PassNode is ShaderNode
     */
     action SetTextureTableOnly(boolean newValue)
         textureTableOnly = newValue
+    end
+
+    /*
+    True for a geometry stage's input pass, which holds one value for each corner.
+    */
+    action IsPerCorner returns boolean
+        return perCorner
+    end
+
+    /*
+    This action sets: true for a geometry stage's input pass, which holds one value for each corner.
+    */
+    action SetPerCorner(boolean newValue)
+        perCorner = newValue
+    end
+
+    /*
+    True for a geometry stage's output pass that its statements never set, so each emitted vertex copies it from an input corner.
+    */
+    action IsFilledFromCorner returns boolean
+        return filledFromCorner
+    end
+
+    /*
+    This action sets: true for a geometry stage's output pass that its statements never set, so each emitted vertex copies it from an input corner.
+    */
+    action SetFilledFromCorner(boolean newValue)
+        filledFromCorner = newValue
     end
 
 end

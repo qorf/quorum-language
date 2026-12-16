@@ -11,6 +11,7 @@ use Libraries.Game.Graphics.Shaders.Generation.ShaderDefinitionCompiler
 use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
 use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
 use Libraries.Game.Graphics.Shaders.Definitions.InputKind
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
 use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
 use Libraries.Game.Graphics.Shaders.Building.ShaderCompositeBuilder
 
@@ -47,8 +48,19 @@ ShaderProgram program = shader:Compile()
 class ShaderDefinition is ShaderCompositeBuilder
     // A compute shader's work group: 64 work items across unless set.
     public constant integer DEFAULT_WORK_GROUP_SIZE = 64
+    // What every graphics card with a geometry stage allows: vertices
+    // emitted by one run, components across those vertices (each vertex's
+    // position and passes), and runs per primitive.
+    public constant integer MAXIMUM_GEOMETRY_VERTICES = 256
+    public constant integer MAXIMUM_GEOMETRY_COMPONENTS = 1024
+    public constant integer MAXIMUM_GEOMETRY_INVOCATIONS = 32
 
     ShaderKind kinds
+    ShaderPrimitive primitives
+    integer geometryInput = primitives:TRIANGLES
+    integer geometryOutput = 0
+    integer geometryMaximumVertices = 0
+    integer geometryInvocations = 1
     ShaderValueType elementTypes
     integer workGroupSizeX = DEFAULT_WORK_GROUP_SIZE
     integer workGroupSizeY = 1
@@ -263,6 +275,112 @@ class ShaderDefinition is ShaderCompositeBuilder
             direction = direction + 1
         end
         return ""
+    end
+
+    /*
+    This action sets the primitive a geometry stage receives. A Drawable2D
+    shader draws triangles, so TRIANGLES, the default, is the only choice
+    so far.
+    Attribute: Parameter primitive A ShaderPrimitive constant.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Shadowed")
+    shader:SetGeometryInput(primitives:TRIANGLES)
+    */
+    action SetGeometryInput(integer primitive)
+        if primitive not= primitives:TRIANGLES
+            alert("The shader " + name + "'s geometry stage can't receive " + primitives:GetName(primitive) + ": a Drawable2D shader draws triangles, so its geometry stage receives TRIANGLES.")
+        end
+        geometryInput = primitive
+        Changed()
+    end
+
+    /*
+    This action returns the primitive a geometry stage receives.
+    Attribute: Returns A ShaderPrimitive constant.
+    */
+    action GetGeometryInput returns integer
+        return geometryInput
+    end
+
+    /*
+    This action sets what a geometry stage emits: strips of triangles,
+    strips of lines or points, and the most vertices one run of it emits.
+    A geometry stage must say this before it emits a vertex. Every
+    graphics card with a geometry stage allows at least 256 vertices.
+    Attribute: Parameter primitive TRIANGLE_STRIP, LINE_STRIP or POINTS, from ShaderPrimitive.
+    Attribute: Parameter maximumVertices The most vertices one run emits, from 1 to 256.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Shadowed")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 6)
+    */
+    action SetGeometryOutput(integer primitive, integer maximumVertices)
+        if primitive not= primitives:TRIANGLE_STRIP and primitive not= primitives:LINE_STRIP and primitive not= primitives:POINTS
+            alert("The shader " + name + "'s geometry stage can emit a triangle strip, a line strip or points, but not " + primitives:GetName(primitive) + ".")
+        end
+        if maximumVertices < 1 or maximumVertices > MAXIMUM_GEOMETRY_VERTICES
+            alert("The shader " + name + "'s geometry stage can emit from 1 to " + MAXIMUM_GEOMETRY_VERTICES + " vertices in one run, the most every graphics card allows, but it was given " + maximumVertices + ".")
+        end
+        geometryOutput = primitive
+        geometryMaximumVertices = maximumVertices
+        Changed()
+    end
+
+    /*
+    This action returns the primitive a geometry stage emits.
+    Attribute: Returns A ShaderPrimitive constant, or 0 if SetGeometryOutput hasn't been called.
+    */
+    action GetGeometryOutput returns integer
+        return geometryOutput
+    end
+
+    /*
+    This action returns the most vertices one run of the geometry stage
+    emits. The builder checks it before a geometry stage emits a vertex.
+    Attribute: Returns The count, or 0 if SetGeometryOutput hasn't been called.
+    */
+    action GetGeometryMaximumVertices returns integer
+        return geometryMaximumVertices
+    end
+
+    /*
+    This action sets how many times the geometry stage runs for each
+    primitive it receives. Each run reads its number with Invocation.
+    Attribute: Parameter count The runs, from 1 (the default) to 32.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+
+    ShaderDefinition shader
+    shader:SetName("Copies")
+    shader:SetGeometryInvocations(3)
+    */
+    action SetGeometryInvocations(integer count)
+        if count < 1 or count > MAXIMUM_GEOMETRY_INVOCATIONS
+            alert("The shader " + name + "'s geometry stage can run from 1 to " + MAXIMUM_GEOMETRY_INVOCATIONS + " times for each primitive, the most every graphics card allows, but it was given " + count + ".")
+        end
+        geometryInvocations = count
+        Changed()
+    end
+
+    /*
+    This action returns how many times the geometry stage runs for each
+    primitive.
+    Attribute: Returns The runs.
+    */
+    action GetGeometryInvocations returns integer
+        return geometryInvocations
     end
 
     /*

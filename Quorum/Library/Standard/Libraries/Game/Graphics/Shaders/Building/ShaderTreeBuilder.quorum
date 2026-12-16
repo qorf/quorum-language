@@ -95,6 +95,16 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     end
 
     /*
+    This action returns the most vertices one run of a geometry stage
+    emits, or 0 if that hasn't been set. ShaderDefinition gives its own,
+    set with SetGeometryOutput.
+    Attribute: Returns The count.
+    */
+    action GetGeometryMaximumVertices returns integer
+        return 0
+    end
+
+    /*
     This action returns a declared input, or undefined. ShaderDefinition
     gives its own.
     */
@@ -244,6 +254,33 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     */
     action Compute
         StartStage(stages:COMPUTE)
+    end
+
+    /*
+    This action makes the statements that follow part of the geometry
+    stage of a Drawable2D shader. The stage is optional: it runs once for
+    each triangle the vertex stage made, reads the triangle's corners, and
+    emits the vertices the fragment stage colors. Say what it emits with
+    SetGeometryOutput first. Not every graphics card has a geometry stage:
+    OpenGL ES and WebGL don't, nor do some Vulkan cards.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression corner = shader:Repeat("corner", 0, 3)
+    shader:EmitInputVertex(corner)
+    shader:End()
+    shader:EndPrimitive()
+    */
+    action Geometry
+        StartStage(stages:GEOMETRY)
     end
 
     /*
@@ -1312,10 +1349,442 @@ class ShaderTreeBuilder is ShaderOperationBuilder
         return declaration
     end
 
-    // The item's texture and its color exist only for a drawn item.
+    // The item's texture and its color exist only for a drawn item, and
+    // aren't read in its geometry stage.
     private action CheckDrawn(text actionName)
         if stage = stages:COMPUTE
             Fail(actionName + " reads the drawn item's texture, but a compute shader draws no item.")
+        end
+        if stage = stages:GEOMETRY
+            Fail(actionName + " reads the item's texture, which the geometry stage can't do: read it in the fragment stage, after Fragment().")
+        end
+    end
+
+    /*
+    This action reads how many corners the geometry stage's input
+    primitive has, an Integer: 3 for a triangle.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression corners = shader:InputCount()
+    */
+    action InputCount returns ShaderExpression
+        return Provided(providedValues:INPUT_COUNT, "InputCount")
+    end
+
+    /*
+    This action reads the input triangle's index in the draw, an Integer,
+    in the geometry stage.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression triangle = shader:Primitive()
+    */
+    action Primitive returns ShaderExpression
+        return Provided(providedValues:PRIMITIVE, "Primitive")
+    end
+
+    /*
+    This action reads which run of the geometry stage this is, an Integer
+    from 0, when SetGeometryInvocations makes it run several times for
+    each triangle.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression run = shader:Invocation()
+    */
+    action Invocation returns ShaderExpression
+        return Provided(providedValues:INVOCATION, "Invocation")
+    end
+
+    /*
+    This action reads which of a rectangular item's two triangles the
+    geometry stage has, an Integer, 0 or 1. Drawable2D draws a rectangle as
+    two triangles, so effects on the item's outline can tell its outer
+    edges from the diagonal between them.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression half = shader:TriangleOfItem()
+    */
+    action TriangleOfItem returns ShaderExpression
+        return Provided(providedValues:TRIANGLE_OF_ITEM, "TriangleOfItem")
+    end
+
+    /*
+    This action reads the position the vertex stage gave a corner of the
+    input triangle, a Vector4, before the camera: in the item's own pixels,
+    as Position is in the vertex stage.
+    Attribute: Parameter corner The corner, an Integer from 0 up to InputCount.
+    Attribute: Returns The position.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression first = shader:InputPosition(shader:Integer(0))
+    */
+    action InputPosition(ShaderExpression corner) returns ShaderExpression
+        return CornerValue(stages:POSITION_NAME, types:Vector(4), corner, "InputPosition")
+    end
+
+    /*
+    This action reads the position the vertex stage gave a corner of the
+    input triangle, before the camera.
+    Attribute: Parameter corner The corner, from 0 up to InputCount.
+    Attribute: Returns The position, a Vector4.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression first = shader:InputPosition(0)
+    */
+    action InputPosition(integer corner) returns ShaderExpression
+        return InputPosition(Integer(corner))
+    end
+
+    /*
+    This action reads the vertex color, which includes the item's color,
+    of a corner of the input triangle, a Vector4.
+    Attribute: Parameter corner The corner, an Integer from 0 up to InputCount.
+    Attribute: Returns The color.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression color = shader:InputColor(shader:Integer(0))
+    */
+    action InputColor(ShaderExpression corner) returns ShaderExpression
+        return CornerValue(stages:COLOR_NAME, types:Vector(4), corner, "InputColor")
+    end
+
+    /*
+    This action reads the vertex color of a corner of the input triangle.
+    Attribute: Parameter corner The corner, from 0 up to InputCount.
+    Attribute: Returns The color, a Vector4.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression color = shader:InputColor(0)
+    */
+    action InputColor(integer corner) returns ShaderExpression
+        return InputColor(Integer(corner))
+    end
+
+    /*
+    This action reads the texture coordinates of a corner of the input
+    triangle, a Vector2.
+    Attribute: Parameter corner The corner, an Integer from 0 up to InputCount.
+    Attribute: Returns The coordinates.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression coordinates = shader:InputTextureCoordinates(shader:Integer(0))
+    */
+    action InputTextureCoordinates(ShaderExpression corner) returns ShaderExpression
+        return CornerValue(stages:TEXTURE_COORDINATES_NAME, types:Vector(2), corner, "InputTextureCoordinates")
+    end
+
+    /*
+    This action reads the texture coordinates of a corner of the input
+    triangle.
+    Attribute: Parameter corner The corner, from 0 up to InputCount.
+    Attribute: Returns The coordinates, a Vector2.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression coordinates = shader:InputTextureCoordinates(0)
+    */
+    action InputTextureCoordinates(integer corner) returns ShaderExpression
+        return InputTextureCoordinates(Integer(corner))
+    end
+
+    // A value the vertex stage passed for a corner, read in the geometry stage.
+    private action CornerValue(text passName, ShaderType type, ShaderExpression corner, text actionName) returns ShaderExpression
+        CheckGeometry(actionName, "reads a corner of the geometry stage's input triangle")
+        return Reference(factory:InputPass(passName, TakeOfType(corner, types:Integer(), actionName), type))
+    end
+
+    private action CheckGeometry(text actionName, text what)
+        if stage not= stages:GEOMETRY
+            Fail(actionName + " " + what + ", so it goes in the geometry stage, after Geometry().")
+        end
+    end
+
+    /*
+    This action sets the vertex color the next vertex the geometry stage
+    emits passes to the fragment stage. Without it, each vertex copies the
+    color of the corner EmitVertex names.
+    Attribute: Parameter color The color, a Vector4.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    shader:SetVertexColor(shader:Vector(0, 0, 0, 0.5))
+    */
+    action SetVertexColor(ShaderExpression color)
+        SetPass(stages:COLOR_NAME, types:Vector(4), color, "SetVertexColor")
+    end
+
+    /*
+    This action sets the texture coordinates the next vertex the geometry
+    stage emits passes to the fragment stage. Without it, each vertex
+    copies the coordinates of the corner EmitVertex names.
+    Attribute: Parameter coordinates The coordinates, a Vector2.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    shader:SetTextureCoordinates(shader:Vector(0.5, 0.5))
+    */
+    action SetTextureCoordinates(ShaderExpression coordinates)
+        SetPass(stages:TEXTURE_COORDINATES_NAME, types:Vector(2), coordinates, "SetTextureCoordinates")
+    end
+
+    private action SetPass(text passName, ShaderType type, ShaderExpression value, text actionName)
+        CheckGeometry(actionName, "sets what the next emitted vertex passes on")
+        ShaderNode valueNode = TakeOfType(value, type, actionName)
+        AddStatement(factory:Assign(factory:PassRead(passName, type), valueNode))
+    end
+
+    /*
+    This action emits a vertex from the geometry stage, at a position
+    before the camera, in the item's own pixels. Its color and texture
+    coordinates are the last SetVertexColor and SetTextureCoordinates
+    gave, or the first corner's if the stage never sets them. In a 2D
+    shader, vertices emitted over the item, such as a shadow, can cover
+    part of it: see EmitVertex with a corner.
+    Attribute: Parameter position The position, a Vector4.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    shader:EmitVertex(shader:Add(shader:InputPosition(0), shader:Vector(4, -4, 0, 0)))
+    */
+    action EmitVertex(ShaderExpression position)
+        EmitVertex(position, Integer(0))
+    end
+
+    /*
+    This action emits a vertex from the geometry stage, at a position
+    before the camera. What the stage never sets, such as the texture
+    coordinates when only SetVertexColor is used, is copied from an input
+    corner, so a moved copy of a corner keeps its texture.
+
+    In a 2D shader, what covers what depends on the order things are drawn
+    in, not on depth. The geometry stage runs once for each of the item's
+    triangles, in order, and a rectangle is two triangles that meet on the
+    diagonal from its bottom-left to its top-right corner, the top-left
+    triangle first. So a shadow emitted before each triangle, offset down
+    and to the right, is covered by the item, but one offset up and to the
+    left darkens a band of the item along that diagonal, because the
+    second triangle's shadow is drawn over the first triangle. A polygon
+    or a rotated item splits differently. To keep an item whole, offset
+    toward the lower right, or draw the shadow as its own item before it,
+    as the library's DropShadowView does. This is a limit of 2D drawing:
+    3D shaders draw with a depth buffer, so a shadow behind an object
+    stays behind it whatever the order.
+    Attribute: Parameter position The position, a Vector4.
+    Attribute: Parameter corner The input corner to copy from, an Integer.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression corner = shader:Repeat("corner", 0, 3)
+    shader:SetVertexColor(shader:Vector(0, 0, 0, 0.5))
+    shader:EmitVertex(shader:Add(shader:InputPosition(corner), shader:Vector(4, -4, 0, 0)), corner)
+    shader:End()
+    shader:EndPrimitive()
+    */
+    action EmitVertex(ShaderExpression position, ShaderExpression corner)
+        CheckGeometry("EmitVertex", "emits a vertex")
+        CheckGeometryOutput("EmitVertex")
+        ShaderNode positionNode = TakeOfType(position, types:Vector(4), "EmitVertex")
+        AddStatement(factory:EmitVertex(positionNode, TakeOfType(corner, types:Integer(), "EmitVertex"), false))
+    end
+
+    /*
+    This action emits a corner of the input triangle as it is: its
+    position, color and texture coordinates.
+    Attribute: Parameter corner The corner, an Integer from 0 up to InputCount.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression corner = shader:Repeat("corner", 0, 3)
+    shader:EmitInputVertex(corner)
+    shader:End()
+    shader:EndPrimitive()
+    */
+    action EmitInputVertex(ShaderExpression corner)
+        CheckGeometry("EmitInputVertex", "emits a vertex")
+        CheckGeometryOutput("EmitInputVertex")
+        ShaderNode cornerNode = TakeOfType(corner, types:Integer(), "EmitInputVertex")
+        ShaderNode position = factory:InputPass(stages:POSITION_NAME, cast(ShaderNode, cornerNode:CopyTree()), types:Vector(4))
+        AddStatement(factory:EmitVertex(position, cornerNode, true))
+    end
+
+    /*
+    This action emits a corner of the input triangle as it is.
+    Attribute: Parameter corner The corner, from 0 up to InputCount.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    shader:EmitInputVertex(0)
+    shader:EmitInputVertex(1)
+    shader:EmitInputVertex(2)
+    shader:EndPrimitive()
+    */
+    action EmitInputVertex(integer corner)
+        EmitInputVertex(Integer(corner))
+    end
+
+    /*
+    This action ends the strip the geometry stage is emitting, so the next
+    vertex starts a new one.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderPrimitive primitives
+    shader:SetName("Example")
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    shader:EmitInputVertex(0)
+    shader:EmitInputVertex(1)
+    shader:EmitInputVertex(2)
+    shader:EndPrimitive()
+    */
+    action EndPrimitive
+        CheckGeometry("EndPrimitive", "ends a strip of emitted vertices")
+        AddStatement(factory:EndPrimitive())
+    end
+
+    private action CheckGeometryOutput(text actionName)
+        if GetGeometryMaximumVertices() < 1
+            Fail(actionName + " emits a vertex, but the geometry stage hasn't said what it emits. Call SetGeometryOutput first, with the primitive and the most vertices one run emits.")
         end
     end
 

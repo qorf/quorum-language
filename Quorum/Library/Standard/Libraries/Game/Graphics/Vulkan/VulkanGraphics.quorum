@@ -1211,6 +1211,23 @@ boolean success = swapchain:Create(device, surface, info)
     action GetPhysicalDevice returns VulkanPhysicalDevice
         return physicalDevice
     end
+
+    /*
+    This action returns the shader stages that read the 2D camera: the
+    vertex stage, and the geometry stage when the graphics card has one,
+    since a generated 2D shader's geometry stage transforms the vertices it
+    emits. The 2D painter's descriptor set layout and each 2D pipeline's
+    use the same stages, so they stay compatible.
+    Attribute: Returns The stages, as VulkanConstants shader stage bits.
+    */
+    action GetCameraStages2D returns integer
+        VulkanConstants constants
+        integer cameraStages = constants:SHADER_STAGE_VERTEX_BIT
+        if physicalDevice not= undefined and physicalDevice:GetFeatures():HasGeometryShader()
+            cameraStages = cameraStages + constants:SHADER_STAGE_GEOMETRY_BIT
+        end
+        return cameraStages
+    end
     
     action GetPhysicalDeviceLimits returns VulkanPhysicalDeviceLimits
         if physicalDevice = undefined

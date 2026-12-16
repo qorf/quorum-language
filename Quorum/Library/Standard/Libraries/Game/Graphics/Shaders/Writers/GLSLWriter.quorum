@@ -6,6 +6,7 @@ use Libraries.Containers.Array
 use Libraries.Containers.HashTable
 use Libraries.Containers.AbstractConceptTree.ConceptTreeWalker
 use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
 use Libraries.Game.Graphics.Shaders.Generation.BackendKind
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
 use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
@@ -63,6 +64,8 @@ class GLSLWriter is ShaderListener
     constant integer LOGICAL_OR = 13
     constant integer SELECTION = 15
     constant integer STATEMENT = 99
+    // Drawable2D draws each rectangular item as two triangles.
+    constant integer TRIANGLES_PER_ITEM = 2
 
     BackendKind backends
     ShaderStage stages
@@ -78,6 +81,13 @@ class GLSLWriter is ShaderListener
     Array<integer> precedences
     HashTable<text, StageInputNode> stageInputs
     HashTable<text, PassNode> passes
+    // A geometry stage's input passes, one value per corner, by pass name.
+    HashTable<text, PassNode> cornerPasses
+    // A geometry stage's output passes, in order, and those each emitted
+    // vertex copies from a corner because the stage never sets them.
+    Array<PassNode> outputPasses
+    Array<PassNode> filledPasses
+    ShaderPrimitive primitives
     HashTable<text, StageOutputNode> stageOutputs
     HashTable<text, boolean> reserved
     boolean usesItemTexture = false
@@ -301,6 +311,9 @@ class GLSLWriter is ShaderListener
         stage = node:GetStage()
         stageInputs:Empty()
         passes:Empty()
+        cornerPasses:Empty()
+        outputPasses:Empty()
+        filledPasses:Empty()
         stageOutputs:Empty()
         usesItemTexture = false
     end
@@ -405,20 +418,100 @@ class GLSLWriter is ShaderListener
     end
 
     action ExitPass(PassNode node)
-        passes:Add(node:GetPassName(), node)
+        if node:IsPerCorner()
+            cornerPasses:Add(node:GetPassName(), node)
+        else
+            passes:Add(node:GetPassName(), node)
+        end
         if node:IsTextureTableOnly() and not HasTextureTable()
             Push("", STATEMENT)
             return now
+        end
+        if stage = stages:GEOMETRY and not node:IsPerCorner()
+            outputPasses:Add(node)
+            if node:IsFilledFromCorner()
+                filledPasses:Add(node)
+            end
         end
         text flat = ""
         if node:IsFlat()
             flat = "flat "
         end
         text direction = "in "
-        if WritesPasses()
+        if WritesPasses() and not node:IsPerCorner()
             direction = "out "
         end
-        Push(Location(node:GetLocation()) + flat + direction + GetTypeName(node:GetShaderType()) + " " + node:GetBindingName() + ";", STATEMENT)
+        // A geometry stage reads an input pass as an array, one value per corner.
+        text corners = ""
+        if node:IsPerCorner()
+            corners = "[]"
+        end
+        Push(Location(node:GetLocation()) + flat + direction + GetTypeName(node:GetShaderType()) + " " + node:GetBindingName() + corners + ";", STATEMENT)
+    end
+
+    // layout(triangles) in;
+    // layout(triangle_strip, max_vertices = 6) out;
+    action ExitGeometryLayout(GeometryLayoutNode node)
+        text invocations = ""
+        if node:GetInvocations() > 1
+            invocations = ", invocations = " + node:GetInvocations()
+        end
+        Push("layout(" + GetPrimitiveName(node:GetInputPrimitive()) + invocations + ") in;" + lf
+            + "layout(" + GetPrimitiveName(node:GetOutputPrimitive()) + ", max_vertices = " + node:GetMaximumVertices() + ") out;", STATEMENT)
+    end
+
+    // A primitive's name in a geometry stage's layout.
+    private action GetPrimitiveName(integer primitive) returns text
+        if primitive = primitives:POINTS
+            return "points"
+        elseif primitive = primitives:LINES
+            return "lines"
+        elseif primitive = primitives:TRIANGLES
+            return "triangles"
+        elseif primitive = primitives:LINE_STRIP
+            return "line_strip"
+        elseif primitive = primitives:TRIANGLE_STRIP
+            return "triangle_strip"
+        end
+        alert("GLSLWriter doesn't know the primitive " + primitive + ".")
+        return ""
+    end
+
+    action ExitInputPass(InputPassNode node)
+        text corner = PopWithin(SELECTION)
+        Push(GetCornerPass(node:GetPassName()):GetBindingName() + "[" + corner + "]", PRIMARY)
+    end
+
+    private action GetCornerPass(text name) returns PassNode
+        if not cornerPasses:HasKey(name)
+            alert("The " + stages:GetName(stage) + " stage has no input pass named " + name + ".")
+        end
+        return cornerPasses:GetValue(name)
+    end
+
+    // Copies passes from the corner (all of them, or those the stage
+    // never sets), transforms the position by the camera, and emits the
+    // vertex.
+    action ExitEmitVertex(EmitVertexNode node)
+        text corner = PopWithin(SELECTION)
+        text position = PopWithin(MULTIPLICATIVE - 1)
+        Array<PassNode> copied = filledPasses
+        if node:IsCopyingAll()
+            copied = outputPasses
+        end
+        text result = ""
+        integer i = 0
+        repeat while i < copied:GetSize()
+            PassNode pass = copied:Get(i)
+            result = result + pass:GetBindingName() + " = " + GetCornerPass(pass:GetPassName()):GetBindingName() + "[" + corner + "];" + lf
+            i = i + 1
+        end
+        result = result + GetOutputName(stages:CLIP_POSITION_NAME) + " = " + GetCameraName() + " * " + position + ";" + lf + "EmitVertex();"
+        Push(result, STATEMENT)
+    end
+
+    action ExitEndPrimitive(EndPrimitiveNode node)
+        Push("EndPrimitive();", STATEMENT)
     end
 
     action ExitWorkGroupSize(WorkGroupSizeNode node)
@@ -704,9 +797,18 @@ class GLSLWriter is ShaderListener
         return slot
     end
 
+    // Where a stage reads a moved input: the vertex data in the vertex
+    // stage, the first corner's pass in a geometry stage (every corner of
+    // an item holds the same value), and the pass in the fragment stage.
     private action GetStoredName(InputSlot slot) returns text
         if ReadsVertexInputs()
             return slot:GetAttributeName()
+        end
+        if stage = stages:GEOMETRY
+            return GetCornerPass(slot:GetVaryingName()):GetBindingName() + "[0]"
+        end
+        if passes:HasKey(slot:GetVaryingName())
+            return passes:GetValue(slot:GetVaryingName()):GetBindingName()
         end
         return slot:GetVaryingName()
     end
@@ -718,9 +820,10 @@ class GLSLWriter is ShaderListener
     end
 
     // The stage being written sets its passes for the next stage, rather
-    // than reading them: the vertex stage.
+    // than reading them: the vertex stage, and a geometry stage, which also
+    // reads the vertex stage's passes for each corner.
     private action WritesPasses returns boolean
-        return stage = stages:VERTEX
+        return stage = stages:VERTEX or stage = stages:GEOMETRY
     end
 
     action ExitStageInputRead(StageInputReadNode node)
@@ -741,13 +844,16 @@ class GLSLWriter is ShaderListener
         Push(GetOutputName(node:GetOutputName()), PRIMARY)
     end
 
+    private action GetCameraName returns text
+        if HasTextureTable()
+            return "camera.projectionViewMatrix"
+        end
+        return layout:PROJECTION_UNIFORM
+    end
+
     action ExitResourceRead(ResourceReadNode node)
         if node:GetResource() = resources:CAMERA
-            if HasTextureTable()
-                Push("camera.projectionViewMatrix", PRIMARY)
-            else
-                Push(layout:PROJECTION_UNIFORM, PRIMARY)
-            end
+            Push(GetCameraName(), PRIMARY)
         elseif node:GetResource() = resources:ITEM_TEXTURE
             if HasTextureTable()
                 Push("nonuniformEXT(sampler2D(globalTextures[" + GetPassOrInput(stages:TEXTURE_INDEX_NAME) + "], immutableSampler))", PRIMARY)
@@ -794,6 +900,14 @@ class GLSLWriter is ShaderListener
             Push("ivec3(gl_NumWorkGroups)", PRIMARY)
         elseif providedValue = providedValues:RUN_SIZE
             Push(layout:RUN_BLOCK + "." + layout:RUN_SIZE_MEMBER, PRIMARY)
+        elseif providedValue = providedValues:INPUT_COUNT
+            Push("gl_in.length()", PRIMARY)
+        elseif providedValue = providedValues:PRIMITIVE
+            Push("gl_PrimitiveIDIn", PRIMARY)
+        elseif providedValue = providedValues:INVOCATION
+            Push("gl_InvocationID", PRIMARY)
+        elseif providedValue = providedValues:TRIANGLE_OF_ITEM
+            Push("gl_PrimitiveIDIn % " + TRIANGLES_PER_ITEM, MULTIPLICATIVE)
         else
             alert("GLSLWriter doesn't know the provided value " + providedValue + ".")
         end

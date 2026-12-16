@@ -13,6 +13,7 @@ use Libraries.Game.Graphics.Shaders.Features.GraphicsFeatures
 use Libraries.Game.Graphics.Shaders.Generation.BackendKind
 use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
 use Libraries.Game.Graphics.Shaders.Tree.Statements.RawCodeNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.AssignNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.all
 
 /*
@@ -49,6 +50,8 @@ class ShaderFeatureCollector is ShaderListener
     boolean rawWithoutGLSL = false
     boolean rawWithoutWGSL = false
     boolean samplesTextures = false
+    // The passes a Set gives a value, such as a geometry stage's vertex color.
+    HashTable<text, boolean> passesSet
 
     /*
     This action adds what a tree, or a part of one, uses to what has been
@@ -148,6 +151,24 @@ class ShaderFeatureCollector is ShaderListener
             result:Add("it has code written only in WGSL")
         end
         return result
+    end
+
+    /*
+    This action says whether a Set gives a pass a value, as a geometry
+    stage does with SetVertexColor before it emits a vertex.
+    Attribute: Parameter passName The pass's name.
+    Attribute: Returns True if the pass is set.
+    */
+    action SetsPass(text passName) returns boolean
+        return passesSet:HasKey(passName)
+    end
+
+    action ExitAssign(AssignNode node)
+        ShaderNode target = node:GetTarget()
+        if target is PassReadNode
+            PassReadNode read = cast(PassReadNode, target)
+            passesSet:Set(read:GetPassName(), true)
+        end
     end
 
     action ExitProvidedValue(ProvidedValueNode node)

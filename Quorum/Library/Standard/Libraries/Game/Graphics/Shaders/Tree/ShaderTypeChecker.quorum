@@ -307,6 +307,34 @@ class ShaderTypeChecker is ShaderListener
         end
     end
 
+    action ExitInputPass(InputPassNode node)
+        Exit(node)
+        CheckGeometryStage(node, "A corner of the geometry stage's input can only be read in the geometry stage.")
+    end
+
+    action ExitEmitVertex(EmitVertexNode node)
+        ShaderType position = node:GetPosition():GetShaderType()
+        if position = undefined or not position:IsSameAs(types:Vector(4))
+            Problem(node, "An emitted vertex's position is a Vector4, but this is a " + TypeName(position) + ".")
+        end
+        ShaderType corner = node:GetCorner():GetShaderType()
+        if corner = undefined or not corner:IsInteger()
+            Problem(node, "The corner an emitted vertex copies from is an Integer, but this is a " + TypeName(corner) + ".")
+        end
+        CheckGeometryStage(node, "A vertex can only be emitted in the geometry stage.")
+    end
+
+    action ExitEndPrimitive(EndPrimitiveNode node)
+        CheckGeometryStage(node, "A strip can only be ended in the geometry stage.")
+    end
+
+    // Corners, emitted vertices and strips belong to geometry stages.
+    private action CheckGeometryStage(ShaderNode node, text problem)
+        if stages:IsStage(stage) and stage not= stages:GEOMETRY
+            Problem(node, problem)
+        end
+    end
+
     action ExitBufferElement(BufferElementNode node)
         Exit(node)
         CheckBufferStage(node)

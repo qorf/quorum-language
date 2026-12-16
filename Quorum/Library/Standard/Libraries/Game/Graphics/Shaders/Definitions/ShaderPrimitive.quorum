@@ -1,0 +1,103 @@
+package Libraries.Game.Graphics.Shaders.Definitions
+
+/*
+The ShaderPrimitive class lists the shapes a geometry stage receives and
+emits: points, lines and triangles, and strips of lines and triangles. A
+Drawable2D shader's geometry stage receives TRIANGLES, and emits
+TRIANGLE_STRIP, LINE_STRIP or POINTS.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+
+ShaderDefinition shader
+ShaderPrimitive primitives
+shader:SetName("Shadowed")
+shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 6)
+output primitives:GetName(primitives:TRIANGLE_STRIP)
+*/
+shared class ShaderPrimitive
+    public constant integer POINTS = 1
+    public constant integer LINES = 2
+    public constant integer TRIANGLES = 3
+    public constant integer LINE_STRIP = 4
+    public constant integer TRIANGLE_STRIP = 5
+    public constant integer LINE_CORNERS = 2
+    public constant integer TRIANGLE_CORNERS = 3
+
+    /*
+    This action returns the readable name of a primitive, for messages.
+    Attribute: Parameter primitive A ShaderPrimitive constant.
+    Attribute: Returns Its name, such as "triangle strip".
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+
+    ShaderPrimitive primitives
+    output primitives:GetName(primitives:LINE_STRIP)
+    */
+    action GetName(integer primitive) returns text
+        if primitive = POINTS
+            return "points"
+        elseif primitive = LINES
+            return "lines"
+        elseif primitive = TRIANGLES
+            return "triangles"
+        elseif primitive = LINE_STRIP
+            return "line strip"
+        elseif primitive = TRIANGLE_STRIP
+            return "triangle strip"
+        end
+        return "unknown"
+    end
+
+    /*
+    This action returns the key a primitive is saved with in a shader
+    graph file.
+    Attribute: Parameter primitive A ShaderPrimitive constant.
+    Attribute: Returns Its key, such as "triangleStrip", or "" if it isn't one.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+
+    ShaderPrimitive primitives
+    output primitives:GetKey(primitives:TRIANGLE_STRIP)
+    */
+    action GetKey(integer primitive) returns text
+        if primitive = POINTS
+            return "points"
+        elseif primitive = LINES
+            return "lines"
+        elseif primitive = TRIANGLES
+            return "triangles"
+        elseif primitive = LINE_STRIP
+            return "lineStrip"
+        elseif primitive = TRIANGLE_STRIP
+            return "triangleStrip"
+        end
+        return ""
+    end
+
+    /*
+    This action returns how many corners one primitive of a kind has: 1 for
+    points, 2 for lines and 3 for triangles. A strip is counted as its
+    single primitives.
+    Attribute: Parameter primitive A ShaderPrimitive constant.
+    Attribute: Returns The corners.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+
+    ShaderPrimitive primitives
+    output primitives:GetCornerCount(primitives:TRIANGLES)
+    */
+    action GetCornerCount(integer primitive) returns integer
+        if primitive = POINTS
+            return 1
+        elseif primitive = LINES or primitive = LINE_STRIP
+            return LINE_CORNERS
+        end
+        return TRIANGLE_CORNERS
+    end
+end

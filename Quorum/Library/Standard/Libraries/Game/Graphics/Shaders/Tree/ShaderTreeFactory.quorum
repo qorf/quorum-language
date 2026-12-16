@@ -198,6 +198,80 @@ class ShaderTreeFactory
     end
 
     /*
+    This action declares a geometry stage's input pass: the value the
+    vertex stage passed for each corner of the input primitive.
+    Attribute: Parameter name The pass's name in the tree.
+    Attribute: Parameter bindingName The vertex stage's name for it in the generated code.
+    Attribute: Parameter location Its location, where a language needs one, or -1.
+    Attribute: Parameter type The type of each corner's value.
+    Attribute: Parameter flat True if it is the same across a shape instead of blended.
+    Attribute: Parameter textureTableOnly True if it exists only where items' textures come from a texture table.
+    Attribute: Returns The node.
+    */
+    action CornerPass(text name, text bindingName, integer location, ShaderType type, boolean flat, boolean textureTableOnly) returns ShaderNode
+        PassNode node = cast(PassNode, Pass(name, bindingName, location, type, flat, textureTableOnly))
+        node:SetPerCorner(true)
+        return node
+    end
+
+    /*
+    This action declares what a geometry stage receives and emits.
+    Attribute: Parameter inputPrimitive The primitive it receives, a ShaderPrimitive constant.
+    Attribute: Parameter outputPrimitive The primitive it emits, a ShaderPrimitive constant.
+    Attribute: Parameter maximumVertices The most vertices one run emits.
+    Attribute: Parameter invocations How many times it runs for each primitive.
+    Attribute: Returns The node.
+    */
+    action GeometryLayout(integer inputPrimitive, integer outputPrimitive, integer maximumVertices, integer invocations) returns ShaderNode
+        GeometryLayoutNode node
+        node:SetInputPrimitive(inputPrimitive)
+        node:SetOutputPrimitive(outputPrimitive)
+        node:SetMaximumVertices(maximumVertices)
+        node:SetInvocations(invocations)
+        return node
+    end
+
+    /*
+    This action reads the value the vertex stage passed for one corner of
+    a geometry stage's input primitive.
+    Attribute: Parameter name The pass's name.
+    Attribute: Parameter corner The corner, an Integer.
+    Attribute: Parameter type The pass's type.
+    Attribute: Returns The node.
+    */
+    action InputPass(text name, ShaderNode corner, ShaderType type) returns ShaderNode
+        InputPassNode node
+        node:SetPassName(name)
+        node:Add(corner)
+        node:SetShaderType(type)
+        return node
+    end
+
+    /*
+    This action emits a vertex from a geometry stage.
+    Attribute: Parameter position Its position before the camera, a Vector4.
+    Attribute: Parameter corner The input corner that passes are copied from, an Integer.
+    Attribute: Parameter copyingAll True to copy every pass from the corner, false to copy only those the stage never sets.
+    Attribute: Returns The node.
+    */
+    action EmitVertex(ShaderNode position, ShaderNode corner, boolean copyingAll) returns ShaderNode
+        EmitVertexNode node
+        node:Add(position)
+        node:Add(corner)
+        node:SetCopyingAll(copyingAll)
+        return node
+    end
+
+    /*
+    This action ends the strip a geometry stage is emitting.
+    Attribute: Returns The node.
+    */
+    action EndPrimitive returns ShaderNode
+        EndPrimitiveNode node
+        return node
+    end
+
+    /*
     This action declares a stage output.
     Attribute: Parameter name The output's name in the tree.
     Attribute: Parameter bindingName Its name in the generated code, or "" for a built-in output.

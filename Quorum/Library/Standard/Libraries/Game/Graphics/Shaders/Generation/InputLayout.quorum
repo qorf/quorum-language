@@ -26,6 +26,12 @@ class InputLayout
     public constant text COLOR_PASS = "v_color"
     public constant text TEXTURE_COORDINATES_PASS = "v_texCoords"
     public constant text TEXTURE_INDEX_PASS = "v_textureIndex"
+    // With a geometry stage, the vertex stage passes each corner's position
+    // before the camera, and the geometry stage's passes to the fragment
+    // stage start with g_ instead of v_.
+    public constant text POSITION_PASS = "v_position"
+    public constant text VERTEX_PASS_PREFIX = "v_"
+    public constant text GEOMETRY_PASS_PREFIX = "g_"
     public constant text COLOR_OUTPUT = "outputColor"
 
     public constant integer POSITION_LOCATION = 0
@@ -127,6 +133,36 @@ class InputLayout
     */
     action GetSlots returns Array<InputSlot>
         return slots
+    end
+
+    /*
+    This action returns the name a geometry stage gives a pass it sends to
+    the fragment stage: the vertex stage's name, with g_ in place of v_.
+    Attribute: Parameter vertexName The vertex stage's name for the pass, such as v_color.
+    Attribute: Returns The geometry stage's name, such as g_color.
+    */
+    action GetGeometryPassName(text vertexName) returns text
+        if vertexName:StartsWith(VERTEX_PASS_PREFIX)
+            return GEOMETRY_PASS_PREFIX + vertexName:GetSubtext(VERTEX_PASS_PREFIX:GetSize())
+        end
+        return GEOMETRY_PASS_PREFIX + vertexName
+    end
+
+    /*
+    This action returns the location of the position the vertex stage
+    passes to a geometry stage: the first after every other pass.
+    Attribute: Returns The location.
+    */
+    action GetPositionPassLocation returns integer
+        integer location = TEXTURE_INDEX_PASS_LOCATION
+        integer i = 0
+        repeat while i < slots:GetSize()
+            if slots:Get(i):GetVaryingLocation() > location
+                location = slots:Get(i):GetVaryingLocation()
+            end
+            i = i + 1
+        end
+        return location + 1
     end
 
     /*

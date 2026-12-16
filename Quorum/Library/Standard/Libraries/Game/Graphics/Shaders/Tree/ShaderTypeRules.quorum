@@ -326,6 +326,17 @@ class ShaderTypeRules is ShaderVisitorDefault
         end
     end
 
+    action VisitInputPass(InputPassNode node)
+        ShaderType corner = Child(node, 0)
+        if corner = undefined or not corner:IsInteger()
+            Fail("A corner of the geometry stage's input needs to be an Integer, but it was given " + Name(corner) + ".")
+            return now
+        end
+        if node:GetShaderType() = undefined
+            Fail("The input pass " + node:GetPassName() + " needs to know its type.")
+        end
+    end
+
     action VisitBufferLength(BufferLengthNode node)
         node:SetShaderType(types:Integer())
     end

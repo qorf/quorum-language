@@ -19,6 +19,8 @@ use Libraries.Game.Graphics.Shaders.Tree.Structure.all
 use Libraries.Game.Graphics.Shaders.ShaderValueType
 use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
 use Libraries.Game.Graphics.Shaders.Generation.Support.LayoutPlanner
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Shaders.Tree.Declarations.PassNode
 
 /*
 The Drawable2DKind class is the template for 2D shaders for Drawables. It
@@ -33,6 +35,16 @@ puts a definition's statements into a whole shader tree, with what every
   by the camera;
 - the fragment stage reads the passed values and the item's texture, runs
   the definition's fragment statements, and outputs a color.
+
+A definition with geometry statements also has a geometry stage, between
+the other two. Then the vertex stage passes the position before the camera
+instead of transforming it, and the geometry stage reads each corner's
+passed values, runs the definition's geometry statements, and transforms
+each vertex it emits by the camera. Its passes to the fragment stage are
+named with g_ instead of v_. Each emitted vertex copies the passes the
+statements never set, such as the texture's index and the moved inputs,
+from an input corner. A definition without geometry statements is
+generated exactly as before.
 
 Without fragment statements, the shader draws like Quorum's default 2D
 shader: the vertex color times the texture's color.
@@ -56,8 +68,11 @@ class Drawable2DKind is ShaderKindTemplate
     ShaderKind kinds
     Array<integer> stageList
 
+    BackendKind backends
+
     on create
         stageList:Add(stages:VERTEX)
+        stageList:Add(stages:GEOMETRY)
         stageList:Add(stages:FRAGMENT)
     end
 
@@ -70,6 +85,43 @@ class Drawable2DKind is ShaderKindTemplate
     end
 
     /*
+    This action returns the stages a definition is generated with: the
+    vertex and fragment stages, with the geometry stage between them when
+    the definition has geometry statements.
+    Attribute: Parameter definition The shader.
+    Attribute: Returns The stages, in order.
+    */
+    action GetStagesFor(ShaderDefinition definition) returns Array<integer>
+        Array<integer> used
+        used:Add(stages:VERTEX)
+        if UsesGeometry(definition)
+            used:Add(stages:GEOMETRY)
+        end
+        used:Add(stages:FRAGMENT)
+        return used
+    end
+
+    /*
+    This action says whether a definition has a geometry stage: whether it
+    has geometry statements.
+    Attribute: Parameter definition The shader.
+    Attribute: Returns True if it has a geometry stage.
+    */
+    action UsesGeometry(ShaderDefinition definition) returns boolean
+        return not definition:GetBlock(stages:GEOMETRY):IsEmpty()
+    end
+
+    /*
+    This action checks that a geometry stage has said what it emits.
+    Attribute: Parameter definition The shader.
+    */
+    action Check(ShaderDefinition definition)
+        if UsesGeometry(definition) and definition:GetGeometryOutput() = 0
+            alert("I can't generate the shader " + definition:GetName() + ": its geometry stage doesn't say what it emits. Call SetGeometryOutput with the primitive and the most vertices one run emits.")
+        end
+    end
+
+    /*
     This action returns the type of a stage's output: a Vector4 for both
     the vertex stage (the corner's position, before the camera) and the
     fragment stage (the pixel's color).
@@ -77,7 +129,7 @@ class Drawable2DKind is ShaderKindTemplate
     Attribute: Returns A Vector4, or undefined for a stage the kind lacks.
     */
     action GetOutputType(integer stage) returns ShaderType
-        if HasStage(stage)
+        if stage = stages:VERTEX or stage = stages:FRAGMENT
             return types:Vector(4)
         end
         return undefined
@@ -128,23 +180,32 @@ class Drawable2DKind is ShaderKindTemplate
     This action builds the shader's tree.
     Attribute: Parameter definition The shader.
     Attribute: Parameter layout How its inputs reach it on the backend.
-    Attribute: Returns The tree, with a vertex and a fragment stage.
+    Attribute: Returns The tree, with a vertex and a fragment stage, and a geometry stage between them if the definition has one.
     */
     action Build(ShaderDefinition definition, InputLayout layout) returns ShaderProgramNode
         ShaderProgramNode program
         program:SetShaderName(definition:GetName())
 
+        boolean geometry = UsesGeometry(definition)
         BlockNode fragmentStatements = GetFragmentStatements(definition)
         ShaderFeatureCollector raw
         raw:Collect(GetStatements(definition, stages:VERTEX))
         raw:Collect(fragmentStatements)
+        if geometry
+            raw:Collect(GetStatements(definition, stages:GEOMETRY))
+        end
         boolean accessors = raw:HasRawCode()
 
         StageNode vertex = factory:Stage(stages:VERTEX, definition:GetName() + " vertex")
-        StageNode fragment = factory:Stage(stages:FRAGMENT, definition:GetName() + " fragment")
-        BuildVertex(definition, layout, vertex, accessors)
-        BuildFragment(definition, layout, fragment, fragmentStatements, accessors)
+        BuildVertex(definition, layout, vertex, accessors, geometry)
         program:Add(vertex)
+        if geometry
+            StageNode geometryStage = factory:Stage(stages:GEOMETRY, definition:GetName() + " geometry")
+            BuildGeometry(definition, layout, geometryStage, accessors)
+            program:Add(geometryStage)
+        end
+        StageNode fragment = factory:Stage(stages:FRAGMENT, definition:GetName() + " fragment")
+        BuildFragment(definition, layout, fragment, fragmentStatements, accessors, geometry)
         program:Add(fragment)
         return program
     end
@@ -176,7 +237,7 @@ class Drawable2DKind is ShaderKindTemplate
         return types:Number()
     end
 
-    private action BuildVertex(ShaderDefinition definition, InputLayout layout, StageNode stage, boolean accessors)
+    private action BuildVertex(ShaderDefinition definition, InputLayout layout, StageNode stage, boolean accessors, boolean geometry)
         ShaderNode interface = stage:GetInterface()
         interface:Add(factory:StageInput(stages:POSITION_NAME, attributeNames:POSITION, layout:POSITION_LOCATION, types:Vector(4), false))
         interface:Add(factory:StageInput(stages:COLOR_NAME, attributeNames:COLOR, layout:COLOR_LOCATION, types:Vector(4), false))
@@ -189,9 +250,16 @@ class Drawable2DKind is ShaderKindTemplate
             interface:Add(factory:StageInput(slot:GetAttributeName(), slot:GetAttributeName(), slot:GetVertexLocation(), GetStorageType(slot), false))
             i = i + 1
         end
-        interface:Add(factory:Resource(resources:CAMERA))
-        AddPasses(layout, interface)
-        interface:Add(factory:StageOutput(stages:CLIP_POSITION_NAME, "", -1, types:Vector(4)))
+        // With a geometry stage, it transforms the position by the camera instead.
+        if not geometry
+            interface:Add(factory:Resource(resources:CAMERA))
+        end
+        AddPasses(layout, interface, false)
+        if geometry
+            interface:Add(factory:Pass(stages:POSITION_NAME, layout:POSITION_PASS, layout:GetPositionPassLocation(), types:Vector(4), false, false))
+        else
+            interface:Add(factory:StageOutput(stages:CLIP_POSITION_NAME, "", -1, types:Vector(4)))
+        end
 
         ShaderNode functions = stage:GetFunctions()
         if accessors
@@ -212,27 +280,100 @@ class Drawable2DKind is ShaderKindTemplate
             block:Add(factory:Assign(factory:PassRead(slot:GetVaryingName(), storage), factory:StageInputRead(slot:GetAttributeName(), storage)))
             i = i + 1
         end
-        ShaderNode transformed = factory:Multiply(factory:ResourceRead(resources:CAMERA), factory:VariableRead(stages:POSITION_NAME, types:Vector(4)), types:Vector(4))
-        block:Add(factory:Assign(factory:StageOutputRead(stages:CLIP_POSITION_NAME, types:Vector(4)), transformed))
+        ShaderNode position = factory:VariableRead(stages:POSITION_NAME, types:Vector(4))
+        if geometry
+            block:Add(factory:Assign(factory:PassRead(stages:POSITION_NAME, types:Vector(4)), position))
+        else
+            ShaderNode transformed = factory:Multiply(factory:ResourceRead(resources:CAMERA), position, types:Vector(4))
+            block:Add(factory:Assign(factory:StageOutputRead(stages:CLIP_POSITION_NAME, types:Vector(4)), transformed))
+        end
     end
 
-    // The values passed from the vertex stage to the fragment stage, which both declare.
-    private action AddPasses(InputLayout layout, ShaderNode interface)
-        interface:Add(factory:Pass(stages:COLOR_NAME, layout:COLOR_PASS, layout:COLOR_PASS_LOCATION, types:Vector(4), false, false))
-        interface:Add(factory:Pass(stages:TEXTURE_COORDINATES_NAME, layout:TEXTURE_COORDINATES_PASS, layout:TEXTURE_COORDINATES_PASS_LOCATION, types:Vector(2), false, false))
-        interface:Add(factory:Pass(stages:TEXTURE_INDEX_NAME, layout:TEXTURE_INDEX_PASS, layout:TEXTURE_INDEX_PASS_LOCATION, types:UnsignedInteger(), true, true))
-        Array<InputSlot> slots = layout:GetSlots()
+    // The values passed to the fragment stage: from the vertex stage, or,
+    // with fromGeometry, from the geometry stage, named with g_.
+    private action AddPasses(InputLayout layout, ShaderNode interface, boolean fromGeometry)
+        Array<PassNode> passes = MakePasses(layout)
         integer i = 0
-        repeat while i < slots:GetSize()
-            InputSlot slot = slots:Get(i)
-            interface:Add(factory:Pass(slot:GetVaryingName(), slot:GetVaryingName(), slot:GetVaryingLocation(), GetStorageType(slot), true, false))
+        repeat while i < passes:GetSize()
+            PassNode pass = passes:Get(i)
+            if fromGeometry
+                pass:SetBindingName(layout:GetGeometryPassName(pass:GetBindingName()))
+            end
+            interface:Add(pass)
             i = i + 1
         end
     end
 
-    private action BuildFragment(ShaderDefinition definition, InputLayout layout, StageNode stage, BlockNode statements, boolean accessors)
+    // The standard passes, then one for each input in the layout, with the vertex stage's names.
+    private action MakePasses(InputLayout layout) returns Array<PassNode>
+        Array<PassNode> passes
+        passes:Add(cast(PassNode, factory:Pass(stages:COLOR_NAME, layout:COLOR_PASS, layout:COLOR_PASS_LOCATION, types:Vector(4), false, false)))
+        passes:Add(cast(PassNode, factory:Pass(stages:TEXTURE_COORDINATES_NAME, layout:TEXTURE_COORDINATES_PASS, layout:TEXTURE_COORDINATES_PASS_LOCATION, types:Vector(2), false, false)))
+        passes:Add(cast(PassNode, factory:Pass(stages:TEXTURE_INDEX_NAME, layout:TEXTURE_INDEX_PASS, layout:TEXTURE_INDEX_PASS_LOCATION, types:UnsignedInteger(), true, true)))
+        Array<InputSlot> slots = layout:GetSlots()
+        integer i = 0
+        repeat while i < slots:GetSize()
+            InputSlot slot = slots:Get(i)
+            passes:Add(cast(PassNode, factory:Pass(slot:GetVaryingName(), slot:GetVaryingName(), slot:GetVaryingLocation(), GetStorageType(slot), true, false)))
+            i = i + 1
+        end
+        return passes
+    end
+
+    // The geometry stage reads each corner's passes and position, runs the
+    // definition's geometry statements, and passes each emitted vertex on.
+    private action BuildGeometry(ShaderDefinition definition, InputLayout layout, StageNode stage, boolean accessors)
+        BlockNode statements = definition:GetBlock(stages:GEOMETRY)
+        ShaderFeatureCollector features
+        features:Collect(statements)
+
         ShaderNode interface = stage:GetInterface()
-        AddPasses(layout, interface)
+        interface:Add(factory:GeometryLayout(definition:GetGeometryInput(), definition:GetGeometryOutput(), definition:GetGeometryMaximumVertices(), definition:GetGeometryInvocations()))
+        interface:Add(factory:Resource(resources:CAMERA))
+        Array<PassNode> passes = MakePasses(layout)
+        integer i = 0
+        repeat while i < passes:GetSize()
+            PassNode pass = passes:Get(i)
+            interface:Add(factory:CornerPass(pass:GetPassName(), pass:GetBindingName(), pass:GetLocation(), pass:GetShaderType(), pass:IsFlat(), pass:IsTextureTableOnly()))
+            i = i + 1
+        end
+        interface:Add(factory:CornerPass(stages:POSITION_NAME, layout:POSITION_PASS, layout:GetPositionPassLocation(), types:Vector(4), false, false))
+        // Four components for the position, then each pass the fragment stage reads.
+        integer components = types:Vector(4):GetSize()
+        i = 0
+        repeat while i < passes:GetSize()
+            PassNode pass = passes:Get(i)
+            pass:SetBindingName(layout:GetGeometryPassName(pass:GetBindingName()))
+            pass:SetFilledFromCorner(not features:SetsPass(pass:GetPassName()))
+            interface:Add(pass)
+            if not pass:IsTextureTableOnly() or layout:GetBackend() = backends:VULKAN_GLSL_450
+                components = components + pass:GetShaderType():GetSize()
+            end
+            i = i + 1
+        end
+        interface:Add(factory:StageOutput(stages:CLIP_POSITION_NAME, "", -1, types:Vector(4)))
+        CheckComponents(definition, components)
+
+        ShaderNode functions = stage:GetFunctions()
+        if accessors
+            AddAccessors(layout, functions)
+        end
+        AddCalledFunctions(definition, statements, functions)
+        AddCopies(statements, stage:GetEntry():GetShaderChild(0))
+    end
+
+    // Every graphics card with a geometry stage allows 1024 components
+    // across the vertices one run emits.
+    private action CheckComponents(ShaderDefinition definition, integer components)
+        integer total = components * definition:GetGeometryMaximumVertices()
+        if total > definition:MAXIMUM_GEOMETRY_COMPONENTS
+            alert("I can't generate the shader " + definition:GetName() + ": its geometry stage emits up to " + definition:GetGeometryMaximumVertices() + " vertices of " + components + " components each, " + total + " in all, but every graphics card allows only " + definition:MAXIMUM_GEOMETRY_COMPONENTS + ". Emit fewer vertices in one run.")
+        end
+    end
+
+    private action BuildFragment(ShaderDefinition definition, InputLayout layout, StageNode stage, BlockNode statements, boolean accessors, boolean geometry)
+        ShaderNode interface = stage:GetInterface()
+        AddPasses(layout, interface, geometry)
         interface:Add(factory:Resource(resources:ITEM_TEXTURE))
         interface:Add(factory:StageOutput(stages:COLOR_OUTPUT_NAME, layout:COLOR_OUTPUT, layout:COLOR_OUTPUT_LOCATION, types:Vector(4)))
 
