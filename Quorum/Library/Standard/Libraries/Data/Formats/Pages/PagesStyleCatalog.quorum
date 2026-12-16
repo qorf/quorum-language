@@ -1,0 +1,620 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.ByteArray
+use Libraries.Data.Documents.RunStyle
+use Libraries.Data.Documents.BlockFormat
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Data.Formats.HexadecimalDigits
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferField
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+/*
+    PagesStyleCatalog finds the styles of a Pages document's stylesheet
+    for PagesDocumentWriter, and adds the character styles the stylesheet
+    lacks, and paragraph styles for paragraphs with a format of their own.
+
+    Paragraph and list styles are found by their identifiers, such as
+    text-11-paragraphstyle-Heading 1, or by their names, such as Body, as
+    PagesDocumentReader finds them. A character style is found by what it
+    sets: a run that is only bold uses a named style that sets only bold,
+    such as the Emphasis style of Pages' Blank template.
+
+    Text with formatting no named style has, such as bold and italic
+    together, or superscript, gets a style of its own, as Pages gives text
+    formatted by hand: a character style marked as a variation of the
+    "None" style (character-style-null), setting just those properties.
+    The new style is added to the stylesheet's list of styles and to its
+    list of each parent's children, given a UUID, and listed as an object
+    the body text points at, as python-pages (MIT license, stylesheet.py
+    and REPORT.md) does; Finish writes the stylesheet again with them.
+
+    A paragraph whose format sets its alignment, spacing or indents gets
+    a variation of its paragraph style setting them, added the same way
+    (ParagraphStyleFor).
+
+    Attribute: Example
+    use Libraries.Data.Formats.Pages.PagesPackage
+    use Libraries.Data.Formats.Pages.PagesStyleCatalog
+    use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+    PagesDefaultTemplate template
+    PagesPackage files
+    if files:Read(template:GetBytes())
+        PagesStyleCatalog styles
+        styles:Load(files, 1732614, 1732536)
+        output styles:FindStyle(2022, "paragraphstyle-Title", "Title")
+    end
+*/
+class PagesStyleCatalog
+    PagesConstants pages
+    RichTextConstants constants
+    HexadecimalDigits hexadecimal
+
+    /*
+        The identifier of Pages' "None" character style, which formatting
+        added by hand is a variation of, and of its "Link" style, which
+        sets only an underline but is meant for links.
+    */
+    constant text NULL_CHARACTER_STYLE = "character-style-null"
+    constant text LINK_CHARACTER_STYLE = "character-style-hyperlink"
+
+    PagesPackage files = undefined
+    integer stylesheet = -1
+    integer textStorage = -1
+    integer nullStyle = -1
+
+    /*
+        The styles in the stylesheet's list, in its order.
+    */
+    Array<integer> styles
+    /*
+        The named character styles by the properties they set, written as
+        hexadecimal digits, and the styles added, the same way.
+    */
+    HashTable<text, integer> characterStyles
+    /*
+        The paragraph styles added, by their parent and the properties
+        they set, written as the parent's identifier and hexadecimal
+        digits.
+    */
+    HashTable<text, integer> paragraphStyles
+    /*
+        The styles added, in order, and each one's parent, or -1.
+    */
+    Array<integer> addedStyles
+    Array<integer> addedParents
+
+    /*
+        Reads the stylesheet's list of styles.
+
+        Attribute: Parameter documentPackage The document.
+        Attribute: Parameter stylesheetIdentifier The stylesheet object, a
+        TSS.StylesheetArchive.
+        Attribute: Parameter storageIdentifier The text storage the styles
+        are for, which new styles are listed as objects it points at.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesStyleCatalog
+
+        PagesPackage files = undefined // a document already read
+        PagesStyleCatalog styles
+        styles:Load(files, 1732614, 1732536)
+    */
+    action Load(PagesPackage documentPackage, integer stylesheetIdentifier, integer storageIdentifier)
+        files = documentPackage
+        stylesheet = stylesheetIdentifier
+        textStorage = storageIdentifier
+        nullStyle = -1
+        styles:Empty()
+        characterStyles:Empty()
+        paragraphStyles:Empty()
+        addedStyles:Empty()
+        addedParents:Empty()
+        ProtocolBufferMessage sheet = files:GetMessage(stylesheet)
+        if sheet = undefined
+            return now
+        end
+        Array<ProtocolBufferMessage> references = sheet:GetMessages(pages:STYLESHEET_STYLES)
+        integer i = 0
+        repeat while i < references:GetSize()
+            integer style = references:Get(i):GetInteger(pages:REFERENCE_IDENTIFIER, -1)
+            if style >= 0 and files:GetSegment(style) not= undefined
+                styles:Add(style)
+                if files:GetType(style) = pages:CHARACTER_STYLE_TYPE
+                    AddNamedCharacterStyle(style)
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Notes a character style: the "None" style, or a named style that
+        isn't a variation, under the properties it sets. The first style
+        setting the same properties is kept.
+
+        Attribute: Parameter style The character style's identifier.
+    */
+    private action AddNamedCharacterStyle(integer style)
+        ProtocolBufferMessage message = files:GetMessage(style)
+        ProtocolBufferMessage base = message:GetMessage(pages:STYLE_BASE)
+        if base = undefined or base:GetBoolean(pages:BASE_VARIATION)
+            return now
+        end
+        text identifier = base:GetText(pages:BASE_IDENTIFIER)
+        if identifier = NULL_CHARACTER_STYLE
+            nullStyle = style
+            return now
+        end
+        if identifier = LINK_CHARACTER_STYLE or base:GetText(pages:BASE_NAME):IsEmpty()
+            return now
+        end
+        ByteArray properties = message:GetBytes(pages:CHARACTER_PROPERTIES)
+        if properties = undefined
+            return now
+        end
+        text key = ToKey(properties)
+        if not characterStyles:HasKey(key)
+            characterStyles:Set(key, style)
+        end
+    end
+
+    /*
+        Returns the first style of a kind whose identifier ends with a
+        text, or failing that, whose name is a text, ignoring case.
+        Variations, styles made for one piece of text, aren't counted.
+
+        Attribute: Parameter messageType The kind of style, such as
+        PARAGRAPH_STYLE_TYPE or LIST_STYLE_TYPE in PagesConstants.
+        Attribute: Parameter identifierEnding The end of the identifier,
+        such as paragraphstyle-Heading 1, or an empty text.
+        Attribute: Parameter name The style's name, such as Body.
+        Attribute: Returns The style's identifier, or -1 if there is none.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesStyleCatalog
+
+        PagesStyleCatalog styles
+        integer body = styles:FindStyle(2022, "paragraphstyle-Body", "Body")
+    */
+    action FindStyle(integer messageType, text identifierEnding, text name) returns integer
+        if not identifierEnding:IsEmpty()
+            integer i = 0
+            repeat while i < styles:GetSize()
+                integer style = styles:Get(i)
+                ProtocolBufferMessage base = NamedBase(style, messageType)
+                if base not= undefined and base:GetText(pages:BASE_IDENTIFIER):EndsWith(identifierEnding)
+                    return style
+                end
+                i = i + 1
+            end
+        end
+        text lowerName = name:ToLowerCase()
+        integer k = 0
+        repeat while k < styles:GetSize()
+            integer style = styles:Get(k)
+            ProtocolBufferMessage base = NamedBase(style, messageType)
+            if base not= undefined and base:GetText(pages:BASE_NAME):ToLowerCase() = lowerName
+                return style
+            end
+            k = k + 1
+        end
+        return -1
+    end
+
+    /*
+        Returns a style's TSS.StyleArchive, if the style is of a kind and
+        isn't a variation.
+
+        Attribute: Parameter style The style's identifier.
+        Attribute: Parameter messageType The kind of style wanted.
+        Attribute: Returns The style's base message, or undefined.
+    */
+    private action NamedBase(integer style, integer messageType) returns ProtocolBufferMessage
+        if files:GetType(style) not= messageType
+            return undefined
+        end
+        ProtocolBufferMessage base = files:GetMessage(style):GetMessage(pages:STYLE_BASE)
+        if base = undefined or base:GetBoolean(pages:BASE_VARIATION)
+            return undefined
+        end
+        return base
+    end
+
+    /*
+        Returns the character style for a run's bold, italic, underline,
+        strikethrough, small capitals, superscript and subscript: a named style setting
+        exactly those, or a style made for them. Other formatting, such as
+        links and code, isn't a character style's.
+
+        Attribute: Parameter style The run's style.
+        Attribute: Returns The character style's identifier, or -1 for
+        text with none of that formatting.
+        Attribute: Example
+        use Libraries.Data.Documents.RunStyle
+        use Libraries.Data.Formats.Pages.PagesStyleCatalog
+
+        PagesStyleCatalog styles
+        RunStyle strong
+        strong:SetStrong(true)
+        integer bold = styles:CharacterStyleFor(strong)
+    */
+    action CharacterStyleFor(RunStyle style) returns integer
+        ProtocolBufferWriter properties
+        integer count = 0
+        if style:IsStrong()
+            properties:AddInteger(pages:BOLD_PROPERTY, 1)
+            count = count + 1
+        elseif style:IsRegularWeight()
+            properties:AddInteger(pages:BOLD_PROPERTY, 0)
+            count = count + 1
+        end
+        if style:IsEmphasis()
+            properties:AddInteger(pages:ITALIC_PROPERTY, 1)
+            count = count + 1
+        end
+        if style:IsSuperscript()
+            properties:AddInteger(pages:SUPERSCRIPT_PROPERTY, pages:SUPERSCRIPT)
+            count = count + 1
+        elseif style:IsSubscript()
+            properties:AddInteger(pages:SUPERSCRIPT_PROPERTY, pages:SUBSCRIPT)
+            count = count + 1
+        end
+        if style:IsUnderline()
+            properties:AddInteger(pages:UNDERLINE_PROPERTY, pages:SINGLE_LINE)
+            count = count + 1
+        end
+        if style:IsStrikeThrough()
+            properties:AddInteger(pages:STRIKETHROUGH_PROPERTY, pages:SINGLE_LINE)
+            count = count + 1
+        end
+        if style:IsSmallCaps()
+            properties:AddInteger(pages:CAPITALIZATION_PROPERTY, pages:SMALL_CAPS)
+            count = count + 1
+        end
+        if count = 0
+            return -1
+        end
+        ByteArray bytes = properties:GetBytes()
+        text key = ToKey(bytes)
+        if characterStyles:HasKey(key)
+            return characterStyles:GetValue(key)
+        end
+        integer added = AddCharacterStyle(bytes, count)
+        characterStyles:Set(key, added)
+        return added
+    end
+
+    /*
+        Adds a character style made for some formatting: a variation of
+        the "None" style that sets the properties given.
+
+        Attribute: Parameter properties The TSWP.CharacterStylePropertiesArchive's bytes.
+        Attribute: Parameter count How many properties it sets.
+        Attribute: Returns The new style's identifier.
+    */
+    private action AddCharacterStyle(ByteArray properties, integer count) returns integer
+        ProtocolBufferWriter base
+        Array<integer> references
+        if nullStyle >= 0
+            base:AddMessage(pages:BASE_PARENT, Reference(nullStyle))
+            references:Add(nullStyle)
+        end
+        base:AddBoolean(pages:BASE_VARIATION, true)
+        base:AddMessage(pages:BASE_STYLESHEET, Reference(stylesheet))
+        ProtocolBufferWriter style
+        style:AddMessage(pages:STYLE_BASE, base)
+        style:AddInteger(pages:STYLE_OVERRIDE_COUNT, count)
+        style:AddBytes(pages:CHARACTER_PROPERTIES, properties)
+
+        integer identifier = files:NewIdentifier()
+        files:AddObject(stylesheet, identifier, pages:CHARACTER_STYLE_TYPE, style:GetBytes(), references)
+        files:RegisterUniqueIdentifier(identifier)
+        files:RegisterExternalReference(textStorage, identifier)
+        addedStyles:Add(identifier)
+        addedParents:Add(nullStyle)
+        return identifier
+    end
+
+    /*
+        Returns the paragraph style for a paragraph with a format: the
+        style itself if the format sets nothing Pages keeps, or else a
+        variation of it setting the format's alignment, space before and
+        after, line spacing and indents, as Pages gives a paragraph
+        formatted by hand. The same format on the same style shares one
+        variation.
+
+        Attribute: Parameter style The paragraph style the paragraph has.
+        Attribute: Parameter format The paragraph's format.
+        Attribute: Parameter withLeft False for a list item, whose left
+        indent is its list style's.
+        Attribute: Returns The paragraph style's identifier.
+        Attribute: Example
+        use Libraries.Data.Documents.BlockFormat
+        use Libraries.Data.Documents.RichTextConstants
+        use Libraries.Data.Formats.Pages.PagesStyleCatalog
+
+        PagesStyleCatalog styles
+        RichTextConstants constants
+        BlockFormat format
+        format:SetAlignment(constants:ALIGN_CENTER)
+        integer centered = styles:ParagraphStyleFor(1732600, format, true)
+    */
+    action ParagraphStyleFor(integer style, BlockFormat format, boolean withLeft) returns integer
+        ProtocolBufferWriter properties
+        integer count = 0
+        integer alignment = AlignmentValue(format:GetAlignment())
+        if alignment >= 0
+            properties:AddInteger(pages:ALIGNMENT_PROPERTY, alignment)
+            count = count + 1
+        end
+        if format:GetFirstLineIndent() not= 0
+            properties:AddFloat(pages:FIRST_LINE_INDENT_PROPERTY, format:GetFirstLineIndent())
+            count = count + 1
+        end
+        if withLeft and format:GetLeftIndent() not= 0
+            properties:AddFloat(pages:LEFT_INDENT_PROPERTY, format:GetLeftIndent())
+            count = count + 1
+        end
+        if format:GetLineSpacing() > 0
+            ProtocolBufferWriter spacing
+            spacing:AddInteger(pages:LINE_SPACING_MODE, pages:RELATIVE_LINE_SPACING)
+            spacing:AddFloat(pages:LINE_SPACING_AMOUNT, format:GetLineSpacing())
+            properties:AddMessage(pages:LINE_SPACING_PROPERTY, spacing)
+            count = count + 1
+        end
+        if format:HasSpaceAfter()
+            properties:AddFloat(pages:SPACE_AFTER_PROPERTY, format:GetSpaceAfter())
+            count = count + 1
+        end
+        if format:HasSpaceBefore()
+            properties:AddFloat(pages:SPACE_BEFORE_PROPERTY, format:GetSpaceBefore())
+            count = count + 1
+        end
+        if count = 0
+            return style
+        end
+        ByteArray bytes = properties:GetBytes()
+        text key = "" + style + " " + ToKey(bytes)
+        if paragraphStyles:HasKey(key)
+            return paragraphStyles:GetValue(key)
+        end
+        integer added = AddParagraphStyle(style, bytes, count)
+        paragraphStyles:Set(key, added)
+        return added
+    end
+
+    /*
+        Returns the Pages alignment for a RichTextConstants alignment.
+
+        Attribute: Parameter alignment The alignment.
+        Attribute: Returns The Pages value, or -1 for ALIGN_NONE.
+    */
+    private action AlignmentValue(integer alignment) returns integer
+        if alignment = constants:ALIGN_LEFT
+            return pages:ALIGN_LEFT
+        elseif alignment = constants:ALIGN_RIGHT
+            return pages:ALIGN_RIGHT
+        elseif alignment = constants:ALIGN_CENTER
+            return pages:ALIGN_CENTER
+        elseif alignment = constants:ALIGN_JUSTIFY
+            return pages:ALIGN_JUSTIFIED
+        end
+        return -1
+    end
+
+    /*
+        Adds a paragraph style made for a paragraph's format: a variation
+        of its style that sets the properties given.
+
+        Attribute: Parameter parentStyle The paragraph's style.
+        Attribute: Parameter properties The TSWP.ParagraphStylePropertiesArchive's bytes.
+        Attribute: Parameter count How many properties it sets.
+        Attribute: Returns The new style's identifier.
+    */
+    private action AddParagraphStyle(integer parentStyle, ByteArray properties, integer count) returns integer
+        ProtocolBufferWriter base
+        Array<integer> references
+        base:AddMessage(pages:BASE_PARENT, Reference(parentStyle))
+        references:Add(parentStyle)
+        base:AddBoolean(pages:BASE_VARIATION, true)
+        base:AddMessage(pages:BASE_STYLESHEET, Reference(stylesheet))
+        ProtocolBufferWriter style
+        style:AddMessage(pages:STYLE_BASE, base)
+        style:AddInteger(pages:STYLE_OVERRIDE_COUNT, count)
+        style:AddBytes(pages:PARAGRAPH_PROPERTIES, properties)
+
+        integer identifier = files:NewIdentifier()
+        files:AddObject(stylesheet, identifier, pages:PARAGRAPH_STYLE_TYPE, style:GetBytes(), references)
+        files:RegisterUniqueIdentifier(identifier)
+        files:RegisterExternalReference(textStorage, identifier)
+        addedStyles:Add(identifier)
+        addedParents:Add(parentStyle)
+        return identifier
+    end
+
+    /*
+        Writes the stylesheet again if styles were added: each is added to
+        its list of styles and to the children of its parent, the "None"
+        style for a character style and the paragraph's style for a
+        paragraph style, and to the objects the stylesheet points at.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesStyleCatalog
+
+        PagesStyleCatalog styles
+        styles:Finish()
+    */
+    action Finish
+        if addedStyles:IsEmpty()
+            return now
+        end
+        PagesArchiveSegment segment = files:GetSegment(stylesheet)
+        ProtocolBufferMessage sheet = segment:GetMessage()
+        Array<ProtocolBufferField> fields = sheet:GetFields()
+        integer lastStyle = -1
+        integer lastFamily = -1
+        Array<integer> parentsFound
+        integer i = 0
+        repeat while i < fields:GetSize()
+            ProtocolBufferField field = fields:Get(i)
+            if field:GetNumber() = pages:STYLESHEET_STYLES
+                lastStyle = i
+            elseif field:GetNumber() = pages:STYLESHEET_PARENT_TO_CHILDREN
+                lastFamily = i
+            end
+            i = i + 1
+        end
+
+        ProtocolBufferWriter result
+        i = 0
+        repeat while i < fields:GetSize()
+            ProtocolBufferField field = fields:Get(i)
+            integer parentStyle = -1
+            if field:GetNumber() = pages:STYLESHEET_PARENT_TO_CHILDREN
+                ProtocolBufferMessage family = sheet:GetMessage(field)
+                ProtocolBufferMessage parentReference = family:GetMessage(pages:FAMILY_PARENT)
+                if parentReference not= undefined
+                    parentStyle = parentReference:GetInteger(pages:REFERENCE_IDENTIFIER, -1)
+                end
+            end
+            if parentStyle >= 0 and HasChildren(parentStyle)
+                ProtocolBufferMessage existing = sheet:GetMessage(field)
+                ProtocolBufferWriter grown
+                grown:CopyFields(existing)
+                AddChildren(grown, parentStyle)
+                result:AddMessage(pages:STYLESHEET_PARENT_TO_CHILDREN, grown)
+                parentsFound:Add(parentStyle)
+            else
+                result:CopyField(sheet, field)
+            end
+            if i = lastStyle
+                AddStyles(result)
+            end
+            if i = lastFamily
+                AddFamilies(result, parentsFound)
+            end
+            i = i + 1
+        end
+        if lastStyle < 0
+            AddStyles(result)
+        end
+        if lastFamily < 0
+            AddFamilies(result, parentsFound)
+        end
+
+        Array<integer> references
+        Array<integer> old = segment:GetReferences()
+        i = 0
+        repeat while i < old:GetSize()
+            references:Add(old:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < addedStyles:GetSize()
+            references:Add(addedStyles:Get(i))
+            i = i + 1
+        end
+        files:Replace(stylesheet, result:GetBytes(), references)
+    end
+
+    /*
+        Adds a reference to each added style, for the list of styles.
+
+        Attribute: Parameter sheet The stylesheet being written.
+    */
+    private action AddStyles(ProtocolBufferWriter sheet)
+        integer i = 0
+        repeat while i < addedStyles:GetSize()
+            sheet:AddMessage(pages:STYLESHEET_STYLES, Reference(addedStyles:Get(i)))
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns whether a style is the parent of an added style.
+
+        Attribute: Parameter parentStyle The style's identifier.
+        Attribute: Returns True if an added style is its child.
+    */
+    private action HasChildren(integer parentStyle) returns boolean
+        integer i = 0
+        repeat while i < addedParents:GetSize()
+            if addedParents:Get(i) = parentStyle
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        Adds a reference to each added style of a parent, as its children.
+
+        Attribute: Parameter family The parent's entry being written.
+        Attribute: Parameter parentStyle The parent's identifier.
+    */
+    private action AddChildren(ProtocolBufferWriter family, integer parentStyle)
+        integer i = 0
+        repeat while i < addedStyles:GetSize()
+            if addedParents:Get(i) = parentStyle
+                family:AddMessage(pages:FAMILY_CHILDREN, Reference(addedStyles:Get(i)))
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Adds an entry for each parent of added styles that the stylesheet
+        has no entry for, with its new children.
+
+        Attribute: Parameter sheet The stylesheet being written.
+        Attribute: Parameter parentsFound The parents whose entries were
+        already written.
+    */
+    private action AddFamilies(ProtocolBufferWriter sheet, Array<integer> parentsFound)
+        Array<integer> written
+        integer i = 0
+        repeat while i < addedParents:GetSize()
+            integer parentStyle = addedParents:Get(i)
+            if parentStyle >= 0 and not parentsFound:Has(parentStyle) and not written:Has(parentStyle)
+                ProtocolBufferWriter family
+                family:AddMessage(pages:FAMILY_PARENT, Reference(parentStyle))
+                AddChildren(family, parentStyle)
+                sheet:AddMessage(pages:STYLESHEET_PARENT_TO_CHILDREN, family)
+                written:Add(parentStyle)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns a TSP.Reference to an object.
+
+        Attribute: Parameter identifier The object's identifier.
+        Attribute: Returns The reference message.
+    */
+    private action Reference(integer identifier) returns ProtocolBufferWriter
+        ProtocolBufferWriter reference
+        reference:AddInteger(pages:REFERENCE_IDENTIFIER, identifier)
+        return reference
+    end
+
+    /*
+        Returns bytes as hexadecimal digits, to compare property messages.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Returns The digits.
+    */
+    private action ToKey(ByteArray bytes) returns text
+        text result = ""
+        integer i = 0
+        repeat while i < bytes:GetSize()
+            result = result + hexadecimal:ByteToText(bytes:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+end

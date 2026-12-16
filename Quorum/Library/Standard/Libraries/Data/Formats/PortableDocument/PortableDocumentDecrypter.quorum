@@ -1,0 +1,930 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Compute.BitwiseOperations
+use Libraries.Containers.ByteArray
+use Libraries.Containers.Integer32BitArray
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.ByteArrayBuilder
+use Libraries.Data.Formats.TextEncoding
+use Libraries.Security.BlockCipher
+use Libraries.Security.CryptographicHash
+use Libraries.Security.StreamCipher
+use Libraries.Security.WordArithmetic
+
+/*
+    PortableDocumentDecrypter decrypts the strings and streams of a PDF
+    file encrypted with the standard security handler (ISO 32000-1, 7.6,
+    and ISO 32000-2, 7.6), which PortableDocumentReader uses when a file's
+    trailer has /Encrypt.
+
+    The handler keeps two password checks in the encryption dictionary:
+    one for the user password, which opens the file, and one for the owner
+    password, which also lifts its limits on printing and copying. Most
+    encrypted files have an empty user password, so anyone can open them;
+    the reader tries the empty password unless it was given another one.
+    From the password, Setup works out the file's key, and each string and
+    stream is then decrypted with a key made from it and the number of the
+    object it belongs to.
+
+    It reads these kinds of encryption:
+    - RC4 with a 40-bit key (/V 1, /R 2) or a longer key (/V 2, /R 3),
+      ISO 32000-1, 7.6.2, Algorithm 1;
+    - crypt filters (/V 4, /R 4) with RC4 (/V2), AES-128 (/AESV2) or no
+      encryption (/Identity, /None), ISO 32000-1, 7.6.5;
+    - AES-256 (/V 5, /R 6, /AESV3), ISO 32000-2, 7.6.4.3, and the earlier
+      Adobe extension of it, /R 5.
+    The public-key security handlers (ISO 32000-1, 7.6.4) are not read. A
+    password with characters beyond Latin-1 for /R 2 to 4, or one that
+    SASLprep (RFC 4013) would change for /R 5 and 6, may not open the file.
+
+    Written from ISO 32000-1 and ISO 32000-2, not from another reader's
+    code.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentReader reader
+    reader:SetPassword("secret")
+    if reader:Read(file)
+        output reader:IsEncrypted()
+    else
+        output reader:GetProblem()
+    end
+*/
+class PortableDocumentDecrypter
+    PortableDocumentConstants pdf
+    BitwiseOperations bits
+    BinaryConstants binaryConstants
+    WordArithmetic words
+    CryptographicHash hash
+    StreamCipher streamCipher
+    BlockCipher blockCipher
+    TextEncoding encoding
+    text problem = ""
+
+    /*
+        The file's key, and how strings and streams are decrypted: one of
+        the METHOD_ constants each.
+    */
+    ByteArray fileKey = undefined
+    integer stringMethod = 0
+    integer streamMethod = 0
+    boolean metadataEncrypted = true
+    PortableDocumentValue cryptFilters = undefined
+
+    /*
+        The padding string's 32 bytes, made from PASSWORD_PADDING.
+    */
+    ByteArray passwordPadding
+
+    /*
+        How strings or streams are decrypted: not at all, with RC4, with
+        AES-128, or with AES-256.
+    */
+    constant integer METHOD_NONE = 0
+    constant integer METHOD_STREAM_CIPHER = 1
+    constant integer METHOD_AES_128 = 2
+    constant integer METHOD_AES_256 = 3
+
+    /*
+        A crypt filter method this reader doesn't know.
+    */
+    constant integer METHOD_UNKNOWN = -1
+
+    /*
+        The encryption dictionary's keys (ISO 32000-1, 7.6.1, Table 20, and
+        7.6.3.2, Table 21; ISO 32000-2, 7.6.4.2, Table 21): the algorithm's
+        version, the standard handler's revision, the owner and user
+        password hashes, the AES-256 encrypted copies of the file key, the
+        permission flags, the crypt filters, the default stream and string
+        filters, a crypt filter's method, whether the metadata stream is
+        encrypted, and the name a Crypt filter's /DecodeParms gives.
+    */
+    constant text KEY_VERSION = "V"
+    constant text KEY_REVISION = "R"
+    constant text KEY_OWNER_HASH = "O"
+    constant text KEY_USER_HASH = "U"
+    constant text KEY_OWNER_KEY = "OE"
+    constant text KEY_USER_KEY = "UE"
+    constant text KEY_PERMISSIONS = "P"
+    constant text KEY_CRYPT_FILTERS = "CF"
+    constant text KEY_STREAM_FILTER = "StmF"
+    constant text KEY_STRING_FILTER = "StrF"
+    constant text KEY_FILTER_METHOD = "CFM"
+    constant text KEY_ENCRYPT_METADATA = "EncryptMetadata"
+    constant text KEY_FILTER_NAME = "Name"
+
+    /*
+        The standard security handler's name in /Filter (ISO 32000-1, 7.6.3).
+    */
+    constant text NAME_STANDARD = "Standard"
+
+    /*
+        The crypt filter that leaves data as it is (ISO 32000-1, 7.6.5).
+    */
+    constant text NAME_IDENTITY = "Identity"
+
+    /*
+        Crypt filter methods, /CFM (ISO 32000-1, 7.6.5, Table 25;
+        ISO 32000-2, 7.6.6): none, RC4, AES-128 and AES-256.
+    */
+    constant text NAME_METHOD_NONE = "None"
+    constant text NAME_METHOD_STREAM_CIPHER = "V2"
+    constant text NAME_METHOD_AES_128 = "AESV2"
+    constant text NAME_METHOD_AES_256 = "AESV3"
+
+    /*
+        The type of the metadata stream, which isn't encrypted when
+        /EncryptMetadata is false (ISO 32000-1, 7.6.3.2, Table 21).
+    */
+    constant text NAME_METADATA = "Metadata"
+
+    /*
+        Values of /V: RC4 with 40 bits, RC4 with a longer key, crypt
+        filters, and AES-256 (ISO 32000-1, 7.6.1, Table 20;
+        ISO 32000-2, 7.6.2).
+    */
+    constant integer VERSION_SHORT_KEY = 1
+    constant integer VERSION_CRYPT_FILTERS = 4
+    constant integer VERSION_AES_256 = 5
+
+    /*
+        Values of /R: revision 2 checks the user password with RC4 once
+        (Algorithm 4), revision 3 and up hash 50 more times and check with
+        20 RC4 passes (Algorithm 5), revision 4 adds /EncryptMetadata, and
+        revisions 5 and 6 use SHA-2 (ISO 32000-2, 7.6.4.3.3).
+    */
+    constant integer REVISION_SINGLE_PASS = 2
+    constant integer REVISION_REPEATED_HASH = 3
+    constant integer REVISION_METADATA_OPTION = 4
+    constant integer REVISION_SHORT_HASH = 5
+    constant integer REVISION_LONG_HASH = 6
+
+    /*
+        The key's length in bits when /Length is missing: 40 for /V 1 to
+        3, and 128 for /V 4 (ISO 32000-1, 7.6.1, Table 20).
+    */
+    constant integer DEFAULT_KEY_BITS = 40
+    constant integer DEFAULT_CRYPT_FILTER_KEY_BITS = 128
+
+    /*
+        Keys are 40 to 128 bits, 5 to 16 bytes, for /R 2 to 4; AES-256's
+        key is 32 bytes.
+    */
+    constant integer SHORTEST_KEY_BYTES = 5
+    constant integer LONGEST_KEY_BYTES = 16
+    constant integer AES_256_KEY_BYTES = 32
+
+    /*
+        The 32 bytes a password is padded with, or replaced by if empty
+        (ISO 32000-1, 7.6.3.3, Algorithm 2, step a), written as 8 words of
+        4 bytes each.
+    */
+    constant text PASSWORD_PADDING = "28bf4e5e 4e758a41 64004e56 fffa0108 2e2e00b6 d0683e80 2f0ca9fe 6453697a"
+    constant integer PADDED_PASSWORD_BYTES = 32
+
+    /*
+        Revision 3 and up hash the key 50 more times (Algorithm 2, step h,
+        and Algorithm 7, step b).
+    */
+    constant integer EXTRA_HASHES = 50
+
+    /*
+        Revision 3 and up encrypt the user check 19 more times, with the
+        key's bytes combined with 1 to 19 (Algorithm 5, step e), and compare
+        its first 16 bytes (Algorithm 6).
+    */
+    constant integer EXTRA_PASSES = 19
+    constant integer COMPARED_USER_BYTES = 16
+
+    /*
+        Added to the key hash when /EncryptMetadata is false, for revision
+        4 and up: 4 bytes of FF (Algorithm 2, step f).
+    */
+    constant integer METADATA_MARKER_BYTES = 4
+    constant integer ALL_BITS = -1
+
+    /*
+        A string or stream's key adds the low 3 bytes of the object number
+        and the low 2 bytes of the generation to the file key, and at most
+        16 bytes of its hash are used (Algorithm 1, steps b and d).
+    */
+    constant integer OBJECT_NUMBER_BYTES = 3
+    constant integer GENERATION_BYTES = 2
+
+    /*
+        AES-128 strings and streams also add the bytes of sAlT to the key
+        (Algorithm 1, step b): 73 41 6C 54 in hexadecimal.
+    */
+    constant text AES_SALT = "sAlT"
+
+    /*
+        For /R 5 and 6: a password takes at most 127 bytes of UTF-8. /U and
+        /O are 48 bytes: a 32-byte hash, an 8-byte validation salt and an
+        8-byte key salt (ISO 32000-2, 7.6.4.3.3, Algorithm 2.A).
+    */
+    constant integer LONGEST_PASSWORD_BYTES = 127
+    constant integer PASSWORD_HASH_BYTES = 32
+    constant integer SALT_BYTES = 8
+    constant integer CHECK_BYTES = 48
+
+    /*
+        Algorithm 2.B (ISO 32000-2, 7.6.4.3.4): at least 64 rounds, then on
+        while the last byte of the encrypted data is greater than the round
+        count less 32; each round encrypts its material repeated 64 times with
+        AES-128, keyed by the first 16 bytes of the hash, with the next 16
+        as the initial vector; the first 16 bytes of the result, as a
+        number, modulo 3 choose SHA-256, SHA-384 or SHA-512.
+    */
+    constant integer FEWEST_ROUNDS = 64
+    constant integer ROUND_ALLOWANCE = 32
+    constant integer ROUND_REPEATS = 64
+    constant integer ROUND_KEY_BYTES = 16
+    constant integer HASH_CHOICES = 3
+    constant integer CHOICE_SHA_256 = 0
+    constant integer CHOICE_SHA_384 = 1
+
+    on create
+        Integer32BitArray paddingWords = words:ReadHexadecimalWords(PASSWORD_PADDING)
+        passwordPadding:SetSize(PADDED_PASSWORD_BYTES)
+        integer i = 0
+        repeat while i < paddingWords:GetSize()
+            words:SetBigEndian(passwordPadding, i * words:GetBytesPerWord(), paddingWords:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        Works out the file's key from the encryption dictionary and a
+        password, and checks the password.
+
+        Attribute: Parameter reader The reader of the file, to follow
+            references.
+        Attribute: Parameter encryption The encryption dictionary, /Encrypt.
+        Attribute: Parameter trailer The trailer, whose /ID the key uses.
+        Attribute: Parameter password The password, or an empty text.
+        Attribute: Returns True if the password opens the file; if not,
+            GetProblem says why.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentDecrypter
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentValue
+        use Libraries.System.File
+
+        File file
+        file:SetPath("report.pdf")
+        PortableDocumentReader reader
+        reader:Read(file)
+        PortableDocumentValue trailer = reader:GetTrailer()
+        PortableDocumentDecrypter decrypter
+        if reader:IsEncrypted() and not decrypter:Setup(reader, reader:Resolve(trailer:Get("Encrypt")), trailer, "")
+            output decrypter:GetProblem()
+        end
+    */
+    action Setup(PortableDocumentReader reader, PortableDocumentValue encryption, PortableDocumentValue trailer, text password) returns boolean
+        problem = ""
+        fileKey = undefined
+        text handler = encryption:GetName(pdf:KEY_FILTER)
+        if handler not= NAME_STANDARD
+            problem = "The file is encrypted with the /" + handler + " security handler, which this reader can't decrypt; only the standard password handler is read."
+            return false
+        end
+        integer version = IntegerOf(reader, encryption, KEY_VERSION, 0)
+        integer revision = IntegerOf(reader, encryption, KEY_REVISION, 0)
+        if version < VERSION_SHORT_KEY or version > VERSION_AES_256 or revision < REVISION_SINGLE_PASS or revision > REVISION_LONG_HASH
+            problem = "The file is encrypted with /V " + version + " and /R " + revision + ", which this reader doesn't know."
+            return false
+        end
+        ByteArray ownerCheck = StringOf(reader, encryption, KEY_OWNER_HASH)
+        ByteArray userCheck = StringOf(reader, encryption, KEY_USER_HASH)
+        PortableDocumentValue metadataValue = reader:Resolve(encryption:Get(KEY_ENCRYPT_METADATA))
+        metadataEncrypted = metadataValue = undefined or metadataValue:GetKind() not= metadataValue:BOOLEAN_VALUE or metadataValue:GetBoolean()
+        cryptFilters = reader:Resolve(encryption:Get(KEY_CRYPT_FILTERS))
+        if version >= VERSION_CRYPT_FILTERS
+            stringMethod = MethodOf(encryption:GetName(KEY_STRING_FILTER))
+            streamMethod = MethodOf(encryption:GetName(KEY_STREAM_FILTER))
+            if stringMethod = METHOD_UNKNOWN or streamMethod = METHOD_UNKNOWN
+                problem = "The file is encrypted with a crypt filter method this reader doesn't know."
+                return false
+            end
+        else
+            stringMethod = METHOD_STREAM_CIPHER
+            streamMethod = METHOD_STREAM_CIPHER
+        end
+        if revision >= REVISION_SHORT_HASH
+            if ownerCheck:GetSize() < CHECK_BYTES or userCheck:GetSize() < CHECK_BYTES
+                problem = "The file is encrypted, but its encryption dictionary is damaged: its /O or /U is too short."
+                return false
+            end
+            ByteArray passwordBytes = encoding:ToUtf8(password)
+            if passwordBytes:GetSize() > LONGEST_PASSWORD_BYTES
+                passwordBytes = passwordBytes:GetSubArray(0, LONGEST_PASSWORD_BYTES)
+            end
+            fileKey = UnlockLongKey(passwordBytes, userCheck, ByteArrayOfSize(0), StringOf(reader, encryption, KEY_USER_KEY), revision)
+            if fileKey = undefined
+                fileKey = UnlockLongKey(passwordBytes, ownerCheck, userCheck:GetSubArray(0, CHECK_BYTES), StringOf(reader, encryption, KEY_OWNER_KEY), revision)
+            end
+        else
+            if ownerCheck:GetSize() < PADDED_PASSWORD_BYTES or userCheck:GetSize() < COMPARED_USER_BYTES
+                problem = "The file is encrypted, but its encryption dictionary is damaged: its /O or /U is too short."
+                return false
+            end
+            integer keyBytes = SHORTEST_KEY_BYTES
+            if version > VERSION_SHORT_KEY
+                integer defaultBits = DEFAULT_KEY_BITS
+                if version >= VERSION_CRYPT_FILTERS
+                    defaultBits = DEFAULT_CRYPT_FILTER_KEY_BITS
+                end
+                keyBytes = IntegerOf(reader, encryption, pdf:KEY_LENGTH, defaultBits) / binaryConstants:BITS_PER_BYTE
+                if keyBytes < SHORTEST_KEY_BYTES
+                    keyBytes = SHORTEST_KEY_BYTES
+                elseif keyBytes > LONGEST_KEY_BYTES
+                    keyBytes = LONGEST_KEY_BYTES
+                end
+            end
+            ByteArray firstIdentifier = FirstIdentifier(reader, trailer)
+            integer permissions = IntegerOf(reader, encryption, KEY_PERMISSIONS, 0)
+            ByteArray passwordBytes = LatinBytes(password)
+            fileKey = UnlockShortKey(passwordBytes, ownerCheck, userCheck, permissions, firstIdentifier, revision, keyBytes)
+            if fileKey = undefined
+                ByteArray recovered = RecoverUserPassword(passwordBytes, ownerCheck, revision, keyBytes)
+                fileKey = UnlockShortKey(recovered, ownerCheck, userCheck, permissions, firstIdentifier, revision, keyBytes)
+            end
+        end
+        if fileKey = undefined
+            if password:IsEmpty()
+                problem = "The file is encrypted with a password, and it can't be read without it. Give the password with SetPassword before reading."
+            else
+                problem = "The file is encrypted, and the password given doesn't open it."
+            end
+            return false
+        end
+        return true
+    end
+
+    /*
+        Returns why the last Setup failed, or an empty text.
+
+        Attribute: Returns The problem.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentDecrypter
+
+        PortableDocumentDecrypter decrypter
+        output decrypter:GetProblem()
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Decrypts every string and stream of an object read from the file,
+        in place (ISO 32000-1, 7.6.2). A cross-reference stream isn't
+        encrypted, and neither is the metadata stream if /EncryptMetadata
+        is false. A stream's bytes are read and decrypted now, and kept in
+        the stream.
+
+        Attribute: Parameter reader The reader of the file, to read streams.
+        Attribute: Parameter value The object, or a value inside it.
+        Attribute: Parameter objectNumber The object's number.
+        Attribute: Parameter generation The object's generation.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentDecrypter
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentValue
+        use Libraries.System.File
+
+        File file
+        file:SetPath("report.pdf")
+        PortableDocumentReader reader
+        reader:Read(file)
+        PortableDocumentValue trailer = reader:GetTrailer()
+        PortableDocumentDecrypter decrypter
+        if reader:IsEncrypted() and decrypter:Setup(reader, reader:Resolve(trailer:Get("Encrypt")), trailer, "")
+            PortableDocumentValue catalog = reader:GetCatalog()
+            decrypter:DecryptObject(reader, catalog, 1, 0)
+        end
+    */
+    action DecryptObject(PortableDocumentReader reader, PortableDocumentValue value, integer objectNumber, integer generation)
+        if value = undefined
+            return now
+        end
+        if value:IsString()
+            value:SetString(Decrypt(value:GetStringBytes(), stringMethod, objectNumber, generation), value:IsWrittenAsHex())
+        elseif value:IsArray()
+            integer i = 0
+            repeat while i < value:GetItemCount()
+                DecryptObject(reader, value:GetItem(i), objectNumber, generation)
+                i = i + 1
+            end
+        elseif value:IsDictionary() or value:IsStream()
+            if value:IsStream() and value:GetName(pdf:KEY_TYPE) = pdf:NAME_CROSS_REFERENCE
+                return now
+            end
+            integer k = 0
+            repeat while k < value:GetKeyCount()
+                DecryptObject(reader, value:GetValueAt(k), objectNumber, generation)
+                k = k + 1
+            end
+            if value:IsStream()
+                DecryptStream(reader, value, objectNumber, generation)
+            end
+        end
+    end
+
+    /*
+        Decrypts a stream's bytes and keeps them in the stream. A Crypt
+        filter, which must come first, chooses its own crypt filter.
+
+        Attribute: Parameter reader The reader of the file.
+        Attribute: Parameter stream The stream.
+        Attribute: Parameter objectNumber The stream's object number.
+        Attribute: Parameter generation The stream's generation.
+    */
+    private action DecryptStream(PortableDocumentReader reader, PortableDocumentValue stream, integer objectNumber, integer generation)
+        if not metadataEncrypted and stream:GetName(pdf:KEY_TYPE) = NAME_METADATA
+            return now
+        end
+        integer method = streamMethod
+        PortableDocumentValue filters = reader:Resolve(stream:Get(pdf:KEY_FILTER))
+        PortableDocumentValue parameters = reader:Resolve(stream:Get(pdf:KEY_DECODE_PARAMETERS))
+        PortableDocumentValue first = filters
+        if filters not= undefined and filters:IsArray() and filters:GetItemCount() > 0
+            first = reader:Resolve(filters:GetItem(0))
+            if parameters not= undefined and parameters:IsArray() and parameters:GetItemCount() > 0
+                parameters = reader:Resolve(parameters:GetItem(0))
+            end
+        end
+        if first not= undefined and first:IsName() and first:GetNameText() = pdf:NAME_CRYPT
+            text name = NAME_IDENTITY
+            if parameters not= undefined and parameters:IsDictionary() and parameters:Get(KEY_FILTER_NAME) not= undefined
+                name = parameters:GetName(KEY_FILTER_NAME)
+            end
+            method = MethodOf(name)
+        end
+        ByteArray raw = reader:GetRawStreamBytes(stream)
+        if raw = undefined or method = METHOD_NONE
+            return now
+        end
+        stream:SetStreamBytes(Decrypt(raw, method, objectNumber, generation))
+    end
+
+    /*
+        Decrypts a string's or stream's bytes (ISO 32000-1, 7.6.2,
+        Algorithm 1). AES data starts with its 16-byte initial vector and
+        ends with PKCS #5 padding.
+
+        Attribute: Parameter data The encrypted bytes.
+        Attribute: Parameter method One of the METHOD_ constants.
+        Attribute: Parameter objectNumber The object's number.
+        Attribute: Parameter generation The object's generation.
+        Attribute: Returns The decrypted bytes.
+    */
+    private action Decrypt(ByteArray data, integer method, integer objectNumber, integer generation) returns ByteArray
+        if method = METHOD_STREAM_CIPHER
+            return streamCipher:Apply(ObjectKey(objectNumber, generation, false), data)
+        elseif method = METHOD_AES_128
+            return DecryptBlocks(ObjectKey(objectNumber, generation, true), data)
+        elseif method = METHOD_AES_256
+            return DecryptBlocks(fileKey, data)
+        end
+        return data
+    end
+
+    /*
+        Decrypts AES data that starts with its initial vector.
+
+        Attribute: Parameter key The key.
+        Attribute: Parameter data The initial vector, then the encrypted
+            blocks.
+        Attribute: Returns The decrypted bytes, empty if there are none.
+    */
+    private action DecryptBlocks(ByteArray key, ByteArray data) returns ByteArray
+        integer vectorBytes = blockCipher:GetBlockSize()
+        if data:GetSize() < vectorBytes or not blockCipher:SetKey(key)
+            ByteArray empty
+            return empty
+        end
+        return blockCipher:DecryptChained(data:GetSubArray(vectorBytes, data:GetSize()), data:GetSubArray(0, vectorBytes), true)
+    end
+
+    /*
+        The key for one object's strings and streams (Algorithm 1, steps a
+        to d): the MD5 hash of the file key, the object number's low 3
+        bytes and the generation's low 2 bytes, least significant first,
+        and for AES-128 the bytes of sAlT, cut to the file key's length
+        plus 5, at most 16 bytes.
+
+        Attribute: Parameter objectNumber The object's number.
+        Attribute: Parameter generation The object's generation.
+        Attribute: Parameter salted True for AES-128.
+        Attribute: Returns The key.
+    */
+    private action ObjectKey(integer objectNumber, integer generation, boolean salted) returns ByteArray
+        ByteArrayBuilder material
+        material:AddBytes(fileKey)
+        AddLowBytes(material, objectNumber, OBJECT_NUMBER_BYTES)
+        AddLowBytes(material, generation, GENERATION_BYTES)
+        if salted
+            material:AddByteText(AES_SALT)
+        end
+        ByteArray digest = hash:MessageDigest5(material:ToByteArray())
+        integer size = fileKey:GetSize() + OBJECT_NUMBER_BYTES + GENERATION_BYTES
+        if size > LONGEST_KEY_BYTES
+            size = LONGEST_KEY_BYTES
+        end
+        return digest:GetSubArray(0, size)
+    end
+
+    /*
+        Adds a number's low bytes, least significant first.
+
+        Attribute: Parameter builder Where the bytes go.
+        Attribute: Parameter value The number.
+        Attribute: Parameter count How many bytes.
+    */
+    private action AddLowBytes(ByteArrayBuilder builder, integer value, integer count)
+        integer remaining = value
+        integer i = 0
+        repeat while i < count
+            builder:Add(remaining)
+            remaining = bits:ShiftRightPositive(remaining, binaryConstants:BITS_PER_BYTE)
+            i = i + 1
+        end
+    end
+
+    /*
+        Works out the file key from a user password and checks it, for
+        revisions 2 to 4 (ISO 32000-1, 7.6.3.3, Algorithm 2, checked with
+        Algorithm 6).
+
+        Attribute: Parameter password The password's bytes.
+        Attribute: Parameter ownerCheck The /O string.
+        Attribute: Parameter userCheck The /U string.
+        Attribute: Parameter permissions The /P flags.
+        Attribute: Parameter firstIdentifier The first string of the
+            trailer's /ID.
+        Attribute: Parameter revision The /R value.
+        Attribute: Parameter keyBytes The key's length in bytes.
+        Attribute: Returns The file key, or undefined if the password is
+            wrong.
+    */
+    private action UnlockShortKey(ByteArray password, ByteArray ownerCheck, ByteArray userCheck, integer permissions, ByteArray firstIdentifier, integer revision, integer keyBytes) returns ByteArray
+        ByteArrayBuilder material
+        material:AddBytes(Padded(password))
+        material:AddBytes(ownerCheck, 0, PADDED_PASSWORD_BYTES)
+        material:AddLittleEndian32(permissions)
+        material:AddBytes(firstIdentifier)
+        if revision >= REVISION_METADATA_OPTION and not metadataEncrypted
+            integer i = 0
+            repeat while i < METADATA_MARKER_BYTES
+                material:Add(ALL_BITS)
+                i = i + 1
+            end
+        end
+        ByteArray digest = hash:MessageDigest5(material:ToByteArray())
+        if revision >= REVISION_REPEATED_HASH
+            integer i = 0
+            repeat while i < EXTRA_HASHES
+                digest = hash:MessageDigest5(digest:GetSubArray(0, keyBytes))
+                i = i + 1
+            end
+        end
+        ByteArray key = digest:GetSubArray(0, keyBytes)
+        if revision = REVISION_SINGLE_PASS
+            /*
+                Algorithm 4: the padding encrypted with the key is /U.
+            */
+            if SameBytes(streamCipher:Apply(key, Padded(ByteArrayOfSize(0))), userCheck, PADDED_PASSWORD_BYTES)
+                return key
+            end
+            return undefined
+        end
+        /*
+            Algorithm 5: the hash of the padding and the identifier,
+            encrypted 20 times; its first 16 bytes are /U's.
+        */
+        ByteArrayBuilder checkInput
+        checkInput:AddBytes(Padded(ByteArrayOfSize(0)))
+        checkInput:AddBytes(firstIdentifier)
+        ByteArray verifier = streamCipher:Apply(key, hash:MessageDigest5(checkInput:ToByteArray()))
+        integer pass = 1
+        repeat while pass <= EXTRA_PASSES
+            verifier = streamCipher:Apply(VariedKey(key, pass), verifier)
+            pass = pass + 1
+        end
+        if SameBytes(verifier, userCheck, COMPARED_USER_BYTES)
+            return key
+        end
+        return undefined
+    end
+
+    /*
+        Recovers the user password from an owner password, for revisions 2
+        to 4 (ISO 32000-1, 7.6.3.4, Algorithm 7): /O is the user password
+        encrypted with a key made from the owner password.
+
+        Attribute: Parameter password The owner password's bytes.
+        Attribute: Parameter ownerCheck The /O string.
+        Attribute: Parameter revision The /R value.
+        Attribute: Parameter keyBytes The key's length in bytes.
+        Attribute: Returns The padded user password, if this was the owner
+            password.
+    */
+    private action RecoverUserPassword(ByteArray password, ByteArray ownerCheck, integer revision, integer keyBytes) returns ByteArray
+        ByteArray digest = hash:MessageDigest5(Padded(password))
+        if revision >= REVISION_REPEATED_HASH
+            integer i = 0
+            repeat while i < EXTRA_HASHES
+                digest = hash:MessageDigest5(digest)
+                i = i + 1
+            end
+        end
+        ByteArray key = digest:GetSubArray(0, keyBytes)
+        ByteArray result = ownerCheck:GetSubArray(0, PADDED_PASSWORD_BYTES)
+        if revision = REVISION_SINGLE_PASS
+            return streamCipher:Apply(key, result)
+        end
+        integer pass = EXTRA_PASSES
+        repeat while pass >= 0
+            result = streamCipher:Apply(VariedKey(key, pass), result)
+            pass = pass - 1
+        end
+        return result
+    end
+
+    /*
+        Works out the file key for revisions 5 and 6 (ISO 32000-2,
+        7.6.4.3.3, Algorithm 2.A): if the hash of the password and the
+        stored validation salt matches the stored hash, the hash of the password
+        and its key salt decrypts the encrypted file key.
+
+        Attribute: Parameter password The password's bytes.
+        Attribute: Parameter stored The /U string, or /O for the owner.
+        Attribute: Parameter userData Nothing for the user, or /U's 48 bytes
+            for the owner.
+        Attribute: Parameter encryptedKey The /UE string, or /OE for the
+            owner.
+        Attribute: Parameter revision The /R value.
+        Attribute: Returns The file key, or undefined if the password is
+            wrong.
+    */
+    private action UnlockLongKey(ByteArray password, ByteArray stored, ByteArray userData, ByteArray encryptedKey, integer revision) returns ByteArray
+        ByteArray validationSalt = stored:GetSubArray(PASSWORD_HASH_BYTES, PASSWORD_HASH_BYTES + SALT_BYTES)
+        ByteArray computed = PasswordHash(password, validationSalt, userData, revision)
+        if not SameBytes(computed, stored, PASSWORD_HASH_BYTES) or encryptedKey:GetSize() < AES_256_KEY_BYTES
+            return undefined
+        end
+        ByteArray keySalt = stored:GetSubArray(PASSWORD_HASH_BYTES + SALT_BYTES, CHECK_BYTES)
+        ByteArray intermediate = PasswordHash(password, keySalt, userData, revision)
+        if not blockCipher:SetKey(intermediate)
+            return undefined
+        end
+        return blockCipher:DecryptChained(encryptedKey:GetSubArray(0, AES_256_KEY_BYTES), ByteArrayOfSize(blockCipher:GetBlockSize()), false)
+    end
+
+    /*
+        The hash of a password, a salt and the user data: SHA-256 for
+        revision 5, and Algorithm 2.B (ISO 32000-2, 7.6.4.3.4) for revision
+        6, which goes on hashing with SHA-256, SHA-384 and SHA-512 and
+        encrypting with AES-128 to make guessing slow.
+
+        Attribute: Parameter password The password's bytes.
+        Attribute: Parameter salt The 8-byte salt.
+        Attribute: Parameter userData Empty, or /U's 48 bytes.
+        Attribute: Parameter revision The /R value.
+        Attribute: Returns The 32-byte hash.
+    */
+    private action PasswordHash(ByteArray password, ByteArray salt, ByteArray userData, integer revision) returns ByteArray
+        ByteArrayBuilder material
+        material:AddBytes(password)
+        material:AddBytes(salt)
+        material:AddBytes(userData)
+        ByteArray current = hash:SecureHash256(material:ToByteArray())
+        if revision = REVISION_SHORT_HASH
+            return current
+        end
+        integer round = 0
+        boolean going = true
+        repeat while going
+            ByteArrayBuilder single
+            single:AddBytes(password)
+            single:AddBytes(current)
+            single:AddBytes(userData)
+            ByteArray once = single:ToByteArray()
+            ByteArrayBuilder repeated
+            integer i = 0
+            repeat while i < ROUND_REPEATS
+                repeated:AddBytes(once)
+                i = i + 1
+            end
+            blockCipher:SetKey(current:GetSubArray(0, ROUND_KEY_BYTES))
+            ByteArray encrypted = blockCipher:EncryptChained(repeated:ToByteArray(), current:GetSubArray(ROUND_KEY_BYTES, 2 * ROUND_KEY_BYTES))
+            /*
+                A number modulo 3 is the sum of its bytes modulo 3, since
+                256 is 1 more than a multiple of 3.
+            */
+            integer sum = 0
+            i = 0
+            repeat while i < ROUND_KEY_BYTES
+                sum = sum + bits:And(encrypted:Get(i), binaryConstants:BYTE_MASK)
+                i = i + 1
+            end
+            integer choice = sum mod HASH_CHOICES
+            if choice = CHOICE_SHA_256
+                current = hash:SecureHash256(encrypted)
+            elseif choice = CHOICE_SHA_384
+                current = hash:SecureHash384(encrypted)
+            else
+                current = hash:SecureHash512(encrypted)
+            end
+            round = round + 1
+            integer lastByte = bits:And(encrypted:Get(encrypted:GetSize() - 1), binaryConstants:BYTE_MASK)
+            going = round < FEWEST_ROUNDS or lastByte > round - ROUND_ALLOWANCE
+        end
+        return current:GetSubArray(0, PASSWORD_HASH_BYTES)
+    end
+
+    /*
+        The key with each byte combined with a pass number by exclusive or,
+        as Algorithms 5 and 7 vary it.
+
+        Attribute: Parameter key The key.
+        Attribute: Parameter pass The pass number.
+        Attribute: Returns The varied key.
+    */
+    private action VariedKey(ByteArray key, integer pass) returns ByteArray
+        ByteArray result
+        result:SetSize(key:GetSize())
+        integer i = 0
+        repeat while i < key:GetSize()
+            result:Set(i, words:ToByte(bits:ExclusiveOr(key:Get(i), pass)))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        A password padded to 32 bytes with the padding string, or cut to 32
+        bytes (Algorithm 2, step a).
+
+        Attribute: Parameter password The password's bytes.
+        Attribute: Returns The 32 bytes.
+    */
+    private action Padded(ByteArray password) returns ByteArray
+        ByteArray result
+        result:SetSize(PADDED_PASSWORD_BYTES)
+        integer i = 0
+        repeat while i < PADDED_PASSWORD_BYTES
+            if i < password:GetSize()
+                result:Set(i, password:Get(i))
+            else
+                result:Set(i, passwordPadding:Get(i - password:GetSize()))
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        A password's bytes for revisions 2 to 4: each character's code, as
+        Latin-1, which matches PDFDocEncoding for most characters
+        (ISO 32000-1, 7.6.3.3, Algorithm 2, step a, and Annex D).
+
+        Attribute: Parameter password The password.
+        Attribute: Returns The bytes.
+    */
+    private action LatinBytes(text password) returns ByteArray
+        ByteArray result
+        result:SetSize(password:GetSize())
+        integer i = 0
+        repeat while i < password:GetSize()
+            result:Set(i, words:ToByte(password:GetUnicodeInteger(i)))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Whether the first bytes of two arrays are the same.
+
+        Attribute: Parameter left The first bytes.
+        Attribute: Parameter right The second bytes.
+        Attribute: Parameter count How many bytes to compare.
+        Attribute: Returns True if both have that many bytes, and they are
+            the same.
+    */
+    private action SameBytes(ByteArray left, ByteArray right, integer count) returns boolean
+        if left:GetSize() < count or right:GetSize() < count
+            return false
+        end
+        integer i = 0
+        repeat while i < count
+            if left:Get(i) not= right:Get(i)
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        A new array of zero bytes.
+
+        Attribute: Parameter size How many bytes.
+        Attribute: Returns The bytes.
+    */
+    private action ByteArrayOfSize(integer size) returns ByteArray
+        ByteArray result
+        result:SetSize(size)
+        return result
+    end
+
+    /*
+        How a crypt filter decrypts (ISO 32000-1, 7.6.5): /Identity, or a
+        missing name, doesn't; any other is looked up in /CF for its /CFM.
+
+        Attribute: Parameter name The crypt filter's name.
+        Attribute: Returns One of the METHOD_ constants, or METHOD_UNKNOWN.
+    */
+    private action MethodOf(text name) returns integer
+        if name = "" or name = NAME_IDENTITY
+            return METHOD_NONE
+        end
+        if cryptFilters = undefined or not cryptFilters:IsDictionary()
+            return METHOD_UNKNOWN
+        end
+        PortableDocumentValue filter = cryptFilters:Get(name)
+        if filter = undefined or not filter:IsDictionary()
+            return METHOD_UNKNOWN
+        end
+        text method = filter:GetName(KEY_FILTER_METHOD)
+        if method = "" or method = NAME_METHOD_NONE
+            return METHOD_NONE
+        elseif method = NAME_METHOD_STREAM_CIPHER
+            return METHOD_STREAM_CIPHER
+        elseif method = NAME_METHOD_AES_128
+            return METHOD_AES_128
+        elseif method = NAME_METHOD_AES_256
+            return METHOD_AES_256
+        end
+        return METHOD_UNKNOWN
+    end
+
+    /*
+        The first string of the trailer's /ID, the file identifier, which
+        the key uses (Algorithm 2, step e).
+
+        Attribute: Parameter reader The reader, to follow references.
+        Attribute: Parameter trailer The trailer.
+        Attribute: Returns The bytes, empty if there is no /ID.
+    */
+    private action FirstIdentifier(PortableDocumentReader reader, PortableDocumentValue trailer) returns ByteArray
+        PortableDocumentValue identifiers = reader:Resolve(trailer:Get(pdf:KEY_IDENTIFIER))
+        if identifiers not= undefined and identifiers:IsArray() and identifiers:GetItemCount() > 0
+            PortableDocumentValue first = reader:Resolve(identifiers:GetItem(0))
+            if first not= undefined and first:IsString()
+                return first:GetStringBytes()
+            end
+        end
+        return ByteArrayOfSize(0)
+    end
+
+    /*
+        An integer entry of a dictionary, following a reference to it.
+
+        Attribute: Parameter reader The reader, to follow references.
+        Attribute: Parameter dictionary The dictionary.
+        Attribute: Parameter key The key.
+        Attribute: Parameter fallback The value if it is missing.
+        Attribute: Returns The integer.
+    */
+    private action IntegerOf(PortableDocumentReader reader, PortableDocumentValue dictionary, text key, integer fallback) returns integer
+        PortableDocumentValue value = reader:Resolve(dictionary:Get(key))
+        if value = undefined or not value:IsNumber()
+            return fallback
+        end
+        return value:GetInteger()
+    end
+
+    /*
+        A string entry's bytes, following a reference to it.
+
+        Attribute: Parameter reader The reader, to follow references.
+        Attribute: Parameter dictionary The dictionary.
+        Attribute: Parameter key The key.
+        Attribute: Returns The bytes, empty if it is missing.
+    */
+    private action StringOf(PortableDocumentReader reader, PortableDocumentValue dictionary, text key) returns ByteArray
+        PortableDocumentValue value = reader:Resolve(dictionary:Get(key))
+        if value = undefined or not value:IsString()
+            return ByteArrayOfSize(0)
+        end
+        return value:GetStringBytes()
+    end
+end

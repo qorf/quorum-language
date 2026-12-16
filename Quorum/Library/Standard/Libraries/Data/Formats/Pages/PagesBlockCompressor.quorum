@@ -1,0 +1,132 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.ByteArrayBuilder
+
+/*
+    PagesBlockCompressor writes data in Snappy's block format, the format
+    PagesBlockDecompressor reads: the data's length, then its elements.
+    An element is either a literal, bytes written as they are, or a copy
+    of bytes written earlier. This compressor writes literals only, so the
+    block is a little larger than the data rather than smaller; every
+    Snappy reader accepts it, and the zip around a Pages file is stored
+    without compression anyway. Pages expands each chunk of an .iwa file
+    to at most 65,536 bytes, so blocks are kept to that size by the
+    caller, PagesArchiveFile.
+
+    The format is described in Snappy's format_description.txt
+    (https://github.com/google/snappy, BSD 3-Clause license); this is an
+    independent implementation of that description. python-pages (MIT
+    license) writes iWork files the same way.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Formats.Pages.PagesBlockCompressor
+    use Libraries.Data.Formats.Pages.PagesBlockDecompressor
+
+    ByteArray data
+    data:SetSize(3)
+    data:Set(0, 65)
+    data:Set(1, 66)
+    data:Set(2, 67)
+    PagesBlockCompressor compressor
+    ByteArray block = compressor:Compress(data, 0, 3)
+    PagesBlockDecompressor decompressor
+    ByteArray again = decompressor:Decompress(block, 0, block:GetSize())
+    output again:GetSize()
+*/
+class PagesBlockCompressor
+    BinaryConstants binaryConstants
+
+    /*
+        The block's length is a varint: 7 bits a byte, low bits first, with
+        the high bit set on every byte but the last.
+    */
+    constant integer VARINT_VALUES = 128
+
+    /*
+        A literal's tag byte holds its length less 1 in its upper 6 bits,
+        so the length less 1 is multiplied by this; the low 2 bits, 0, mark
+        a literal.
+    */
+    constant integer TAG_SHIFT_FACTOR = 4
+
+    /*
+        Lengths less 1 below LONGEST_TAG_LITERAL fit in the tag. Longer
+        ones put a marker in the tag instead: ONE_BYTE_LENGTH when the
+        length less 1 follows in one byte, TWO_BYTE_LENGTH when it follows
+        in two, low byte first, and THREE_BYTE_LENGTH for three.
+    */
+    constant integer LONGEST_TAG_LITERAL = 60
+    constant integer ONE_BYTE_LENGTH = 60
+    constant integer TWO_BYTE_LENGTH = 61
+    constant integer THREE_BYTE_LENGTH = 62
+
+    /*
+        Writes bytes as one Snappy block made of a single literal.
+
+        Attribute: Parameter data The bytes to write.
+        Attribute: Parameter start The first byte to write.
+        Attribute: Parameter finish The position after the last byte to
+        write.
+        Attribute: Returns The Snappy block.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesBlockCompressor
+
+        ByteArray data
+        data:SetSize(1)
+        data:Set(0, 65)
+        PagesBlockCompressor compressor
+        ByteArray block = compressor:Compress(data, 0, 1)
+    */
+    action Compress(ByteArray data, integer start, integer finish) returns ByteArray
+        ByteArrayBuilder builder
+        integer length = finish - start
+        AddVarint(builder, length)
+        if length > 0
+            AddLiteralTag(builder, length)
+            builder:AddBytes(data, start, length)
+        end
+        return builder:ToByteArray()
+    end
+
+    /*
+        Writes a whole number as a varint.
+
+        Attribute: Parameter builder Where the bytes go.
+        Attribute: Parameter value The number, 0 or more.
+    */
+    private action AddVarint(ByteArrayBuilder builder, integer value)
+        integer rest = value
+        repeat while rest >= VARINT_VALUES
+            builder:Add(rest mod VARINT_VALUES + VARINT_VALUES)
+            rest = rest / VARINT_VALUES
+        end
+        builder:Add(rest)
+    end
+
+    /*
+        Writes a literal's tag, with its length in the tag or after it.
+
+        Attribute: Parameter builder Where the bytes go.
+        Attribute: Parameter length The literal's length, 1 or more.
+    */
+    private action AddLiteralTag(ByteArrayBuilder builder, integer length)
+        integer stored = length - 1
+        if stored < LONGEST_TAG_LITERAL
+            builder:Add(stored * TAG_SHIFT_FACTOR)
+        elseif stored < binaryConstants:BYTE_VALUES
+            builder:Add(ONE_BYTE_LENGTH * TAG_SHIFT_FACTOR)
+            builder:Add(stored)
+        elseif stored < binaryConstants:WORD_VALUES
+            builder:Add(TWO_BYTE_LENGTH * TAG_SHIFT_FACTOR)
+            builder:AddLittleEndian16(stored)
+        else
+            builder:Add(THREE_BYTE_LENGTH * TAG_SHIFT_FACTOR)
+            builder:AddLittleEndian16(stored mod binaryConstants:WORD_VALUES)
+            builder:Add(stored / binaryConstants:WORD_VALUES)
+        end
+    end
+end

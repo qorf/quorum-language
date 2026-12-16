@@ -1,0 +1,312 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.ByteArrayBuilder
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+/*
+    PagesArchiveFile is one .iwa file of an iWork document (Pages, Numbers
+    or Keynote, 2013 and later), read into its objects so they can be
+    looked at, changed, added to and written again. PagesObjectReader
+    uses it to read documents, and PagesDocumentWriter to change the
+    files of its template.
+
+    An .iwa file is a series of chunks, each a one byte type, 0, a three
+    byte little-endian length, and a block of that length compressed with
+    Snappy. Expanded and joined, the chunks are a series of objects, each
+    a PagesArchiveSegment. Writing joins the segments, unchanged ones byte
+    for byte, and cuts the result into chunks that expand to at most
+    65,536 bytes, the most Pages writes, each compressed by
+    PagesBlockCompressor.
+
+    The format is described in iWorkFileFormat by Sean Patrick O'Brien
+    (MIT license, https://github.com/obriensp/iWorkFileFormat, IWA.md) and
+    python-pages (MIT license, REPORT.md and snappy.py).
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Compression.ZipArchiveReader
+    use Libraries.Data.Formats.Pages.PagesArchiveFile
+    use Libraries.System.File
+
+    File file
+    file:SetPath("Essay.pages")
+    ZipArchiveReader zip
+    if zip:Read(file)
+        PagesArchiveFile archive
+        if archive:Read("Index/Document.iwa", zip:GetBytes("Index/Document.iwa"))
+            output archive:GetSegments():GetSize()
+            ByteArray again = archive:GetBytes()
+        end
+    end
+*/
+class PagesArchiveFile
+    PagesConstants pages
+    BinaryConstants binaryConstants
+    PagesBlockDecompressor snappy
+    PagesBlockCompressor compressor
+
+    text name = ""
+    Array<PagesArchiveSegment> segments
+    HashTable<integer, PagesArchiveSegment> segmentsByIdentifier
+    text problem = ""
+
+    /*
+        Reads an .iwa file's bytes into its objects. If the file is
+        damaged, the objects before the damage are kept, and GetProblem
+        says what is wrong.
+
+        Attribute: Parameter fileName The file's name in the document, for
+        problem reports.
+        Attribute: Parameter bytes The file's bytes.
+        Attribute: Returns True if the whole file was read.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveFile
+
+        ByteArray bytes = undefined // the bytes of an .iwa file
+        PagesArchiveFile archive
+        boolean read = archive:Read("Index/Document.iwa", bytes)
+    */
+    action Read(text fileName, ByteArray bytes) returns boolean
+        name = fileName
+        segments:Empty()
+        segmentsByIdentifier:Empty()
+        problem = ""
+        if bytes = undefined
+            problem = name + " is missing."
+            return false
+        end
+        ByteArray stream = Expand(bytes)
+        if stream = undefined
+            return false
+        end
+        integer at = 0
+        repeat while at < stream:GetSize()
+            PagesArchiveSegment segment
+            at = segment:Read(stream, at)
+            if at < 0
+                problem = name + " " + segment:GetProblem()
+                return false
+            end
+            AddSegment(segment)
+        end
+        return true
+    end
+
+    /*
+        Expands and joins the file's chunks.
+
+        Attribute: Parameter bytes The file's bytes.
+        Attribute: Returns The expanded file, or undefined if a chunk is
+        damaged, when problem says why.
+    */
+    private action Expand(ByteArray bytes) returns ByteArray
+        Array<ByteArray> pieces
+        integer total = 0
+        integer at = 0
+        repeat while at + pages:CHUNK_HEADER_SIZE <= bytes:GetSize()
+            integer chunkType = bytes:GetUnsigned(at)
+            integer length = bytes:GetLittleEndian24(at + pages:CHUNK_LENGTH_OFFSET)
+            integer start = at + pages:CHUNK_HEADER_SIZE
+            if start + length > bytes:GetSize()
+                problem = name + " is cut short."
+                return undefined
+            end
+            if chunkType not= pages:COMPRESSED_CHUNK
+                problem = name + " has a chunk of an unknown type, " + chunkType + "."
+                return undefined
+            end
+            ByteArray expanded = snappy:Decompress(bytes, start, start + length)
+            if expanded = undefined
+                problem = name + ": " + snappy:GetProblem()
+                return undefined
+            end
+            pieces:Add(expanded)
+            total = total + expanded:GetSize()
+            at = start + length
+        end
+        if pieces:GetSize() = 1
+            return pieces:Get(0)
+        end
+        ByteArray joined
+        joined:SetSize(total)
+        integer offset = 0
+        integer p = 0
+        repeat while p < pieces:GetSize()
+            ByteArray piece = pieces:Get(p)
+            integer k = 0
+            repeat while k < piece:GetSize()
+                joined:Set(offset + k, piece:Get(k))
+                k = k + 1
+            end
+            offset = offset + piece:GetSize()
+            p = p + 1
+        end
+        return joined
+    end
+
+    /*
+        Returns the file's name in the document, as given to Read.
+
+        Attribute: Returns The name, such as Index/Document.iwa.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveFile
+
+        ByteArray bytes = undefined // the bytes of an .iwa file
+        PagesArchiveFile archive
+        boolean read = archive:Read("Index/Document.iwa", bytes)
+        output archive:GetName()
+    */
+    action GetName returns text
+        return name
+    end
+
+    /*
+        Returns why the last Read stopped, or an empty text if it read the
+        whole file.
+
+        Attribute: Returns The problem, starting with the file's name.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveFile
+
+        ByteArray bytes = undefined // the bytes of an .iwa file
+        PagesArchiveFile archive
+        boolean read = archive:Read("Index/Document.iwa", bytes)
+        if not read
+            output archive:GetProblem()
+        end
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Returns the file's objects, in the order the file holds them.
+
+        Attribute: Returns The segments.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveFile
+
+        ByteArray bytes = undefined // the bytes of an .iwa file
+        PagesArchiveFile archive
+        boolean read = archive:Read("Index/Document.iwa", bytes)
+        output archive:GetSegments():GetSize()
+    */
+    action GetSegments returns Array<PagesArchiveSegment>
+        return segments
+    end
+
+    /*
+        Returns true if the file holds an object with this identifier.
+
+        Attribute: Parameter identifier The object's identifier.
+        Attribute: Returns Whether the object is in this file.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveFile
+
+        ByteArray bytes = undefined // the bytes of an .iwa file
+        PagesArchiveFile archive
+        boolean read = archive:Read("Index/Document.iwa", bytes)
+        output archive:HasSegment(1)
+    */
+    action HasSegment(integer identifier) returns boolean
+        return segmentsByIdentifier:HasKey(identifier)
+    end
+
+    /*
+        Returns the object with this identifier, or undefined if the file
+        has none.
+
+        Attribute: Parameter identifier The object's identifier.
+        Attribute: Returns The segment.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveFile
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        ByteArray bytes = undefined // the bytes of an .iwa file
+        PagesArchiveFile archive
+        boolean read = archive:Read("Index/Document.iwa", bytes)
+        PagesArchiveSegment root = archive:GetSegment(1)
+    */
+    action GetSegment(integer identifier) returns PagesArchiveSegment
+        if segmentsByIdentifier:HasKey(identifier)
+            return segmentsByIdentifier:GetValue(identifier)
+        end
+        return undefined
+    end
+
+    /*
+        Adds an object at the end of the file.
+
+        Attribute: Parameter segment The object, such as one made with
+        PagesArchiveSegment's CreateLike.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesArchiveFile
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        PagesArchiveFile archive
+        PagesArchiveSegment segment = undefined // a new object
+        archive:AddSegment(segment)
+    */
+    action AddSegment(PagesArchiveSegment segment)
+        segments:Add(segment)
+        if not segmentsByIdentifier:HasKey(segment:GetIdentifier())
+            segmentsByIdentifier:Set(segment:GetIdentifier(), segment)
+        end
+    end
+
+    /*
+        Returns the file's bytes: its objects joined, cut into chunks that
+        expand to at most LARGEST_CHUNK bytes, and each chunk compressed.
+
+        Attribute: Returns The .iwa file's bytes.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveFile
+
+        ByteArray bytes = undefined // the bytes of an .iwa file
+        PagesArchiveFile archive
+        if archive:Read("Index/Document.iwa", bytes)
+            ByteArray again = archive:GetBytes()
+        end
+    */
+    action GetBytes returns ByteArray
+        ProtocolBufferWriter joined
+        integer i = 0
+        repeat while i < segments:GetSize()
+            segments:Get(i):WriteTo(joined)
+            i = i + 1
+        end
+        ByteArray stream = joined:GetBytes()
+
+        ByteArrayBuilder result
+        integer at = 0
+        repeat while at < stream:GetSize()
+            integer finish = at + pages:LARGEST_CHUNK
+            if finish > stream:GetSize()
+                finish = stream:GetSize()
+            end
+            ByteArray block = compressor:Compress(stream, at, finish)
+            /*
+                The chunk's header: its type, then its length in three
+                bytes, low byte first.
+            */
+            integer length = block:GetSize()
+            result:Add(pages:COMPRESSED_CHUNK)
+            result:AddLittleEndian16(length mod binaryConstants:WORD_VALUES)
+            result:Add(length / binaryConstants:WORD_VALUES)
+            result:AddBytes(block)
+            at = finish
+        end
+        return result:ToByteArray()
+    end
+end

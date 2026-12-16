@@ -1,0 +1,667 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Containers.HashTable
+use Libraries.Containers.Integer32BitArray
+use Libraries.Containers.Number64BitArray
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.IntegerArrayBuilder
+use Libraries.Data.Formats.NumberArrayBuilder
+use Libraries.Data.Formats.TextEncoding
+use Libraries.Language.Support.TextBuilder
+
+/*
+    PortableDocumentTextFont is a font a page shows text in, as
+    PortableDocumentContentReader reads it from a PDF file: how many bytes
+    each code takes, the text each code stands for, and each glyph's
+    width, which moves the text position on (ISO 32000-1, 9.4.4).
+
+    The text comes from the font's ToUnicode CMap. For a simple font, a
+    code the CMap doesn't name comes from the font's encoding
+    (ISO 32000-1, 9.10.2): a standard encoding (StandardEncoding,
+    MacRomanEncoding or WinAnsiEncoding), or an encoding dictionary whose
+    /Differences give some codes other glyph names over its
+    /BaseEncoding (ISO 32000-1, 9.6.6.1). With no base encoding, the rest
+    of the codes come from the font's built-in encoding: StandardEncoding
+    for the standard Latin fonts, such as Helvetica, and the Symbol
+    font's own encoding for Symbol. Other fonts' built-in encodings are in
+    their font programs, which aren't read, so their codes are read as
+    Latin-1. Glyph names become characters through
+    PortableDocumentGlyphList.
+
+    Widths come from a simple font's /Widths, from /FirstChar, or its font
+    descriptor's /MissingWidth (ISO 32000-1, 9.6.2), and from a composite
+    font's CIDFont's /W, or /DW (ISO 32000-1, 9.7.4.3). A composite font's
+    codes are taken as CIDs, as its usual Identity-H encoding has them
+    (ISO 32000-1, 9.7.5.2); other CMaps, and vertical writing, are not
+    followed. The standard fonts' built-in widths are not known, so a
+    simple font with no /Widths has glyphs of width 0.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentTextFont
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentGlyphList
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentValue
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentReader reader
+    if reader:Read(file)
+        PortableDocumentValue fontDictionary = reader:GetObject(4)
+        PortableDocumentGlyphList glyphs
+        PortableDocumentTextFont font
+        font:SetUp(reader, fontDictionary, glyphs)
+        output font:IsBold()
+    end
+*/
+class PortableDocumentTextFont
+    /*
+        Glyph widths are in thousandths of a text space unit, except in
+        Type3 fonts, whose /FontMatrix gives the scale (ISO 32000-1, 9.2.4
+        and 9.6.5).
+    */
+    constant number GLYPH_SPACE_SCALE = 0.001
+    /*
+        A CIDFont's /DW, when it has none (ISO 32000-1, 9.7.4.3, Table 117).
+    */
+    constant number DEFAULT_CHARACTER_WIDTH = 1000
+    /*
+        The code length assumed for a composite (Type0) font: two bytes, as
+        its usual Identity-H encoding uses (ISO 32000-1, 9.7.5.2). The code
+        space ranges of the font's ToUnicode map can say otherwise.
+    */
+    constant integer COMPOSITE_CODE_LENGTH = 2
+    /*
+        A simple font's codes are one byte, so its encoding has 256 codes
+        (ISO 32000-1, 9.6.6.1).
+    */
+    constant integer CODE_COUNT = 256
+    /*
+        A font is taken as bold if its base font name holds this word, as
+        in Arial-BoldMT. The font descriptor's FontWeight entry is optional
+        (ISO 32000-1, 9.8.1), so the name is the sign used here.
+    */
+    constant text BOLD_NAME_PART = "Bold"
+    /*
+        The font's family and style are read from its base font name the
+        same way, as no other entry is required to give them: a subset
+        font's name starts with six capital letters and a plus sign
+        (ISO 32000-1, 9.6.4), and the style follows a dash or comma, as in
+        ABCDEF+LMRomanCaps10-Regular or Arial,BoldItalic. Italic or Oblique
+        in the style means italic; Caps ending the family or before its
+        design size's digits, or SmallCaps in the style, means small
+        capitals. PostScript names often end in PSMT,
+        MT or PS, which aren't part of the family, and run words together,
+        so a space goes back before each capital that follows a lowercase
+        letter: TimesNewRomanPSMT is Times New Roman.
+    */
+    constant integer SUBSET_TAG_LENGTH = 6
+    constant text SUBSET_SEPARATOR = "+"
+    constant text STYLE_SEPARATORS = "-,"
+    constant text ITALIC_NAME_PART = "Italic"
+    constant text OBLIQUE_NAME_PART = "Oblique"
+    constant text SMALL_CAPS_FAMILY_PART = "Caps"
+    constant text SMALL_CAPS_STYLE_PART = "SmallCaps"
+    constant text NAME_ENDINGS = "PSMT MT PS"
+    constant text DIGITS = "0123456789"
+    /*
+        The standard Latin fonts, whose built-in encoding is
+        StandardEncoding, and the Symbol font, which has its own
+        (ISO 32000-1, 9.6.2.2 and Annex D). The names are separated by
+        NAME_SEPARATOR.
+    */
+    constant text STANDARD_LATIN_FONTS = "Times-Roman Times-Bold Times-Italic Times-BoldItalic Helvetica Helvetica-Bold Helvetica-Oblique Helvetica-BoldOblique Courier Courier-Bold Courier-Oblique Courier-BoldOblique"
+    constant text SYMBOL_FONT = "Symbol"
+    constant text NAME_SEPARATOR = " "
+    /*
+        Where a CIDFont's /W array has a width list after a first CID
+        (c [w1 w2 ...]), or a last CID and a width after it (c1 c2 w)
+        (ISO 32000-1, 9.7.4.3).
+    */
+    constant integer LIST_ENTRY_SIZE = 2
+    constant integer RANGE_ENTRY_SIZE = 3
+    constant integer RANGE_LAST = 1
+    constant integer RANGE_WIDTH = 2
+    /*
+        The horizontal scale, a, is the first number of a Type3 font's
+        /FontMatrix (ISO 32000-1, 9.6.5).
+    */
+    constant integer MATRIX_HORIZONTAL_SCALE = 0
+
+    PortableDocumentCharacterMap map
+    TextEncoding characters
+    BinaryConstants binaryConstants
+    boolean bold = false
+    boolean italic = false
+    boolean smallCaps = false
+    text family = ""
+    boolean composite = false
+    /*
+        A simple font's code points, by code, from its encoding; undefined
+        for a composite font, or a font that wasn't set up.
+    */
+    Integer32BitArray codePoints = undefined
+    /*
+        A simple font's widths, from firstCode, and the width of codes
+        outside them.
+    */
+    Number64BitArray widths
+    integer firstCode = 0
+    number missingWidth = 0
+    /*
+        A CIDFont's widths: one CID's at a time, and ranges of CIDs that
+        share a width, and the width of the CIDs neither gives.
+    */
+    HashTable<integer, number> characterWidths
+    IntegerArrayBuilder rangeFirsts
+    IntegerArrayBuilder rangeLasts
+    NumberArrayBuilder rangeWidths
+    number defaultWidth = DEFAULT_CHARACTER_WIDTH
+    /*
+        What a width is multiplied by to be in text space units.
+    */
+    number widthScale = GLYPH_SPACE_SCALE
+
+    PortableDocumentConstants pdf
+
+    /*
+        Reads a font dictionary: its ToUnicode CMap, its encoding and its
+        widths.
+
+        Attribute: Parameter reader The reader holding the file's objects.
+        Attribute: Parameter dictionary The font dictionary.
+        Attribute: Parameter glyphs The glyph names, shared by the fonts of
+            one reader so their table is read once.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentTextFont
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentGlyphList
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentValue
+        use Libraries.System.File
+
+        File file
+        file:SetPath("report.pdf")
+        PortableDocumentReader reader
+        if reader:Read(file)
+            PortableDocumentGlyphList glyphs
+            PortableDocumentTextFont font
+            font:SetUp(reader, reader:GetObject(4), glyphs)
+        end
+    */
+    action SetUp(PortableDocumentReader reader, PortableDocumentValue dictionary, PortableDocumentGlyphList glyphs)
+        if dictionary = undefined or not dictionary:IsDictionary()
+            return now
+        end
+        text baseFont = dictionary:GetName(pdf:KEY_BASE_FONT)
+        bold = baseFont:Contains(BOLD_NAME_PART)
+        ReadName(baseFont)
+        text subtype = dictionary:GetName(pdf:KEY_SUBTYPE)
+        composite = (subtype = pdf:NAME_TYPE_0_FONT)
+        if composite
+            map:SetDefaultCodeLength(COMPOSITE_CODE_LENGTH)
+        end
+        PortableDocumentValue toUnicode = reader:Resolve(dictionary:Get(pdf:KEY_TO_UNICODE))
+        if toUnicode not= undefined and toUnicode:IsStream()
+            ByteArray bytes = reader:DecodeStream(toUnicode)
+            if bytes not= undefined
+                map:Read(bytes)
+            end
+        end
+        if composite
+            PortableDocumentValue descendants = reader:Resolve(dictionary:Get(pdf:KEY_DESCENDANT_FONTS))
+            if descendants not= undefined and descendants:IsArray() and descendants:GetItemCount() > 0
+                ReadCharacterWidths(reader, reader:Resolve(descendants:GetItem(0)))
+            end
+        else
+            ReadEncoding(reader, dictionary, baseFont, glyphs)
+            ReadSimpleWidths(reader, dictionary, subtype = pdf:NAME_TYPE_3_FONT)
+        end
+    end
+
+    /*
+        Returns whether the font is bold, from Bold in its base font name.
+
+        Attribute: Returns True if the font is bold.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentTextFont
+
+        PortableDocumentTextFont font
+        output font:IsBold()
+    */
+    action IsBold returns boolean
+        return bold
+    end
+
+    /*
+        Returns whether the font is italic or oblique, from its base font
+        name.
+
+        Attribute: Returns True if the font is italic.
+    */
+    action IsItalic returns boolean
+        return italic
+    end
+
+    /*
+        Returns whether the font draws small capitals, from its base font
+        name.
+
+        Attribute: Returns True if the font draws small capitals.
+    */
+    action IsSmallCaps returns boolean
+        return smallCaps
+    end
+
+    /*
+        Returns the font's family, read from its base font name, such as
+        Times New Roman for TimesNewRomanPS-BoldMT and LM Roman 10 for
+        LMRoman10-Regular.
+
+        Attribute: Returns The family, or an empty text if the font has no
+        name.
+    */
+    action GetFamily returns text
+        return family
+    end
+
+    /*
+        Reads the family, slant and small capitals from a base font name.
+
+        Attribute: Parameter baseFont The font's /BaseFont name.
+    */
+    private action ReadName(text baseFont)
+        text name = baseFont
+        if name:GetSize() > SUBSET_TAG_LENGTH and name:GetCharacter(SUBSET_TAG_LENGTH) = SUBSET_SEPARATOR
+            name = name:GetSubtext(SUBSET_TAG_LENGTH + 1)
+        end
+        text familyPart = name
+        text stylePart = ""
+        integer i = 0
+        repeat while i < name:GetSize() and stylePart:IsEmpty()
+            if STYLE_SEPARATORS:Contains(name:GetCharacter(i))
+                familyPart = name:GetSubtext(0, i)
+                stylePart = name:GetSubtext(i + 1)
+            end
+            i = i + 1
+        end
+        italic = stylePart:Contains(ITALIC_NAME_PART) or stylePart:Contains(OBLIQUE_NAME_PART) or familyPart:EndsWith(ITALIC_NAME_PART)
+        if familyPart:EndsWith(ITALIC_NAME_PART)
+            familyPart = familyPart:GetSubtext(0, familyPart:GetSize() - ITALIC_NAME_PART:GetSize())
+        end
+        smallCaps = stylePart:Contains(SMALL_CAPS_STYLE_PART)
+        integer caps = familyPart:IndexOf(SMALL_CAPS_FAMILY_PART)
+        if caps > 0
+            integer after = caps + SMALL_CAPS_FAMILY_PART:GetSize()
+            if after = familyPart:GetSize() or DIGITS:Contains(familyPart:GetCharacter(after))
+                smallCaps = true
+                familyPart = familyPart:GetSubtext(0, caps) + familyPart:GetSubtext(after)
+            end
+        end
+        Array<text> endings = NAME_ENDINGS:Split(NAME_SEPARATOR)
+        boolean trimmed = false
+        i = 0
+        repeat while i < endings:GetSize() and not trimmed
+            text ending = endings:Get(i)
+            if familyPart:EndsWith(ending) and familyPart:GetSize() > ending:GetSize()
+                familyPart = familyPart:GetSubtext(0, familyPart:GetSize() - ending:GetSize())
+                trimmed = true
+            end
+            i = i + 1
+        end
+        family = SpacedName(familyPart)
+    end
+
+    /*
+        Puts spaces between the words run together in a PostScript name:
+        before a capital letter that follows a lowercase letter, before a
+        capital letter that starts a word after a run of capitals, and
+        before a number that follows a letter.
+
+        Attribute: Parameter name The name, such as TimesNewRoman or
+        LMRoman10.
+        Attribute: Returns The spaced name, such as Times New Roman or LM
+        Roman 10.
+    */
+    private action SpacedName(text name) returns text
+        TextBuilder builder
+        integer i = 0
+        repeat while i < name:GetSize()
+            text character = name:GetCharacter(i)
+            if i > 0
+                text before = name:GetCharacter(i - 1)
+                boolean wordStart = IsLowercaseLetter(before) and IsCapitalLetter(character)
+                if not wordStart and i + 1 < name:GetSize()
+                    wordStart = IsCapitalLetter(before) and IsCapitalLetter(character) and IsLowercaseLetter(name:GetCharacter(i + 1))
+                end
+                if not wordStart
+                    wordStart = DIGITS:Contains(character) and (IsLowercaseLetter(before) or IsCapitalLetter(before))
+                end
+                if wordStart
+                    builder:Append(" ")
+                end
+            end
+            builder:Append(character)
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Returns whether a character is a lowercase letter: one that changes
+        when made a capital.
+
+        Attribute: Parameter character The character.
+        Attribute: Returns True for a lowercase letter.
+    */
+    private action IsLowercaseLetter(text character) returns boolean
+        return character:ToUpperCase() not= character
+    end
+
+    /*
+        Returns whether a character is a capital letter: one that changes
+        when made lowercase.
+
+        Attribute: Parameter character The character.
+        Attribute: Returns True for a capital letter.
+    */
+    private action IsCapitalLetter(text character) returns boolean
+        return character:ToLowerCase() not= character
+    end
+
+    /*
+        Returns how many bytes the code at a place in a shown string takes,
+        cut short if the string ends first: one for a simple font, and for
+        a composite font what the ToUnicode CMap's code space ranges say,
+        or two.
+
+        Attribute: Parameter bytes The string's bytes.
+        Attribute: Parameter at Where the code starts in the bytes.
+        Attribute: Returns The code's length in bytes, at least 1.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentTextFont
+        use Libraries.Data.Formats.ByteArrayBuilder
+
+        PortableDocumentTextFont font
+        ByteArrayBuilder shown
+        shown:AddByteText("Hi")
+        output font:GetCodeLength(shown:ToByteArray(), 0)
+    */
+    action GetCodeLength(ByteArray bytes, integer at) returns integer
+        integer length = map:GetCodeLength(bytes, at)
+        if at + length > bytes:GetSize()
+            length = bytes:GetSize() - at
+        end
+        if length < 1
+            return 1
+        end
+        return length
+    end
+
+    /*
+        Returns the text one code stands for: from the ToUnicode CMap, then
+        for a simple font from its encoding. A one-byte code of a font with
+        neither is read as Latin-1.
+
+        Attribute: Parameter bytes The string's bytes.
+        Attribute: Parameter at Where the code starts in the bytes.
+        Attribute: Parameter length The code's length, as GetCodeLength gives it.
+        Attribute: Returns The text, or an empty text if the code stands for none.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentTextFont
+        use Libraries.Data.Formats.ByteArrayBuilder
+
+        PortableDocumentTextFont font
+        ByteArrayBuilder shown
+        shown:AddByteText("Hi")
+        output font:GetText(shown:ToByteArray(), 0, 1)
+    */
+    action GetText(ByteArray bytes, integer at, integer length) returns text
+        text mapped = map:GetMappedText(bytes, at, length)
+        if not mapped:IsEmpty() or length not= 1
+            return mapped
+        end
+        integer codePoint = bytes:GetUnsigned(at)
+        if codePoints not= undefined
+            codePoint = codePoints:Get(codePoint)
+        end
+        if codePoint < 0
+            return ""
+        end
+        TextBuilder builder
+        characters:AppendCode(builder, codePoint)
+        return builder:ToText()
+    end
+
+    /*
+        Returns one code's glyph width, in text space units for a font
+        size of 1: w0 in ISO 32000-1, 9.4.4.
+
+        Attribute: Parameter bytes The string's bytes.
+        Attribute: Parameter at Where the code starts in the bytes.
+        Attribute: Parameter length The code's length, as GetCodeLength gives it.
+        Attribute: Returns The width.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentTextFont
+        use Libraries.Data.Formats.ByteArrayBuilder
+
+        PortableDocumentTextFont font
+        ByteArrayBuilder shown
+        shown:AddByteText("Hi")
+        output font:GetWidth(shown:ToByteArray(), 0, 1)
+    */
+    action GetWidth(ByteArray bytes, integer at, integer length) returns number
+        integer code = 0
+        integer i = 0
+        repeat while i < length
+            code = code * binaryConstants:BYTE_VALUES + bytes:GetUnsigned(at + i)
+            i = i + 1
+        end
+        if composite
+            return CharacterWidth(code) * widthScale
+        end
+        integer index = code - firstCode
+        if index >= 0 and index < widths:GetSize()
+            return widths:Get(index) * widthScale
+        end
+        return missingWidth * widthScale
+    end
+
+    /*
+        A CID's width: its own entry in /W, a range in /W that holds it,
+        or /DW.
+
+        Attribute: Parameter identifier The CID.
+        Attribute: Returns The width, in thousandths of a text space unit.
+    */
+    private action CharacterWidth(integer identifier) returns number
+        if characterWidths:HasKey(identifier)
+            return characterWidths:GetValue(identifier)
+        end
+        integer i = 0
+        repeat while i < rangeFirsts:GetSize()
+            if identifier >= rangeFirsts:Get(i) and identifier <= rangeLasts:Get(i)
+                return rangeWidths:Get(i)
+            end
+            i = i + 1
+        end
+        return defaultWidth
+    end
+
+    /*
+        Reads a CIDFont's /DW and /W (ISO 32000-1, 9.7.4.3). /W holds
+        entries of two forms: a first CID and an array of widths for it
+        and the CIDs after it, or a first and last CID and one width for
+        all of them.
+
+        Attribute: Parameter reader The reader holding the file's objects.
+        Attribute: Parameter descendant The CIDFont dictionary.
+    */
+    private action ReadCharacterWidths(PortableDocumentReader reader, PortableDocumentValue descendant)
+        if descendant = undefined or not descendant:IsDictionary()
+            return now
+        end
+        PortableDocumentValue given = reader:Resolve(descendant:Get(pdf:KEY_DEFAULT_WIDTH))
+        if given not= undefined and given:IsNumber()
+            defaultWidth = given:GetNumber()
+        end
+        PortableDocumentValue entries = reader:Resolve(descendant:Get(pdf:KEY_CHARACTER_WIDTHS))
+        if entries = undefined or not entries:IsArray()
+            return now
+        end
+        integer i = 0
+        repeat while i + LIST_ENTRY_SIZE <= entries:GetItemCount()
+            PortableDocumentValue first = reader:Resolve(entries:GetItem(i))
+            PortableDocumentValue next = reader:Resolve(entries:GetItem(i + 1))
+            if first = undefined or next = undefined or not first:IsNumber()
+                return now
+            end
+            if next:IsArray()
+                integer k = 0
+                repeat while k < next:GetItemCount()
+                    PortableDocumentValue width = reader:Resolve(next:GetItem(k))
+                    integer identifier = first:GetInteger() + k
+                    if width not= undefined and width:IsNumber() and not characterWidths:HasKey(identifier)
+                        characterWidths:Add(identifier, width:GetNumber())
+                    end
+                    k = k + 1
+                end
+                i = i + LIST_ENTRY_SIZE
+            elseif next:IsNumber() and i + RANGE_ENTRY_SIZE <= entries:GetItemCount()
+                PortableDocumentValue width = reader:Resolve(entries:GetItem(i + RANGE_WIDTH))
+                if width = undefined or not width:IsNumber()
+                    return now
+                end
+                rangeFirsts:Add(first:GetInteger())
+                rangeLasts:Add(reader:Resolve(entries:GetItem(i + RANGE_LAST)):GetInteger())
+                rangeWidths:Add(width:GetNumber())
+                i = i + RANGE_ENTRY_SIZE
+            else
+                return now
+            end
+        end
+    end
+
+    /*
+        Reads a simple font's /FirstChar and /Widths, its font
+        descriptor's /MissingWidth, and for a Type3 font the scale of its
+        /FontMatrix.
+
+        Attribute: Parameter reader The reader holding the file's objects.
+        Attribute: Parameter dictionary The font dictionary.
+        Attribute: Parameter typeThree Whether the font is a Type3 font.
+    */
+    private action ReadSimpleWidths(PortableDocumentReader reader, PortableDocumentValue dictionary, boolean typeThree)
+        PortableDocumentValue first = reader:Resolve(dictionary:Get(pdf:KEY_FIRST_CHARACTER))
+        if first not= undefined and first:IsNumber()
+            firstCode = first:GetInteger()
+        end
+        PortableDocumentValue given = reader:Resolve(dictionary:Get(pdf:KEY_WIDTHS))
+        if given not= undefined and given:IsArray()
+            widths:SetSize(given:GetItemCount())
+            integer i = 0
+            repeat while i < given:GetItemCount()
+                PortableDocumentValue width = reader:Resolve(given:GetItem(i))
+                if width not= undefined and width:IsNumber()
+                    widths:Set(i, width:GetNumber())
+                else
+                    widths:Set(i, 0)
+                end
+                i = i + 1
+            end
+        end
+        PortableDocumentValue descriptor = reader:Resolve(dictionary:Get(pdf:KEY_FONT_DESCRIPTOR))
+        if descriptor not= undefined and descriptor:IsDictionary()
+            PortableDocumentValue missing = reader:Resolve(descriptor:Get(pdf:KEY_MISSING_WIDTH))
+            if missing not= undefined and missing:IsNumber()
+                missingWidth = missing:GetNumber()
+            end
+        end
+        if typeThree
+            PortableDocumentValue matrix = reader:Resolve(dictionary:Get(pdf:KEY_FONT_MATRIX))
+            if matrix not= undefined and matrix:IsArray() and matrix:GetItemCount() > MATRIX_HORIZONTAL_SCALE
+                PortableDocumentValue scale = reader:Resolve(matrix:GetItem(MATRIX_HORIZONTAL_SCALE))
+                if scale not= undefined and scale:IsNumber()
+                    widthScale = scale:GetNumber()
+                end
+            end
+        end
+    end
+
+    /*
+        Reads a simple font's /Encoding into the code point of each code:
+        the base encoding, which is the named standard encoding, else the
+        font's built-in one, else Latin-1, then the /Differences over it
+        (ISO 32000-1, 9.6.6.1).
+
+        Attribute: Parameter reader The reader holding the file's objects.
+        Attribute: Parameter dictionary The font dictionary.
+        Attribute: Parameter baseFont The font's /BaseFont name.
+        Attribute: Parameter glyphs The glyph names.
+    */
+    private action ReadEncoding(PortableDocumentReader reader, PortableDocumentValue dictionary, text baseFont, PortableDocumentGlyphList glyphs)
+        PortableDocumentValue encoding = reader:Resolve(dictionary:Get(pdf:KEY_ENCODING))
+        text baseName = ""
+        PortableDocumentValue differences = undefined
+        if encoding not= undefined and encoding:IsName()
+            baseName = encoding:GetNameText()
+        elseif encoding not= undefined and encoding:IsDictionary()
+            baseName = encoding:GetName(pdf:KEY_BASE_ENCODING)
+            differences = reader:Resolve(encoding:Get(pdf:KEY_DIFFERENCES))
+        end
+        if not baseName:IsEmpty()
+            codePoints = glyphs:GetEncoding(baseName)
+        end
+        if codePoints = undefined
+            codePoints = BuiltInEncoding(baseFont, glyphs)
+        end
+        if differences not= undefined and differences:IsArray()
+            integer code = -1
+            integer i = 0
+            repeat while i < differences:GetItemCount()
+                PortableDocumentValue item = reader:Resolve(differences:GetItem(i))
+                if item not= undefined and item:IsNumber()
+                    code = item:GetInteger()
+                elseif item not= undefined and item:IsName() and code >= 0 and code < CODE_COUNT
+                    codePoints:Set(code, glyphs:GetCodePoint(item:GetNameText()))
+                    code = code + 1
+                end
+                i = i + 1
+            end
+        end
+    end
+
+    /*
+        The code points of a font's built-in encoding: StandardEncoding for
+        the standard Latin fonts, the Symbol font's own for Symbol, and
+        Latin-1, each code its own code point, for any other font, whose
+        built-in encoding is in its font program.
+
+        Attribute: Parameter baseFont The font's /BaseFont name.
+        Attribute: Parameter glyphs The glyph names.
+        Attribute: Returns The code point of each code.
+    */
+    private action BuiltInEncoding(text baseFont, PortableDocumentGlyphList glyphs) returns Integer32BitArray
+        if baseFont = SYMBOL_FONT
+            return glyphs:GetEncoding(glyphs:SYMBOL_ENCODING)
+        end
+        text names = NAME_SEPARATOR + STANDARD_LATIN_FONTS + NAME_SEPARATOR
+        if not baseFont:IsEmpty() and names:Contains(NAME_SEPARATOR + baseFont + NAME_SEPARATOR)
+            return glyphs:GetEncoding(pdf:NAME_STANDARD_ENCODING)
+        end
+        Integer32BitArray latin
+        latin:SetSize(CODE_COUNT)
+        integer code = 0
+        repeat while code < CODE_COUNT
+            latin:Set(code, code)
+            code = code + 1
+        end
+        return latin
+    end
+end

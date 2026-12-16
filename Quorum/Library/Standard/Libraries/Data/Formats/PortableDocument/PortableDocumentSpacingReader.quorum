@@ -1,0 +1,487 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Compute.Math
+use Libraries.Data.Documents.BlockFormat
+use Libraries.Data.Documents.DocumentNode
+use Libraries.Data.Documents.Heading
+use Libraries.Data.Documents.Paragraph
+use Libraries.Data.Documents.RichTextConstants
+
+/*
+    PortableDocumentSpacingReader reads how a PDF file's blocks were set on
+    its pages, from where their lines were drawn
+    (PortableDocumentBlockPlacement), so a document read from the file can
+    be written again looking like it. It works on a document's top-level
+    blocks, in order, each with its placement or undefined.
+
+    FindPageBreaks finds the pages the file started on purpose: a block
+    that starts a page goes after a page break when the page before it
+    ends at least SHORT_PAGE_LINES lines above where full pages end, as a
+    title page or a chapter's last page does, or when it starts at least
+    that far below where pages usually start, as a chapter's first page
+    does.
+
+    ReadSpacing gives each paragraph and heading the format its lines show:
+
+    - Its line spacing: how far apart its lines are, as a multiple of single
+      spacing (RichTextConstants:SINGLE_LINE_HEIGHT times its font size),
+      to the nearest LINE_SPACING_STEP. A block of one line keeps the
+      format's own.
+    - Its first line indent: how far its first line starts past its other
+      lines, or, for a block of one line, past the left edge most lines on
+      its page share, if at least MARGIN_LINES lines share it. Only an
+      indent less than MAXIMUM_INDENT_SIZES times the font size counts, and
+      centered or right-aligned blocks have none.
+    - Its left indent: how far its lines, other than an indented first
+      line, start past the left edge most lines in the document share,
+      found separately for odd and even pages, since two-sided documents
+      move the margin from page to page. Centered or right-aligned blocks
+      have none.
+    - The space above it: the distance from the last baseline of the block
+      before it to its own first baseline, less one of its lines. The block
+      before then has no space after it, since the space is counted here.
+      A block after a page break, or the first block, gets the space
+      between the highest text on any page and its first line, so a title
+      page keeps its space at the top. A block whose block before was not
+      placed, such as a picture, keeps the format's own.
+
+    Distances are rounded to SPACING_STEP points. A setting the format
+    already has, from the file's layout attributes
+    (PortableDocumentLayoutAttributeReader), is kept.
+
+    Attribute: Example
+    use Libraries.Containers.Array
+    use Libraries.Data.Documents.DocumentNode
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentBlockPlacement
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentSpacingReader
+
+    Array<DocumentNode> blocks
+    Array<PortableDocumentBlockPlacement> placements
+    PortableDocumentSpacingReader spacing
+    Array<boolean> breaks = spacing:FindPageBreaks(blocks, placements)
+    spacing:ReadSpacing(blocks, placements, breaks)
+*/
+class PortableDocumentSpacingReader
+    RichTextConstants constants
+    Math math
+
+    /*
+        A page counts as ended early, or started late, when it is at least
+        this many single lines of body text short.
+    */
+    constant number SHORT_PAGE_LINES = 3
+    /*
+        Line spacing is rounded to this step, so 1.245 is 1.25.
+    */
+    constant number LINE_SPACING_STEP = 0.05
+    /*
+        Space and indents are rounded to this many points.
+    */
+    constant number SPACING_STEP = 0.5
+    /*
+        An indent is at most this many times the font size; a line further
+        in is placed some other way, such as centered.
+    */
+    constant number MAXIMUM_INDENT_SIZES = 4
+    /*
+        An indent of less than this many points is no indent.
+    */
+    constant number MINIMUM_INDENT = 1
+    /*
+        A page's left edge, for blocks of one line, is the left edge of at
+        least this many of its lines.
+    */
+    constant integer MARGIN_LINES = 3
+    /*
+        The two sides pages are on, for the left edge lines share.
+    */
+    constant integer ODD_PAGES = 1
+    constant integer EVEN_PAGES = 0
+
+    /*
+        Finds where the file started a page on purpose, as the class
+        description says.
+
+        Attribute: Parameter blocks The top-level blocks, in order.
+        Attribute: Parameter placements Each block's placement, or undefined.
+        Attribute: Returns For each block, whether a page break goes before it.
+    */
+    action FindPageBreaks(Array<DocumentNode> blocks, Array<PortableDocumentBlockPlacement> placements) returns Array<boolean>
+        Array<boolean> breaks
+        integer i = 0
+        repeat while i < blocks:GetSize()
+            breaks:Add(false)
+            i = i + 1
+        end
+        HashTable<integer, number> lowest = PageEdges(placements, false)
+        HashTable<integer, number> highest = PageEdges(placements, true)
+        if lowest:IsEmpty()
+            return breaks
+        end
+        number usualBottom = Extreme(lowest, false)
+        number usualTop = Extreme(highest, true)
+        number short = SHORT_PAGE_LINES * constants:SINGLE_LINE_HEIGHT * BodySize(placements)
+        integer previousPage = 0
+        i = 0
+        repeat while i < blocks:GetSize()
+            PortableDocumentBlockPlacement placement = placements:Get(i)
+            if placement not= undefined and placement:GetLineCount() > 0
+                integer page = placement:GetPage(0)
+                if previousPage > 0 and page > previousPage
+                    boolean endedEarly = lowest:GetValue(previousPage) - usualBottom >= short
+                    boolean startedLate = usualTop - placement:GetBaseline(0) >= short
+                    breaks:Set(i, endedEarly or startedLate)
+                end
+                integer last = placement:GetLineCount() - 1
+                previousPage = placement:GetPage(last)
+            end
+            i = i + 1
+        end
+        return breaks
+    end
+
+    /*
+        Gives each paragraph and heading the format its lines show, as the
+        class description says.
+
+        Attribute: Parameter blocks The top-level blocks, in order.
+        Attribute: Parameter placements Each block's placement, or undefined.
+        Attribute: Parameter breaks For each block, whether a page break
+        goes before it.
+    */
+    action ReadSpacing(Array<DocumentNode> blocks, Array<PortableDocumentBlockPlacement> placements, Array<boolean> breaks)
+        HashTable<integer, number> highest = PageEdges(placements, true)
+        if highest:IsEmpty()
+            return now
+        end
+        number usualTop = Extreme(highest, true)
+        HashTable<integer, number> margins = PageMargins(placements)
+        HashTable<integer, number> sides = SideMargins(placements)
+        integer i = 0
+        repeat while i < blocks:GetSize()
+            BlockFormat format = FormatOf(blocks:Get(i))
+            PortableDocumentBlockPlacement placement = placements:Get(i)
+            if format not= undefined and placement not= undefined and placement:GetLineCount() > 0
+                number size = placement:GetFontSize()
+                number single = size * constants:SINGLE_LINE_HEIGHT
+                number lineHeight = single
+                number distance = placement:GetLineDistance()
+                if distance > 0 and single > 0
+                    if format:GetLineSpacing() = 0
+                        format:SetLineSpacing(RoundTo(distance / single, LINE_SPACING_STEP))
+                    end
+                    lineHeight = distance
+                end
+                if format:GetFirstLineIndent() = 0
+                    ReadIndent(format, placement, margins, size)
+                end
+                if format:GetLeftIndent() = 0
+                    ReadLeftIndent(format, placement, sides)
+                end
+                boolean given = format:HasSpaceBefore()
+                if i = 0 or breaks:Get(i)
+                    if not given
+                        format:SetSpaceBefore(Positive(usualTop - placement:GetBaseline(0)))
+                    end
+                else
+                    PortableDocumentBlockPlacement before = placements:Get(i - 1)
+                    if before not= undefined and before:GetLineCount() > 0
+                        integer last = before:GetLineCount() - 1
+                        if not given and before:GetPage(last) = placement:GetPage(0)
+                            format:SetSpaceBefore(Positive(before:GetBaseline(last) - placement:GetBaseline(0) - lineHeight))
+                        elseif not given
+                            format:SetSpaceBefore(0)
+                        end
+                        BlockFormat beforeFormat = FormatOf(blocks:Get(i - 1))
+                        if beforeFormat not= undefined and not beforeFormat:HasSpaceAfter()
+                            beforeFormat:SetSpaceAfter(0)
+                        end
+                    end
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Sets a block's first line indent from its lines, as the class
+        description says.
+
+        Attribute: Parameter format The block's format.
+        Attribute: Parameter placement The block's lines.
+        Attribute: Parameter margins Each page's shared left edge.
+        Attribute: Parameter size The block's font size.
+    */
+    private action ReadIndent(BlockFormat format, PortableDocumentBlockPlacement placement, HashTable<integer, number> margins, number size)
+        integer alignment = format:GetAlignment()
+        if alignment = constants:ALIGN_CENTER or alignment = constants:ALIGN_RIGHT
+            return now
+        end
+        integer page = placement:GetPage(0)
+        number edge = 0
+        boolean found = false
+        integer i = 1
+        repeat while i < placement:GetLineCount()
+            if placement:GetPage(i) = page and (not found or placement:GetLeft(i) < edge)
+                edge = placement:GetLeft(i)
+                found = true
+            end
+            i = i + 1
+        end
+        if not found and margins:HasKey(page)
+            edge = margins:GetValue(page)
+            found = true
+        end
+        if not found
+            return now
+        end
+        number indent = placement:GetLeft(0) - edge
+        if indent >= MINIMUM_INDENT and indent < size * MAXIMUM_INDENT_SIZES
+            format:SetFirstLineIndent(RoundTo(indent, SPACING_STEP))
+        end
+    end
+
+    /*
+        Sets a block's left indent from its lines, as the class description
+        says.
+
+        Attribute: Parameter format The block's format, its first line
+        indent already read.
+        Attribute: Parameter placement The block's lines.
+        Attribute: Parameter sides The left edge most lines share on odd
+        and on even pages, by PageSide.
+    */
+    private action ReadLeftIndent(BlockFormat format, PortableDocumentBlockPlacement placement, HashTable<integer, number> sides)
+        integer alignment = format:GetAlignment()
+        if alignment = constants:ALIGN_CENTER or alignment = constants:ALIGN_RIGHT
+            return now
+        end
+        integer side = PageSide(placement:GetPage(0))
+        if not sides:HasKey(side)
+            return now
+        end
+        number left = placement:GetLeft(0) - format:GetFirstLineIndent()
+        integer i = 1
+        repeat while i < placement:GetLineCount()
+            if i = 1 or placement:GetLeft(i) < left
+                left = placement:GetLeft(i)
+            end
+            i = i + 1
+        end
+        number indent = left - sides:GetValue(side)
+        if indent >= MINIMUM_INDENT
+            format:SetLeftIndent(RoundTo(indent, SPACING_STEP))
+        end
+    end
+
+    /*
+        Returns which side a page is on, for SideMargins.
+
+        Attribute: Parameter page The page number, from 1.
+        Attribute: Returns ODD_PAGES or EVEN_PAGES.
+    */
+    private action PageSide(integer page) returns integer
+        if page mod 2 = 1
+            return ODD_PAGES
+        end
+        return EVEN_PAGES
+    end
+
+    /*
+        Returns a paragraph's or heading's format.
+
+        Attribute: Parameter node The block.
+        Attribute: Returns The format, or undefined for other blocks.
+    */
+    private action FormatOf(DocumentNode node) returns BlockFormat
+        if node is Paragraph
+            Paragraph paragraph = cast(Paragraph, node)
+            return paragraph:GetFormat()
+        elseif node is Heading
+            Heading heading = cast(Heading, node)
+            return heading:GetFormat()
+        end
+        return undefined
+    end
+
+    /*
+        Returns each page's highest or lowest baseline among the blocks'
+        lines.
+
+        Attribute: Parameter placements The blocks' placements.
+        Attribute: Parameter top True for the highest, false for the lowest.
+        Attribute: Returns The baselines, by page number.
+    */
+    private action PageEdges(Array<PortableDocumentBlockPlacement> placements, boolean top) returns HashTable<integer, number>
+        HashTable<integer, number> edges
+        integer i = 0
+        repeat while i < placements:GetSize()
+            PortableDocumentBlockPlacement placement = placements:Get(i)
+            if placement not= undefined
+                integer line = 0
+                repeat while line < placement:GetLineCount()
+                    integer page = placement:GetPage(line)
+                    number baseline = placement:GetBaseline(line)
+                    if not edges:HasKey(page)
+                        edges:Add(page, baseline)
+                    elseif (top and baseline > edges:GetValue(page)) or (not top and baseline < edges:GetValue(page))
+                        edges:Set(page, baseline)
+                    end
+                    line = line + 1
+                end
+            end
+            i = i + 1
+        end
+        return edges
+    end
+
+    /*
+        Returns the highest or lowest of the pages' edges.
+
+        Attribute: Parameter edges The edges, by page number, at least one.
+        Attribute: Parameter top True for the highest, false for the lowest.
+        Attribute: Returns The edge.
+    */
+    private action Extreme(HashTable<integer, number> edges, boolean top) returns number
+        Array<number> values = edges:CopyToValueArray()
+        number result = values:Get(0)
+        integer i = 1
+        repeat while i < values:GetSize()
+            number value = values:Get(i)
+            if (top and value > result) or (not top and value < result)
+                result = value
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns each page's shared left edge: the left edge, to the nearest
+        point, that the most lines on the page start at, if at least
+        MARGIN_LINES do.
+
+        Attribute: Parameter placements The blocks' placements.
+        Attribute: Returns The edges, by page number.
+    */
+    private action PageMargins(Array<PortableDocumentBlockPlacement> placements) returns HashTable<integer, number>
+        return SharedLefts(placements, false)
+    end
+
+    /*
+        Returns the left edge, to the nearest point, that the most lines on
+        odd pages start at, and the same for even pages, if at least
+        MARGIN_LINES do.
+
+        Attribute: Parameter placements The blocks' placements.
+        Attribute: Returns The edges, by PageSide.
+    */
+    private action SideMargins(Array<PortableDocumentBlockPlacement> placements) returns HashTable<integer, number>
+        return SharedLefts(placements, true)
+    end
+
+    /*
+        Returns the left edge, to the nearest point, that the most lines in
+        each group of pages start at, if at least MARGIN_LINES do: each
+        page on its own, or the odd and the even pages.
+
+        Attribute: Parameter placements The blocks' placements.
+        Attribute: Parameter bySide True to group pages by PageSide, false
+        for each page on its own.
+        Attribute: Returns The edges, by page number or PageSide.
+    */
+    private action SharedLefts(Array<PortableDocumentBlockPlacement> placements, boolean bySide) returns HashTable<integer, number>
+        HashTable<text, integer> counts
+        HashTable<integer, number> margins
+        HashTable<integer, integer> bestCounts
+        integer i = 0
+        repeat while i < placements:GetSize()
+            PortableDocumentBlockPlacement placement = placements:Get(i)
+            if placement not= undefined
+                integer line = 0
+                repeat while line < placement:GetLineCount()
+                    integer group = placement:GetPage(line)
+                    if bySide
+                        group = PageSide(group)
+                    end
+                    number left = math:Round(placement:GetLeft(line))
+                    text key = "" + group + " " + left
+                    integer count = 1
+                    if counts:HasKey(key)
+                        count = counts:GetValue(key) + 1
+                    end
+                    counts:Set(key, count)
+                    if count >= MARGIN_LINES and (not bestCounts:HasKey(group) or count > bestCounts:GetValue(group))
+                        bestCounts:Set(group, count)
+                        margins:Set(group, left)
+                    end
+                    line = line + 1
+                end
+            end
+            i = i + 1
+        end
+        return margins
+    end
+
+    /*
+        Returns the font size most blocks have, to measure page lengths in
+        lines of body text.
+
+        Attribute: Parameter placements The blocks' placements.
+        Attribute: Returns The size, in points.
+    */
+    private action BodySize(Array<PortableDocumentBlockPlacement> placements) returns number
+        HashTable<text, integer> counts
+        number best = 0
+        integer bestCount = 0
+        integer i = 0
+        repeat while i < placements:GetSize()
+            PortableDocumentBlockPlacement placement = placements:Get(i)
+            if placement not= undefined and placement:GetLineCount() > 0
+                number size = placement:GetFontSize()
+                text key = "" + size
+                integer count = placement:GetLineCount()
+                if counts:HasKey(key)
+                    count = count + counts:GetValue(key)
+                end
+                counts:Set(key, count)
+                if count > bestCount
+                    best = size
+                    bestCount = count
+                end
+            end
+            i = i + 1
+        end
+        return best
+    end
+
+    /*
+        Returns a length rounded to a step, and never below 0.
+
+        Attribute: Parameter value The length.
+        Attribute: Returns The rounded length.
+    */
+    private action Positive(number value) returns number
+        if value < 0
+            return 0
+        end
+        return RoundTo(value, SPACING_STEP)
+    end
+
+    /*
+        Returns a number rounded to the nearest multiple of a step, such as
+        0.05. It divides by the number of steps in 1, rather than
+        multiplying by the step, so 1.25 stays exactly 1.25.
+
+        Attribute: Parameter value The number.
+        Attribute: Parameter step The step, which goes into 1 a whole
+        number of times.
+        Attribute: Returns The rounded number.
+    */
+    private action RoundTo(number value, number step) returns number
+        number stepsPerUnit = math:Round(1 / step)
+        return math:Round(value * stepsPerUnit) / stepsPerUnit
+    end
+end

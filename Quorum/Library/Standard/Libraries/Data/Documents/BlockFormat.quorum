@@ -1,0 +1,234 @@
+package Libraries.Data.Documents
+
+/*
+    BlockFormat is how a paragraph or heading is set on the page: how its
+    lines line up, how far apart they are, the space above and below it,
+    how far it is indented from the left margin, and how far its first
+    line is indented. Each setting left as it starts
+    means the format's own: a writer then uses its usual look. Readers that
+    know the original layout, such as the PDF reader, set them so a
+    document can be written again looking like the original.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    Paragraph paragraph
+    RichTextConstants constants
+    BlockFormat format = paragraph:GetFormat()
+    format:SetAlignment(constants:ALIGN_JUSTIFY)
+    format:SetLineSpacing(2)
+    format:SetFirstLineIndent(18)
+*/
+class BlockFormat
+    RichTextConstants constants
+    integer alignment = 0
+    number lineSpacing = 0
+    number spaceBefore = 0
+    number spaceAfter = 0
+    number firstLineIndent = 0
+    number leftIndent = 0
+
+    on create
+        spaceBefore = constants:SPACING_NOT_SET
+        spaceAfter = constants:SPACING_NOT_SET
+    end
+
+    /*
+        Returns how the lines line up: a value from RichTextConstants,
+        ALIGN_NONE (the format's own), ALIGN_LEFT, ALIGN_CENTER,
+        ALIGN_RIGHT or ALIGN_JUSTIFY.
+
+        Attribute: Returns The value.
+    */
+    action GetAlignment returns integer
+        return alignment
+    end
+
+    /*
+        Sets how the lines line up: a value from RichTextConstants,
+        ALIGN_NONE, ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT or ALIGN_JUSTIFY.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetAlignment(integer newValue)
+        alignment = newValue
+    end
+
+    /*
+        Returns how far apart the lines are, as a multiple of single
+        spacing (RichTextConstants:SINGLE_LINE_HEIGHT times the font size):
+        1 is single and 2 is double spacing. 0, the default, means the
+        format's own.
+
+        Attribute: Returns The line spacing.
+    */
+    action GetLineSpacing returns number
+        return lineSpacing
+    end
+
+    /*
+        Sets how far apart the lines are, as a multiple of single spacing,
+        or 0 for the format's own.
+
+        Attribute: Parameter newValue The line spacing.
+    */
+    action SetLineSpacing(number newValue)
+        lineSpacing = newValue
+    end
+
+    /*
+        Returns the space above the block, in points, or
+        RichTextConstants:SPACING_NOT_SET (the default) for the format's
+        own.
+
+        Attribute: Returns The space.
+    */
+    action GetSpaceBefore returns number
+        return spaceBefore
+    end
+
+    /*
+        Sets the space above the block, in points, or
+        RichTextConstants:SPACING_NOT_SET for the format's own.
+
+        Attribute: Parameter newValue The space.
+    */
+    action SetSpaceBefore(number newValue)
+        spaceBefore = newValue
+    end
+
+    /*
+        Returns the space below the block, in points, or
+        RichTextConstants:SPACING_NOT_SET (the default) for the format's
+        own.
+
+        Attribute: Returns The space.
+    */
+    action GetSpaceAfter returns number
+        return spaceAfter
+    end
+
+    /*
+        Sets the space below the block, in points, or
+        RichTextConstants:SPACING_NOT_SET for the format's own.
+
+        Attribute: Parameter newValue The space.
+    */
+    action SetSpaceAfter(number newValue)
+        spaceAfter = newValue
+    end
+
+    /*
+        Returns how far the first line is indented past the others, in
+        points. The default is 0.
+
+        Attribute: Returns The indent.
+    */
+    action GetFirstLineIndent returns number
+        return firstLineIndent
+    end
+
+    /*
+        Sets how far the first line is indented past the others, in points.
+
+        Attribute: Parameter newValue The indent.
+    */
+    action SetFirstLineIndent(number newValue)
+        firstLineIndent = newValue
+    end
+
+    /*
+        Returns how far the whole block is indented from the left margin,
+        in points, on top of any indent its place gives it, such as in a
+        list. The default is 0.
+
+        Attribute: Returns The indent.
+    */
+    action GetLeftIndent returns number
+        return leftIndent
+    end
+
+    /*
+        Sets how far the whole block is indented from the left margin, in
+        points.
+
+        Attribute: Parameter newValue The indent.
+    */
+    action SetLeftIndent(number newValue)
+        leftIndent = newValue
+    end
+
+    /*
+        Returns true if the space before is set, rather than the format's
+        own.
+
+        Attribute: Returns Whether the space before is set.
+    */
+    action HasSpaceBefore returns boolean
+        return spaceBefore not= constants:SPACING_NOT_SET
+    end
+
+    /*
+        Returns true if the space after is set, rather than the format's
+        own.
+
+        Attribute: Returns Whether the space after is set.
+    */
+    action HasSpaceAfter returns boolean
+        return spaceAfter not= constants:SPACING_NOT_SET
+    end
+
+    /*
+        Returns true if the spacing between lines, above, below, at the
+        left or at the start of the first line is set, so a writer has
+        spacing to write.
+
+        Attribute: Returns Whether any spacing is set.
+    */
+    action HasSpacing returns boolean
+        return lineSpacing > 0 or HasSpaceBefore() or HasSpaceAfter() or firstLineIndent not= 0 or leftIndent not= 0
+    end
+
+    /*
+        Copies every setting from another format.
+
+        Attribute: Parameter other The format to copy from.
+    */
+    action CopyFrom(BlockFormat other)
+        alignment = other:GetAlignment()
+        lineSpacing = other:GetLineSpacing()
+        spaceBefore = other:GetSpaceBefore()
+        spaceAfter = other:GetSpaceAfter()
+        firstLineIndent = other:GetFirstLineIndent()
+        leftIndent = other:GetLeftIndent()
+    end
+
+    /*
+        Returns the settings that are set, for a node's debug description,
+        such as " alignment=4 lineSpacing=1.5", or an empty text.
+
+        Attribute: Returns The settings, each after a space.
+    */
+    action GetDebugSettings returns text
+        text result = ""
+        if alignment not= constants:ALIGN_NONE
+            result = result + " alignment=" + alignment
+        end
+        if lineSpacing > 0
+            result = result + " lineSpacing=" + lineSpacing
+        end
+        if HasSpaceBefore()
+            result = result + " spaceBefore=" + spaceBefore
+        end
+        if HasSpaceAfter()
+            result = result + " spaceAfter=" + spaceAfter
+        end
+        if firstLineIndent not= 0
+            result = result + " firstLineIndent=" + firstLineIndent
+        end
+        if leftIndent not= 0
+            result = result + " leftIndent=" + leftIndent
+        end
+        return result
+    end
+end

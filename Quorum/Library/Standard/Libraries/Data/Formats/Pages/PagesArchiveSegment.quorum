@@ -1,0 +1,543 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferField
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+/*
+    PagesArchiveSegment is one object in an expanded .iwa file of an iWork
+    document: a variable-length integer giving the length of its header,
+    the header itself, a TSP.ArchiveInfo message, and then the object's
+    messages. The header gives the object's identifier and, for each
+    message, a TSP.MessageInfo with its type, its length and the objects
+    it points at. Nearly every object has one message; a few, such as
+    some table styles, have two.
+
+    PagesArchiveFile reads the segments. A segment that isn't changed is
+    written again byte for byte. Replace gives the first message new bytes
+    and a new list of the objects it points at; the header is then written
+    again with every other field kept as it was. CreateLike makes a new
+    object whose header copies the format version of another.
+
+    The layout is described in iWorkFileFormat by Sean Patrick O'Brien
+    (MIT license, https://github.com/obriensp/iWorkFileFormat, its
+    IWA.md) and in python-pages (MIT license, REPORT.md and iwa.py), whose
+    writer edits objects the same way.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Formats.Pages.PagesArchiveFile
+    use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+    PagesArchiveFile archive
+    ByteArray bytes = undefined // the bytes of an .iwa file
+    if archive:Read("Index/Document.iwa", bytes)
+        PagesArchiveSegment first = archive:GetSegments():Get(0)
+        output first:GetIdentifier()
+    end
+*/
+class PagesArchiveSegment
+    PagesConstants pages
+
+    /*
+        The expanded .iwa file the segment was read from, and where the
+        segment starts and ends in it, its length integer included.
+    */
+    ByteArray source = undefined
+    integer segmentStart = 0
+    integer segmentFinish = 0
+
+    /*
+        The header, the object's identifier, and each message's type and
+        place in the source.
+    */
+    ProtocolBufferMessage info = undefined
+    integer identifier = 0
+    Array<integer> messageTypes
+    Array<integer> messageStarts
+    Array<integer> messageFinishes
+
+    /*
+        A new first message and its references, once Replace or
+        CreateLike gives them.
+    */
+    ByteArray replacement = undefined
+    Array<integer> references
+
+    /*
+        For an object made with CreateLike: its message type, and the
+        header of the object whose format version it copies.
+    */
+    boolean created = false
+    integer createdType = 0
+    ProtocolBufferMessage versionModel = undefined
+
+    /*
+        Why the last Read failed, or an empty text.
+    */
+    text problem = ""
+
+    /*
+        Reads the segment that starts at a position in an expanded .iwa
+        file.
+
+        Attribute: Parameter stream The expanded file.
+        Attribute: Parameter start Where the segment starts.
+        Attribute: Returns The position after the segment, or -1 if it is
+        damaged, when GetProblem says why.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        ByteArray stream = undefined // an expanded .iwa file
+        PagesArchiveSegment segment
+        integer next = segment:Read(stream, 0)
+    */
+    action Read(ByteArray stream, integer start) returns integer
+        source = stream
+        segmentStart = start
+        problem = ""
+        replacement = undefined
+        created = false
+        messageTypes:Empty()
+        messageStarts:Empty()
+        messageFinishes:Empty()
+        integer size = stream:GetSize()
+        integer at = start
+
+        integer infoLength = 0
+        integer multiplier = 1
+        boolean reading = true
+        repeat while reading and at < size
+            integer byte = stream:GetUnsigned(at)
+            at = at + 1
+            infoLength = infoLength + (byte mod pages:VARIABLE_PART_RANGE) * multiplier
+            multiplier = multiplier * pages:VARIABLE_PART_RANGE
+            reading = byte >= pages:VARIABLE_CONTINUE
+        end
+        if at + infoLength > size
+            problem = "has an object that runs past its end."
+            return -1
+        end
+        ProtocolBufferMessage header
+        if not header:Read(stream, at, at + infoLength)
+            problem = "has an object that can't be read."
+            return -1
+        end
+        info = header
+        at = at + infoLength
+        identifier = header:GetInteger(pages:INFO_IDENTIFIER, 0)
+        Array<ProtocolBufferMessage> messages = header:GetMessages(pages:INFO_MESSAGES)
+        integer m = 0
+        repeat while m < messages:GetSize()
+            ProtocolBufferMessage messageInfo = messages:Get(m)
+            integer length = messageInfo:GetInteger(pages:MESSAGE_LENGTH, 0)
+            if at + length > size
+                problem = "has a message that runs past its end."
+                return -1
+            end
+            messageTypes:Add(messageInfo:GetInteger(pages:MESSAGE_TYPE, 0))
+            messageStarts:Add(at)
+            messageFinishes:Add(at + length)
+            at = at + length
+            m = m + 1
+        end
+        segmentFinish = at
+        return at
+    end
+
+    /*
+        Returns why the last Read failed, or an empty text if it didn't.
+
+        Attribute: Returns The reason, to follow the file's name.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        ByteArray stream = undefined // an expanded .iwa file
+        PagesArchiveSegment segment
+        integer next = segment:Read(stream, 0)
+        if next < 0
+            output segment:GetProblem()
+        end
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Returns the object's identifier, which other objects use to point at it.
+
+        Attribute: Returns The identifier.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        ByteArray stream = undefined // an expanded .iwa file
+        PagesArchiveSegment segment
+        integer next = segment:Read(stream, 0)
+        output segment:GetIdentifier()
+    */
+    action GetIdentifier returns integer
+        return identifier
+    end
+
+    /*
+        Returns how many messages the object has.
+
+        Attribute: Returns The number of messages.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        ByteArray stream = undefined // an expanded .iwa file
+        PagesArchiveSegment segment
+        integer next = segment:Read(stream, 0)
+        output segment:GetMessageCount()
+    */
+    action GetMessageCount returns integer
+        if created
+            return 1
+        end
+        return messageTypes:GetSize()
+    end
+
+    /*
+        Returns the type number of one of the object's messages.
+
+        Attribute: Parameter index The message's position, from 0.
+        Attribute: Returns The type number.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        ByteArray stream = undefined // an expanded .iwa file
+        PagesArchiveSegment segment
+        integer next = segment:Read(stream, 0)
+        output segment:GetType(0)
+    */
+    action GetType(integer index) returns integer
+        if created
+            return createdType
+        end
+        return messageTypes:Get(index)
+    end
+
+    /*
+        Returns the bytes holding one of the object's messages: the
+        expanded file it was read from, or the new bytes given to Replace
+        or CreateLike for the first message.
+
+        Attribute: Parameter index The message's position, from 0.
+        Attribute: Returns The bytes.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        ByteArray stream = undefined // an expanded .iwa file
+        PagesArchiveSegment segment
+        integer next = segment:Read(stream, 0)
+        ByteArray data = segment:GetData(0)
+    */
+    action GetData(integer index) returns ByteArray
+        if index = 0 and replacement not= undefined
+            return replacement
+        end
+        return source
+    end
+
+    /*
+        Returns where one of the object's messages starts in GetData.
+
+        Attribute: Parameter index The message's position, from 0.
+        Attribute: Returns The position of its first byte.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        ByteArray stream = undefined // an expanded .iwa file
+        PagesArchiveSegment segment
+        integer next = segment:Read(stream, 0)
+        output segment:GetStart(0)
+    */
+    action GetStart(integer index) returns integer
+        if index = 0 and replacement not= undefined
+            return 0
+        end
+        return messageStarts:Get(index)
+    end
+
+    /*
+        Returns where one of the object's messages ends in GetData.
+
+        Attribute: Parameter index The message's position, from 0.
+        Attribute: Returns The position after its last byte.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        ByteArray stream = undefined // an expanded .iwa file
+        PagesArchiveSegment segment
+        integer next = segment:Read(stream, 0)
+        output segment:GetFinish(0)
+    */
+    action GetFinish(integer index) returns integer
+        if index = 0 and replacement not= undefined
+            return replacement:GetSize()
+        end
+        return messageFinishes:Get(index)
+    end
+
+    /*
+        Reads the object's first message.
+
+        Attribute: Returns The message.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+
+        ByteArray stream = undefined // an expanded .iwa file
+        PagesArchiveSegment segment
+        if segment:Read(stream, 0) >= 0
+            ProtocolBufferMessage message = segment:GetMessage()
+        end
+    */
+    action GetMessage returns ProtocolBufferMessage
+        ProtocolBufferMessage message
+        message:Read(GetData(0), GetStart(0), GetFinish(0))
+        return message
+    end
+
+    /*
+        Returns the objects the first message points at, as its header
+        lists them.
+
+        Attribute: Returns The identifiers.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+        use Libraries.Containers.Array
+
+        ByteArray stream = undefined // an expanded .iwa file
+        PagesArchiveSegment segment
+        integer next = segment:Read(stream, 0)
+        Array<integer> references = segment:GetReferences()
+    */
+    action GetReferences returns Array<integer>
+        if replacement not= undefined
+            return references
+        end
+        Array<ProtocolBufferMessage> messages = info:GetMessages(pages:INFO_MESSAGES)
+        if messages:IsEmpty()
+            Array<integer> none
+            return none
+        end
+        return messages:Get(0):GetIntegers(pages:MESSAGE_OBJECT_REFERENCES)
+    end
+
+    /*
+        Returns true once Replace or CreateLike has given the object new
+        bytes, so it can't be copied as it was.
+
+        Attribute: Returns Whether the object has changed.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        ByteArray stream = undefined // an expanded .iwa file
+        PagesArchiveSegment segment
+        integer next = segment:Read(stream, 0)
+        output segment:IsChanged()
+    */
+    action IsChanged returns boolean
+        return replacement not= undefined
+    end
+
+    /*
+        Gives the object's first message new bytes. Its header is written
+        again with the new length and references; every other field, and
+        any later message, is kept.
+
+        Attribute: Parameter message The new message's bytes.
+        Attribute: Parameter newReferences Every object the new message
+        points at, so Pages keeps them.
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        PagesArchiveSegment segment
+        ProtocolBufferWriter message
+        message:AddInteger(1, 0)
+        Array<integer> none
+        segment:Replace(message:GetBytes(), none)
+    */
+    action Replace(ByteArray message, Array<integer> newReferences)
+        replacement = message
+        references = newReferences
+    end
+
+    /*
+        Makes a new object with one message, whose header takes its format
+        version from another object of the same file.
+
+        Attribute: Parameter model An object whose header gives the version.
+        Attribute: Parameter newIdentifier The new object's identifier.
+        Attribute: Parameter messageType The message's type number.
+        Attribute: Parameter message The message's bytes.
+        Attribute: Parameter newReferences Every object the message points
+        at.
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        PagesArchiveSegment model = undefined // an object read from a file
+        ProtocolBufferWriter message
+        message:AddText(2, "https://quorumlanguage.com")
+        Array<integer> none
+        PagesArchiveSegment link
+        link:CreateLike(model, 1733000, 2032, message:GetBytes(), none)
+    */
+    action CreateLike(PagesArchiveSegment model, integer newIdentifier, integer messageType, ByteArray message, Array<integer> newReferences)
+        created = true
+        identifier = newIdentifier
+        createdType = messageType
+        versionModel = model:GetFirstMessageInfo()
+        replacement = message
+        references = newReferences
+    end
+
+    /*
+        Returns the header's description of the first message, or
+        undefined if it has none.
+
+        Attribute: Returns The TSP.MessageInfo message.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+
+        ByteArray stream = undefined // an expanded .iwa file
+        PagesArchiveSegment segment
+        integer next = segment:Read(stream, 0)
+        ProtocolBufferMessage messageInfo = segment:GetFirstMessageInfo()
+    */
+    action GetFirstMessageInfo returns ProtocolBufferMessage
+        if info = undefined
+            return undefined
+        end
+        Array<ProtocolBufferMessage> messages = info:GetMessages(pages:INFO_MESSAGES)
+        if messages:IsEmpty()
+            return undefined
+        end
+        return messages:Get(0)
+    end
+
+    /*
+        Writes the segment to an expanded .iwa file: byte for byte if it
+        hasn't changed, or with a new header otherwise.
+
+        Attribute: Parameter stream Where the segment goes.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        PagesArchiveSegment segment = undefined // a segment read from a file
+        ProtocolBufferWriter stream
+        segment:WriteTo(stream)
+    */
+    action WriteTo(ProtocolBufferWriter stream)
+        if replacement = undefined
+            stream:AddRawBytes(source, segmentStart, segmentFinish)
+            return now
+        end
+        ProtocolBufferWriter header
+        if created
+            header:AddInteger(pages:INFO_IDENTIFIER, identifier)
+            header:AddMessage(pages:INFO_MESSAGES, NewMessageInfo(versionModel))
+        else
+            boolean first = true
+            Array<ProtocolBufferField> fields = info:GetFields()
+            integer i = 0
+            repeat while i < fields:GetSize()
+                ProtocolBufferField field = fields:Get(i)
+                if first and field:GetNumber() = pages:INFO_MESSAGES
+                    header:AddMessage(pages:INFO_MESSAGES, NewMessageInfo(info:GetMessage(field)))
+                    first = false
+                else
+                    header:CopyField(info, field)
+                end
+                i = i + 1
+            end
+        end
+        ByteArray headerBytes = header:GetBytes()
+        stream:AddVariableInteger(headerBytes:GetSize(), 0)
+        stream:AddRawBytes(headerBytes, 0, headerBytes:GetSize())
+        stream:AddRawBytes(replacement, 0, replacement:GetSize())
+        if not created
+            integer m = 1
+            repeat while m < messageStarts:GetSize()
+                stream:AddRawBytes(source, messageStarts:Get(m), messageFinishes:Get(m))
+                m = m + 1
+            end
+        end
+    end
+
+    /*
+        Writes the first message's description again with its new length
+        and references. Its other fields, such as the format version, are
+        copied in their places; for a new object only the version is.
+
+        Attribute: Parameter original The description it replaces, or the
+        model's for a new object.
+        Attribute: Returns The new TSP.MessageInfo.
+    */
+    private action NewMessageInfo(ProtocolBufferMessage original) returns ProtocolBufferWriter
+        ProtocolBufferWriter result
+        boolean referencesWritten = false
+        if created
+            result:AddInteger(pages:MESSAGE_TYPE, createdType)
+            if original not= undefined and original:Has(pages:MESSAGE_VERSION)
+                result:CopyField(original, original:GetField(pages:MESSAGE_VERSION))
+            end
+            result:AddInteger(pages:MESSAGE_LENGTH, replacement:GetSize())
+        else
+            Array<ProtocolBufferField> fields = original:GetFields()
+            integer i = 0
+            repeat while i < fields:GetSize()
+                ProtocolBufferField field = fields:Get(i)
+                if field:GetNumber() = pages:MESSAGE_LENGTH
+                    result:AddInteger(pages:MESSAGE_LENGTH, replacement:GetSize())
+                elseif field:GetNumber() = pages:MESSAGE_OBJECT_REFERENCES
+                    if not referencesWritten
+                        AddReferences(result)
+                        referencesWritten = true
+                    end
+                else
+                    result:CopyField(original, field)
+                end
+                i = i + 1
+            end
+        end
+        if not referencesWritten
+            AddReferences(result)
+        end
+        return result
+    end
+
+    /*
+        Adds the packed references to a message description, unless there
+        are none.
+
+        Attribute: Parameter messageInfo The description being written.
+    */
+    private action AddReferences(ProtocolBufferWriter messageInfo)
+        if not references:IsEmpty()
+            messageInfo:AddPackedIntegers(pages:MESSAGE_OBJECT_REFERENCES, references)
+        end
+    end
+end

@@ -1,0 +1,354 @@
+package Libraries.Security
+
+use Libraries.Compute.BitwiseOperations
+use Libraries.Containers.ByteArray
+use Libraries.Containers.Integer32BitArray
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.CharacterTests
+use Libraries.Data.Formats.IntegerArrayBuilder
+
+/*
+    WordArithmetic does the 32-bit arithmetic that hash functions and
+    ciphers are written in. Their standards, such as RFC 1321 (MD5),
+    FIPS 180-4 (SHA-2) and FIPS 197 (AES), work on unsigned 32-bit words
+    whose sums wrap around at 2 to the 32nd power. A Quorum integer holds
+    the same 32 bits, signed, so these actions keep only the low 32 bits of
+    every result, the same way on every platform Quorum runs on, including
+    JavaScript, whose numbers don't wrap by themselves.
+
+    It also reads and writes words as 4 bytes in either order, and reads
+    tables of words written as hexadecimal text, as the standards print
+    their constants.
+
+    Attribute: Example
+    use Libraries.Security.WordArithmetic
+
+    WordArithmetic words
+    integer sum = words:Add(2147483647, 1)
+    output sum
+    output words:RotateLeft(1, 31)
+*/
+class WordArithmetic
+    BitwiseOperations bits
+    BinaryConstants binaryConstants
+    CharacterTests characters
+
+    /*
+        The bits in a word.
+    */
+    constant integer BITS_PER_WORD = 32
+
+    /*
+        The bits in half a word. A sum is worked out half a word at a time,
+        so neither half can overflow.
+    */
+    constant integer BITS_PER_HALF_WORD = 16
+
+    /*
+        The low 16 bits set, FFFF in hexadecimal, to keep half a word.
+    */
+    constant integer HALF_WORD_MASK = 65535
+
+    /*
+        Bytes from 128 to 255 have their top bit set, so a ByteArray holds
+        them as negative numbers, from -128 to -1.
+    */
+    constant integer BYTE_SIGN = 128
+
+    /*
+        The bits each hexadecimal digit stands for.
+    */
+    constant integer BITS_PER_HEXADECIMAL_DIGIT = 4
+
+    /*
+        Only the top bit of a word set. Flipping it in both words makes a
+        signed comparison give the unsigned order.
+    */
+    integer signBit = 0
+
+    on create
+        signBit = bits:ShiftLeft(1, BITS_PER_WORD - 1)
+    end
+
+    /*
+        Adds two words, wrapping around as unsigned 32-bit sums do.
+
+        Attribute: Parameter left The first word.
+        Attribute: Parameter right The second word.
+        Attribute: Returns The low 32 bits of the sum.
+
+        Attribute: Example
+        use Libraries.Security.WordArithmetic
+
+        WordArithmetic words
+        output words:Add(-1, 1)
+    */
+    action Add(integer left, integer right) returns integer
+        integer low = bits:And(left, HALF_WORD_MASK) + bits:And(right, HALF_WORD_MASK)
+        integer high = bits:ShiftRight(left, BITS_PER_HALF_WORD) + bits:ShiftRight(right, BITS_PER_HALF_WORD) + bits:ShiftRight(low, BITS_PER_HALF_WORD)
+        return bits:Or(bits:ShiftLeft(high, BITS_PER_HALF_WORD), bits:And(low, HALF_WORD_MASK))
+    end
+
+    /*
+        Returns the carry out of an addition: 1 if adding a word gave a sum
+        that is smaller, as unsigned numbers, than the word added, since the
+        sum wrapped around. Adding the carry to the next word up lets two
+        words act as one 64-bit number.
+
+        Attribute: Parameter sum The low 32 bits of the sum.
+        Attribute: Parameter added One of the words that were added.
+        Attribute: Returns 1 if the sum wrapped around, or 0.
+
+        Attribute: Example
+        use Libraries.Security.WordArithmetic
+
+        WordArithmetic words
+        integer sum = words:Add(-1, 2)
+        output words:CarryOf(sum, 2)
+    */
+    action CarryOf(integer sum, integer added) returns integer
+        if IsUnsignedLess(sum, added)
+            return 1
+        end
+        return 0
+    end
+
+    /*
+        Compares two words as unsigned numbers, from 0 to 4294967295.
+
+        Attribute: Parameter left The first word.
+        Attribute: Parameter right The second word.
+        Attribute: Returns True if the first is smaller.
+
+        Attribute: Example
+        use Libraries.Security.WordArithmetic
+
+        WordArithmetic words
+        output words:IsUnsignedLess(1, -1)
+    */
+    action IsUnsignedLess(integer left, integer right) returns boolean
+        return bits:ExclusiveOr(left, signBit) < bits:ExclusiveOr(right, signBit)
+    end
+
+    /*
+        Rotates a word's bits to the left: the bits shifted out at the top
+        come back in at the bottom.
+
+        Attribute: Parameter value The word.
+        Attribute: Parameter amount How many places, from 1 to 31.
+        Attribute: Returns The rotated word.
+
+        Attribute: Example
+        use Libraries.Security.WordArithmetic
+
+        WordArithmetic words
+        output words:RotateLeft(1, 4)
+    */
+    action RotateLeft(integer value, integer amount) returns integer
+        return bits:Or(bits:ShiftLeft(value, amount), bits:ShiftRightPositive(value, BITS_PER_WORD - amount))
+    end
+
+    /*
+        Rotates a word's bits to the right: the bits shifted out at the
+        bottom come back in at the top.
+
+        Attribute: Parameter value The word.
+        Attribute: Parameter amount How many places, from 1 to 31.
+        Attribute: Returns The rotated word.
+
+        Attribute: Example
+        use Libraries.Security.WordArithmetic
+
+        WordArithmetic words
+        output words:RotateRight(16, 4)
+    */
+    action RotateRight(integer value, integer amount) returns integer
+        return bits:Or(bits:ShiftRightPositive(value, amount), bits:ShiftLeft(value, BITS_PER_WORD - amount))
+    end
+
+    /*
+        Returns a number's low 8 bits as a ByteArray holds a byte, from -128
+        to 127.
+
+        Attribute: Parameter value The number.
+        Attribute: Returns The byte.
+
+        Attribute: Example
+        use Libraries.Security.WordArithmetic
+
+        WordArithmetic words
+        output words:ToByte(255)
+    */
+    action ToByte(integer value) returns integer
+        integer byte = bits:And(value, binaryConstants:BYTE_MASK)
+        if byte >= BYTE_SIGN
+            return byte - binaryConstants:BYTE_VALUES
+        end
+        return byte
+    end
+
+    /*
+        Reads a word stored as 4 bytes, most significant first, as SHA-2
+        stores them.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Parameter location The first byte's location.
+        Attribute: Returns The word.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.WordArithmetic
+
+        ByteArray bytes
+        bytes:SetSize(4)
+        bytes:Set(3, 7)
+        WordArithmetic words
+        output words:GetBigEndian(bytes, 0)
+    */
+    action GetBigEndian(ByteArray bytes, integer location) returns integer
+        integer result = 0
+        integer i = 0
+        repeat while i < GetBytesPerWord()
+            result = bits:Or(bits:ShiftLeft(result, binaryConstants:BITS_PER_BYTE), bits:And(bytes:Get(location + i), binaryConstants:BYTE_MASK))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Reads a word stored as 4 bytes, least significant first, as MD5
+        stores them.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Parameter location The first byte's location.
+        Attribute: Returns The word.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.WordArithmetic
+
+        ByteArray bytes
+        bytes:SetSize(4)
+        bytes:Set(0, 7)
+        WordArithmetic words
+        output words:GetLittleEndian(bytes, 0)
+    */
+    action GetLittleEndian(ByteArray bytes, integer location) returns integer
+        integer result = 0
+        integer i = GetBytesPerWord() - 1
+        repeat while i >= 0
+            result = bits:Or(bits:ShiftLeft(result, binaryConstants:BITS_PER_BYTE), bits:And(bytes:Get(location + i), binaryConstants:BYTE_MASK))
+            i = i - 1
+        end
+        return result
+    end
+
+    /*
+        Stores a word as 4 bytes, most significant first.
+
+        Attribute: Parameter bytes The bytes to store it in.
+        Attribute: Parameter location Where the first byte goes.
+        Attribute: Parameter value The word.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.WordArithmetic
+
+        ByteArray bytes
+        bytes:SetSize(4)
+        WordArithmetic words
+        words:SetBigEndian(bytes, 0, 258)
+        output bytes:Get(2)
+    */
+    action SetBigEndian(ByteArray bytes, integer location, integer value)
+        integer i = GetBytesPerWord() - 1
+        integer remaining = value
+        repeat while i >= 0
+            bytes:Set(location + i, ToByte(remaining))
+            remaining = bits:ShiftRightPositive(remaining, binaryConstants:BITS_PER_BYTE)
+            i = i - 1
+        end
+    end
+
+    /*
+        Stores a word as 4 bytes, least significant first.
+
+        Attribute: Parameter bytes The bytes to store it in.
+        Attribute: Parameter location Where the first byte goes.
+        Attribute: Parameter value The word.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.WordArithmetic
+
+        ByteArray bytes
+        bytes:SetSize(4)
+        WordArithmetic words
+        words:SetLittleEndian(bytes, 0, 258)
+        output bytes:Get(1)
+    */
+    action SetLittleEndian(ByteArray bytes, integer location, integer value)
+        integer i = 0
+        integer remaining = value
+        repeat while i < GetBytesPerWord()
+            bytes:Set(location + i, ToByte(remaining))
+            remaining = bits:ShiftRightPositive(remaining, binaryConstants:BITS_PER_BYTE)
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns how many bytes a word takes: 4.
+
+        Attribute: Returns The bytes in a word.
+
+        Attribute: Example
+        use Libraries.Security.WordArithmetic
+
+        WordArithmetic words
+        output words:GetBytesPerWord()
+    */
+    action GetBytesPerWord returns integer
+        return BITS_PER_WORD / binaryConstants:BITS_PER_BYTE
+    end
+
+    /*
+        Reads a table of words written in hexadecimal, as the standards
+        print their constants: up to 8 digits a word, with spaces or line
+        breaks between words.
+
+        Attribute: Parameter table The words, such as "428a2f98 71374491".
+        Attribute: Returns The words, in order.
+
+        Attribute: Example
+        use Libraries.Containers.Integer32BitArray
+        use Libraries.Security.WordArithmetic
+
+        WordArithmetic words
+        Integer32BitArray table = words:ReadHexadecimalWords("0000000a ffffffff")
+        output table:Get(0)
+        output table:Get(1)
+    */
+    action ReadHexadecimalWords(text table) returns Integer32BitArray
+        IntegerArrayBuilder found
+        integer word = 0
+        boolean inWord = false
+        integer i = 0
+        repeat while i < table:GetSize()
+            integer digit = characters:GetDigitValue(table:GetUnicodeInteger(i))
+            if digit >= 0
+                word = bits:Or(bits:ShiftLeft(word, BITS_PER_HEXADECIMAL_DIGIT), digit)
+                inWord = true
+            elseif inWord
+                found:Add(word)
+                word = 0
+                inWord = false
+            end
+            i = i + 1
+        end
+        if inWord
+            found:Add(word)
+        end
+        return found:ToInteger32BitArray()
+    end
+end

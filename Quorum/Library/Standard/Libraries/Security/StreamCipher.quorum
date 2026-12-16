@@ -1,0 +1,104 @@
+package Libraries.Security
+
+use Libraries.Compute.BitwiseOperations
+use Libraries.Containers.ByteArray
+use Libraries.Containers.Integer32BitArray
+use Libraries.Data.Formats.BinaryConstants
+
+/*
+    StreamCipher encrypts and decrypts bytes with RC4, the stream cipher
+    that RFC 6229 gives test vectors for and that older file formats use,
+    such as PDF files encrypted for PDF 1.1 to 1.5 (ISO 32000-1, 7.6.2).
+    From a key, it makes a stream of bytes that look random and combines
+    them with the data by exclusive or, so the same step both encrypts and
+    decrypts.
+
+    RC4 has known weaknesses and is not safe for new data. Use it only to
+    read formats that require it.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Security.StreamCipher
+
+    ByteArray key
+    key:SetSize(5)
+    ByteArray data
+    data:SetSize(3)
+    StreamCipher cipher
+    ByteArray encrypted = cipher:Apply(key, data)
+    ByteArray decrypted = cipher:Apply(key, encrypted)
+    output decrypted:Get(0)
+*/
+class StreamCipher
+    BitwiseOperations bits
+    BinaryConstants binaryConstants
+    WordArithmetic words
+
+    /*
+        Encrypts or decrypts bytes with RC4: the two are the same step. The
+        key schedule fills a table with every byte value in an order the
+        key decides, and each output byte comes from swapping two entries
+        of it.
+
+        Attribute: Parameter key The key, from 1 to 256 bytes.
+        Attribute: Parameter data The bytes to encrypt or decrypt.
+        Attribute: Returns New bytes, the same size as the data.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.StreamCipher
+
+        ByteArray key
+        key:SetSize(1)
+        key:Set(0, 1)
+        ByteArray data
+        data:SetSize(1)
+        StreamCipher cipher
+        ByteArray result = cipher:Apply(key, data)
+        output result:GetSize()
+    */
+    action Apply(ByteArray key, ByteArray data) returns ByteArray
+        integer size = binaryConstants:BYTE_VALUES
+        Integer32BitArray table
+        table:SetSize(size)
+        integer i = 0
+        repeat while i < size
+            table:Set(i, i)
+            i = i + 1
+        end
+        integer j = 0
+        i = 0
+        repeat while i < size
+            j = bits:And(j + table:Get(i) + bits:And(key:Get(i mod key:GetSize()), binaryConstants:BYTE_MASK), binaryConstants:BYTE_MASK)
+            Swap(table, i, j)
+            i = i + 1
+        end
+        ByteArray result
+        result:SetSize(data:GetSize())
+        i = 0
+        j = 0
+        integer place = 0
+        repeat while place < data:GetSize()
+            i = bits:And(i + 1, binaryConstants:BYTE_MASK)
+            j = bits:And(j + table:Get(i), binaryConstants:BYTE_MASK)
+            Swap(table, i, j)
+            integer keyByte = table:Get(bits:And(table:Get(i) + table:Get(j), binaryConstants:BYTE_MASK))
+            result:Set(place, words:ToByte(bits:ExclusiveOr(data:Get(place), keyByte)))
+            place = place + 1
+        end
+        return result
+    end
+
+    /*
+        Swaps two entries of the table.
+
+        Attribute: Parameter table The table.
+        Attribute: Parameter first One entry's index.
+        Attribute: Parameter second The other entry's index.
+    */
+    private action Swap(Integer32BitArray table, integer first, integer second)
+        integer held = table:Get(first)
+        table:Set(first, table:Get(second))
+        table:Set(second, held)
+    end
+end

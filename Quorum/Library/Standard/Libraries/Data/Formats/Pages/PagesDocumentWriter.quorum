@@ -1,0 +1,749 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.System.File
+use Libraries.System.BinaryFileReader
+use Libraries.System.BinaryFileWriter
+use Libraries.Data.Documents.Document
+use Libraries.Data.Documents.DocumentProblem
+use Libraries.Data.Documents.DocumentWriter
+use Libraries.Data.Documents.ProblemList
+use Libraries.Data.Documents.BlockFormat
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Data.Documents.RunStyle
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferField
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+/*
+    PagesDocumentWriter writes a Document as a Pages file (.pages, Pages 5
+    from 2013 and later). Headings use the template's Title and Heading
+    styles, so they appear in Pages' table of contents and outline; body
+    text uses Body; bulleted and numbered lists use the Bullet and
+    Numbered list styles, nested to any level; and bold, italic,
+    underline, strikethrough, superscript, subscript, links, line breaks
+    and page breaks are kept.
+
+    Apple doesn't publish the format, and a Pages file holds hundreds of
+    objects Pages needs, such as its styles, page setup and view state.
+    So the writer starts from a template saved by Pages and changes only
+    its body text: the text, and the tables saying which paragraph style,
+    list style, list level, character style and link applies where.
+    Everything else is kept byte for byte. Formatting no style of the
+    template has, such as bold italic or superscript, gets a character
+    style of its own, as Pages gives text formatted by hand, and each link
+    a link object. Small caps are written as the character style's
+    capitalization. A paragraph or heading whose BlockFormat sets its
+    alignment, line spacing, space before or after, or indents gets a
+    variation of its paragraph style with those settings. The default template, PagesDefaultTemplate, is a blank
+    document from Pages 14.5; SetTemplate uses another one, such as a
+    document with a company's styles.
+
+    The template has no table, picture or footnote to copy, so these are
+    left out, as are dividers, task check boxes and raw markup; a level 1
+    heading whose text is the document's title gets the Title style, and
+    other level 1 headings the Heading style. Headings deeper than the
+    template's deepest heading style, block quotes and code without a
+    style in the template, and numbered lists that don't start at 1 are
+    written as near as the template allows. GetProblems lists each of
+    these.
+
+    The template's previews, preview.jpg and the smaller ones, are kept
+    as they are; Pages makes new ones when the document is saved again.
+
+    The format follows the message definitions recovered by
+    iWorkFileFormat (MIT license, https://github.com/obriensp/iWorkFileFormat),
+    the format notes of pnk (MIT license, docs/format/text.md and
+    styles.md) and pages2md (MIT license, insights.md), and python-pages
+    (MIT license, REPORT.md), which writes Pages files the same way.
+
+    Attribute: Example
+    use Libraries.System.File
+    use Libraries.Data.Documents.Document
+    use Libraries.Data.Formats.Pages.PagesDocumentWriter
+
+    Document document
+    document:Title("Notes")
+    document:Paragraph("Hello.")
+    File file
+    file:SetPath("Notes.pages")
+    PagesDocumentWriter writer
+    if not writer:Write(document, file)
+        output "The file was not written."
+    end
+*/
+class PagesDocumentWriter is DocumentWriter
+    PagesConstants pages
+    RichTextConstants constants
+    ProblemList problems
+
+    /*
+        The styles the writer looks for in the template, by the end of
+        their identifiers or by their names, as Pages' Blank template
+        names them. The identifiers are the same in every language Pages
+        runs in, such as text-20-paragraphstyle-Body 1 for the style named
+        Body in English and Text in German; the names are the English ones.
+        PagesDocumentReader reads the headings and quotes back the same
+        way. A template without a Body style uses its default paragraph
+        style for body text.
+    */
+    constant text BODY_IDENTIFIER = "paragraphstyle-Body 1"
+    constant text BODY_NAME = "Body"
+    constant text DEFAULT_IDENTIFIER = "paragraph-style-default"
+    constant text DEFAULT_NAME = "Default"
+    constant text TITLE_IDENTIFIER = "paragraphstyle-Title"
+    constant text TITLE_NAME = "Title"
+    constant text HEADING_IDENTIFIER = "paragraphstyle-Heading "
+    constant text HEADING_NAME = "Heading "
+    /*
+        Pages' own templates have three heading levels. The style whose
+        identifier ends in Heading 4 is a red heading, named Heading Red in
+        English, not a fourth level, so deeper levels are found only by
+        name, in a template that names them Heading 4 and so on.
+    */
+    constant integer DEEPEST_IDENTIFIED_HEADING = 3
+    constant text QUOTE_IDENTIFIER = "paragraphstyle-Quote"
+    constant text QUOTE_NAME = "Quote"
+    constant text CODE_IDENTIFIER = "paragraphstyle-Code"
+    constant text CODE_NAME = "Code"
+    constant text NO_LIST_IDENTIFIER = "liststyle-None"
+    constant text NO_LIST_NAME = "None"
+    constant text BULLET_IDENTIFIER = "liststyle-Bullet"
+    constant text BULLET_NAME = "Bullet"
+    constant text NUMBERED_IDENTIFIER = "liststyle-Numbered"
+    constant text NUMBERED_NAME = "Numbered"
+
+    /*
+        The value of a paragraph starts entry for a list's first item,
+        which starts its numbering again, and for the items after it. The
+        template saved by Pages has these two values only.
+    */
+    constant integer LIST_RESTART = 1
+    constant integer LIST_CONTINUES = 0
+
+    /*
+        The value of an object table entry that points at no object.
+    */
+    constant integer NO_OBJECT = -1
+
+    /*
+        The template given to SetTemplate, or undefined for the default
+        one, and why it couldn't be used, if it couldn't.
+    */
+    ByteArray template = undefined
+    text templateProblem = ""
+
+    /*
+        The package being written, and the objects found in it.
+    */
+    PagesPackage files = undefined
+    PagesStyleCatalog styles
+    PagesBodyWriter layout
+    integer storage = -1
+    integer stylesheet = -1
+
+    /*
+        The styles found in the template, or -1 for those it lacks: the
+        paragraph styles for each heading level, from 1, and the others
+        the body text uses.
+    */
+    Array<integer> headingStyles
+    integer bodyStyle = -1
+    integer titleStyle = -1
+    integer quoteStyle = -1
+    integer codeStyle = -1
+    integer noListStyle = -1
+    integer bulletListStyle = -1
+    integer numberedListStyle = -1
+
+    /*
+        Writes documents into another Pages file instead of the default
+        template. The file's body text is replaced; its styles, page setup
+        and everything else are kept. If the file can't be read as a Pages
+        file, nothing is written until another template is given, and
+        Write and GetBytes report why.
+
+        Attribute: Parameter file The .pages file to use.
+        Attribute: Returns True if the file can be used as a template.
+        Attribute: Example
+        use Libraries.System.File
+        use Libraries.Data.Formats.Pages.PagesDocumentWriter
+
+        File templateFile
+        templateFile:SetPath("Letterhead.pages")
+        PagesDocumentWriter writer
+        if not writer:SetTemplate(templateFile)
+            output "The template can't be used."
+        end
+    */
+    action SetTemplate(File file) returns boolean
+        if file = undefined or not file:Exists()
+            template = undefined
+            templateProblem = "The Pages template can't be used: the file was not found."
+            return false
+        end
+        BinaryFileReader reader
+        reader:OpenForRead(file)
+        ByteArray bytes = reader:ReadBytes()
+        return SetTemplate(bytes)
+    end
+
+    /*
+        Writes documents into another Pages file, given as its bytes, such
+        as a file downloaded by a web page.
+
+        Attribute: Parameter bytes The .pages file's bytes.
+        Attribute: Returns True if the bytes can be used as a template.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesDocumentWriter
+
+        ByteArray bytes = undefined // a .pages file's bytes
+        PagesDocumentWriter writer
+        boolean usable = writer:SetTemplate(bytes)
+    */
+    action SetTemplate(ByteArray bytes) returns boolean
+        template = undefined
+        templateProblem = ""
+        if bytes = undefined
+            templateProblem = "The Pages template can't be used: it has no bytes."
+            return false
+        end
+        PagesPackage candidate
+        if not candidate:Read(bytes)
+            templateProblem = "The Pages template can't be used. " + candidate:GetProblem()
+            return false
+        end
+        template = bytes
+        return true
+    end
+
+    /*
+        Returns the problems found by the last Write or GetBytes.
+
+        Attribute: Returns The problems.
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.DocumentProblem
+        use Libraries.Data.Formats.Pages.PagesDocumentWriter
+
+        Document document
+        document:Paragraph("Hello.")
+        PagesDocumentWriter writer
+        ByteArray bytes = writer:GetBytes(document)
+        Array<DocumentProblem> problems = writer:GetProblems()
+        output problems:GetSize()
+    */
+    action GetProblems returns Array<DocumentProblem>
+        return problems:GetProblems()
+    end
+
+    /*
+        Writes a document to a Pages file.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter file The .pages file to write.
+        Attribute: Returns True once the file is written, or false if the
+        template can't be used, when GetProblems says why.
+        Attribute: Example
+        use Libraries.System.File
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Formats.Pages.PagesDocumentWriter
+
+        Document document
+        document:Paragraph("Hello.")
+        File file
+        file:SetPath("Hello.pages")
+        PagesDocumentWriter writer
+        boolean written = writer:Write(document, file)
+    */
+    action Write(Document document, File file) returns boolean
+        ByteArray bytes = GetBytes(document)
+        if bytes = undefined
+            return false
+        end
+        BinaryFileWriter writer
+        writer:OpenForWrite(file)
+        writer:WriteBytes(bytes)
+        writer:Close()
+        return true
+    end
+
+    /*
+        Returns the bytes of a Pages file holding a document, for saving or
+        sending without a file, as a web page must.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns The .pages file's bytes, or undefined if the
+        template can't be used, when GetProblems says why.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Formats.Pages.PagesDocumentWriter
+
+        Document document
+        document:Paragraph("Hello.")
+        PagesDocumentWriter writer
+        ByteArray bytes = writer:GetBytes(document)
+    */
+    action GetBytes(Document document) returns ByteArray
+        problems:Empty()
+        if not templateProblem:IsEmpty()
+            problems:AddSerious(templateProblem)
+            return undefined
+        end
+        ByteArray bytes = template
+        if bytes = undefined
+            PagesDefaultTemplate defaultTemplate
+            bytes = defaultTemplate:GetBytes()
+        end
+        PagesPackage fresh
+        files = fresh
+        if not files:Read(bytes)
+            problems:AddSerious("The Pages template can't be used. " + files:GetProblem())
+            return undefined
+        end
+        if not FindBody()
+            return undefined
+        end
+        styles:Load(files, stylesheet, storage)
+        if not FindStyles()
+            return undefined
+        end
+
+        layout:Begin(problems)
+        layout:SetDeepestHeading(headingStyles:GetSize())
+        layout:Write(document)
+        WriteStorage(layout)
+        styles:Finish()
+        return files:GetBytes()
+    end
+
+    /*
+        Finds the body text storage and its stylesheet: the document
+        object, object 1, points at its body text, and the text at its
+        stylesheet.
+
+        Attribute: Returns True if both were found; otherwise a serious
+        problem is added.
+    */
+    private action FindBody returns boolean
+        PagesArchiveSegment root = files:GetSegment(pages:ROOT_IDENTIFIER)
+        if root = undefined or root:GetType(0) not= pages:DOCUMENT_TYPE
+            root = files:FindFirst(pages:DOCUMENT_TYPE)
+        end
+        if root = undefined
+            problems:AddSerious("The Pages template can't be used: it has no Pages document object.")
+            return false
+        end
+        storage = ReferenceIn(root:GetMessage(), pages:ROOT_BODY_STORAGE)
+        integer storageType = files:GetType(storage)
+        if storageType not= pages:STORAGE_TYPE and storageType not= pages:STORAGE_TYPE_OTHER
+            problems:AddSerious("The Pages template can't be used: it has no body text, as page layout documents don't.")
+            return false
+        end
+        stylesheet = ReferenceIn(files:GetMessage(storage), pages:STORAGE_STYLESHEET)
+        if files:GetType(stylesheet) not= pages:STYLESHEET_TYPE
+            problems:AddSerious("The Pages template can't be used: its body text has no stylesheet.")
+            return false
+        end
+        return true
+    end
+
+    /*
+        Returns the identifier a TSP.Reference field points at.
+
+        Attribute: Parameter message The message holding the field.
+        Attribute: Parameter fieldNumber The field's number.
+        Attribute: Returns The identifier, or -1.
+    */
+    private action ReferenceIn(ProtocolBufferMessage message, integer fieldNumber) returns integer
+        if message = undefined
+            return NO_OBJECT
+        end
+        ProtocolBufferMessage reference = message:GetMessage(fieldNumber)
+        if reference = undefined
+            return NO_OBJECT
+        end
+        return reference:GetInteger(pages:REFERENCE_IDENTIFIER, NO_OBJECT)
+    end
+
+    /*
+        Finds the styles the body text uses: Body, or the default
+        paragraph style; Title; the heading styles from Heading 1 down to
+        the first level the template has no style for, found by identifier
+        down to DEEPEST_IDENTIFIED_HEADING and by name below it; Quote and Code; and
+        the None, Bullet and Numbered list styles. The title falls back to
+        Heading 1, and that to the body text's style.
+
+        Attribute: Returns True if the template has a Body or default
+        paragraph style; otherwise a serious problem is added, since
+        nothing can be written without one.
+    */
+    private action FindStyles returns boolean
+        integer paragraphType = pages:PARAGRAPH_STYLE_TYPE
+        integer listType = pages:LIST_STYLE_TYPE
+        bodyStyle = styles:FindStyle(paragraphType, BODY_IDENTIFIER, BODY_NAME)
+        if bodyStyle = NO_OBJECT
+            bodyStyle = styles:FindStyle(paragraphType, DEFAULT_IDENTIFIER, DEFAULT_NAME)
+        end
+        if bodyStyle = NO_OBJECT
+            problems:AddSerious("The Pages template can't be used: it has no Body or default paragraph style.")
+            return false
+        end
+        headingStyles:Empty()
+        integer level = constants:MINIMUM_HEADING_LEVEL
+        boolean found = true
+        repeat while found and level <= constants:MAXIMUM_HEADING_LEVEL
+            text identifierEnding = ""
+            if level <= DEEPEST_IDENTIFIED_HEADING
+                identifierEnding = HEADING_IDENTIFIER + level
+            end
+            integer style = styles:FindStyle(paragraphType, identifierEnding, HEADING_NAME + level)
+            found = style not= NO_OBJECT
+            if found
+                headingStyles:Add(style)
+            end
+            level = level + 1
+        end
+        titleStyle = styles:FindStyle(paragraphType, TITLE_IDENTIFIER, TITLE_NAME)
+        if titleStyle = NO_OBJECT and not headingStyles:IsEmpty()
+            titleStyle = headingStyles:Get(0)
+        elseif titleStyle = NO_OBJECT
+            titleStyle = bodyStyle
+        end
+        quoteStyle = styles:FindStyle(paragraphType, QUOTE_IDENTIFIER, QUOTE_NAME)
+        codeStyle = styles:FindStyle(paragraphType, CODE_IDENTIFIER, CODE_NAME)
+        noListStyle = styles:FindStyle(listType, NO_LIST_IDENTIFIER, NO_LIST_NAME)
+        bulletListStyle = styles:FindStyle(listType, BULLET_IDENTIFIER, BULLET_NAME)
+        numberedListStyle = styles:FindStyle(listType, NUMBERED_IDENTIFIER, NUMBERED_NAME)
+        return true
+    end
+
+    /*
+        Returns the paragraph style for a kind of paragraph, reporting
+        quotes and code the template has no style for.
+
+        Attribute: Parameter kind The kind, from PagesBodyWriter: a heading
+        level, or a constant such as BODY_PARAGRAPH.
+        Attribute: Returns The style's identifier.
+    */
+    private action ParagraphStyleFor(integer kind) returns integer
+        if kind = layout:TITLE_PARAGRAPH
+            return titleStyle
+        elseif kind = layout:QUOTE_PARAGRAPH
+            if quoteStyle = NO_OBJECT
+                problems:AddOnce("quotes", "Block quotes were written as plain paragraphs: the Pages template has no quote style.")
+                return bodyStyle
+            end
+            return quoteStyle
+        elseif kind = layout:CODE_PARAGRAPH
+            if codeStyle = NO_OBJECT
+                problems:AddOnce("code blocks", "Code blocks were written as plain paragraphs: the Pages template has no code style.")
+                return bodyStyle
+            end
+            return codeStyle
+        elseif kind > 0 and kind <= headingStyles:GetSize()
+            return headingStyles:Get(kind - 1)
+        end
+        return bodyStyle
+    end
+
+    /*
+        Returns the list style for a kind of list, reporting lists the
+        template has no style for.
+
+        Attribute: Parameter listKind The kind, from PagesBodyWriter:
+        NOT_LISTED, BULLETED or NUMBERED.
+        Attribute: Returns The style's identifier, or -1 if the template
+        has no list style for paragraphs outside lists.
+    */
+    private action ListStyleFor(integer listKind) returns integer
+        integer style = noListStyle
+        if listKind = layout:BULLETED
+            style = bulletListStyle
+        elseif listKind = layout:NUMBERED
+            style = numberedListStyle
+        end
+        if style = NO_OBJECT and listKind not= layout:NOT_LISTED
+            problems:AddOnce("lists", "Lists were written as plain paragraphs: the Pages template has no Bullet or Numbered list style.")
+            return noListStyle
+        end
+        return style
+    end
+
+    /*
+        Writes the body text storage again: the new text and its tables
+        in place of the old, the other tables cut to their first entry, and
+        every other field kept. Each paragraph gets an entry in the tables
+        of paragraph styles, list styles, list levels and list starts, and
+        each run of text one for its character style and its link.
+
+        Attribute: Parameter body The laid-out body.
+    */
+    private action WriteStorage(PagesBodyWriter body)
+        PagesAttributeTable paragraphStyles
+        paragraphStyles:SetKeepRepeats(true)
+        PagesAttributeTable listLevels
+        listLevels:SetParagraphData(true)
+        PagesAttributeTable listStyles
+        PagesAttributeTable listStarts
+        listStarts:SetParagraphData(true)
+
+        Array<integer> starts = body:GetParagraphStarts()
+        Array<integer> kinds = body:GetParagraphKinds()
+        Array<BlockFormat> formats = body:GetParagraphFormats()
+        Array<integer> listKinds = body:GetListKinds()
+        Array<integer> levels = body:GetListLevels()
+        Array<boolean> firstItems = body:GetListStarts()
+        integer i = 0
+        repeat while i < starts:GetSize()
+            integer start = starts:Get(i)
+            integer paragraphStyle = ParagraphStyleFor(kinds:Get(i))
+            BlockFormat format = formats:Get(i)
+            if format not= undefined and paragraphStyle >= 0
+                paragraphStyle = styles:ParagraphStyleFor(paragraphStyle, format, listKinds:Get(i) = layout:NOT_LISTED)
+            end
+            paragraphStyles:Add(start, paragraphStyle)
+            listStyles:Add(start, ListStyleFor(listKinds:Get(i)))
+            listLevels:Add(start, levels:Get(i))
+            if firstItems:Get(i)
+                listStarts:Add(start, LIST_RESTART)
+            else
+                listStarts:Add(start, LIST_CONTINUES)
+            end
+            i = i + 1
+        end
+
+        PagesAttributeTable characterStyles
+        PagesAttributeTable links
+        links:Add(0, NO_OBJECT)
+        Array<integer> runStarts = body:GetRunStarts()
+        Array<RunStyle> runStyles = body:GetRunStyles()
+        text currentAddress = ""
+        i = 0
+        repeat while i < runStarts:GetSize()
+            RunStyle style = runStyles:Get(i)
+            characterStyles:Add(runStarts:Get(i), styles:CharacterStyleFor(style))
+            text address = style:GetLinkAddress()
+            if address not= currentAddress
+                if address:IsEmpty()
+                    links:Add(runStarts:Get(i), NO_OBJECT)
+                else
+                    links:Add(runStarts:Get(i), AddLink(address))
+                end
+                currentAddress = address
+            end
+            i = i + 1
+        end
+
+        Array<integer> fieldNumbers
+        Array<ProtocolBufferWriter> fieldValues
+        fieldNumbers:Add(pages:PARAGRAPH_STYLE_TABLE)
+        fieldValues:Add(paragraphStyles:GetMessage())
+        fieldNumbers:Add(pages:PARAGRAPH_DATA_TABLE)
+        fieldValues:Add(listLevels:GetMessage())
+        fieldNumbers:Add(pages:LIST_STYLE_TABLE)
+        fieldValues:Add(listStyles:GetMessage())
+        fieldNumbers:Add(pages:CHARACTER_STYLE_TABLE)
+        fieldValues:Add(characterStyles:GetMessage())
+        fieldNumbers:Add(pages:SMART_FIELD_TABLE)
+        fieldValues:Add(links:GetMessage())
+        fieldNumbers:Add(pages:PARAGRAPH_STARTS_TABLE)
+        fieldValues:Add(listStarts:GetMessage())
+
+        Array<integer> references = KeptReferences()
+        AddObjects(references, paragraphStyles:GetObjects())
+        AddObjects(references, listStyles:GetObjects())
+        AddObjects(references, characterStyles:GetObjects())
+        AddObjects(references, links:GetObjects())
+
+        ByteArray message = RewriteStorage(body:GetText(), fieldNumbers, fieldValues)
+        files:Replace(storage, message, references)
+    end
+
+    /*
+        Adds a link object, a TSWP.HyperlinkFieldArchive, beside the body
+        text, with a new UUID, as Pages gives each link.
+
+        Attribute: Parameter address The link's address.
+        Attribute: Returns The link object's identifier.
+    */
+    private action AddLink(text address) returns integer
+        ProtocolBufferWriter field
+        field:AddText(pages:SMART_FIELD_UUID, files:NewUniqueIdentifierText())
+        ProtocolBufferWriter link
+        link:AddMessage(pages:HYPERLINK_BASE, field)
+        link:AddText(pages:HYPERLINK_ADDRESS, address)
+        integer identifier = files:NewIdentifier()
+        Array<integer> none
+        files:AddObject(storage, identifier, pages:HYPERLINK_TYPE, link:GetBytes(), none)
+        return identifier
+    end
+
+    /*
+        Returns the objects the old body text points at that its kept
+        fields still use: every reference but those of the object tables
+        that are replaced or left out.
+
+        Attribute: Returns The identifiers, in their old order.
+    */
+    private action KeptReferences returns Array<integer>
+        ProtocolBufferMessage old = files:GetMessage(storage)
+        Array<integer> dropped
+        integer field = pages:PARAGRAPH_STYLE_TABLE
+        repeat while field <= pages:VERTICAL_RUN_TABLE
+            if (IsReplaced(field) or IsDropped(field)) and field not= pages:PARAGRAPH_DATA_TABLE and field not= pages:PARAGRAPH_STARTS_TABLE
+                PagesTextRanges table
+                table:Read(old, field, false)
+                AddObjects(dropped, table:GetObjects())
+            end
+            field = field + 1
+        end
+        Array<integer> result
+        Array<integer> original = files:GetSegment(storage):GetReferences()
+        integer i = 0
+        repeat while i < original:GetSize()
+            integer reference = original:Get(i)
+            if not dropped:Has(reference) and not result:Has(reference)
+                result:Add(reference)
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Adds identifiers to a list, leaving out those already in it.
+
+        Attribute: Parameter list The list.
+        Attribute: Parameter identifiers The identifiers to add.
+    */
+    private action AddObjects(Array<integer> list, Array<integer> identifiers)
+        integer i = 0
+        repeat while i < identifiers:GetSize()
+            if not list:Has(identifiers:Get(i))
+                list:Add(identifiers:Get(i))
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns true for the storage fields the writer writes anew: the
+        text and the tables of paragraph styles, paragraph data, list
+        styles, character styles, links and paragraph starts.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns Whether the field is replaced.
+    */
+    private action IsReplaced(integer fieldNumber) returns boolean
+        return fieldNumber = pages:TEXT_FIELD or fieldNumber = pages:PARAGRAPH_STYLE_TABLE or fieldNumber = pages:PARAGRAPH_DATA_TABLE or fieldNumber = pages:LIST_STYLE_TABLE or fieldNumber = pages:CHARACTER_STYLE_TABLE or fieldNumber = pages:SMART_FIELD_TABLE or fieldNumber = pages:PARAGRAPH_STARTS_TABLE
+    end
+
+    /*
+        Returns true for the storage tables left out: those pointing at
+        things in the old text, such as pictures, bookmarks, footnotes,
+        ruby text, tracked changes and comments, which the new text
+        doesn't have.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns Whether the table is left out.
+    */
+    private action IsDropped(integer fieldNumber) returns boolean
+        return fieldNumber = pages:ATTACHMENT_TABLE or fieldNumber = pages:BOOKMARK_TABLE or fieldNumber = pages:FOOTNOTE_TABLE or fieldNumber = pages:RUBY_TABLE or fieldNumber = pages:INSERTION_TABLE or fieldNumber = pages:DELETION_TABLE or fieldNumber = pages:HIGHLIGHT_TABLE or fieldNumber = pages:OVERLAPPING_HIGHLIGHT_TABLE or fieldNumber = pages:PENCIL_ANNOTATION_TABLE or fieldNumber = pages:VERTICAL_RUN_TABLE
+    end
+
+    /*
+        Returns true for the storage tables cut to their first entry:
+        settings for stretches of text, such as the language, that the new
+        text takes from the start of the old.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns Whether the table is cut.
+    */
+    private action IsTrimmed(integer fieldNumber) returns boolean
+        return fieldNumber = pages:LAYOUT_STYLE_TABLE or fieldNumber = pages:SECTION_TABLE or fieldNumber = pages:LANGUAGE_TABLE or fieldNumber = pages:DICTATION_TABLE or fieldNumber = pages:DIRECTION_TABLE or fieldNumber = pages:DROP_CAP_TABLE
+    end
+
+    /*
+        Writes the storage message again. Its fields are copied in order;
+        the replaced fields are written with their new values where the
+        old ones were, or, if the old storage lacks them, before the first
+        field with a larger number, so the fields stay in order.
+
+        Attribute: Parameter value The new text.
+        Attribute: Parameter fieldNumbers The numbers of the new tables, from
+        smallest to largest.
+        Attribute: Parameter fieldValues The new tables.
+        Attribute: Returns The storage message's bytes.
+    */
+    private action RewriteStorage(text value, Array<integer> fieldNumbers, Array<ProtocolBufferWriter> fieldValues) returns ByteArray
+        ProtocolBufferMessage old = files:GetMessage(storage)
+        ProtocolBufferWriter result
+        boolean textWritten = false
+        integer next = 0
+        Array<ProtocolBufferField> fields = old:GetFields()
+        integer i = 0
+        repeat while i < fields:GetSize()
+            ProtocolBufferField field = fields:Get(i)
+            integer fieldNumber = field:GetNumber()
+            if not textWritten and pages:TEXT_FIELD <= fieldNumber
+                result:AddText(pages:TEXT_FIELD, value)
+                textWritten = true
+            end
+            repeat while next < fieldNumbers:GetSize() and fieldNumbers:Get(next) <= fieldNumber
+                result:AddMessage(fieldNumbers:Get(next), fieldValues:Get(next))
+                next = next + 1
+            end
+            if IsTrimmed(fieldNumber)
+                result:AddMessage(fieldNumber, FirstEntryOnly(old:GetMessage(field)))
+            elseif not IsReplaced(fieldNumber) and not IsDropped(fieldNumber)
+                result:CopyField(old, field)
+            end
+            i = i + 1
+        end
+        if not textWritten
+            result:AddText(pages:TEXT_FIELD, value)
+        end
+        repeat while next < fieldNumbers:GetSize()
+            result:AddMessage(fieldNumbers:Get(next), fieldValues:Get(next))
+            next = next + 1
+        end
+        return result:GetBytes()
+    end
+
+    /*
+        Returns an attribute table cut to its first entry, which is moved
+        to character 0. The table's other fields are kept.
+
+        Attribute: Parameter table The table.
+        Attribute: Returns The cut table.
+    */
+    private action FirstEntryOnly(ProtocolBufferMessage table) returns ProtocolBufferWriter
+        ProtocolBufferWriter result
+        boolean entryWritten = false
+        Array<ProtocolBufferField> fields = table:GetFields()
+        integer i = 0
+        repeat while i < fields:GetSize()
+            ProtocolBufferField field = fields:Get(i)
+            if field:GetNumber() = pages:TABLE_ENTRIES
+                if not entryWritten
+                    ProtocolBufferMessage entry = table:GetMessage(field)
+                    ProtocolBufferWriter moved
+                    moved:AddInteger(pages:ENTRY_START_INDEX, 0)
+                    moved:CopyFieldsExcept(entry, pages:ENTRY_START_INDEX)
+                    result:AddMessage(pages:TABLE_ENTRIES, moved)
+                    entryWritten = true
+                end
+            else
+                result:CopyField(table, field)
+            end
+            i = i + 1
+        end
+        return result
+    end
+end

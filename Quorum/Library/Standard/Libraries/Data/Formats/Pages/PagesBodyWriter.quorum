@@ -1,0 +1,1105 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.Array
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.all
+
+/*
+    PagesBodyWriter walks a document's blocks and lays them out the way a
+    Pages text storage holds them: one text, in which every paragraph ends
+    with a line feed, and lists saying where each paragraph and each run
+    of formatted text starts. PagesDocumentWriter turns those lists into
+    the storage's attribute tables.
+
+    Each paragraph gets a kind: body text, the title, a heading level, a
+    quote or code. A list item's first paragraph also gets its list's
+    kind, bulleted or numbered, and its level, 0 for the outermost list.
+    A line break within a paragraph is the line separator, U+2028, and a
+    page break is a paragraph holding only U+0005, as Pages writes them. A
+    code block is one paragraph, its lines joined by line breaks.
+
+    Pages, through its template, has no place for tables, pictures,
+    footnotes, dividers, task check boxes or raw markup; they are left out
+    and reported once each in the problem list given to Begin. So are the
+    formats of text Pages styles don't carry here: code, highlights, and
+    fonts and colors.
+
+    Attribute: Example
+    use Libraries.Data.Documents.Document
+    use Libraries.Data.Documents.ProblemList
+    use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+    Document document
+    document:Paragraph("Hello.")
+    ProblemList problems
+    PagesBodyWriter body
+    body:Begin(problems)
+    body:Write(document)
+    output body:GetText():GetSize()
+*/
+class PagesBodyWriter is DocumentBlockListener
+    PagesConstants pages
+    RichTextConstants constants
+
+    /*
+        Paragraph kinds: body text, the document's title, a block quote and
+        a code block. A heading's kind is its level, from 1.
+    */
+    public constant integer BODY_PARAGRAPH = 0
+    public constant integer TITLE_PARAGRAPH = -1
+    public constant integer QUOTE_PARAGRAPH = -2
+    public constant integer CODE_PARAGRAPH = -3
+
+    /*
+        List kinds: a paragraph outside a list, or a bulleted or numbered
+        list's item.
+    */
+    public constant integer NOT_LISTED = 0
+    public constant integer BULLETED = 1
+    public constant integer NUMBERED = 2
+
+    /*
+        Numbered lists start at 1 unless they say otherwise.
+    */
+    constant integer FIRST_NUMBER = 1
+
+    ProblemList problems = undefined
+    InlineFlattener flattener
+
+    TextBuilder builder
+    integer length = 0
+    text lineSeparator = ""
+    text lineFeed = ""
+    text pageBreak = ""
+
+    /*
+        The document's title, the deepest heading level the template has,
+        and whether a heading has been written as the title.
+    */
+    text title = ""
+    integer deepestHeading = 0
+    boolean titleWritten = false
+
+    /*
+        Each paragraph's start in the text, kind, list kind, list level,
+        and whether it is the first item of its list.
+    */
+    Array<integer> paragraphStarts
+    Array<integer> paragraphKinds
+    Array<BlockFormat> paragraphFormats
+    Array<integer> listKinds
+    Array<integer> listLevels
+    Array<boolean> listStarts
+
+    /*
+        Each run of text's start and style.
+    */
+    Array<integer> runStarts
+    Array<RunStyle> runStyles
+
+    /*
+        The lists being written, innermost last: each one's kind and
+        level, the item being written, whether that item's first
+        paragraph is written, and whether any item has been.
+    */
+    Array<integer> openKinds
+    Array<integer> openLevels
+    Array<DocumentNode> openItems
+    Array<boolean> openMarked
+    Array<boolean> openStarted
+
+    /*
+        How many block quotes the writer is inside.
+    */
+    integer quoteDepth = 0
+
+    on create
+        lineSeparator = lineSeparator:GetUnicodeValue(constants:CODE_LINE_SEPARATOR)
+        lineFeed = lineFeed:GetLineFeed()
+        pageBreak = pageBreak:GetUnicodeValue(pages:CODE_PAGE_BREAK)
+        deepestHeading = constants:MAXIMUM_HEADING_LEVEL
+    end
+
+    /*
+        Starts a new body, reporting what is left out to a problem list.
+
+        Attribute: Parameter problemList Where problems go.
+        Attribute: Example
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+    */
+    action Begin(ProblemList problemList)
+        problems = problemList
+        TextBuilder fresh
+        builder = fresh
+        length = 0
+        title = ""
+        titleWritten = false
+        quoteDepth = 0
+        paragraphStarts:Empty()
+        paragraphKinds:Empty()
+        paragraphFormats:Empty()
+        listKinds:Empty()
+        listLevels:Empty()
+        listStarts:Empty()
+        runStarts:Empty()
+        runStyles:Empty()
+        openKinds:Empty()
+        openLevels:Empty()
+        openItems:Empty()
+        openMarked:Empty()
+        openStarted:Empty()
+    end
+
+    /*
+        Sets the deepest heading level the template has a style for. Deeper
+        headings are written at this level, and a problem says so. With 0,
+        for a template with no heading styles, headings other than the
+        title are written as body text.
+
+        Attribute: Parameter level The level, from 0.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:SetDeepestHeading(4)
+        body:Write(document)
+    */
+    action SetDeepestHeading(integer level)
+        deepestHeading = level
+    end
+
+    /*
+        Writes a document's blocks. Its first level 1 heading whose text is
+        the document's title becomes the title. A document with no blocks
+        gets one empty paragraph, since Pages' text ends with a paragraph.
+
+        Attribute: Parameter document The document.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Title("Notes")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action Write(Document document)
+        title = document:GetTitle()
+        document:WalkChildren(me)
+        if paragraphStarts:IsEmpty()
+            StartParagraph(BODY_PARAGRAPH, NOT_LISTED, 0, false)
+            EndParagraph()
+        end
+    end
+
+    /*
+        Returns the body's text.
+
+        Attribute: Returns The text, each paragraph ending with a line feed
+        or a page break.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+        output body:GetText()
+    */
+    action GetText returns text
+        return builder:ToText()
+    end
+
+    /*
+        Returns where each paragraph starts in the text, in UTF-16 code units.
+
+        Attribute: Returns The starts, in order.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+        use Libraries.Containers.Array
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+        Array<integer> starts = body:GetParagraphStarts()
+    */
+    action GetParagraphStarts returns Array<integer>
+        return paragraphStarts
+    end
+
+    /*
+        Returns each paragraph's kind: a heading level, or BODY_PARAGRAPH,
+        TITLE_PARAGRAPH, QUOTE_PARAGRAPH or CODE_PARAGRAPH.
+
+        Attribute: Returns The kinds, one for each paragraph.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+        use Libraries.Containers.Array
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+        Array<integer> kinds = body:GetParagraphKinds()
+    */
+    action GetParagraphKinds returns Array<integer>
+        return paragraphKinds
+    end
+
+    /*
+        Returns each paragraph's format, from its paragraph or heading, or
+        undefined for one with no format of its own, such as a code line.
+
+        Attribute: Returns The formats, one for each paragraph.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.BlockFormat
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+        use Libraries.Containers.Array
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+        Array<BlockFormat> formats = body:GetParagraphFormats()
+    */
+    action GetParagraphFormats returns Array<BlockFormat>
+        return paragraphFormats
+    end
+
+    /*
+        Returns each paragraph's list kind: NOT_LISTED, BULLETED or NUMBERED.
+
+        Attribute: Returns The kinds, one for each paragraph.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+        use Libraries.Containers.Array
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+        Array<integer> kinds = body:GetListKinds()
+    */
+    action GetListKinds returns Array<integer>
+        return listKinds
+    end
+
+    /*
+        Returns each paragraph's list level, 0 for the outermost list and
+        for paragraphs outside lists.
+
+        Attribute: Returns The levels, one for each paragraph.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+        use Libraries.Containers.Array
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+        Array<integer> levels = body:GetListLevels()
+    */
+    action GetListLevels returns Array<integer>
+        return listLevels
+    end
+
+    /*
+        Returns, for each paragraph, whether it is the first item of its list.
+
+        Attribute: Returns The values, one for each paragraph.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+        use Libraries.Containers.Array
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+        Array<boolean> firstItems = body:GetListStarts()
+    */
+    action GetListStarts returns Array<boolean>
+        return listStarts
+    end
+
+    /*
+        Returns where each run of text starts in the text. A run lasts
+        until the next one starts.
+
+        Attribute: Returns The starts, in order.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+        use Libraries.Containers.Array
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+        Array<integer> starts = body:GetRunStarts()
+    */
+    action GetRunStarts returns Array<integer>
+        return runStarts
+    end
+
+    /*
+        Returns each run's style.
+
+        Attribute: Returns The styles, one for each run.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+        use Libraries.Containers.Array
+        use Libraries.Data.Documents.RunStyle
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+        Array<RunStyle> styles = body:GetRunStyles()
+    */
+    action GetRunStyles returns Array<RunStyle>
+        return runStyles
+    end
+
+    /* ----- Blocks ----- */
+
+    /*
+        Writes a heading: the title, or a heading of its level, no deeper
+        than the template's deepest heading.
+
+        Attribute: Parameter heading The heading.
+        Attribute: Returns False, since the heading's text is written here.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Heading(2, "Results")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterHeading(Heading heading) returns boolean
+        Array<TextRun> runs = flattener:GetRuns(heading)
+        integer kind = heading:GetLevel()
+        if kind < constants:MINIMUM_HEADING_LEVEL
+            kind = constants:MINIMUM_HEADING_LEVEL
+        end
+        if kind = constants:MINIMUM_HEADING_LEVEL and not titleWritten and not title:IsEmpty() and JoinedText(runs) = title
+            kind = TITLE_PARAGRAPH
+            titleWritten = true
+        elseif deepestHeading < constants:MINIMUM_HEADING_LEVEL
+            problems:AddOnce("no headings", "Headings were written as body text: the Pages template has no heading styles.")
+            kind = BODY_PARAGRAPH
+        elseif kind > deepestHeading
+            problems:AddOnce("deep headings", "Headings below level " + deepestHeading + " were written as level " + deepestHeading + ": the Pages template's deepest heading style is Heading " + deepestHeading + ".")
+            kind = deepestHeading
+        end
+        WriteParagraph(heading, kind, runs)
+        return false
+    end
+
+    /*
+        Writes a paragraph, as a quote inside a block quote.
+
+        Attribute: Parameter paragraph The paragraph.
+        Attribute: Returns False, since the paragraph's text is written here.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterParagraph(Paragraph paragraph) returns boolean
+        integer kind = BODY_PARAGRAPH
+        if quoteDepth > 0
+            kind = QUOTE_PARAGRAPH
+        end
+        WriteParagraph(paragraph, kind, flattener:GetRuns(paragraph))
+        return false
+    end
+
+    /*
+        Writes an inline node found among blocks as a paragraph of its own.
+
+        Attribute: Parameter node The inline node.
+        Attribute: Returns False, since the node is written here.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterInlineAsBlock(DocumentNode node) returns boolean
+        WriteParagraph(node, BODY_PARAGRAPH, flattener:GetRunsOfNode(node))
+        return false
+    end
+
+    /*
+        Writes a code block as one paragraph, its lines joined by line
+        breaks.
+
+        Attribute: Parameter codeBlock The code block.
+        Attribute: Returns False, since the code is written here.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:CodeBlock("quorum", "output 1")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterCodeBlock(CodeBlock codeBlock) returns boolean
+        RunStyle plain
+        StartBlock(codeBlock, CODE_PARAGRAPH)
+        text code = codeBlock:GetValueWithoutFinalLineFeed()
+        AppendText(code:Replace(lineFeed, lineSeparator), plain)
+        EndParagraph()
+        return false
+    end
+
+    /*
+        Raw markup, such as HTML, has no place in Pages and is left out.
+
+        Attribute: Parameter rawMarkupBlock The markup.
+        Attribute: Returns False, so nothing inside it is written.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterRawMarkupBlock(RawMarkupBlock rawMarkupBlock) returns boolean
+        problems:AddOnce("raw markup", "Raw markup, such as HTML, was left out: Pages has no place for it.")
+        return false
+    end
+
+    /*
+        Dividers are left out: the template has none to copy.
+
+        Attribute: Parameter divider The divider.
+        Attribute: Returns False, since dividers have no children.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Divider()
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterDivider(Divider divider) returns boolean
+        problems:AddOnce("dividers", "Dividers were left out: the Pages template has none to copy.")
+        return false
+    end
+
+    /*
+        Writes a page break as a paragraph holding only U+0005, which Pages
+        reads as the break.
+
+        Attribute: Parameter pageBreakNode The page break.
+        Attribute: Returns False, since page breaks have no children.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:PageBreak()
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterPageBreak(PageBreak pageBreakNode) returns boolean
+        StartParagraph(BODY_PARAGRAPH, NOT_LISTED, 0, false)
+        RunStyle plain
+        AppendText(pageBreak, plain)
+        return false
+    end
+
+    /*
+        Footnotes are left out: the template has none to copy.
+
+        Attribute: Parameter footnoteDefinition The footnote.
+        Attribute: Returns False, so its blocks aren't written.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterFootnoteDefinition(FootnoteDefinition footnoteDefinition) returns boolean
+        ReportFootnotes()
+        return false
+    end
+
+    /*
+        Tables are left out: the template has none to copy.
+
+        Attribute: Parameter table The table.
+        Attribute: Returns False, so its cells aren't written.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Paragraph("Hello.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterTable(Table table) returns boolean
+        problems:AddOnce("tables", "Tables were left out: the Pages template has none to copy.")
+        return false
+    end
+
+    /*
+        Pictures are left out: the template has none to copy.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Returns False, since pictures have no children.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Image("chart.png", "A chart of rainfall")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterImage(Image picture) returns boolean
+        ReportPictures()
+        return false
+    end
+
+    /*
+        Counts one block quote more, so the paragraphs inside are quotes.
+
+        Attribute: Parameter blockQuote The quote.
+        Attribute: Returns True, so the quote's blocks are written.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Quote("Quoted words.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterBlockQuote(BlockQuote blockQuote) returns boolean
+        quoteDepth = quoteDepth + 1
+        return true
+    end
+
+    /*
+        Counts one block quote less.
+
+        Attribute: Parameter blockQuote The quote.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Quote("Quoted words.")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action ExitBlockQuote(BlockQuote blockQuote)
+        quoteDepth = quoteDepth - 1
+    end
+
+    /* ----- Lists ----- */
+
+    /*
+        Starts a bulleted list.
+
+        Attribute: Parameter bulletList The list.
+        Attribute: Returns True, so the list's items are written.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:BulletList()
+        document:ListItem("Apples")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterBulletList(BulletList bulletList) returns boolean
+        EnterList(bulletList, BULLETED)
+        return true
+    end
+
+    /*
+        Ends a bulleted list.
+
+        Attribute: Parameter bulletList The list.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:BulletList()
+        document:ListItem("Apples")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action ExitBulletList(BulletList bulletList)
+        ExitList()
+    end
+
+    /*
+        Starts a numbered list. Pages' way of storing a list's first number
+        isn't known, so lists that start at another number start at 1, and
+        a problem says so.
+
+        Attribute: Parameter numberedList The list.
+        Attribute: Returns True, so the list's items are written.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:NumberedList()
+        document:ListItem("First")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterNumberedList(NumberedList numberedList) returns boolean
+        if numberedList:GetStart() not= FIRST_NUMBER
+            problems:AddOnce("list start", "Numbered lists were written to start at 1: how Pages stores a list's start number isn't known.")
+        end
+        EnterList(numberedList, NUMBERED)
+        return true
+    end
+
+    /*
+        Ends a numbered list.
+
+        Attribute: Parameter numberedList The list.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:NumberedList()
+        document:ListItem("First")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action ExitNumberedList(NumberedList numberedList)
+        ExitList()
+    end
+
+    /*
+        Starts a list item. Task check boxes are left out, since the
+        template has no check box list.
+
+        Attribute: Parameter listItem The item.
+        Attribute: Returns True, so the item's blocks are written.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:BulletList()
+        document:ListItem("Apples")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action EnterListItem(ListItem listItem) returns boolean
+        if openItems:IsEmpty()
+            return true
+        end
+        if listItem:IsTask()
+            problems:AddOnce("tasks", "Task check boxes were left out: the Pages template has no check box list.")
+        end
+        integer last = openItems:GetSize() - 1
+        openItems:Set(last, listItem)
+        openMarked:Set(last, false)
+        return true
+    end
+
+    /*
+        Ends a list item. An item with nothing in it still gets an empty
+        paragraph with its bullet or number.
+
+        Attribute: Parameter listItem The item.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:BulletList()
+        document:ListItem("Apples")
+        ProblemList problems
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:Write(document)
+    */
+    action ExitListItem(ListItem listItem)
+        if openItems:IsEmpty()
+            return now
+        end
+        integer last = openItems:GetSize() - 1
+        DocumentNode item = listItem
+        if openItems:Get(last) = item and not openMarked:Get(last)
+            WriteListMarker(last)
+            EndParagraph()
+        end
+    end
+
+    /*
+        Opens a list, one level deeper than the list whose item holds it.
+
+        Attribute: Parameter list The list.
+        Attribute: Parameter kind BULLETED or NUMBERED.
+    */
+    private action EnterList(ItemList list, integer kind)
+        integer level = 0
+        integer outer = ItemListFor(list)
+        if outer >= 0
+            level = openLevels:Get(outer) + 1
+            if not openMarked:Get(outer)
+                /*
+                    An item that starts with a list gets an empty paragraph
+                    for its own bullet or number first.
+                */
+                WriteListMarker(outer)
+                EndParagraph()
+            end
+        end
+        openKinds:Add(kind)
+        openLevels:Add(level)
+        openItems:Add(undefined)
+        openMarked:Add(true)
+        openStarted:Add(false)
+    end
+
+    /*
+        Closes the innermost list.
+    */
+    private action ExitList
+        if openItems:IsEmpty()
+            return now
+        end
+        integer last = openItems:GetSize() - 1
+        openKinds:RemoveAt(last)
+        openLevels:RemoveAt(last)
+        openItems:RemoveAt(last)
+        openMarked:RemoveAt(last)
+        openStarted:RemoveAt(last)
+    end
+
+    /*
+        Returns the position of the open list whose current item directly
+        holds a block, or -1.
+
+        Attribute: Parameter block The block.
+        Attribute: Returns The list's position among the open lists.
+    */
+    private action ItemListFor(DocumentNode block) returns integer
+        if openItems:IsEmpty()
+            return -1
+        end
+        integer last = openItems:GetSize() - 1
+        DocumentNode item = openItems:Get(last)
+        if item = undefined or block:GetParentNode() not= item
+            return -1
+        end
+        return last
+    end
+
+    /*
+        Starts the paragraph that carries a list item's bullet or number.
+
+        Attribute: Parameter position The list's position among the open
+        lists.
+    */
+    private action WriteListMarker(integer position)
+        StartParagraph(BODY_PARAGRAPH, openKinds:Get(position), openLevels:Get(position), not openStarted:Get(position))
+        openMarked:Set(position, true)
+        openStarted:Set(position, true)
+    end
+
+    /* ----- Paragraphs and runs ----- */
+
+    /*
+        Starts a block's paragraph: a list item's first block carries the
+        item's bullet or number; any other block is outside the list.
+
+        Attribute: Parameter block The block.
+        Attribute: Parameter kind The paragraph's kind.
+    */
+    private action StartBlock(DocumentNode block, integer kind)
+        integer position = ItemListFor(block)
+        if position >= 0 and not openMarked:Get(position)
+            WriteListMarker(position)
+            integer last = paragraphKinds:GetSize() - 1
+            paragraphKinds:Set(last, kind)
+        else
+            StartParagraph(kind, NOT_LISTED, 0, false)
+        end
+    end
+
+    /*
+        Writes a paragraph of runs.
+
+        Attribute: Parameter block The block the runs come from.
+        Attribute: Parameter kind The paragraph's kind.
+        Attribute: Parameter runs The runs.
+    */
+    private action WriteParagraph(DocumentNode block, integer kind, Array<TextRun> runs)
+        StartBlock(block, kind)
+        integer last = paragraphFormats:GetSize() - 1
+        if block is Paragraph
+            Paragraph paragraph = cast(Paragraph, block)
+            paragraphFormats:Set(last, paragraph:GetFormat())
+        elseif block is Heading
+            Heading heading = cast(Heading, block)
+            paragraphFormats:Set(last, heading:GetFormat())
+        end
+        integer i = 0
+        repeat while i < runs:GetSize()
+            TextRun run = runs:Get(i)
+            RunStyle style = run:GetStyle()
+            CheckStyle(style)
+            if run:IsText()
+                text value = run:GetValue():Replace(lineFeed, lineSeparator)
+                AppendText(value, style)
+            elseif run:IsLineBreak()
+                AppendText(lineSeparator, style)
+            elseif run:GetPicture() not= undefined
+                ReportPictures()
+            elseif run:GetFootnoteReference() not= undefined
+                ReportFootnotes()
+            end
+            i = i + 1
+        end
+        EndParagraph()
+    end
+
+    /*
+        Records a paragraph starting here, with plain text until a run says
+        otherwise.
+
+        Attribute: Parameter kind The paragraph's kind.
+        Attribute: Parameter listKind NOT_LISTED, BULLETED or NUMBERED.
+        Attribute: Parameter level The list level.
+        Attribute: Parameter firstItem Whether it is its list's first item.
+    */
+    private action StartParagraph(integer kind, integer listKind, integer level, boolean firstItem)
+        paragraphStarts:Add(length)
+        paragraphKinds:Add(kind)
+        BlockFormat none = undefined
+        paragraphFormats:Add(none)
+        listKinds:Add(listKind)
+        listLevels:Add(level)
+        listStarts:Add(firstItem)
+        RunStyle plain
+        AddRun(plain)
+    end
+
+    /*
+        Ends the paragraph with a line feed.
+    */
+    private action EndParagraph
+        builder:Append(lineFeed)
+        length = length + lineFeed:GetSize()
+    end
+
+    /*
+        Adds text with a style.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter style Its style.
+    */
+    private action AppendText(text value, RunStyle style)
+        if value:IsEmpty()
+            return now
+        end
+        AddRun(style)
+        builder:Append(value)
+        length = length + value:GetSize()
+    end
+
+    /*
+        Records a run starting at the end of the text, unless the style is
+        the same as the last run's. A run that would start where the last
+        one does replaces it.
+
+        Attribute: Parameter style The run's style.
+    */
+    private action AddRun(RunStyle style)
+        integer size = runStarts:GetSize()
+        if size > 0 and runStarts:Get(size - 1) = length
+            runStarts:RemoveAt(size - 1)
+            runStyles:RemoveAt(size - 1)
+            size = size - 1
+        end
+        if size > 0 and runStyles:Get(size - 1):IsSameAs(style)
+            return now
+        end
+        runStarts:Add(length)
+        runStyles:Add(style)
+    end
+
+    /*
+        Reports the formats of a run that Pages styles don't carry here.
+
+        Attribute: Parameter style The run's style.
+    */
+    private action CheckStyle(RunStyle style)
+        if style:IsCode()
+            problems:AddOnce("inline code", "Code in paragraphs was written as plain text: the Pages template has no code style.")
+        end
+        if style:IsHighlight()
+            problems:AddOnce("highlights", "Highlights were left out: the Pages template has no highlight style.")
+        end
+        if not style:GetFontFamily():IsEmpty() or style:GetFontSize() > 0 or not style:GetColor():IsEmpty() or not style:GetBackgroundColor():IsEmpty()
+            problems:AddOnce("fonts", "Fonts, sizes and colors of text were left out: the writer uses the Pages template's styles.")
+        end
+    end
+
+    /*
+        Returns the text of runs, without their styles.
+
+        Attribute: Parameter runs The runs.
+        Attribute: Returns The text.
+    */
+    private action JoinedText(Array<TextRun> runs) returns text
+        TextBuilder result
+        integer i = 0
+        repeat while i < runs:GetSize()
+            if runs:Get(i):IsText()
+                result:Append(runs:Get(i):GetValue())
+            end
+            i = i + 1
+        end
+        return result:ToText()
+    end
+
+    /*
+        Reports that pictures were left out.
+    */
+    private action ReportPictures
+        problems:AddOnce("pictures", "Pictures were left out: the Pages template has none to copy.")
+    end
+
+    /*
+        Reports that footnotes were left out.
+    */
+    private action ReportFootnotes
+        problems:AddOnce("footnotes", "Footnotes were left out: the Pages template has none to copy.")
+    end
+end

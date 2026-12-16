@@ -1,0 +1,193 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.Array
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+/*
+    PagesAttributeTable builds one attribute table of a Pages text
+    storage, the kind PagesTextRanges reads: a list of entries, each
+    starting at a character index (counted in UTF-16 code units) and
+    lasting until the next entry. In an object table, such as the
+    paragraph styles or the links, an entry points at an object or at
+    none; in a paragraph data table, such as the list levels, it holds a
+    number.
+
+    Entries are added in order of their indexes. An entry at the same
+    index as the last one replaces it, since Pages allows one entry for
+    each index, and an entry with the same value as the last one is left
+    out, since the last one already covers it, unless SetKeepRepeats was
+    given true: Pages gives every paragraph its own paragraph style entry.
+
+    The tables are TSWP.ObjectAttributeTable and
+    TSWP.ParaDataAttributeTable in the message definitions recovered by
+    iWorkFileFormat (MIT license,
+    https://github.com/obriensp/iWorkFileFormat); pnk (MIT license,
+    docs/format/text.md) describes how Pages fills them.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Pages.PagesAttributeTable
+    use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+    PagesAttributeTable links
+    links:Add(0, -1)
+    links:Add(10, 1733000)
+    links:Add(14, -1)
+    ProtocolBufferWriter table = links:GetMessage()
+*/
+class PagesAttributeTable
+    PagesConstants pages
+
+    /*
+        The value of an object table entry that points at no object.
+    */
+    constant integer NO_OBJECT = -1
+
+    /*
+        The second number of a paragraph data entry, which Pages writes as
+        0.
+    */
+    constant integer PARAGRAPH_DATA_SECOND_VALUE = 0
+
+    Array<integer> indexes
+    Array<integer> values
+    boolean paragraphData = false
+    boolean keepRepeats = false
+
+    /*
+        Makes the table a paragraph data table, whose values are numbers,
+        rather than an object table, whose values are objects.
+
+        Attribute: Parameter value True for a paragraph data table.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesAttributeTable
+
+        PagesAttributeTable table
+        table:SetParagraphData(true)
+        table:Add(0, 1)
+    */
+    action SetParagraphData(boolean value)
+        paragraphData = value
+    end
+
+    /*
+        Keeps an entry even when its value is the same as the last one's,
+        as Pages does for paragraph styles.
+
+        Attribute: Parameter value True to keep repeated values.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesAttributeTable
+
+        PagesAttributeTable table
+        table:SetKeepRepeats(true)
+        table:Add(0, 1731486)
+        table:Add(12, 1731486)
+    */
+    action SetKeepRepeats(boolean value)
+        keepRepeats = value
+    end
+
+    /*
+        Adds an entry. Entries must be added in order of their indexes.
+
+        Attribute: Parameter index The character index the entry starts at.
+        Attribute: Parameter value The object's identifier, or -1 for none,
+        in an object table; the number, in a paragraph data table.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesAttributeTable
+
+        PagesAttributeTable levels
+        levels:SetParagraphData(true)
+        levels:Add(0, 0)
+        levels:Add(12, 1)
+    */
+    action Add(integer index, integer value)
+        integer size = indexes:GetSize()
+        if size > 0 and indexes:Get(size - 1) = index
+            indexes:RemoveAt(size - 1)
+            values:RemoveAt(size - 1)
+            size = size - 1
+        end
+        if size > 0 and values:Get(size - 1) = value and not keepRepeats
+            return now
+        end
+        indexes:Add(index)
+        values:Add(value)
+    end
+
+    /*
+        Returns how many entries the table has.
+
+        Attribute: Returns The number of entries.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesAttributeTable
+
+        PagesAttributeTable table
+        table:Add(0, 1731486)
+        output table:GetSize()
+    */
+    action GetSize returns integer
+        return indexes:GetSize()
+    end
+
+    /*
+        Returns each object the table points at, once, in the order first
+        used.
+
+        Attribute: Returns The identifiers.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesAttributeTable
+        use Libraries.Containers.Array
+
+        PagesAttributeTable table
+        table:Add(0, 1731486)
+        Array<integer> objects = table:GetObjects()
+    */
+    action GetObjects returns Array<integer>
+        Array<integer> result
+        if paragraphData
+            return result
+        end
+        integer i = 0
+        repeat while i < values:GetSize()
+            integer value = values:Get(i)
+            if value not= NO_OBJECT and not result:Has(value)
+                result:Add(value)
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns the table as a message, to be a field of the text storage.
+
+        Attribute: Returns The table.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesAttributeTable
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        PagesAttributeTable styles
+        styles:Add(0, 1731486)
+        ProtocolBufferWriter table = styles:GetMessage()
+    */
+    action GetMessage returns ProtocolBufferWriter
+        ProtocolBufferWriter table
+        integer i = 0
+        repeat while i < indexes:GetSize()
+            ProtocolBufferWriter entry
+            entry:AddInteger(pages:ENTRY_START_INDEX, indexes:Get(i))
+            integer value = values:Get(i)
+            if paragraphData
+                entry:AddInteger(pages:ENTRY_PARAGRAPH_VALUE, value)
+                entry:AddInteger(pages:ENTRY_SECOND_VALUE, PARAGRAPH_DATA_SECOND_VALUE)
+            elseif value not= NO_OBJECT
+                ProtocolBufferWriter reference
+                reference:AddInteger(pages:REFERENCE_IDENTIFIER, value)
+                entry:AddMessage(pages:ENTRY_OBJECT_REFERENCE, reference)
+            end
+            table:AddMessage(pages:TABLE_ENTRIES, entry)
+            i = i + 1
+        end
+        return table
+    end
+end
