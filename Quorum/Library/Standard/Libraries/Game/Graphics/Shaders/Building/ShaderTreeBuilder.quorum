@@ -285,13 +285,13 @@ class ShaderTreeBuilder is ShaderOperationBuilder
 
     /*
     This action adds statements made elsewhere, such as from a graph, to
-    the vertex or fragment stage. Each goes through the same checks as the
-    action that makes it: a variable's name must be free, as for Variable,
-    and an output must be a Vector4 in its own stage, as for OutputColor.
-    The statements' types must already be set, as ShaderTypeChecker sets
-    them. Only variables and outputs can be added, which is what a graph
-    makes.
-    Attribute: Parameter stageValue ShaderStage's VERTEX or FRAGMENT.
+    a stage the shader's kind has. A variable's name must be free, as for
+    Variable, and an output must be a Vector4 in its own stage, as for
+    OutputColor. The statements' types must already be set, and their
+    stages checked, as ShaderTypeChecker does. Variables, outputs, and the
+    Sets, emits and strip ends a graph's roots turn into can be added,
+    which is what a graph makes.
+    Attribute: Parameter stageValue A ShaderStage constant, such as FRAGMENT.
     Attribute: Parameter block A block whose statements are copied in, in order.
     */
     action AddStatements(integer stageValue, ShaderNode block)
@@ -324,8 +324,10 @@ class ShaderTreeBuilder is ShaderOperationBuilder
                     Fail("an output needs a " + outputType:GetName() + ".")
                 end
                 AddStatement(cast(ShaderNode, outputNode:CopyTree()))
+            elseif statements:IsOrderedStatement()
+                AddStatement(cast(ShaderNode, statement:CopyTree()))
             else
-                Fail("only Variables and outputs can be added from a graph so far, but this block has a " + statement:GetLabel() + ".")
+                Fail("only Variables, outputs, Sets, emits and strip ends can be added from a graph, but this block has a " + statement:GetLabel() + ".")
             end
             i = i + 1
         end

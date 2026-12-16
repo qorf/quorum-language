@@ -65,13 +65,14 @@ class ConceptTreeToGraph
         if catalog = undefined
             alert("I can't convert a tree to a graph without the domain's catalog of kinds.")
         end
-        ClearOrigins(container)
+        ConceptNode prepared = rules:PrepareContainer(container)
+        ClearOrigins(prepared)
         ConceptGraph graph
         graph:SetRules(rules)
         HashTable<text, ConceptGraphNode> named
         integer i = 0
-        repeat while i < container:GetSize()
-            ConceptNode statement = container:Get(i)
+        repeat while i < prepared:GetSize()
+            ConceptNode statement = prepared:Get(i)
             text name = rules:GetSharedName(statement)
             if name = ""
                 MakeBoxes(statement, graph, rules, catalog, named)
@@ -233,7 +234,7 @@ class ConceptTreeToGraph
     default gives the same value.
     */
     private action IsLeftUnwired(ConceptNode child, ConceptPortDescription inputPort, ConceptGraphRules rules) returns boolean
-        if inputPort:GetDefaultValue() = undefined or not child:IsEmpty()
+        if inputPort:GetDefaultValue() = undefined
             return false
         end
         if rules:GetReadName(child) not= "" or rules:GetSharedName(child) not= ""

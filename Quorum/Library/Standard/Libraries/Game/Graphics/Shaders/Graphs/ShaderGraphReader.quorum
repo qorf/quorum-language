@@ -16,6 +16,8 @@ use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
 use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
 use Libraries.Game.Graphics.Shaders.Definitions.InputKind
 use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
 use Libraries.System.File
 
 /*
@@ -23,10 +25,24 @@ The ShaderGraphReader class reads a shader graph file, a JSON document
 whose "format" is "quorum-shader-graph", into a ShaderGraphDocument:
 
     {
-      "format": "quorum-shader-graph", "version": 1, "name": "Tinted Sprite",
+      "format": "quorum-shader-graph", "version": 2, "name": "Tinted Sprite",
+      "kind": "Drawable2D",
       "inputs": [ { "name": "tint", "type": "Color", "default": [1, 1, 1, 1] } ],
       "stages": { "fragment": { "nodes": [ ... ], "wires": [ ... ] } }
     }
+
+Version 2 adds:
+- "kind": "Drawable2D", the default, or "Compute". The keys of "stages"
+  are the kind's stages: vertex, geometry and fragment, or compute.
+- A stage's "settings": the geometry stage's {"input": "triangles",
+  "output": "triangleStrip", "maximumVertices": 6, "invocations": 1}, of
+  which output and maximumVertices are required, and the compute stage's
+  {"workGroupSize": [64, 1, 1]}, with one to three sizes.
+- Buffer inputs of a Compute shader, such as {"name": "numbers",
+  "buffer": "Number", "writable": true}, with an element type of Number,
+  Integer, Vector2 or Vector4.
+Version 1 files are read as before: a Drawable2D shader with a vertex
+graph, a fragment graph, or both.
 
 Each stage's graph is read by ConceptGraphReader with the shader kind
 catalog, which has a kind for each input, "shader.input." and its name.
@@ -44,7 +60,9 @@ end
 */
 class ShaderGraphReader
     public constant text FORMAT = "quorum-shader-graph"
-    public constant integer VERSION = 1
+    public constant integer VERSION = 2
+    // The first version with a kind, stage settings and buffers.
+    public constant integer KIND_VERSION = 2
 
     // Records the problems outside the stages, through ConceptGraphReader's Problem and CheckKeys.
     ConceptGraphReader notes = undefined
@@ -52,6 +70,9 @@ class ShaderGraphReader
     ConceptJson json
     ShaderStage stages
     ShaderValueType valueTypes
+    ShaderKind shaderKinds
+    ShaderPrimitive primitives
+    integer fileVersion = 0
 
     // A texture input's type in a saved graph. Value types use ShaderValueType's names.
     public constant text TEXTURE_TYPE = "Texture"
@@ -160,9 +181,18 @@ class ShaderGraphReader
             notes:Problem(undefined, "", "version", "This file is version " + version:GetInteger() + " of the format, but this reader knows version " + VERSION + ". It needs a newer reader.")
             return undefined
         end
-        notes:CheckKeys(root, "file", "format,version,name,description,inputs,stages", "a shader graph file")
+        fileVersion = version:GetInteger()
+        text allowedKeys = "format,version,name,description,inputs,stages"
+        if fileVersion >= KIND_VERSION
+            allowedKeys = allowedKeys + ",kind"
+        end
+        notes:CheckKeys(root, "file", allowedKeys, "a shader graph file")
 
         ShaderGraphDocument document
+        JavaScriptObjectNotation kindValue = json:GetEntry(root, "kind")
+        if kindValue not= undefined and fileVersion >= KIND_VERSION
+            ReadKind(document, kindValue)
+        end
         JavaScriptObjectNotation nameValue = json:GetEntry(root, "name")
         if nameValue = undefined or not json:IsText(nameValue) or nameValue:GetText() = ""
             notes:Problem(undefined, "", "name", "A shader graph file needs a " + Quote("name") + ", the shader's name, such as " + Quote("Tinted Sprite") + ".")
@@ -192,28 +222,182 @@ class ShaderGraphReader
             end
         end
 
+        // A version 1 file has a vertex graph, a fragment graph, or both.
+        Array<integer> kindStages = document:GetStages()
+        if fileVersion < KIND_VERSION
+            Array<integer> firstStages
+            firstStages:Add(stages:VERTEX)
+            firstStages:Add(stages:FRAGMENT)
+            kindStages = firstStages
+        end
+        Array<text> quotedKeys
+        text stageKeys = ""
+        integer s = 0
+        repeat while s < kindStages:GetSize()
+            text key = stages:GetKey(kindStages:Get(s))
+            quotedKeys:Add(Quote(key))
+            if stageKeys not= ""
+                stageKeys = stageKeys + ","
+            end
+            stageKeys = stageKeys + key
+            s = s + 1
+        end
+        text kindName = shaderKinds:GetName(document:GetKind())
         JavaScriptObjectNotation stagesValue = json:GetEntry(root, "stages")
         if stagesValue = undefined or not json:IsObject(stagesValue)
-            notes:Problem(undefined, "", "stages", "A shader graph file needs " + Quote("stages") + ", an object with a " + Quote("fragment") + " graph, a " + Quote("vertex") + " graph, or both.")
+            notes:Problem(undefined, "", "stages", "A shader graph file needs " + Quote("stages") + ", an object with a graph for one or more of a " + kindName + " shader's stages: " + json:JoinList(quotedKeys, "or") + ".")
             return document
         end
-        notes:CheckKeys(stagesValue, "stages", "vertex,fragment", "stages")
-        JavaScriptObjectNotation vertex = json:GetEntry(stagesValue, "vertex")
-        JavaScriptObjectNotation fragment = json:GetEntry(stagesValue, "fragment")
-        if vertex = undefined and fragment = undefined
-            notes:Problem(undefined, "", "stages", "There is no stage: give a " + Quote("fragment") + " graph, a " + Quote("vertex") + " graph, or both.")
+        notes:CheckKeys(stagesValue, "stages", stageKeys, "the stages of a " + kindName + " shader")
+        boolean anyStage = false
+        s = 0
+        repeat while s < kindStages:GetSize()
+            integer stage = kindStages:Get(s)
+            JavaScriptObjectNotation stageValue = json:GetEntry(stagesValue, stages:GetKey(stage))
+            if stageValue not= undefined
+                anyStage = true
+                ReadStage(document, stage, stageValue, "stages." + stages:GetKey(stage))
+            end
+            s = s + 1
         end
-        if vertex not= undefined
-            ReadStage(document, stages:VERTEX, vertex, "stages.vertex")
-        end
-        if fragment not= undefined
-            ReadStage(document, stages:FRAGMENT, fragment, "stages.fragment")
+        if not anyStage
+            notes:Problem(undefined, "", "stages", "There is no stage: give a graph for one or more of " + json:JoinList(quotedKeys, "or") + ".")
         end
         return document
     end
 
+    private action ReadKind(ShaderGraphDocument document, JavaScriptObjectNotation kindValue)
+        Array<text> names
+        names:Add(shaderKinds:GetName(shaderKinds:DRAWABLE_2D))
+        names:Add(shaderKinds:GetName(shaderKinds:COMPUTE))
+        if json:IsText(kindValue)
+            if kindValue:GetText() = names:Get(0)
+                document:SetKind(shaderKinds:DRAWABLE_2D)
+                return now
+            elseif kindValue:GetText() = names:Get(1)
+                document:SetKind(shaderKinds:COMPUTE)
+                return now
+            end
+        end
+        text message = "The " + Quote("kind") + " should be " + json:JoinList(names, "or") + "."
+        if json:IsText(kindValue)
+            text closest = json:FindClosest(kindValue:GetText(), names)
+            if closest not= ""
+                message = message + " Did you mean '" + closest + "'?"
+            end
+        end
+        notes:Problem(undefined, "", "kind", message)
+    end
+
+    private action ReadStageSettings(ShaderGraphDocument document, integer stage, JavaScriptObjectNotation value, text place)
+        JavaScriptObjectNotation settings = undefined
+        if json:IsObject(value)
+            settings = json:GetEntry(value, "settings")
+        end
+        text settingsPlace = place + ".settings"
+        if stage = stages:GEOMETRY
+            text example = "{" + Quote("output") + ": " + Quote(primitives:GetKey(primitives:TRIANGLE_STRIP)) + ", " + Quote("maximumVertices") + ": 6}"
+            if settings = undefined or not json:IsObject(settings)
+                notes:Problem(undefined, "", settingsPlace, "A geometry stage needs " + Quote("settings") + " saying what it emits, like " + example + ".")
+                return now
+            end
+            notes:CheckKeys(settings, settingsPlace, "input,output,maximumVertices,invocations", "the geometry settings")
+            JavaScriptObjectNotation inputValue = json:GetEntry(settings, "input")
+            if inputValue not= undefined
+                integer received = ReadPrimitive(inputValue, settingsPlace, "input")
+                if received not= 0
+                    document:SetGeometryInput(received)
+                end
+            end
+            JavaScriptObjectNotation outputValue = json:GetEntry(settings, "output")
+            JavaScriptObjectNotation maximumValue = json:GetEntry(settings, "maximumVertices")
+            if outputValue = undefined or maximumValue = undefined
+                notes:Problem(undefined, "", settingsPlace, "The geometry settings need " + Quote("output") + " and " + Quote("maximumVertices") + ", like " + example + ".")
+            elseif not json:IsInteger(maximumValue)
+                notes:Problem(undefined, "", settingsPlace, "The " + Quote("maximumVertices") + " should be a whole number, but it is " + json:Describe(maximumValue) + ".")
+            else
+                integer emitted = ReadPrimitive(outputValue, settingsPlace, "output")
+                if emitted not= 0
+                    document:SetGeometryOutput(emitted, maximumValue:GetInteger())
+                end
+            end
+            JavaScriptObjectNotation invocationsValue = json:GetEntry(settings, "invocations")
+            if invocationsValue not= undefined
+                if json:IsInteger(invocationsValue)
+                    document:SetGeometryInvocations(invocationsValue:GetInteger())
+                else
+                    notes:Problem(undefined, "", settingsPlace, "The " + Quote("invocations") + " should be a whole number, but it is " + json:Describe(invocationsValue) + ".")
+                end
+            end
+        elseif stage = stages:COMPUTE
+            if settings = undefined
+                return now
+            end
+            text example = "{" + Quote("workGroupSize") + ": [64, 1, 1]}"
+            if not json:IsObject(settings)
+                notes:Problem(undefined, "", settingsPlace, "The compute settings should be an object, like " + example + ".")
+                return now
+            end
+            notes:CheckKeys(settings, settingsPlace, "workGroupSize", "the compute settings")
+            JavaScriptObjectNotation sizeValue = json:GetEntry(settings, "workGroupSize")
+            if sizeValue = undefined
+                return now
+            end
+            Array<integer> sizes
+            boolean fits = json:IsArray(sizeValue)
+            if fits
+                Array<JavaScriptObjectNotation> items = json:GetItems(sizeValue)
+                integer i = 0
+                repeat while i < items:GetSize()
+                    if json:IsInteger(items:Get(i))
+                        sizes:Add(items:Get(i):GetInteger())
+                    else
+                        fits = false
+                    end
+                    i = i + 1
+                end
+            end
+            if not fits or sizes:IsEmpty() or sizes:GetSize() > 3
+                notes:Problem(undefined, "", settingsPlace, "The " + Quote("workGroupSize") + " should be one to three whole numbers, like " + example + ".")
+                return now
+            end
+            repeat while sizes:GetSize() < 3
+                sizes:Add(1)
+            end
+            document:SetWorkGroupSize(sizes:Get(0), sizes:Get(1), sizes:Get(2))
+        elseif settings not= undefined
+            notes:Problem(undefined, "", settingsPlace, "The " + stages:GetName(stage) + " stage has no settings, so " + Quote("settings") + " should be left out.")
+        end
+    end
+
+    // A primitive from its key, such as "triangleStrip", or 0 with a problem.
+    private action ReadPrimitive(JavaScriptObjectNotation value, text place, text setting) returns integer
+        Array<text> keys
+        integer primitive = primitives:POINTS
+        repeat while primitive <= primitives:TRIANGLE_STRIP
+            keys:Add(primitives:GetKey(primitive))
+            if json:IsText(value) and value:GetText() = primitives:GetKey(primitive)
+                return primitive
+            end
+            primitive = primitive + 1
+        end
+        text message = "The " + Quote(setting) + " should be " + json:JoinList(keys, "or") + "."
+        if json:IsText(value)
+            text closest = json:FindClosest(value:GetText(), keys)
+            if closest not= ""
+                message = message + " Did you mean '" + closest + "'?"
+            end
+        end
+        notes:Problem(undefined, "", place, message)
+        return 0
+    end
+
     private action ReadStage(ShaderGraphDocument document, integer stage, JavaScriptObjectNotation value, text place)
         ConceptGraphReader reader
+        if fileVersion >= KIND_VERSION
+            reader:SetOtherGraphKeys("settings")
+            ReadStageSettings(document, stage, value, place)
+        end
         ConceptGraph graph = reader:Read(value, document:GetCatalog(), document:GetRules(stage), place)
         Array<ConceptGraphProblem> found = reader:GetProblems()
         integer i = 0
@@ -260,7 +444,11 @@ class ShaderGraphReader
             notes:Problem(undefined, "", place, "An input should be an object, but this is " + json:Describe(value) + ".")
             return now
         end
-        notes:CheckKeys(value, place, "name,type,default,required,description", "an input")
+        text inputKeys = "name,type,default,required,description"
+        if fileVersion >= KIND_VERSION
+            inputKeys = inputKeys + ",buffer,writable"
+        end
+        notes:CheckKeys(value, place, inputKeys, "an input")
         JavaScriptObjectNotation nameValue = json:GetEntry(value, "name")
         if nameValue = undefined or not json:IsText(nameValue) or not json:IsName(nameValue:GetText())
             notes:Problem(undefined, "", place, "An input needs a " + Quote("name") + " made of letters, digits and _, starting with a letter.")
@@ -269,6 +457,11 @@ class ShaderGraphReader
         text inputName = nameValue:GetText()
         if document:GetInput(inputName) not= undefined
             notes:Problem(undefined, "", place, "There are two inputs named '" + inputName + "'. Each needs its own name.")
+            return now
+        end
+        JavaScriptObjectNotation bufferValue = json:GetEntry(value, "buffer")
+        if bufferValue not= undefined and fileVersion >= KIND_VERSION
+            ReadBuffer(document, value, inputName, bufferValue, place)
             return now
         end
         JavaScriptObjectNotation typeValue = json:GetEntry(value, "type")
@@ -342,6 +535,63 @@ class ShaderGraphReader
             declaration:SetDefaultValue(shaderValue)
         end
         document:AddInput(declaration, defaultValue not= undefined)
+    end
+
+    private action ReadBuffer(ShaderGraphDocument document, JavaScriptObjectNotation value, text inputName, JavaScriptObjectNotation bufferValue, text place)
+        if document:GetKind() not= shaderKinds:COMPUTE
+            notes:Problem(undefined, "", place, "The input '" + inputName + "' is a buffer, and buffers are for Compute shaders: give the file " + Quote("kind") + ": " + Quote(shaderKinds:GetName(shaderKinds:COMPUTE)) + ".")
+            return now
+        end
+        if json:GetEntry(value, "type") not= undefined or json:GetEntry(value, "default") not= undefined or json:GetEntry(value, "required") not= undefined
+            notes:Problem(undefined, "", place, "The buffer '" + inputName + "' has an element type, given by " + Quote("buffer") + ", so it takes no " + Quote("type") + ", " + Quote("default") + " or " + Quote("required") + ".")
+            return now
+        end
+        Array<text> elementTypes
+        elementTypes:Add(valueTypes:GetName(valueTypes:NUMBER))
+        elementTypes:Add(valueTypes:GetName(valueTypes:INTEGER))
+        elementTypes:Add(valueTypes:GetName(valueTypes:VECTOR2))
+        elementTypes:Add(valueTypes:GetName(valueTypes:VECTOR4))
+        if not json:IsText(bufferValue) or not elementTypes:Has(bufferValue:GetText())
+            text message = "The buffer '" + inputName + "' needs an element type in " + Quote("buffer") + ", one of " + json:JoinList(elementTypes, "or") + "."
+            if json:IsText(bufferValue)
+                text closest = json:FindClosest(bufferValue:GetText(), elementTypes)
+                if closest not= ""
+                    message = message + " Did you mean '" + closest + "'?"
+                end
+            end
+            notes:Problem(undefined, "", place, message)
+            return now
+        end
+        boolean writable = false
+        JavaScriptObjectNotation writableValue = json:GetEntry(value, "writable")
+        if writableValue not= undefined
+            if json:IsBoolean(writableValue)
+                writable = writableValue:GetBoolean()
+            else
+                notes:Problem(undefined, "", place, "The " + Quote("writable") + " of '" + inputName + "' should be true or false.")
+                return now
+            end
+        end
+        InputDeclaration declaration
+        InputKind kinds
+        InputFrequency frequencies
+        declaration:SetName(inputName)
+        declaration:SetFrequency(frequencies:OBJECT)
+        if writable
+            declaration:SetKind(kinds:WRITABLE_BUFFER)
+        else
+            declaration:SetKind(kinds:DATA_BUFFER)
+        end
+        declaration:SetValueType(valueTypes:FromName(bufferValue:GetText()))
+        JavaScriptObjectNotation descriptionValue = json:GetEntry(value, "description")
+        if descriptionValue not= undefined
+            if json:IsText(descriptionValue)
+                declaration:SetDescription(descriptionValue:GetText())
+            else
+                notes:Problem(undefined, "", place, "The description of '" + inputName + "' should be text.")
+            end
+        end
+        document:AddInput(declaration, false)
     end
 
     private action DescribeDefault(integer valueType) returns text

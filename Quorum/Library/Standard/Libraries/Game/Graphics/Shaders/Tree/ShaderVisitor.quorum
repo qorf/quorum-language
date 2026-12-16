@@ -29,6 +29,10 @@ use Libraries.Game.Graphics.Shaders.Tree.Statements.ContinueNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.ReturnNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.EmitVertexNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.EndPrimitiveNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphWriteBufferNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphEmitTriangleNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphEmitVertexNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphEndStripNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.DiscardNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.CallStatementNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.RawCodeNode
@@ -265,6 +269,34 @@ class ShaderVisitor is ConceptVisitor
     Attribute: Parameter node The node.
     */
     blueprint action VisitEndPrimitive(EndPrimitiveNode node)
+
+    /*
+    This action is called by the AcceptShader action of a GraphWriteBufferNode.
+    The node: a graph's root that sets the element of a writable buffer at the index child 0 to child 1.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitGraphWriteBuffer(GraphWriteBufferNode node)
+
+    /*
+    This action is called by the AcceptShader action of a GraphEmitTriangleNode.
+    The node: a graph's root that emits a triangle from a geometry stage and ends its strip. Children 0 to 2 are the corners' positions, 3 to 5 their colors and 6 to 8 their texture coordinates.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitGraphEmitTriangle(GraphEmitTriangleNode node)
+
+    /*
+    This action is called by the AcceptShader action of a GraphEmitVertexNode.
+    The node: a graph's root that emits one vertex from a geometry stage, at the position child 0. Child 1 is the input corner unset passes copy from, child 2 the color and child 3 the texture coordinates.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitGraphEmitVertex(GraphEmitVertexNode node)
+
+    /*
+    This action is called by the AcceptShader action of a GraphEndStripNode.
+    The node: a graph's root that ends the strip a geometry stage is emitting.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitGraphEndStrip(GraphEndStripNode node)
 
     /*
     This action is called by the AcceptShader action of a DiscardNode.

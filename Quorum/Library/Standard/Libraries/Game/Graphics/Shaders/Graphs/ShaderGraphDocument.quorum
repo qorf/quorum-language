@@ -17,13 +17,22 @@ use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
 use Libraries.Game.Graphics.Shaders.Tree.ShaderTypeChecker
 use Libraries.Game.Graphics.Shaders.Tree.ShaderKindCatalog
 use Libraries.Game.Graphics.Shaders.Tree.ShaderGraphRules
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplate
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplates
+use Libraries.Containers.Iterator
 
 /*
 The ShaderGraphDocument class is a shader described as graphs, as a
-shader graph file holds it: a name, the inputs, and a graph of boxes and
-wires for the fragment stage, the vertex stage, or both. ShaderGraphReader
-makes one from a file; an editor can also replace a stage's graph with
-one it built, with SetGraph.
+shader graph file holds it: a name, the kind of shader, the inputs, and a
+graph of boxes and wires for some of the stages the kind has, such as
+the vertex, geometry and fragment stages of a Drawable2D shader, or the
+compute stage of a Compute shader. Geometry and compute stages also have
+settings: what the geometry stage emits, and the compute stage's work
+group size. ShaderGraphReader makes one from a file; an editor can also
+replace a stage's graph with one it built, with SetGraph.
 
 ToDefinition turns it into a ShaderDefinition, which generates and
 compiles like any other. Each stage's graph is converted to a tree with
@@ -32,7 +41,8 @@ statements are added with AddStatements. Problems are collected, and each
 names the box it is about by the id it had in the file, such as
 "stages.fragment, node 'clamp': ...".
 
-A stage of a graph is variables and outputs.
+A stage of a graph is variables and roots: outputs, emits and buffer
+writes.
 
 Attribute: Example
 use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphReader
@@ -51,20 +61,180 @@ class ShaderGraphDocument
     Array<InputDeclaration> inputs
     Array<text> inputsWithDefaults
     ShaderKindCatalog catalog
-    ShaderGraphRules vertexRules
-    ShaderGraphRules fragmentRules
-    ConceptGraph vertexGraph = undefined
-    ConceptGraph fragmentGraph = undefined
-    HashTable<integer, text> vertexIdentifiers
-    HashTable<integer, text> fragmentIdentifiers
+    integer kind = 0
+    Array<integer> stageList
+    HashTable<integer, ShaderGraphRules> rules
+    HashTable<integer, ConceptGraph> graphs
+    HashTable<integer, HashTable<integer, text>> identifiers
     Array<ConceptGraphProblem> problems
     ShaderStage stages
     ShaderTypes types
     ShaderValueType valueTypes
+    ShaderPrimitive primitives
+    ShaderKindTemplates templates
+
+    // The geometry and compute settings. Work group size 0 leaves the definition's default.
+    integer workGroupSizeX = 0
+    integer workGroupSizeY = 1
+    integer workGroupSizeZ = 1
+    integer geometryInput = 0
+    integer geometryOutput = 0
+    integer geometryMaximumVertices = 0
+    integer geometryInvocations = 1
 
     on create
-        vertexRules:Setup(catalog, stages:VERTEX)
-        fragmentRules:Setup(catalog, stages:FRAGMENT)
+        ShaderKind kinds
+        SetKind(kinds:DRAWABLE_2D)
+        geometryInput = primitives:TRIANGLES
+    end
+
+    /*
+    This action returns the kind of shader, a ShaderKind constant:
+    DRAWABLE_2D, the default, or COMPUTE.
+    Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        return kind
+    end
+
+    /*
+    This action sets the kind of shader, which decides the stages it has.
+    It removes any graphs, so set it before adding them.
+    Attribute: Parameter value A ShaderKind constant: DRAWABLE_2D or COMPUTE.
+    */
+    action SetKind(integer value)
+        ShaderKind kinds
+        if not templates:HasTemplate(value)
+            alert("A shader graph can't be a " + kinds:GetName(value) + " shader: only Drawable2D and Compute shaders are supported so far.")
+        end
+        kind = value
+        rules:Empty()
+        graphs:Empty()
+        identifiers:Empty()
+        stageList = templates:GetTemplate(value):GetStages()
+        integer i = 0
+        repeat while i < stageList:GetSize()
+            ShaderGraphRules stageRules
+            stageRules:Setup(catalog, stageList:Get(i))
+            rules:Add(stageList:Get(i), stageRules)
+            i = i + 1
+        end
+    end
+
+    /*
+    This action returns the stages the kind of shader has, in the order
+    they run, such as vertex, geometry and fragment.
+    Attribute: Returns The stages, as ShaderStage constants.
+    */
+    action GetStages returns Array<integer>
+        return stageList
+    end
+
+    /*
+    This action says whether the kind of shader has a stage.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns True if it has the stage.
+    */
+    action HasStage(integer stage) returns boolean
+        return rules:HasKey(stage)
+    end
+
+    /*
+    This action sets the compute stage's work group size: how many work
+    items run together in each direction.
+    Attribute: Parameter x The work items across.
+    Attribute: Parameter y The work items down.
+    Attribute: Parameter z The work items deep.
+    */
+    action SetWorkGroupSize(integer x, integer y, integer z)
+        workGroupSizeX = x
+        workGroupSizeY = y
+        workGroupSizeZ = z
+    end
+
+    /*
+    This action returns the work group size across, or 0 if it wasn't set,
+    so the definition's default is used.
+    Attribute: Returns The size.
+    */
+    action GetWorkGroupSizeX returns integer
+        return workGroupSizeX
+    end
+
+    /*
+    This action returns the work group size down.
+    Attribute: Returns The size.
+    */
+    action GetWorkGroupSizeY returns integer
+        return workGroupSizeY
+    end
+
+    /*
+    This action returns the work group size deep.
+    Attribute: Returns The size.
+    */
+    action GetWorkGroupSizeZ returns integer
+        return workGroupSizeZ
+    end
+
+    /*
+    This action sets what the geometry stage receives, a ShaderPrimitive
+    constant: TRIANGLES, the default.
+    Attribute: Parameter primitive The primitive.
+    */
+    action SetGeometryInput(integer primitive)
+        geometryInput = primitive
+    end
+
+    /*
+    This action returns what the geometry stage receives.
+    Attribute: Returns A ShaderPrimitive constant.
+    */
+    action GetGeometryInput returns integer
+        return geometryInput
+    end
+
+    /*
+    This action sets what the geometry stage emits, as
+    ShaderDefinition:SetGeometryOutput takes it.
+    Attribute: Parameter primitive A ShaderPrimitive constant: TRIANGLE_STRIP, LINE_STRIP or POINTS.
+    Attribute: Parameter maximumVertices The most vertices one run emits.
+    */
+    action SetGeometryOutput(integer primitive, integer maximumVertices)
+        geometryOutput = primitive
+        geometryMaximumVertices = maximumVertices
+    end
+
+    /*
+    This action returns what the geometry stage emits, or 0 if it wasn't set.
+    Attribute: Returns A ShaderPrimitive constant, or 0.
+    */
+    action GetGeometryOutput returns integer
+        return geometryOutput
+    end
+
+    /*
+    This action returns the most vertices one run of the geometry stage emits.
+    Attribute: Returns The number, or 0 if it wasn't set.
+    */
+    action GetGeometryMaximumVertices returns integer
+        return geometryMaximumVertices
+    end
+
+    /*
+    This action sets how many times the geometry stage runs for each triangle.
+    Attribute: Parameter count The number of runs, 1 by default.
+    */
+    action SetGeometryInvocations(integer count)
+        geometryInvocations = count
+    end
+
+    /*
+    This action returns how many times the geometry stage runs for each triangle.
+    Attribute: Returns The number of runs.
+    */
+    action GetGeometryInvocations returns integer
+        return geometryInvocations
     end
 
     /*
@@ -100,10 +270,11 @@ class ShaderGraphDocument
     end
 
     /*
-    This action adds an input, declared in this order by ToDefinition. A
-    value input also adds its kind of box, "shader.input." and its name, to
-    the catalog. Whether it has a default is given separately, because a
-    declaration's GetDefaultValue gives zero when it has none.
+    This action adds an input, declared in this order by ToDefinition.
+    A value input also adds its kind of box, "shader.input." and its name, to
+    the catalog, and a buffer is added to the catalog's buffers. Whether it
+    has a default is given separately, because a declaration's
+    GetDefaultValue gives zero when it has none.
     Attribute: Parameter declaration The input.
     Attribute: Parameter hasDefault True if its default value was given.
     */
@@ -115,6 +286,8 @@ class ShaderGraphDocument
         InputKind kinds
         if declaration:GetKind() = kinds:VALUE
             catalog:AddInputKind(declaration:GetName(), valueTypes:ToShaderType(declaration:GetValueType()))
+        elseif declaration:GetKind() = kinds:DATA_BUFFER or declaration:GetKind() = kinds:WRITABLE_BUFFER
+            catalog:AddBuffer(declaration:GetName(), valueTypes:ToShaderType(declaration:GetValueType()), declaration:GetKind() = kinds:WRITABLE_BUFFER)
         end
     end
 
@@ -161,44 +334,52 @@ class ShaderGraphDocument
     end
 
     /*
-    This action returns the rules for a stage's graph.
-    Attribute: Parameter stage ShaderStage's VERTEX or FRAGMENT.
+    This action returns the rules for a stage's graph. It is an error to
+    ask for a stage the kind of shader doesn't have.
+    Attribute: Parameter stage A ShaderStage constant, such as FRAGMENT.
     Attribute: Returns The rules.
     */
     action GetRules(integer stage) returns ShaderGraphRules
-        if stage = stages:VERTEX
-            return vertexRules
-        end
-        return fragmentRules
+        CheckStage(stage)
+        return rules:GetValue(stage)
     end
 
     /*
     This action returns a stage's graph, or undefined if the document has
     none for it, so the stage keeps the shader kind's default.
-    Attribute: Parameter stage ShaderStage's VERTEX or FRAGMENT.
+    Attribute: Parameter stage A ShaderStage constant, such as FRAGMENT.
     Attribute: Returns The graph, or undefined.
     */
     action GetGraph(integer stage) returns ConceptGraph
-        if stage = stages:VERTEX
-            return vertexGraph
+        CheckStage(stage)
+        if not graphs:HasKey(stage)
+            return undefined
         end
-        return fragmentGraph
+        return graphs:GetValue(stage)
     end
 
     /*
     This action sets a stage's graph, and the id each box is known by, keyed
     by the box's identifier in the graph.
-    Attribute: Parameter stage ShaderStage's VERTEX or FRAGMENT.
+    Attribute: Parameter stage A ShaderStage constant, such as FRAGMENT.
     Attribute: Parameter graph The graph, made with GetRules(stage), or undefined.
-    Attribute: Parameter identifiers The boxes' ids.
+    Attribute: Parameter boxIdentifiers The boxes' ids.
     */
-    action SetGraph(integer stage, ConceptGraph graph, HashTable<integer, text> identifiers)
-        if stage = stages:VERTEX
-            vertexGraph = graph
-            vertexIdentifiers = identifiers
-        else
-            fragmentGraph = graph
-            fragmentIdentifiers = identifiers
+    action SetGraph(integer stage, ConceptGraph graph, HashTable<integer, text> boxIdentifiers)
+        CheckStage(stage)
+        if graph = undefined
+            graphs:RemoveKey(stage)
+            identifiers:RemoveKey(stage)
+            return now
+        end
+        graphs:Set(stage, graph)
+        identifiers:Set(stage, boxIdentifiers)
+    end
+
+    private action CheckStage(integer stage)
+        if not rules:HasKey(stage)
+            ShaderKind kinds
+            alert("A " + kinds:GetName(kind) + " shader has no " + stages:GetName(stage) + " stage.")
         end
     end
 
@@ -209,15 +390,18 @@ class ShaderGraphDocument
     Attribute: Returns The id.
     */
     action GetIdentifier(ConceptGraphNode box) returns text
-        if box = undefined
+        if box = undefined or box:GetGraph() = undefined
             return ""
         end
-        HashTable<integer, text> identifiers = fragmentIdentifiers
-        if box:GetGraph() = vertexGraph and vertexGraph not= undefined
-            identifiers = vertexIdentifiers
-        end
-        if identifiers not= undefined and identifiers:HasKey(box:GetIdentifier())
-            return identifiers:GetValue(box:GetIdentifier())
+        Iterator<integer> keys = graphs:GetKeyIterator()
+        repeat while keys:HasNext()
+            integer stage = keys:Next()
+            if graphs:GetValue(stage) = box:GetGraph() and identifiers:HasKey(stage)
+                HashTable<integer, text> ids = identifiers:GetValue(stage)
+                if ids not= undefined and ids:HasKey(box:GetIdentifier())
+                    return ids:GetValue(box:GetIdentifier())
+                end
+            end
         end
         return ""
     end
@@ -249,6 +433,7 @@ class ShaderGraphDocument
         ShaderDefinition definition
         check
             definition:SetName(name)
+            definition:SetKind(kind)
             InputKind kinds
             integer i = 0
             repeat while i < inputs:GetSize()
@@ -256,6 +441,10 @@ class ShaderGraphDocument
                 InputDeclaration declared = undefined
                 if declaration:GetKind() = kinds:TEXTURE
                     declared = definition:AddTextureInput(declaration:GetName())
+                elseif declaration:GetKind() = kinds:DATA_BUFFER
+                    declared = definition:AddBufferInput(declaration:GetName(), declaration:GetValueType())
+                elseif declaration:GetKind() = kinds:WRITABLE_BUFFER
+                    declared = definition:AddWritableBufferInput(declaration:GetName(), declaration:GetValueType())
                 elseif declaration:IsRequired()
                     declared = definition:AddRequiredInput(declaration:GetName(), declaration:GetValueType())
                 elseif HasDefault(declaration:GetName())
@@ -272,12 +461,38 @@ class ShaderGraphDocument
             Problem(undefined, "", "inputs", problemError:GetErrorMessage())
             return undefined
         end
-        ConvertStage(definition, stages:VERTEX, vertexGraph, "stages.vertex")
-        ConvertStage(definition, stages:FRAGMENT, fragmentGraph, "stages.fragment")
+        ApplySettings(definition)
+        integer s = 0
+        repeat while s < stageList:GetSize()
+            integer stage = stageList:Get(s)
+            ConvertStage(definition, stage, GetGraph(stage), "stages." + stages:GetKey(stage))
+            s = s + 1
+        end
         if problems:IsEmpty()
             return definition
         end
         return undefined
+    end
+
+    private action ApplySettings(ShaderDefinition definition)
+        if HasStage(stages:COMPUTE) and workGroupSizeX > 0
+            check
+                definition:SetWorkGroupSize(workGroupSizeX, workGroupSizeY, workGroupSizeZ)
+            detect problemError
+                Problem(undefined, "", "stages.compute.settings", problemError:GetErrorMessage())
+            end
+        end
+        if HasStage(stages:GEOMETRY) and GetGraph(stages:GEOMETRY) not= undefined
+            check
+                definition:SetGeometryInput(geometryInput)
+                if geometryOutput not= 0
+                    definition:SetGeometryOutput(geometryOutput, geometryMaximumVertices)
+                end
+                definition:SetGeometryInvocations(geometryInvocations)
+            detect problemError
+                Problem(undefined, "", "stages.geometry.settings", problemError:GetErrorMessage())
+            end
+        end
     end
 
     private action ConvertStage(ShaderDefinition definition, integer stage, ConceptGraph graph, text place)
@@ -299,8 +514,11 @@ class ShaderGraphDocument
         ShaderNode block = cast(ShaderNode, tree)
         ShaderTypeChecker checker
         checker:SetStage(stage)
-        if stage = stages:VERTEX
-            checker:DeclareOuterLocal(stages:POSITION_NAME, types:Vector(4))
+        HashTable<text, ShaderType> locals = templates:GetTemplate(kind):GetStageLocals(stage)
+        Iterator<text> localNames = locals:GetKeyIterator()
+        repeat while localNames:HasNext()
+            text localName = localNames:Next()
+            checker:DeclareOuterLocal(localName, locals:GetValue(localName))
         end
         Array<text> typeProblems = checker:Check(block)
         Array<ShaderNode> nodes = checker:GetProblemNodes()

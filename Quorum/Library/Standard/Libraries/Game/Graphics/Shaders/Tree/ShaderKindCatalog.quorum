@@ -2,10 +2,15 @@ package Libraries.Game.Graphics.Shaders.Tree
 
 use Libraries.Containers.Array
 use Libraries.Containers.HashTable
+use Libraries.Containers.Iterator
 use Libraries.Containers.AbstractConceptTree.ConceptKind
 use Libraries.Containers.AbstractConceptTree.ConceptKindCatalog
 use Libraries.Containers.AbstractConceptTree.ConceptPortDescription
 use Libraries.Game.Graphics.Shaders.Tree.Statements.OutputNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphWriteBufferNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphEmitTriangleNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphEmitVertexNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphEndStripNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.all
 
 /*
@@ -14,11 +19,22 @@ have, with their ports:
 - one for each library function, such as Mix, with ports named after its
   arguments;
 - the operators, such as Multiply and Choose, and conversions;
-- sources: Number, Integer, Boolean, Vector2 to Vector4, Texture Coordinates, Vertex Color,
-  Item Size, Fragment Position, Position, Item Texture, and Sample;
+- sources: Number, Integer, Boolean, Vector2 to Vector4, Integer Vector2
+  to Integer Vector4, Texture Coordinates, Vertex Color, Item Size,
+  Fragment Position, Position, Item Texture, and Sample;
+- compute sources: Global Indices, Local Index, Work Group, Work Group
+  Count, Run Size, Read Buffer and Buffer Length;
+- geometry sources: Corner Value, Input Count, Primitive, Invocation and
+  Triangle Of Item;
 - one for each input the shader declares, added with AddInputKind;
-- the roots: Output Color in the fragment stage and Output Position in
-  the vertex stage.
+- the roots: Output Color in the fragment stage, Output Position in the
+  vertex stage, Emit Triangle, Emit Vertex and End Strip in the geometry
+  stage, and Write Buffer in the compute stage.
+
+Each kind works in some stages, given by IsAvailableIn, such as Output
+Color in the fragment stage only. ShaderGraphRules offers a stage's graph
+only the kinds that work in it. A buffer a compute shader declares is
+added with AddBuffer, so Read Buffer and Write Buffer boxes can name it.
 
 Ports carry type keys, the names of ShaderType, such as "Vector3". A port
 that takes any number or vector has the key NUMBER_OR_VECTOR, and one
@@ -47,6 +63,31 @@ class ShaderKindCatalog is ConceptKindCatalog
     public constant text COMPONENTS_KEY = "shader.components"
     public constant text OUTPUT_COLOR_KEY = "shader.outputColor"
     public constant text OUTPUT_POSITION_KEY = "shader.outputPosition"
+    public constant text READ_BUFFER_KEY = "shader.readBuffer"
+    public constant text BUFFER_LENGTH_KEY = "shader.bufferLength"
+    public constant text WRITE_BUFFER_KEY = "shader.writeBuffer"
+    public constant text CORNER_VALUE_KEY = "shader.cornerValue"
+    public constant text EMIT_TRIANGLE_KEY = "shader.emitTriangle"
+    public constant text EMIT_VERTEX_KEY = "shader.emitVertex"
+    public constant text END_STRIP_KEY = "shader.endStrip"
+
+    // The stages kinds work in, as ShaderStage:GetStagesForLetters reads them.
+    private constant text ALL_STAGES = "VGFC"
+    private constant text DRAWING_STAGES = "VGF"
+    private constant text VERTEX_AND_FRAGMENT = "VF"
+    private constant text VERTEX_ONLY = "V"
+    private constant text FRAGMENT_ONLY = "F"
+    private constant text GEOMETRY_ONLY = "G"
+    private constant text COMPUTE_ONLY = "C"
+
+    // The type of a vector's integer parts starts with this, as in IntegerVector3.
+    private constant text INTEGER_VECTOR_PREFIX = "IntegerVector"
+
+    // The stages each kind works in, by key.
+    HashTable<text, Array<integer>> allowedStages
+    // The element type of each buffer, and whether it can be written, by name.
+    HashTable<text, ShaderType> bufferTypes
+    HashTable<text, boolean> writableBuffers
 
     // The key of each kind, by what makes its prototype that kind: see ShaderNode:GetSignature.
     HashTable<text, text> keysBySignature
@@ -99,8 +140,103 @@ class ShaderKindCatalog is ConceptKindCatalog
     */
     action AddInputKind(text inputName, ShaderType type) returns ConceptKind
         ConceptKind kind = Make(INPUT_KEY_PREFIX + inputName, "Input: " + inputName, "Inputs", "Reads the shader's input " + inputName + ".", factory:ParameterRead(inputName, type))
-        AddValueOutput(kind, type:GetName(), type:IsVector())
+        AddValueOutput(kind, type:GetName(), type:IsAnyVector())
         return kind
+    end
+
+    /*
+    This action adds a buffer a compute shader declares, so Read Buffer,
+    Buffer Length and Write Buffer boxes can name it in their settings.
+    Attribute: Parameter bufferName The buffer's name, as declared.
+    Attribute: Parameter elementType The type of each element.
+    Attribute: Parameter writable True if the shader can write it.
+    */
+    action AddBuffer(text bufferName, ShaderType elementType, boolean writable)
+        bufferTypes:Set(bufferName, elementType)
+        writableBuffers:Set(bufferName, writable)
+    end
+
+    /*
+    This action says whether a buffer was added with AddBuffer.
+    Attribute: Parameter bufferName The buffer's name.
+    Attribute: Returns True if it was added.
+    */
+    action HasBuffer(text bufferName) returns boolean
+        return bufferTypes:HasKey(bufferName)
+    end
+
+    /*
+    This action returns the element type of a buffer added with AddBuffer.
+    Attribute: Parameter bufferName The buffer's name.
+    Attribute: Returns The type, or undefined if there is no such buffer.
+    */
+    action GetBufferType(text bufferName) returns ShaderType
+        if not bufferTypes:HasKey(bufferName)
+            return undefined
+        end
+        return bufferTypes:GetValue(bufferName)
+    end
+
+    /*
+    This action says whether a buffer added with AddBuffer can be written.
+    Attribute: Parameter bufferName The buffer's name.
+    Attribute: Returns True if it can be written.
+    */
+    action IsBufferWritable(text bufferName) returns boolean
+        if not writableBuffers:HasKey(bufferName)
+            return false
+        end
+        return writableBuffers:GetValue(bufferName)
+    end
+
+    /*
+    This action returns the names of the buffers added with AddBuffer.
+    Attribute: Returns The names.
+    */
+    action GetBufferNames returns Array<text>
+        Array<text> result
+        Iterator<text> keys = bufferTypes:GetKeyIterator()
+        repeat while keys:HasNext()
+            result:Add(keys:Next())
+        end
+        return result
+    end
+
+    /*
+    This action says whether a kind of box works in a stage. A kind added
+    without stages, such as an input's, works in every stage.
+    Attribute: Parameter key The kind's key.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns True if the kind works in the stage.
+    */
+    action IsAvailableIn(text key, integer stage) returns boolean
+        if not allowedStages:HasKey(key)
+            return true
+        end
+        return allowedStages:GetValue(key):Has(stage)
+    end
+
+    /*
+    This action returns the kinds of box that work in a stage, in the order
+    they were added: what an editor's palette offers for that stage.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns The kinds.
+    */
+    action GetKindsFor(integer stage) returns Array<ConceptKind>
+        Array<ConceptKind> all = GetKinds()
+        Array<ConceptKind> result
+        integer i = 0
+        repeat while i < all:GetSize()
+            if IsAvailableIn(all:Get(i):GetKey(), stage)
+                result:Add(all:Get(i))
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    private action SetStages(ConceptKind kind, text stageLetters)
+        allowedStages:Set(kind:GetKey(), stages:GetStagesForLetters(stageLetters))
     end
 
     private action Make(text key, text name, text category, text description, ShaderNode prototype) returns ConceptKind
@@ -121,10 +257,16 @@ class ShaderKindCatalog is ConceptKindCatalog
         return kind
     end
 
-    // The whole value, and for vectors, their parts.
+    // The whole value, and for vectors, their parts: integers for an integer vector.
     private action AddValueOutput(ConceptKind kind, text typeKey, boolean parts)
         kind:AddOutput("value", "Value", typeKey, "")
-        if parts
+        if parts and typeKey:StartsWith(INTEGER_VECTOR_PREFIX)
+            kind:AddOutput("x", "X", types:Integer():GetName(), "x")
+            kind:AddOutput("y", "Y", types:Integer():GetName(), "y")
+            kind:AddOutput("z", "Z", types:Integer():GetName(), "z")
+            kind:AddOutput("w", "W", types:Integer():GetName(), "w")
+            kind:AddOutput("xy", "XY", types:IntegerVector(2):GetName(), "xy")
+        elseif parts
             kind:AddOutput("x", "X", types:Number():GetName(), "x")
             kind:AddOutput("y", "Y", types:Number():GetName(), "y")
             kind:AddOutput("z", "Z", types:Number():GetName(), "z")
@@ -204,6 +346,12 @@ class ShaderKindCatalog is ConceptKindCatalog
         AddConversion("shader.toNumber", "To Number", types:Number())
         AddConversion("shader.toInteger", "To Integer", types:Integer())
         AddConversion("shader.toBoolean", "To Boolean", types:Boolean())
+        integer size = 2
+        repeat while size <= 4
+            AddConversion("shader.toVector" + size, "To Vector" + size, types:Vector(size))
+            AddConversion("shader.toIntegerVector" + size, "To Integer Vector" + size, types:IntegerVector(size))
+            size = size + 1
+        end
     end
 
     private action AddConversion(text key, text name, ShaderType type)
@@ -237,6 +385,7 @@ class ShaderKindCatalog is ConceptKindCatalog
                 Input(vector, "fourth", "Fourth", NUMBER_OR_VECTOR, 3):SetOptional(true)
             end
             AddValueOutput(vector, types:Vector(size):GetName(), true)
+            AddIntegerVector(size)
             size = size + 1
         end
 
@@ -247,9 +396,11 @@ class ShaderKindCatalog is ConceptKindCatalog
 
         ConceptKind position = Make("shader.position", "Position", "Values", "The corner being drawn, before the camera moves it. Vertex stage only.", factory:VariableRead(stages:POSITION_NAME, types:Vector(4)))
         AddValueOutput(position, types:Vector(4):GetName(), true)
+        SetStages(position, VERTEX_ONLY)
 
         ConceptKind texture = Make("shader.itemTexture", "Item Texture", "Textures", "The item's own texture.", factory:ResourceRead(resources:ITEM_TEXTURE))
         AddValueOutput(texture, types:Texture2D():GetName(), false)
+        SetStages(texture, VERTEX_AND_FRAGMENT)
 
         SampleNode sample
         sample:SetShaderType(types:Vector(4))
@@ -258,12 +409,64 @@ class ShaderKindCatalog is ConceptKindCatalog
         Input(sampleKind, "coordinates", "Coordinates", types:Vector(2):GetName(), 1)
         AddValueOutput(sampleKind, types:Vector(4):GetName(), true)
         sampleKind:AddOutput("a", "Alpha", types:Number():GetName(), "a")
+        SetStages(sampleKind, DRAWING_STAGES)
+
+        AddComputeSources()
+        AddGeometrySources()
+    end
+
+    private action AddComputeSources
+        AddProvidedValue("shader.globalIndices", "Global Indices", "This work item's indices in the whole compute run: X is the item's number in a one-dimensional run.", providedValues:GLOBAL_INDICES)
+        AddProvidedValue("shader.localIndex", "Local Index", "This work item's indices within its work group.", providedValues:LOCAL_INDEX)
+        AddProvidedValue("shader.workGroup", "Work Group", "The work group's indices in the compute run.", providedValues:WORK_GROUP)
+        AddProvidedValue("shader.workGroupCount", "Work Group Count", "How many work groups the compute run has in each direction.", providedValues:WORK_GROUP_COUNT)
+        AddProvidedValue("shader.runSize", "Run Size", "How many work items the compute run was given in each direction.", providedValues:RUN_SIZE)
+
+        BufferElementNode element
+        ConceptKind read = Make(READ_BUFFER_KEY, "Read Buffer", "Compute", "Reads one element of a buffer. Its settings name the buffer.", element)
+        Input(read, "index", "Index", types:Integer():GetName(), 0)
+        AddValueOutput(read, ANY, true)
+        SetStages(read, COMPUTE_ONLY)
+
+        BufferLengthNode length
+        ConceptKind lengthKind = Make(BUFFER_LENGTH_KEY, "Buffer Length", "Compute", "How many elements a buffer holds. Its settings name the buffer.", length)
+        AddValueOutput(lengthKind, types:Integer():GetName(), false)
+        SetStages(lengthKind, COMPUTE_ONLY)
+    end
+
+    private action AddGeometrySources
+        InputPassNode pass
+        ConceptKind corner = Make(CORNER_VALUE_KEY, "Corner Value", "Geometry", "Reads a value of one corner of the input triangle: its position, color or texture coordinates, as its settings say. Corners are numbered from 0.", pass)
+        Input(corner, "corner", "Corner", types:Integer():GetName(), 0):SetDefaultValue(factory:Integer(0))
+        AddValueOutput(corner, ANY, true)
+        SetStages(corner, GEOMETRY_ONLY)
+
+        AddProvidedValue("shader.inputCount", "Input Count", "How many corners the input has: 3 for a triangle.", providedValues:INPUT_COUNT)
+        AddProvidedValue("shader.primitive", "Primitive", "The input triangle's number in the draw.", providedValues:PRIMITIVE)
+        AddProvidedValue("shader.invocation", "Invocation", "Which run of the geometry stage this is, when it runs several times per triangle.", providedValues:INVOCATION)
+        AddProvidedValue("shader.triangleOfItem", "Triangle Of Item", "Which of a rectangular item's two triangles this is, 0 or 1.", providedValues:TRIANGLE_OF_ITEM)
+    end
+
+    private action AddIntegerVector(integer size)
+        VectorNode construct
+        construct:SetShaderType(types:IntegerVector(size))
+        ConceptKind vector = Make("shader.integerVector" + size, "Integer Vector" + size, "Vectors", "Makes a vector of " + size + " integers from integers and smaller integer vectors, in order.", construct)
+        Input(vector, "first", "First", NUMBER_OR_VECTOR, 0)
+        Input(vector, "second", "Second", NUMBER_OR_VECTOR, 1)
+        if size >= 3
+            Input(vector, "third", "Third", NUMBER_OR_VECTOR, 2):SetOptional(true)
+        end
+        if size >= 4
+            Input(vector, "fourth", "Fourth", NUMBER_OR_VECTOR, 3):SetOptional(true)
+        end
+        AddValueOutput(vector, types:IntegerVector(size):GetName(), true)
     end
 
     private action AddProvidedValue(text key, text name, text description, integer providedValue)
         ShaderNode read = factory:ProvidedValue(providedValue)
         ConceptKind kind = Make(key, name, "Values", description, read)
-        AddValueOutput(kind, read:GetShaderType():GetName(), true)
+        AddValueOutput(kind, read:GetShaderType():GetName(), read:GetShaderType():IsAnyVector())
+        allowedStages:Set(key, stages:GetStagesForLetters(providedValues:GetStageLetters(providedValue)))
     end
 
     private action AddOperations
@@ -305,6 +508,16 @@ class ShaderKindCatalog is ConceptKindCatalog
                 outputType = ANY
             end
             AddValueOutput(kind, outputType, outputType = NUMBER_OR_VECTOR or outputType = ANY)
+            Array<integer> allowed
+            Array<integer> every = stages:GetStagesForLetters(ALL_STAGES)
+            integer s = 0
+            repeat while s < every:GetSize()
+                if operation:IsAllowedIn(every:Get(s))
+                    allowed:Add(every:Get(s))
+                end
+                s = s + 1
+            end
+            allowedStages:Set(kind:GetKey(), allowed)
             i = i + 1
         end
     end
@@ -314,10 +527,56 @@ class ShaderKindCatalog is ConceptKindCatalog
         ConceptKind color = Make(OUTPUT_COLOR_KEY, "Output Color", "Outputs", "Sets the pixel's color. Fragment stage.", colorOutput)
         color:SetRoot(true)
         Input(color, "color", "Color", types:Vector(4):GetName(), 0)
+        SetStages(color, FRAGMENT_ONLY)
 
         OutputNode positionOutput
         ConceptKind position = Make(OUTPUT_POSITION_KEY, "Output Position", "Outputs", "Sets the corner's position before the camera moves it. Vertex stage.", positionOutput)
         position:SetRoot(true)
         Input(position, "position", "Position", types:Vector(4):GetName(), 0)
+        SetStages(position, VERTEX_ONLY)
+
+        GraphWriteBufferNode write
+        ConceptKind writeKind = Make(WRITE_BUFFER_KEY, "Write Buffer", "Outputs", "Sets one element of a writable buffer. Its settings name the buffer, and its order says when it runs among the stage's other roots.", write)
+        writeKind:SetRoot(true)
+        Input(writeKind, "index", "Index", types:Integer():GetName(), 0)
+        Input(writeKind, "value", "Value", ANY, 1)
+        SetStages(writeKind, COMPUTE_ONLY)
+
+        GraphEmitTriangleNode triangle
+        ConceptKind triangleKind = Make(EMIT_TRIANGLE_KEY, "Emit Triangle", "Outputs", "Emits a triangle and ends its strip. A corner left unwired is the input triangle's own corner: its position, color or texture coordinates.", triangle)
+        triangleKind:SetRoot(true)
+        Array<text> ordinals
+        ordinals:Add("First")
+        ordinals:Add("Second")
+        ordinals:Add("Third")
+        AddCornerInputs(triangleKind, ordinals, "Position", "position", stages:POSITION_NAME, types:Vector(4), 0)
+        AddCornerInputs(triangleKind, ordinals, "Color", "color", stages:COLOR_NAME, types:Vector(4), ordinals:GetSize())
+        AddCornerInputs(triangleKind, ordinals, "Texture Coordinates", "textureCoordinates", stages:TEXTURE_COORDINATES_NAME, types:Vector(2), ordinals:GetSize() * 2)
+        SetStages(triangleKind, GEOMETRY_ONLY)
+
+        GraphEmitVertexNode vertex
+        ConceptKind vertexKind = Make(EMIT_VERTEX_KEY, "Emit Vertex", "Outputs", "Emits one vertex. Its color and texture coordinates, if not wired, are those of the input corner it names.", vertex)
+        vertexKind:SetRoot(true)
+        Input(vertexKind, "position", "Position", types:Vector(4):GetName(), 0)
+        Input(vertexKind, "corner", "Corner", types:Integer():GetName(), 1):SetDefaultValue(factory:Integer(0))
+        Input(vertexKind, "color", "Color", types:Vector(4):GetName(), 2):SetDefaultValue(factory:InputPass(stages:COLOR_NAME, factory:Integer(0), types:Vector(4)))
+        Input(vertexKind, "textureCoordinates", "Texture Coordinates", types:Vector(2):GetName(), 3):SetDefaultValue(factory:InputPass(stages:TEXTURE_COORDINATES_NAME, factory:Integer(0), types:Vector(2)))
+        SetStages(vertexKind, GEOMETRY_ONLY)
+
+        GraphEndStripNode strip
+        ConceptKind stripKind = Make(END_STRIP_KEY, "End Strip", "Outputs", "Ends the strip being emitted, so the next vertex starts a new one.", strip)
+        stripKind:SetRoot(true)
+        SetStages(stripKind, GEOMETRY_ONLY)
+    end
+
+    // One input per corner, such as "First Corner Position", each defaulting to that corner's own value.
+    private action AddCornerInputs(ConceptKind kind, Array<text> ordinals, text label, text keyEnd, text passName, ShaderType type, integer firstChild)
+        integer corner = 0
+        repeat while corner < ordinals:GetSize()
+            text first = ordinals:Get(corner)
+            ConceptPortDescription port = Input(kind, first:ToLowerCase() + "Corner" + keyEnd:GetSubtext(0, 1):ToUpperCase() + keyEnd:GetSubtext(1), first + " Corner " + label, type:GetName(), firstChild + corner)
+            port:SetDefaultValue(factory:InputPass(passName, factory:Integer(corner), type))
+            corner = corner + 1
+        end
     end
 end

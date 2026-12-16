@@ -1,6 +1,7 @@
 package Libraries.Game.Graphics.Shaders.Tree
 
 use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderGraphClassifier
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderGraphRoots
 use Libraries.Containers.Array
 use Libraries.Containers.AbstractConceptTree.ConceptNode
 use Libraries.Containers.AbstractConceptTree.ConceptKind
@@ -19,12 +20,18 @@ stage's statements can be shown and edited as a graph of boxes and wires,
 and turned back into statements:
 - a shared value is a Variable (VariableNode), and a read of it a VariableReadNode;
 - a part of a value, such as its rgb, is a ComponentsNode;
-- a stage's graph becomes its BlockNode: the variables, then the output;
+- a stage's graph becomes its BlockNode: the variables, then the roots'
+  statements, with the geometry and compute roots turned into the
+  statements they stand for by ShaderGraphRoots, in the order of their
+  order settings;
 - wires need matching types, except that a port that takes any number or
   vector, or any value, leaves the check to ShaderTypeChecker, which is
-  run on the tree after converting.
+  run on the tree after converting;
+- a graph can only have the kinds of box that work in its stage, as the
+  catalog's IsAvailableIn says.
 
-A stage is shown as values only: variables and outputs. A stage with If, Repeat, Set, Discard, Return, calls of helper
+A stage is shown as values and roots: variables, outputs, emits and
+buffer writes. A stage with If, Repeat, Discard, Return, calls of helper
 functions or code written in GLSL can't be shown yet, and WhyNotShown
 names the statement.
 
@@ -51,7 +58,7 @@ class ShaderGraphRules is ConceptGraphRules
     /*
     This action sets the catalog of kinds and the stage the graphs show.
     Attribute: Parameter kinds The catalog, with the shader's inputs added.
-    Attribute: Parameter stageValue ShaderStage VERTEX or FRAGMENT.
+    Attribute: Parameter stageValue A ShaderStage constant, such as FRAGMENT.
     */
     action Setup(ShaderKindCatalog kinds, integer stageValue)
         catalog = kinds
@@ -73,8 +80,8 @@ class ShaderGraphRules is ConceptGraphRules
         if from = into or from = catalog:ANY or into = catalog:ANY
             return true
         end
-        boolean fromNumeric = from = catalog:NUMBER_OR_VECTOR or from = "Number" or from:StartsWith("Vector")
-        boolean intoNumeric = into = catalog:NUMBER_OR_VECTOR or into = "Number" or into:StartsWith("Vector")
+        boolean fromNumeric = from = catalog:NUMBER_OR_VECTOR or IsNumeric(from)
+        boolean intoNumeric = into = catalog:NUMBER_OR_VECTOR or IsNumeric(into)
         if from = catalog:NUMBER_OR_VECTOR and intoNumeric
             return true
         end
@@ -84,16 +91,48 @@ class ShaderGraphRules is ConceptGraphRules
         return false
     end
 
+    // Numbers, integers, and vectors of either.
+    private action IsNumeric(text typeKey) returns boolean
+        ShaderTypes types
+        return typeKey = types:Number():GetName() or typeKey = types:Integer():GetName() or typeKey:StartsWith("Vector") or typeKey:StartsWith("IntegerVector")
+    end
+
     /*
-    This action reads the settings of the value boxes from a saved graph:
-    shader.number takes {"value": 0.5}, shader.integer {"value": 3},
-    shader.boolean {"value": true}, and shader.components
-    {"components": "zyx"}, with one to four of xyzw or of rgba. These
-    settings are required. Other kinds have none.
+    This action says why a graph of this stage can't have a kind of box:
+    one that only works in other stages.
+    */
+    action WhyNotUsed(ConceptKind kind) returns text
+        if catalog = undefined or catalog:IsAvailableIn(kind:GetKey(), stage)
+            return ""
+        end
+        return "A " + kind:GetName() + " box doesn't work in the " + stages:GetName(stage) + " stage, so a graph of that stage can't have one."
+    end
+
+    /*
+    This action reads the settings of boxes from a saved graph:
+    - shader.number takes {"value": 0.5}, shader.integer {"value": 3},
+      and shader.boolean {"value": true};
+    - shader.components takes {"components": "zyx"}, with one to four of
+      xyzw or of rgba;
+    - shader.readBuffer and shader.bufferLength take {"buffer": "numbers"},
+      naming a buffer the shader declares, and shader.writeBuffer takes the
+      same for a writable buffer;
+    - shader.cornerValue takes {"pass": "color"}: position, color or
+      textureCoordinates;
+    - the geometry and compute roots take an optional {"order": 2}.
+    The settings of value boxes, components, buffers and corner values are
+    required. Other kinds have none.
     */
     action ReadSettings(ConceptGraphNode box, JavaScriptObjectNotation settings) returns text
         text key = box:GetKind():GetKey()
         ConceptJson json
+        if key = catalog:READ_BUFFER_KEY or key = catalog:BUFFER_LENGTH_KEY or key = catalog:WRITE_BUFFER_KEY
+            return ReadBufferSettings(box, settings)
+        elseif key = catalog:CORNER_VALUE_KEY
+            return ReadCornerSettings(box, settings)
+        elseif key = catalog:EMIT_TRIANGLE_KEY or key = catalog:EMIT_VERTEX_KEY or key = catalog:END_STRIP_KEY
+            return ReadOrder(box, settings, 0)
+        end
         if key = catalog:NUMBER_KEY or key = catalog:INTEGER_KEY or key = catalog:BOOLEAN_KEY
             JavaScriptObjectNotation value = json:GetEntry(settings, "value")
             if CountKeys(settings) not= 1 or value = undefined
@@ -134,12 +173,186 @@ class ShaderGraphRules is ConceptGraphRules
         return parent:ConceptGraphRules:ReadSettings(box, settings)
     end
 
+    private action ReadBufferSettings(ConceptGraphNode box, JavaScriptObjectNotation settings) returns text
+        ConceptJson json
+        text key = box:GetKind():GetKey()
+        text needed = "A " + box:GetKind():GetName() + " box needs settings naming its buffer, like " + Quoted("buffer", "numbers") + "."
+        if settings = undefined
+            return needed
+        end
+        JavaScriptObjectNotation bufferValue = json:GetEntry(settings, "buffer")
+        integer allowed = 1
+        if key = catalog:WRITE_BUFFER_KEY and json:GetEntry(settings, "order") not= undefined
+            allowed = allowed + 1
+        end
+        if bufferValue = undefined
+            return needed
+        end
+        if not json:IsText(bufferValue) or CountKeys(settings) not= allowed
+            return "A " + box:GetKind():GetName() + " box needs settings naming its buffer, like " + Quoted("buffer", "numbers") + "."
+        end
+        text bufferName = bufferValue:GetText()
+        if not catalog:HasBuffer(bufferName)
+            return "There is no buffer named '" + bufferName + "'. Declare it in the file's inputs, with " + Quoted("buffer", "Number") + "."
+        end
+        if key = catalog:BUFFER_LENGTH_KEY
+            BufferLengthNode length = cast(BufferLengthNode, box:GetSettings())
+            length:SetBufferName(bufferName)
+            return ""
+        end
+        if key = catalog:READ_BUFFER_KEY
+            BufferElementNode element = cast(BufferElementNode, box:GetSettings())
+            element:SetBufferName(bufferName)
+            element:SetWritable(catalog:IsBufferWritable(bufferName))
+            element:SetShaderType(catalog:GetBufferType(bufferName))
+            return ""
+        end
+        if not catalog:IsBufferWritable(bufferName)
+            return "The buffer '" + bufferName + "' can't be written: declare it with " + Quoted("writable", "true") + " to write it."
+        end
+        GraphWriteBufferNode write = cast(GraphWriteBufferNode, box:GetSettings())
+        write:SetBufferName(bufferName)
+        return ReadOrder(box, settings, 1)
+    end
+
+    private action ReadCornerSettings(ConceptGraphNode box, JavaScriptObjectNotation settings) returns text
+        ConceptJson json
+        ShaderTypes types
+        text needed = "A Corner Value box needs settings naming what it reads, like " + Quoted("pass", "color") + "."
+        if settings = undefined
+            return needed
+        end
+        JavaScriptObjectNotation passValue = json:GetEntry(settings, "pass")
+        if passValue = undefined
+            return needed
+        end
+        if not json:IsText(passValue) or CountKeys(settings) not= 1
+            return needed
+        end
+        text passName = passValue:GetText()
+        ShaderType type = undefined
+        if passName = stages:POSITION_NAME or passName = stages:COLOR_NAME
+            type = types:Vector(4)
+        elseif passName = stages:TEXTURE_COORDINATES_NAME
+            type = types:Vector(2)
+        else
+            return "A Corner Value box reads " + stages:POSITION_NAME + ", " + stages:COLOR_NAME + " or " + stages:TEXTURE_COORDINATES_NAME + ", not '" + passName + "'."
+        end
+        InputPassNode pass = cast(InputPassNode, box:GetSettings())
+        pass:SetPassName(passName)
+        pass:SetShaderType(type)
+        return ""
+    end
+
+    // The optional order of a geometry or compute root, beside its other settings.
+    private action ReadOrder(ConceptGraphNode box, JavaScriptObjectNotation settings, integer others) returns text
+        ConceptJson json
+        if settings = undefined
+            return ""
+        end
+        JavaScriptObjectNotation orderValue = json:GetEntry(settings, "order")
+        if orderValue = undefined
+            if CountKeys(settings) not= others
+                return "A " + box:GetKind():GetName() + " box's only setting is its order, like {" + Quote("order") + ": 2}."
+            end
+            return ""
+        end
+        if not json:IsInteger(orderValue) or orderValue:GetInteger() < 0
+            return "A " + box:GetKind():GetName() + " box's order should be a whole number from 0, like {" + Quote("order") + ": 2}, but it is " + json:Describe(orderValue) + "."
+        end
+        if CountKeys(settings) not= others + 1
+            return "A " + box:GetKind():GetName() + " box has settings it doesn't know. Its settings are its order" + ExtraNames(box) + "."
+        end
+        SetOrder(box, orderValue:GetInteger())
+        return ""
+    end
+
+    private action ExtraNames(ConceptGraphNode box) returns text
+        if box:GetKind():GetKey() = catalog:WRITE_BUFFER_KEY
+            return " and its buffer"
+        end
+        return ""
+    end
+
+    private action SetOrder(ConceptGraphNode box, integer order)
+        text key = box:GetKind():GetKey()
+        if key = catalog:WRITE_BUFFER_KEY
+            GraphWriteBufferNode write = cast(GraphWriteBufferNode, box:GetSettings())
+            write:SetOrder(order)
+        elseif key = catalog:EMIT_TRIANGLE_KEY
+            GraphEmitTriangleNode triangle = cast(GraphEmitTriangleNode, box:GetSettings())
+            triangle:SetOrder(order)
+        elseif key = catalog:EMIT_VERTEX_KEY
+            GraphEmitVertexNode vertex = cast(GraphEmitVertexNode, box:GetSettings())
+            vertex:SetOrder(order)
+        elseif key = catalog:END_STRIP_KEY
+            GraphEndStripNode strip = cast(GraphEndStripNode, box:GetSettings())
+            strip:SetOrder(order)
+        end
+    end
+
+    private action GetOrder(ConceptGraphNode box) returns integer
+        text key = box:GetKind():GetKey()
+        if key = catalog:WRITE_BUFFER_KEY
+            GraphWriteBufferNode write = cast(GraphWriteBufferNode, box:GetSettings())
+            return write:GetOrder()
+        elseif key = catalog:EMIT_TRIANGLE_KEY
+            GraphEmitTriangleNode triangle = cast(GraphEmitTriangleNode, box:GetSettings())
+            return triangle:GetOrder()
+        elseif key = catalog:EMIT_VERTEX_KEY
+            GraphEmitVertexNode vertex = cast(GraphEmitVertexNode, box:GetSettings())
+            return vertex:GetOrder()
+        elseif key = catalog:END_STRIP_KEY
+            GraphEndStripNode strip = cast(GraphEndStripNode, box:GetSettings())
+            return strip:GetOrder()
+        end
+        return 0
+    end
+
+    private action Quote(text value) returns text
+        return value:GetDoubleQuote() + value + value:GetDoubleQuote()
+    end
+
+    // A setting written as in a file, such as {"buffer": "numbers"}; a value of true stays bare.
+    private action Quoted(text name, text value) returns text
+        if value = "true"
+            return "{" + Quote(name) + ": true}"
+        end
+        return "{" + Quote(name) + ": " + Quote(value) + "}"
+    end
+
     /*
-    This action writes the settings ReadSettings reads.
+    This action writes the settings ReadSettings reads. A root's order is
+    written when it isn't 0.
     */
     action WriteSettings(ConceptGraphNode box) returns JavaScriptObjectNotation
         text key = box:GetKind():GetKey()
         JavaScriptObjectNotation settings
+        if key = catalog:READ_BUFFER_KEY
+            BufferElementNode element = cast(BufferElementNode, box:GetSettings())
+            settings:Add("buffer", element:GetBufferName())
+            return settings
+        elseif key = catalog:BUFFER_LENGTH_KEY
+            BufferLengthNode length = cast(BufferLengthNode, box:GetSettings())
+            settings:Add("buffer", length:GetBufferName())
+            return settings
+        elseif key = catalog:CORNER_VALUE_KEY
+            InputPassNode pass = cast(InputPassNode, box:GetSettings())
+            settings:Add("pass", pass:GetPassName())
+            return settings
+        elseif key = catalog:WRITE_BUFFER_KEY
+            GraphWriteBufferNode write = cast(GraphWriteBufferNode, box:GetSettings())
+            settings:Add("buffer", write:GetBufferName())
+        end
+        if key = catalog:WRITE_BUFFER_KEY or key = catalog:EMIT_TRIANGLE_KEY or key = catalog:EMIT_VERTEX_KEY or key = catalog:END_STRIP_KEY
+            if GetOrder(box) not= 0
+                settings:Add("order", GetOrder(box))
+            end
+            if settings:GetSize() = 0
+                return undefined
+            end
+            return settings
+        end
         if key = catalog:NUMBER_KEY
             NumberLiteralNode numberLiteral = cast(NumberLiteralNode, box:GetSettings())
             settings:Add("value", numberLiteral:GetValue())
@@ -215,12 +428,24 @@ class ShaderGraphRules is ConceptGraphRules
             block:Add(sharedValues:Get(i))
             i = i + 1
         end
+        ShaderGraphRoots lowering
+        Array<ShaderNode> statements = lowering:Lower(roots, catalog)
         i = 0
-        repeat while i < roots:GetSize()
-            block:Add(roots:Get(i))
+        repeat while i < statements:GetSize()
+            block:Add(statements:Get(i))
             i = i + 1
         end
         return block
+    end
+
+    /*
+    This action turns the statements geometry and compute roots stand
+    for back into those roots, with ShaderGraphRoots, so a graph can show
+    them.
+    */
+    action PrepareContainer(ConceptNode container) returns ConceptNode
+        ShaderGraphRoots raising
+        return raising:Raise(container)
     end
 
     action GetKind(ConceptNode node) returns ConceptKind
@@ -278,13 +503,33 @@ class ShaderGraphRules is ConceptGraphRules
         return classifier:GetProblem()
     end
 
+    /*
+    This action says whether a value is the same as an input's default: the
+    same kinds of node, with the same labels, such as the same number, in
+    the same shape.
+    */
     action IsDefaultValue(ConceptNode node, ConceptPortDescription inputPort) returns boolean
         ConceptNode fallback = inputPort:GetDefaultValue()
-        if node is NumberLiteralNode and fallback is NumberLiteralNode
-            NumberLiteralNode given = cast(NumberLiteralNode, node)
-            NumberLiteralNode other = cast(NumberLiteralNode, fallback)
-            return given:GetValue() = other:GetValue()
+        if fallback = undefined or not (node is ShaderNode) or not (fallback is ShaderNode)
+            return false
         end
-        return false
+        Array<ShaderNode> given
+        Array<ShaderNode> expected
+        given:Add(cast(ShaderNode, node))
+        expected:Add(cast(ShaderNode, fallback))
+        repeat while not given:IsEmpty()
+            ShaderNode left = given:RemoveFromEnd()
+            ShaderNode right = expected:RemoveFromEnd()
+            if left:GetSignature() not= right:GetSignature() or left:GetLabel() not= right:GetLabel() or left:GetSize() not= right:GetSize()
+                return false
+            end
+            integer i = 0
+            repeat while i < left:GetSize()
+                given:Add(cast(ShaderNode, left:Get(i)))
+                expected:Add(cast(ShaderNode, right:Get(i)))
+                i = i + 1
+            end
+        end
+        return true
     end
 end

@@ -37,10 +37,29 @@ if reader:HasProblems()
 end
 */
 class ConceptGraphReader
+    // Keys beside "nodes" and "wires" that the domain reads itself, such as "settings".
+    text otherGraphKeys = ""
     Array<ConceptGraphProblem> problems
     HashTable<text, ConceptGraphNode> boxes
     HashTable<integer, text> identifiers
     ConceptJson json
+
+    /*
+    This action allows keys in a graph's object beside "nodes" and "wires",
+    which the domain reads itself, such as a stage's "settings".
+    Attribute: Parameter keys The keys, separated by commas, such as "settings".
+    */
+    action SetOtherGraphKeys(text keys)
+        otherGraphKeys = keys
+    end
+
+    /*
+    This action returns the keys SetOtherGraphKeys allows.
+    Attribute: Returns The keys, separated by commas, or "".
+    */
+    action GetOtherGraphKeys returns text
+        return otherGraphKeys
+    end
 
     /*
     This action reads a graph. Anything wrong is a problem, read with
@@ -59,7 +78,11 @@ class ConceptGraphReader
             Problem(undefined, "", place, "This should be an object with 'nodes' and 'wires', but it is " + json:Describe(graphObject) + ".")
             return undefined
         end
-        CheckKeys(graphObject, place, "nodes,wires", "a graph")
+        text allowed = "nodes,wires"
+        if otherGraphKeys not= ""
+            allowed = allowed + "," + otherGraphKeys
+        end
+        CheckKeys(graphObject, place, allowed, "a graph")
         ConceptGraph graph
         graph:SetRules(rules)
 
@@ -228,6 +251,11 @@ class ConceptGraphReader
             Problem(undefined, "", place, message)
         else
             kind = catalog:Get(kindValue:GetText())
+            text unused = rules:WhyNotUsed(kind)
+            if unused not= ""
+                Problem(undefined, "", place, unused)
+                kind = undefined
+            end
         end
 
         if kind = undefined

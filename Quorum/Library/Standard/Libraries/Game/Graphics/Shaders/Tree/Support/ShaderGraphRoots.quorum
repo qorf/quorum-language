@@ -1,0 +1,546 @@
+package Libraries.Game.Graphics.Shaders.Tree.Support
+
+use Libraries.Containers.Array
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+use Libraries.Game.Graphics.Shaders.Tree.ShaderVisitorDefault
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTreeFactory
+use Libraries.Game.Graphics.Shaders.Tree.ShaderKindCatalog
+use Libraries.Game.Graphics.Shaders.Tree.Structure.BlockNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.AssignNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.EmitVertexNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.EndPrimitiveNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphWriteBufferNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphEmitTriangleNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphEmitVertexNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphEndStripNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.PassReadNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.BufferElementNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.IntegerLiteralNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.InputPassNode
+
+/*
+The ShaderGraphRoots class turns the roots of geometry and compute graphs
+into the statements they stand for, and those statements back into roots.
+ShaderGraphRules uses it when a graph becomes a tree (Lower) and when a
+tree becomes a graph (Raise).
+
+Lower puts the roots in order, lowest order setting first, then turns:
+- Write Buffer into a Set of the buffer's element;
+- Emit Vertex into Sets of the color and texture coordinates wired to it,
+  then an EmitVertex;
+- Emit Triangle into the same for each of its three corners, then an
+  EndPrimitive;
+- End Strip into an EndPrimitive.
+Other roots, such as outputs, stay as they are. A color or texture
+coordinates input left unwired copies the corner's own value. If another
+vertex of the stage sets that pass, the copy is written out, since a pass
+the stage sets keeps the last value set.
+
+Raise finds those statements in a stage's block and makes the roots
+again, numbering their order settings from 1. Three emitted vertices for
+corners 0, 1 and 2, then the end of the strip, become one Emit Triangle.
+A Set of a pass that no emit follows stays a statement, which a graph
+can't show.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderGraphRoots
+use Libraries.Containers.AbstractConceptTree.ConceptNode
+
+ShaderGraphRoots roots
+ConceptNode raised = roots:Raise(block)
+*/
+class ShaderGraphRoots is ShaderVisitorDefault
+    // What a visit is for.
+    private constant integer LOWERING = 1
+    private constant integer ORDERING = 2
+    private constant integer WIRING = 3
+    private constant integer RAISING = 4
+    private constant integer TARGETING = 5
+    private constant integer READING_LITERAL = 6
+    private constant integer READING_INPUT_PASS = 7
+    private constant integer NUMBERING = 8
+
+    // What a statement is, when raising.
+    private constant integer OTHER = 0
+    private constant integer PASS_SET = 1
+    private constant integer BUFFER_WRITE = 2
+    private constant integer EMIT = 3
+    private constant integer STRIP_END = 4
+
+    // What a raised statement is, by its corner: -1 for a vertex with no fixed corner.
+    private constant integer NOT_VERTEX = -2
+    private constant integer STRIP_MARK = -3
+
+    integer mode = 0
+    integer found = 0
+    text foundName = ""
+    ShaderNode foundIndex = undefined
+    ShaderNode foundValue = undefined
+    ShaderNode foundPosition = undefined
+    ShaderNode foundCorner = undefined
+    integer order = 0
+    integer literal = -1
+    text inputPassName = ""
+    integer inputPassCorner = -1
+    boolean colorWired = false
+    boolean coordinatesWired = false
+    Array<ShaderNode> statements
+    ShaderKindCatalog catalog = undefined
+    ShaderTreeFactory factory
+    ShaderTypes types
+    ShaderStage stages
+    ShaderPrimitive primitives
+
+    /*
+    This action turns a graph's roots into statements, in order.
+    Attribute: Parameter roots The roots' trees, as ConceptGraphToTree makes them, with their origins.
+    Attribute: Parameter kinds The catalog, which knows the buffers.
+    Attribute: Returns The statements.
+    */
+    action Lower(Array<ConceptNode> roots, ShaderKindCatalog kinds) returns Array<ShaderNode>
+        catalog = kinds
+        Array<ShaderNode> sorted = SortByOrder(roots)
+        colorWired = false
+        coordinatesWired = false
+        mode = WIRING
+        integer i = 0
+        repeat while i < sorted:GetSize()
+            sorted:Get(i):AcceptShader(me)
+            i = i + 1
+        end
+        Array<ShaderNode> result
+        statements = result
+        mode = LOWERING
+        i = 0
+        repeat while i < sorted:GetSize()
+            sorted:Get(i):AcceptShader(me)
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action turns the statements of a stage that graph roots stand for
+    back into roots.
+    Attribute: Parameter container A stage's block.
+    Attribute: Returns A new block with the roots, or the block itself if it has nothing to raise.
+    */
+    action Raise(ConceptNode container) returns ConceptNode
+        Array<ShaderNode> raised
+        Array<integer> corners
+        Array<ShaderNode> positions
+        Array<ShaderNode> colors
+        Array<ShaderNode> coordinates
+        Array<ShaderNode> pendingSets
+        ShaderNode pendingColor = undefined
+        ShaderNode pendingCoordinates = undefined
+        boolean any = false
+        integer i = 0
+        repeat while i < container:GetSize()
+            ShaderNode statement = cast(ShaderNode, container:Get(i))
+            Classify(statement)
+            if found = PASS_SET
+                pendingSets:Add(statement)
+                if foundName = stages:COLOR_NAME
+                    pendingColor = foundValue
+                else
+                    pendingCoordinates = foundValue
+                end
+            elseif found = EMIT
+                any = true
+                ShaderNode position = foundPosition
+                ShaderNode corner = foundCorner
+                integer cornerNumber = LiteralOf(corner)
+                ShaderNode color = Unless(pendingColor, stages:COLOR_NAME, cornerNumber)
+                ShaderNode coordinate = Unless(pendingCoordinates, stages:TEXTURE_COORDINATES_NAME, cornerNumber)
+                GraphEmitVertexNode vertex
+                vertex:Add(Copy(position))
+                vertex:Add(Copy(corner))
+                vertex:Add(OrDefault(color, stages:COLOR_NAME, types:Vector(4), 0))
+                vertex:Add(OrDefault(coordinate, stages:TEXTURE_COORDINATES_NAME, types:Vector(2), 0))
+                raised:Add(vertex)
+                corners:Add(cornerNumber)
+                positions:Add(position)
+                colors:Add(color)
+                coordinates:Add(coordinate)
+                pendingSets:Empty()
+                pendingColor = undefined
+                pendingCoordinates = undefined
+            else
+                Flush(pendingSets, raised, corners, positions, colors, coordinates)
+                pendingColor = undefined
+                pendingCoordinates = undefined
+                ShaderNode made = undefined
+                integer mark = NOT_VERTEX
+                if found = STRIP_END
+                    GraphEndStripNode strip
+                    made = strip
+                    mark = STRIP_MARK
+                    any = true
+                elseif found = BUFFER_WRITE
+                    GraphWriteBufferNode write
+                    write:SetBufferName(foundName)
+                    write:Add(Copy(foundIndex))
+                    write:Add(Copy(foundValue))
+                    made = write
+                    any = true
+                else
+                    made = Copy(statement)
+                end
+                raised:Add(made)
+                corners:Add(mark)
+                positions:Add(undefined)
+                colors:Add(undefined)
+                coordinates:Add(undefined)
+            end
+            i = i + 1
+        end
+        Flush(pendingSets, raised, corners, positions, colors, coordinates)
+        if not any
+            return container
+        end
+
+        BlockNode block
+        integer count = primitives:TRIANGLE_CORNERS
+        i = 0
+        repeat while i < raised:GetSize()
+            if IsTriangle(corners, i)
+                GraphEmitTriangleNode triangle
+                integer k = 0
+                repeat while k < count
+                    triangle:Add(Copy(positions:Get(i + k)))
+                    k = k + 1
+                end
+                k = 0
+                repeat while k < count
+                    triangle:Add(OrDefault(colors:Get(i + k), stages:COLOR_NAME, types:Vector(4), k))
+                    k = k + 1
+                end
+                k = 0
+                repeat while k < count
+                    triangle:Add(OrDefault(coordinates:Get(i + k), stages:TEXTURE_COORDINATES_NAME, types:Vector(2), k))
+                    k = k + 1
+                end
+                block:Add(triangle)
+                i = i + count + 1
+            else
+                block:Add(raised:Get(i))
+                i = i + 1
+            end
+        end
+
+        order = 0
+        mode = NUMBERING
+        i = 0
+        repeat while i < block:GetSize()
+            ShaderNode statement = cast(ShaderNode, block:Get(i))
+            statement:AcceptShader(me)
+            i = i + 1
+        end
+        return block
+    end
+
+    // Corners 0, 1 and 2 emitted in a row, then the end of the strip.
+    private action IsTriangle(Array<integer> corners, integer start) returns boolean
+        integer count = primitives:TRIANGLE_CORNERS
+        if start + count >= corners:GetSize()
+            return false
+        end
+        integer k = 0
+        repeat while k < count
+            if corners:Get(start + k) not= k
+                return false
+            end
+            k = k + 1
+        end
+        return corners:Get(start + count) = STRIP_MARK
+    end
+
+    // Sets that no emit followed stay as statements.
+    private action Flush(Array<ShaderNode> pendingSets, Array<ShaderNode> raised, Array<integer> corners, Array<ShaderNode> positions, Array<ShaderNode> colors, Array<ShaderNode> coordinates)
+        integer i = 0
+        repeat while i < pendingSets:GetSize()
+            raised:Add(Copy(pendingSets:Get(i)))
+            corners:Add(NOT_VERTEX)
+            positions:Add(undefined)
+            colors:Add(undefined)
+            coordinates:Add(undefined)
+            i = i + 1
+        end
+        pendingSets:Empty()
+    end
+
+    // A pass value, unless it only copies the emitted corner's own value.
+    private action Unless(ShaderNode value, text passName, integer corner) returns ShaderNode
+        if value = undefined
+            return undefined
+        end
+        integer saved = mode
+        inputPassName = ""
+        inputPassCorner = -1
+        mode = READING_INPUT_PASS
+        value:AcceptShader(me)
+        mode = saved
+        if inputPassName = passName and corner >= 0 and inputPassCorner = corner
+            return undefined
+        end
+        return value
+    end
+
+    private action OrDefault(ShaderNode value, text passName, ShaderType type, integer corner) returns ShaderNode
+        if value = undefined
+            return factory:InputPass(passName, factory:Integer(corner), type)
+        end
+        return Copy(value)
+    end
+
+    // The number an integer literal holds, or -1 for any other value.
+    private action LiteralOf(ShaderNode node) returns integer
+        integer saved = mode
+        literal = -1
+        mode = READING_LITERAL
+        node:AcceptShader(me)
+        mode = saved
+        return literal
+    end
+
+    private action Classify(ShaderNode statement)
+        found = OTHER
+        foundName = ""
+        mode = RAISING
+        statement:AcceptShader(me)
+    end
+
+    private action SortByOrder(Array<ConceptNode> roots) returns Array<ShaderNode>
+        Array<ShaderNode> sorted
+        Array<integer> orders
+        mode = ORDERING
+        integer i = 0
+        repeat while i < roots:GetSize()
+            ShaderNode root = cast(ShaderNode, roots:Get(i))
+            order = 0
+            root:AcceptShader(me)
+            // After every root with the same or a lower order, so ties keep the graph's order.
+            integer at = sorted:GetSize()
+            repeat while at > 0 and orders:Get(at - 1) > order
+                at = at - 1
+            end
+            sorted:Add(at, root)
+            orders:Add(at, order)
+            i = i + 1
+        end
+        return sorted
+    end
+
+    // A child the root's box left unwired: its default, marked with the box.
+    private action IsDefault(ShaderNode child, ShaderNode root) returns boolean
+        return child:GetOrigin() not= undefined and child:GetOrigin() = root:GetOrigin()
+    end
+
+    private action Detach(ShaderNode node) returns Array<ShaderNode>
+        Array<ShaderNode> parts
+        repeat while not node:IsEmpty()
+            parts:Add(cast(ShaderNode, node:RemoveAt(0)))
+        end
+        return parts
+    end
+
+    private action Vertex(ShaderNode root, ShaderNode position, ShaderNode corner, ShaderNode color, ShaderNode coordinate)
+        SetPass(root, stages:COLOR_NAME, types:Vector(4), color, corner, colorWired)
+        SetPass(root, stages:TEXTURE_COORDINATES_NAME, types:Vector(2), coordinate, corner, coordinatesWired)
+        AddStatement(factory:EmitVertex(position, corner, false), root)
+    end
+
+    private action SetPass(ShaderNode root, text passName, ShaderType type, ShaderNode value, ShaderNode corner, boolean wired)
+        if not IsDefault(value, root)
+            AddStatement(factory:Assign(Mark(factory:PassRead(passName, type), root), value), root)
+        elseif wired
+            ShaderNode copied = Mark(factory:InputPass(passName, CopyWithOrigin(corner), type), root)
+            AddStatement(factory:Assign(Mark(factory:PassRead(passName, type), root), copied), root)
+        end
+    end
+
+    private action AddStatement(ShaderNode statement, ShaderNode root)
+        Mark(statement, root)
+        statements:Add(statement)
+    end
+
+    private action Mark(ShaderNode node, ShaderNode root) returns ShaderNode
+        node:SetOrigin(root:GetOrigin())
+        node:SetOriginPort("")
+        return node
+    end
+
+    private action Copy(ShaderNode node) returns ShaderNode
+        return cast(ShaderNode, node:CopyTree())
+    end
+
+    // A copy whose nodes keep the boxes the originals came from.
+    private action CopyWithOrigin(ShaderNode node) returns ShaderNode
+        ShaderNode copy = Copy(node)
+        Array<ConceptNode> from
+        Array<ConceptNode> into
+        from:Add(node)
+        into:Add(copy)
+        repeat while not from:IsEmpty()
+            ConceptNode original = from:RemoveFromEnd()
+            ConceptNode made = into:RemoveFromEnd()
+            made:SetOrigin(original:GetOrigin())
+            made:SetOriginPort(original:GetOriginPort())
+            integer i = 0
+            repeat while i < original:GetSize()
+                from:Add(original:Get(i))
+                into:Add(made:Get(i))
+                i = i + 1
+            end
+        end
+        return copy
+    end
+
+    /*
+    This action handles every node without a Visit action of its own.
+    */
+    action Visit(ConceptNode node)
+        if mode = LOWERING
+            statements:Add(cast(ShaderNode, node))
+        end
+    end
+
+    action VisitAssign(AssignNode node)
+        if mode not= RAISING
+            Visit(node)
+            return now
+        end
+        foundName = ""
+        foundIndex = undefined
+        mode = TARGETING
+        node:GetTarget():AcceptShader(me)
+        mode = RAISING
+        foundValue = node:GetValue()
+    end
+
+    action VisitPassRead(PassReadNode node)
+        if mode = TARGETING and (node:GetPassName() = stages:COLOR_NAME or node:GetPassName() = stages:TEXTURE_COORDINATES_NAME)
+            found = PASS_SET
+            foundName = node:GetPassName()
+        end
+    end
+
+    action VisitBufferElement(BufferElementNode node)
+        if mode = TARGETING
+            found = BUFFER_WRITE
+            foundName = node:GetBufferName()
+            foundIndex = node:GetIndex()
+        end
+    end
+
+    action VisitIntegerLiteral(IntegerLiteralNode node)
+        if mode = READING_LITERAL
+            literal = node:GetValue()
+        end
+    end
+
+    action VisitInputPass(InputPassNode node)
+        if mode = READING_INPUT_PASS
+            inputPassName = node:GetPassName()
+            inputPassCorner = LiteralOf(node:GetCorner())
+        end
+    end
+
+    action VisitEmitVertex(EmitVertexNode node)
+        if mode = RAISING
+            found = EMIT
+            foundPosition = node:GetPosition()
+            foundCorner = node:GetCorner()
+        else
+            Visit(node)
+        end
+    end
+
+    action VisitEndPrimitive(EndPrimitiveNode node)
+        if mode = RAISING
+            found = STRIP_END
+        else
+            Visit(node)
+        end
+    end
+
+    action VisitGraphWriteBuffer(GraphWriteBufferNode node)
+        if mode = ORDERING
+            order = node:GetOrder()
+        elseif mode = NUMBERING
+            order = order + 1
+            node:SetOrder(order)
+        elseif mode = LOWERING
+            Array<ShaderNode> parts = Detach(node)
+            text bufferName = node:GetBufferName()
+            ShaderNode target = factory:BufferElement(bufferName, parts:Get(0), catalog:GetBufferType(bufferName), catalog:IsBufferWritable(bufferName))
+            AddStatement(factory:Assign(Mark(target, node), parts:Get(1)), node)
+        end
+    end
+
+    action VisitGraphEmitTriangle(GraphEmitTriangleNode node)
+        integer count = primitives:TRIANGLE_CORNERS
+        if mode = ORDERING
+            order = node:GetOrder()
+        elseif mode = NUMBERING
+            order = order + 1
+            node:SetOrder(order)
+        elseif mode = WIRING
+            integer k = 0
+            repeat while k < count
+                if not IsDefault(cast(ShaderNode, node:Get(count + k)), node)
+                    colorWired = true
+                end
+                if not IsDefault(cast(ShaderNode, node:Get(count * 2 + k)), node)
+                    coordinatesWired = true
+                end
+                k = k + 1
+            end
+        elseif mode = LOWERING
+            Array<ShaderNode> parts = Detach(node)
+            integer k = 0
+            repeat while k < count
+                ShaderNode corner = Mark(factory:Integer(k), node)
+                Vertex(node, parts:Get(k), corner, parts:Get(count + k), parts:Get(count * 2 + k))
+                k = k + 1
+            end
+            AddStatement(factory:EndPrimitive(), node)
+        end
+    end
+
+    action VisitGraphEmitVertex(GraphEmitVertexNode node)
+        if mode = ORDERING
+            order = node:GetOrder()
+        elseif mode = NUMBERING
+            order = order + 1
+            node:SetOrder(order)
+        elseif mode = WIRING
+            if not IsDefault(node:GetColor(), node)
+                colorWired = true
+            end
+            if not IsDefault(node:GetTextureCoordinates(), node)
+                coordinatesWired = true
+            end
+        elseif mode = LOWERING
+            Array<ShaderNode> parts = Detach(node)
+            Vertex(node, parts:Get(0), parts:Get(1), parts:Get(2), parts:Get(3))
+        end
+    end
+
+    action VisitGraphEndStrip(GraphEndStripNode node)
+        if mode = ORDERING
+            order = node:GetOrder()
+        elseif mode = NUMBERING
+            order = order + 1
+            node:SetOrder(order)
+        elseif mode = LOWERING
+            AddStatement(factory:EndPrimitive(), node)
+        end
+    end
+end

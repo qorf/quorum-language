@@ -117,15 +117,40 @@ class ConceptGraphRules
     /*
     This action says whether a tree node is the same value as an input's
     default, so converting a tree to a graph can leave that input unwired
-    instead of making a box for it. It is only asked about nodes with no
-    children. By default it returns false, so every child gets a box; a
-    domain overrides it to compare its literals.
-    Attribute: Parameter node A node with no children.
+    instead of making a box for it. It isn't asked about reads of shared
+    values. By default it returns false, so every child gets a box; a
+    domain overrides it to compare its literals, and any children they
+    have.
+    Attribute: Parameter node The node filling the input.
     Attribute: Parameter inputPort The input it fills, which has a default value.
     Attribute: Returns True if the input can be left unwired.
     */
     action IsDefaultValue(ConceptNode node, ConceptPortDescription inputPort) returns boolean
         return false
+    end
+
+    /*
+    This action says why a graph these rules make can't have boxes of a
+    kind, such as a kind that only works in another part of the domain.
+    ConceptGraphReader reports it for each such box it reads. By default
+    every kind can be used.
+    Attribute: Parameter kind The kind.
+    Attribute: Returns "" if the kind can be used, or a sentence saying why not.
+    */
+    action WhyNotUsed(ConceptKind kind) returns text
+        return ""
+    end
+
+    /*
+    This action returns the form of a tree a graph shows, before
+    ConceptTreeToGraph converts it. A domain whose graphs show one box for
+    several statements, such as a root that stands for a group of them,
+    overrides it to make that form. By default it is the tree itself.
+    Attribute: Parameter container The tree: its children are the shared values and roots.
+    Attribute: Returns The tree to convert: the container itself, or a new one.
+    */
+    action PrepareContainer(ConceptNode container) returns ConceptNode
+        return container
     end
 
     /*

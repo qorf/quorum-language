@@ -7,6 +7,13 @@ use Libraries.Game.Graphics.Shaders.Tree.Structure.BlockNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.VariableNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.OutputNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.RawCodeNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.AssignNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.EmitVertexNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.EndPrimitiveNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphWriteBufferNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphEmitTriangleNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphEmitVertexNode
+use Libraries.Game.Graphics.Shaders.Tree.Statements.GraphEndStripNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.VariableReadNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.CallNode
 use Libraries.Game.Graphics.Shaders.Tree.ShaderKindCatalog
@@ -18,9 +25,11 @@ plays in a shader graph: the kind of box it is, the variable it declares or
 reads, the output it sets, or why a graph can't show it. Each kind of node
 answers through its own Visit action, so no code tests a node's class.
 
-A graph shows a stage's Variables and outputs, and the values that feed
-them. A node directly in a block is a statement; any other node is part of
-a value.
+A graph shows a stage's Variables and roots, and the values that feed
+them. The roots are outputs, and in geometry and compute stages the
+graph-only roots, such as GraphEmitTriangleNode, that stand for the Set,
+EmitVertex and EndPrimitive statements a graph turns into. A node directly
+in a block is a statement; any other node is part of a value.
 
 Attribute: Example
 use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderGraphClassifier
@@ -36,6 +45,7 @@ class ShaderGraphClassifier is ShaderVisitorDefault
     ShaderKindCatalog catalog = undefined
     integer stage = 0
     boolean statement = false
+    boolean ordered = false
     text key = ""
     text readName = ""
     text problem = ""
@@ -66,6 +76,7 @@ class ShaderGraphClassifier is ShaderVisitorDefault
         variable = undefined
         outputNode = undefined
         statement = false
+        ordered = false
         ConceptNode above = node:GetParent()
         if above not= undefined
             statement = above is BlockNode
@@ -104,6 +115,16 @@ class ShaderGraphClassifier is ShaderVisitorDefault
     */
     action GetOutput returns OutputNode
         return outputNode
+    end
+
+    /*
+    This action says whether the node is a statement a graph root turns
+    into, a Set, EmitVertex or EndPrimitive at the top of a stage, which
+    ShaderDefinition:AddStatements takes in order.
+    Attribute: Returns True if it is.
+    */
+    action IsOrderedStatement returns boolean
+        return ordered
     end
 
     /*
@@ -147,6 +168,45 @@ class ShaderGraphClassifier is ShaderVisitorDefault
                 key = catalog:OUTPUT_COLOR_KEY
             end
         end
+        if not statement
+            problem = NotAtTop(node)
+        end
+    end
+
+    action VisitAssign(AssignNode node)
+        Visit(node)
+        ordered = statement
+    end
+
+    action VisitEmitVertex(EmitVertexNode node)
+        Visit(node)
+        ordered = statement
+    end
+
+    action VisitEndPrimitive(EndPrimitiveNode node)
+        Visit(node)
+        ordered = statement
+    end
+
+    action VisitGraphWriteBuffer(GraphWriteBufferNode node)
+        Root(node)
+    end
+
+    action VisitGraphEmitTriangle(GraphEmitTriangleNode node)
+        Root(node)
+    end
+
+    action VisitGraphEmitVertex(GraphEmitVertexNode node)
+        Root(node)
+    end
+
+    action VisitGraphEndStrip(GraphEndStripNode node)
+        Root(node)
+    end
+
+    // A graph-only root, shown as its own box at the top of a stage.
+    private action Root(ShaderNode node)
+        key = KeyOf(node)
         if not statement
             problem = NotAtTop(node)
         end
@@ -202,7 +262,7 @@ class ShaderGraphClassifier is ShaderVisitorDefault
     end
 
     private action StatementNotShown(ShaderNode node) returns text
-        return "The statement '" + node:GetLabel() + "' can't be shown as a graph yet: graphs show Variables and outputs, so this stage is shown as code."
+        return "The statement '" + node:GetLabel() + "' can't be shown as a graph yet: graphs show Variables, outputs, and the emits and buffer writes their roots stand for, so this stage is shown as code."
     end
 
     private action NotAtTop(ShaderNode node) returns text

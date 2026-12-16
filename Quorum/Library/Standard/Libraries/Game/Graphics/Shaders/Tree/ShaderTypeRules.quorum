@@ -343,22 +343,27 @@ class ShaderTypeRules is ShaderVisitorDefault
 
     action VisitVector(VectorNode node)
         ShaderType target = node:GetShaderType()
-        if target = undefined or not target:IsVector()
+        if target = undefined or not target:IsAnyVector()
             Fail("Vector needs to know the size of the vector to make.")
             return now
         end
+        // An integer vector is made of integers and integer vectors.
+        boolean integers = target:IsIntegerVector()
         integer count = 0
         integer i = 0
         repeat while i < node:GetSize()
             ShaderType part = Child(node, i)
-            if part = undefined or not part:IsNumberOrVector()
+            if integers and (part = undefined or not (part:IsInteger() or part:IsIntegerVector()))
+                Fail("An integer vector is made of integers and integer vectors, but one of the parts is " + Name(part) + ".")
+                return now
+            elseif not integers and (part = undefined or not part:IsNumberOrVector())
                 Fail("A vector is made of numbers and vectors, but one of the parts is " + Name(part) + ".")
                 return now
             end
             count = count + part:GetSize()
             i = i + 1
         end
-        if node:GetSize() = 1 and Child(node, 0):IsNumber()
+        if node:GetSize() = 1 and (Child(node, 0):IsNumber() or Child(node, 0):IsInteger())
             return now
         end
         if count not= target:GetSize()
