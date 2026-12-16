@@ -1,0 +1,2003 @@
+package Libraries.Data.Formats.Markdown
+
+use Libraries.Data.Formats.IntegerArrayBuilder
+use Libraries.Containers.Array
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Containers.HashTable
+use Libraries.System.File
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.TextEncoding
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.all
+use Libraries.Data.Formats.CharacterTests
+
+/*
+    MarkdownReader reads Markdown, the plain text format that marks
+    headings with number signs, emphasis with stars and lists with
+    hyphens, into a Document. It follows the CommonMark specification,
+    and also reads these GitHub extensions, each of which can be turned
+    off: tables, strikethrough, task lists, links written as plain web
+    addresses, and footnotes.
+
+    Raw HTML in a Markdown file is kept exactly as written, but never read
+    or run as HTML: an HTML block becomes a RawMarkupBlock, and HTML inside
+    a line becomes RawMarkup. Other writers show it as code or text,
+    escaped, so documents stay safe to show and always give the same
+    result; MarkdownWriter writes it back unchanged. Each place this
+    happens is reported by GetProblems.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Markdown.MarkdownReader
+    use Libraries.Data.Documents.Document
+
+    MarkdownReader reader
+    Document document = reader:Read("# Hello" + reader:GetLineFeed() + "Some *rich* text.")
+    output document:ToDebugText()
+*/
+class MarkdownReader is DocumentReader
+    BinaryConstants binaryConstants
+    /*
+        The lines of the file and the position on the current line.
+    */
+    Array<text> sourceLines
+    text line = ""
+    integer lineLength = 0
+    integer lineNumber = 0
+    integer offset = 0
+    integer column = 0
+    integer nextNonspace = 0
+    integer nextNonspaceColumn = 0
+    integer indent = 0
+    boolean indented = false
+    boolean blank = false
+    boolean partiallyConsumedTab = false
+
+    /*
+        The tree of blocks being built.
+    */
+    MarkdownBlock root = undefined
+    MarkdownBlock tip = undefined
+    MarkdownBlock oldTip = undefined
+    MarkdownBlock lastMatchedContainer = undefined
+    boolean allClosed = true
+
+    HashTable<text, MarkdownLinkReference> references
+    ProblemList problems
+
+    /*
+        For keeping each top-level block's source lines (AttachSources).
+    */
+    IntegerArrayBuilder definitionStarts
+    IntegerArrayBuilder topStarts
+    Array<DocumentNode> topNodes
+    Array<boolean> topHasNode
+    /*
+        What kind of line range an event in AttachSources is.
+    */
+    constant integer RANGE_BLOCK = 0
+    constant integer RANGE_EXTRA = 1
+    constant integer RANGE_SKIPPED = 2
+    MarkdownInlineParser inlineParser
+
+    boolean tablesEnabled = true
+    boolean strikeThroughEnabled = true
+    boolean taskListsEnabled = true
+    boolean autolinksEnabled = true
+    boolean footnotesEnabled = true
+
+    RichTextConstants constants
+    CharacterTests characters
+
+    /*
+        From the CommonMark 0.31.2 specification. Four spaces of indent
+        start an indented code block, so blocks that may be indented allow
+        at most three.
+    */
+    constant integer CODE_INDENT = 4
+    /*
+        A footnote's later paragraphs are indented four spaces (GitHub
+        Flavored Markdown).
+    */
+    constant integer FOOTNOTE_INDENT = 4
+    /*
+        Tabs stop every four columns.
+    */
+    constant integer TAB_STOP = 4
+    /*
+        A thematic break has three or more marks, and a code fence three
+        or more backticks or tildes.
+    */
+    constant integer THEMATIC_BREAK_MARKS = 3
+    constant integer FENCE_MINIMUM = 3
+    /*
+        A setext heading underlined with = is level 1; with -, level 2.
+    */
+    constant integer EQUALS_UNDERLINE_LEVEL = 1
+    constant integer DASH_UNDERLINE_LEVEL = 2
+    /*
+        A footnote definition starts with an opening square bracket and a
+        caret, 2 characters, and a task list item with a 3-character box
+        and a space.
+    */
+    constant integer FOOTNOTE_PREFIX_SIZE = 2
+    constant integer TASK_MARKER_SIZE = 4
+    /*
+        An ordered list item's number has at most nine digits.
+    */
+    constant integer LIST_NUMBER_DIGITS = 9
+
+    /*
+        What Continue returns: the open block goes on with this line, it
+        doesn't, or the line ended it and nothing more is needed.
+    */
+    constant integer BLOCK_CONTINUES = 0
+    constant integer BLOCK_ENDS = 1
+    constant integer LINE_FINISHED = 2
+
+    /*
+        What the Try actions return: no block starts here, a container
+        (block quote, list item, footnote) started, or a leaf block started
+        and the rest of the line belongs to it.
+    */
+    constant integer NO_START = 0
+    constant integer CONTAINER_STARTED = 1
+    constant integer LEAF_STARTED = 2
+
+    /*
+        The seven kinds of HTML block, in the specification's order
+        (section 4.6). The first five end at a closing text; the last two
+        end at a blank line.
+    */
+    constant integer HTML_NONE = 0
+    constant integer HTML_RAW_TEXT = 1
+    constant integer HTML_COMMENT = 2
+    constant integer HTML_PROCESSING_INSTRUCTION = 3
+    constant integer HTML_DECLARATION = 4
+    constant integer HTML_CHARACTER_DATA = 5
+    constant integer HTML_BLOCK_TAG = 6
+    constant integer HTML_OTHER_TAG = 7
+    text lineFeed = ""
+    text tab = ""
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+        tab = tab:GetTab()
+    end
+
+    /*
+        Returns a line feed, the character that ends a line, to build
+        Markdown text in a program.
+
+        Attribute: Returns A line feed.
+    */
+    action GetLineFeed returns text
+        return lineFeed
+    end
+
+    /*
+        Turns GitHub-style tables on or off. They are on by default.
+
+        Attribute: Parameter value Whether to read tables.
+    */
+    action SetTablesEnabled(boolean value)
+        tablesEnabled = value
+    end
+
+    /*
+        Turns strikethrough, text between two tildes on each side, on or
+        off. It is on by default; when off, tildes are read as plain text.
+
+        Attribute: Parameter value Whether to read strikethrough.
+        Attribute: Example
+        use Libraries.Data.Formats.Markdown.MarkdownReader
+        use Libraries.Data.Documents.Document
+
+        MarkdownReader reader
+        reader:SetStrikeThroughEnabled(false)
+        Document document = reader:Read("Keep ~~these~~ tildes.")
+        output document:ToDebugText()
+    */
+    action SetStrikeThroughEnabled(boolean value)
+        strikeThroughEnabled = value
+    end
+
+    /*
+        Turns task lists, list items that start with [ ] or [x], on or off.
+        They are on by default; when off, the box is read as text.
+
+        Attribute: Parameter value Whether to read task lists.
+        Attribute: Example
+        use Libraries.Data.Formats.Markdown.MarkdownReader
+        use Libraries.Data.Documents.Document
+
+        MarkdownReader reader
+        reader:SetTaskListsEnabled(false)
+        Document document = reader:Read("- [x] Not a task")
+        output document:ToDebugText()
+    */
+    action SetTaskListsEnabled(boolean value)
+        taskListsEnabled = value
+    end
+
+    /*
+        Turns links written as plain web addresses, such as
+        https://quorumlanguage.com, on or off. They are on by default.
+
+        Attribute: Parameter value Whether to read plain web addresses as links.
+        Attribute: Example
+        use Libraries.Data.Formats.Markdown.MarkdownReader
+        use Libraries.Data.Documents.Document
+
+        MarkdownReader reader
+        reader:SetAutolinksEnabled(false)
+        Document document = reader:Read("Visit https://quorumlanguage.com today.")
+        output document:ToDebugText()
+    */
+    action SetAutolinksEnabled(boolean value)
+        autolinksEnabled = value
+    end
+
+    /*
+        Turns footnotes on or off: references, a caret and a label in square
+        brackets, and their definitions, the same followed by a colon. They
+        are on by default.
+
+        Attribute: Parameter value Whether to read footnotes.
+        Attribute: Example
+        use Libraries.Data.Formats.Markdown.MarkdownReader
+        use Libraries.Data.Documents.Document
+
+        MarkdownReader reader
+        reader:SetFootnotesEnabled(false)
+        Document document = reader:Read("A note.[^1]")
+        output document:ToDebugText()
+    */
+    action SetFootnotesEnabled(boolean value)
+        footnotesEnabled = value
+    end
+
+    /*
+        Returns what the last Read could not handle fully, such as raw HTML.
+
+        Attribute: Returns The problems, in the order found.
+    */
+    action GetProblems returns Array<DocumentProblem>
+        return problems:GetProblems()
+    end
+
+    /*
+        Reads a Markdown file.
+
+        Attribute: Parameter file The file.
+        Attribute: Returns The document.
+    */
+    action Read(File file) returns Document
+        return Read(file:Read())
+    end
+
+    /*
+        Reads the bytes of a Markdown file, in UTF-8.
+
+        Attribute: Parameter bytes The file's bytes.
+        Attribute: Returns The document.
+    */
+    action Read(ByteArray bytes) returns Document
+        TextEncoding encoding
+        return Read(encoding:FromUtf8(bytes))
+    end
+
+    /*
+        Reads Markdown text.
+
+        Attribute: Parameter markdown The Markdown.
+        Attribute: Returns The document.
+    */
+    action Read(text markdown) returns Document
+        problems:Empty()
+        references:Empty()
+        inlineParser:SetReader(me)
+        inlineParser:SetReferences(references)
+        inlineParser:SetStrikeThroughEnabled(strikeThroughEnabled)
+        inlineParser:SetAutolinksEnabled(autolinksEnabled)
+        inlineParser:SetFootnotesEnabled(footnotesEnabled)
+
+        SplitLines(markdown)
+        definitionStarts:Empty()
+        topStarts:Empty()
+        topNodes:Empty()
+        topHasNode:Empty()
+        MarkdownBlock document
+        document:SetKind(document:DOCUMENT)
+        root = document
+        tip = document
+        oldTip = document
+        lastMatchedContainer = document
+        allClosed = true
+        lineNumber = 0
+
+        integer i = 0
+        repeat while i < sourceLines:GetSize()
+            IncorporateLine(sourceLines:Get(i))
+            i = i + 1
+        end
+        repeat while tip not= undefined
+            Finalize(tip)
+        end
+        Document result = Convert(root)
+        AttachSources(result)
+        text carriageReturn = lineFeed:GetCarriageReturn()
+        if markdown:Contains(carriageReturn + lineFeed)
+            result:SetLineEnding(carriageReturn + lineFeed)
+        else
+            result:SetLineEnding(lineFeed)
+        end
+        result:SetSourceFormat(constants:SOURCE_MARKDOWN)
+        result:SetSourceText(markdown, result:ToDebugText())
+        return result
+    end
+
+    /*
+        Gives each top-level block the source lines it was read from, with
+        the blank lines after it, so MarkdownWriter can write an unedited
+        block back exactly. Lines between blocks that make no block of their
+        own, such as link reference definitions, go with the block before
+        them and are kept even if it is edited. Footnote definitions are
+        written again at the end, so their lines aren't kept.
+
+        Attribute: Parameter document The document whose blocks get their
+        source lines.
+    */
+    private action AttachSources(Document document)
+        IntegerArrayBuilder starts
+        IntegerArrayBuilder kinds
+        IntegerArrayBuilder owners
+        integer i = 0
+        repeat while i < topStarts:GetSize()
+            integer kind = RANGE_SKIPPED
+            if topHasNode:Get(i)
+                kind = RANGE_BLOCK
+            end
+            AddRange(starts, kinds, owners, topStarts:Get(i), kind, i)
+            i = i + 1
+        end
+        i = 0
+        repeat while i < definitionStarts:GetSize()
+            AddRange(starts, kinds, owners, definitionStarts:Get(i), RANGE_EXTRA, -1)
+            i = i + 1
+        end
+        if starts:IsEmpty()
+            document:SetLeadingSource(SourceLines(1, sourceLines:GetSize()))
+            return now
+        end
+        text leading = SourceLines(1, starts:Get(0) - 1)
+        DocumentNode current = undefined
+        text currentText = ""
+        text currentKept = ""
+        i = 0
+        repeat while i < starts:GetSize()
+            integer last = sourceLines:GetSize()
+            if i + 1 < starts:GetSize()
+                last = starts:Get(i + 1) - 1
+            end
+            text range = SourceLines(starts:Get(i), last)
+            integer kind = kinds:Get(i)
+            if kind = RANGE_BLOCK
+                if current not= undefined
+                    current:SetSource(currentText, currentKept)
+                end
+                current = topNodes:Get(owners:Get(i))
+                currentText = range
+                currentKept = ""
+            elseif kind = RANGE_EXTRA
+                if current = undefined
+                    leading = leading + range
+                else
+                    currentText = currentText + range
+                    currentKept = currentKept + range
+                end
+            end
+            i = i + 1
+        end
+        if current not= undefined
+            current:SetSource(currentText, currentKept)
+        end
+        document:SetLeadingSource(leading)
+    end
+
+    /*
+        Adds a line range to the lists, kept in order of starting line.
+
+        Attribute: Parameter starts The first line of each range, in order.
+        Attribute: Parameter kinds The kind of each range: RANGE_BLOCK,
+        RANGE_EXTRA or RANGE_SKIPPED.
+        Attribute: Parameter owners For each block range, the block's place
+        among the top-level blocks; -1 for other ranges.
+        Attribute: Parameter start The new range's first line.
+        Attribute: Parameter kind The new range's kind.
+        Attribute: Parameter owner The new range's block place, or -1.
+    */
+    private action AddRange(IntegerArrayBuilder starts, IntegerArrayBuilder kinds, IntegerArrayBuilder owners, integer start, integer kind, integer owner)
+        integer place = starts:GetSize()
+        repeat while place > 0 and starts:Get(place - 1) > start
+            place = place - 1
+        end
+        starts:Add(place, start)
+        kinds:Add(place, kind)
+        owners:Add(place, owner)
+    end
+
+    /*
+        Source lines first to last (counting from 1), each with a line feed.
+
+        Attribute: Parameter first The first line, counting from 1.
+        Attribute: Parameter last The last line. Lines outside the source
+        are skipped.
+        Attribute: Returns The lines, each followed by a line feed.
+    */
+    private action SourceLines(integer first, integer last) returns text
+        TextBuilder builder
+        integer i = first
+        repeat while i <= last
+            if i >= 1 and i <= sourceLines:GetSize()
+                builder:Append(sourceLines:Get(i - 1))
+                builder:Append(lineFeed)
+            end
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Records a problem found while reading. The inline parser uses this;
+        people reading Markdown don't.
+
+        Attribute: Parameter message What happened.
+    */
+    action AddProblem(text message)
+        if lineNumber > 0
+            problems:Add(message, "line " + lineNumber)
+        else
+            problems:Add(message)
+        end
+    end
+
+    /*
+        Splits Markdown into source lines. Carriage return and line feed
+        pairs, and lone carriage returns, become line feeds first, and NUL
+        characters become the replacement character, as CommonMark asks. A
+        last line without a line feed is kept.
+
+        Attribute: Parameter markdown The Markdown text.
+    */
+    private action SplitLines(text markdown)
+        sourceLines:Empty()
+        text carriageReturn = lineFeed:GetCarriageReturn()
+        text normalized = markdown:Replace(carriageReturn + lineFeed, lineFeed)
+        normalized = normalized:Replace(carriageReturn, lineFeed)
+        text nul = lineFeed:GetUnicodeValue(0)
+        if normalized:Contains(nul)
+            normalized = normalized:Replace(nul, lineFeed:GetUnicodeValue(constants:CODE_REPLACEMENT_CHARACTER))
+        end
+        integer start = 0
+        integer size = normalized:GetSize()
+        integer i = 0
+        repeat while i < size
+            if normalized:GetUnicodeInteger(i) = constants:CODE_LINE_FEED
+                sourceLines:Add(normalized:GetSubtext(start, i))
+                start = i + 1
+            end
+            i = i + 1
+        end
+        if start < size
+            sourceLines:Add(normalized:GetSubtext(start, size))
+        end
+    end
+
+    /* ----- Reading position ----- */
+
+    /*
+        Returns the character code at a position in the current line, or -1
+        past its end.
+
+        Attribute: Parameter position The position.
+        Attribute: Returns The character code, or -1.
+    */
+    private action Peek(integer position) returns integer
+        if position < lineLength
+            return line:GetUnicodeInteger(position)
+        end
+        return -1
+    end
+
+    /*
+        Finds the first character at or after the offset that isn't a space
+        or tab, and sets nextNonspace and nextNonspaceColumn to it. A tab
+        counts as the columns up to the next tab stop, every 4 columns.
+
+        Also sets indent, how many columns that character is past the
+        current column; indented, whether that is enough for indented code;
+        and blank, whether the rest of the line is only spaces and tabs.
+    */
+    private action FindNextNonspace
+        integer i = offset
+        integer columns = column
+        boolean searching = true
+        repeat while searching and i < lineLength
+            integer code = line:GetUnicodeInteger(i)
+            if code = constants:CODE_SPACE
+                i = i + 1
+                columns = columns + 1
+            elseif code = constants:CODE_TAB
+                i = i + 1
+                columns = columns + (TAB_STOP - columns mod TAB_STOP)
+            else
+                searching = false
+            end
+        end
+        blank = searching
+        nextNonspace = i
+        nextNonspaceColumn = columns
+        indent = nextNonspaceColumn - column
+        indented = indent >= CODE_INDENT
+    end
+
+    /*
+        Moves the offset and column to the character FindNextNonspace found.
+    */
+    private action AdvanceNextNonspace
+        offset = nextNonspace
+        column = nextNonspaceColumn
+        partiallyConsumedTab = false
+    end
+
+    /*
+        Moves forward along the current line. Counting in columns, a tab may
+        be only partly used up; partiallyConsumedTab records that, so
+        AddLine can give back the rest of the tab as spaces.
+
+        Attribute: Parameter count How far to move.
+        Attribute: Parameter columns True to count in columns, false to
+        count in characters.
+    */
+    private action AdvanceOffset(integer count, boolean columns)
+        integer remaining = count
+        repeat while remaining > 0 and offset < lineLength
+            integer code = line:GetUnicodeInteger(offset)
+            if code = constants:CODE_TAB
+                integer charactersToTab = TAB_STOP - (column mod TAB_STOP)
+                if columns
+                    partiallyConsumedTab = charactersToTab > remaining
+                    integer advance = charactersToTab
+                    if remaining < advance
+                        advance = remaining
+                    end
+                    column = column + advance
+                    if not partiallyConsumedTab
+                        offset = offset + 1
+                    end
+                    remaining = remaining - advance
+                else
+                    partiallyConsumedTab = false
+                    column = column + charactersToTab
+                    offset = offset + 1
+                    remaining = remaining - 1
+                end
+            else
+                partiallyConsumedTab = false
+                offset = offset + 1
+                column = column + 1
+                remaining = remaining - 1
+            end
+        end
+    end
+
+    /*
+        Adds the rest of the current line to the block at the tip. If a tab
+        was partly used up, its columns that are left are added as spaces
+        first.
+    */
+    private action AddLine
+        text prefix = ""
+        if partiallyConsumedTab
+            offset = offset + 1
+            integer charactersToTab = TAB_STOP - (column mod TAB_STOP)
+            integer i = 0
+            repeat while i < charactersToTab
+                prefix = prefix + " "
+                i = i + 1
+            end
+        end
+        text rest = ""
+        if offset < lineLength
+            rest = line:GetSubtext(offset)
+        end
+        tip:GetLines():Add(prefix + rest)
+    end
+
+    /*
+        Returns the current line from its first character at or after the
+        offset that isn't a space or tab.
+
+        Attribute: Returns The rest of the line, or empty text if there is
+        none.
+    */
+    private action RestOfLine returns text
+        if nextNonspace >= lineLength
+            return ""
+        end
+        return line:GetSubtext(nextNonspace)
+    end
+
+    /* ----- The block tree ----- */
+
+    /*
+        Adds a new open block of a kind as a child of the tip, and makes it
+        the tip. Open blocks that can't hold that kind are closed first.
+
+        Attribute: Parameter kind The kind of block, from MarkdownBlock.
+        Attribute: Returns The new block.
+    */
+    private action AddChild(integer kind) returns MarkdownBlock
+        repeat while not tip:CanContain(kind)
+            Finalize(tip)
+        end
+        MarkdownBlock block
+        block:SetKind(kind)
+        block:SetStartLine(lineNumber)
+        tip:AddChild(block)
+        tip = block
+        return block
+    end
+
+    /*
+        Closes the blocks that were open before this line and that the line
+        didn't continue, from the old tip up to the last block it did
+        continue. Does nothing if they are already closed.
+    */
+    private action CloseUnmatchedBlocks
+        if not allClosed
+            repeat while oldTip not= lastMatchedContainer
+                MarkdownBlock above = oldTip:GetParentBlock()
+                Finalize(oldTip)
+                oldTip = above
+            end
+            allClosed = true
+        end
+    end
+
+    /*
+        Adds one line of Markdown to the block tree, following the parsing
+        strategy in the appendix of the CommonMark specification.
+
+        First the open blocks the line continues are matched, from the root
+        down. Then the line is checked for new blocks, such as quotes,
+        headings, code, HTML, tables and lists. Last, what is left of the
+        line is added: to a paragraph as a lazy continuation line, which
+        continues it without the markers of the blocks around it, to the
+        open block that takes lines, or as a new paragraph. Blocks the line
+        didn't continue are closed, and blank lines are recorded so lists
+        can tell whether they are tight.
+
+        Attribute: Parameter value The line, without its line feed.
+    */
+    private action IncorporateLine(text value)
+        line = value
+        lineLength = value:GetSize()
+        lineNumber = lineNumber + 1
+        offset = 0
+        column = 0
+        blank = false
+        partiallyConsumedTab = false
+        boolean allMatched = true
+
+        MarkdownBlock container = root
+        oldTip = tip
+
+        boolean matching = true
+        repeat while matching
+            MarkdownBlock last = container:GetLastChild()
+            if last = undefined or not last:IsOpen()
+                matching = false
+            else
+                container = last
+                FindNextNonspace()
+                integer result = Continue(container)
+                if result = BLOCK_ENDS
+                    container = container:GetParentBlock()
+                    allMatched = false
+                    matching = false
+                elseif result = LINE_FINISHED
+                    return now
+                end
+            end
+        end
+
+        allClosed = (container = oldTip)
+        lastMatchedContainer = container
+
+        boolean matchedLeaf = container:TakesRawLines()
+        repeat while not matchedLeaf
+            FindNextNonspace()
+            if not indented and not MaybeSpecial(Peek(nextNonspace))
+                AdvanceNextNonspace()
+                matchedLeaf = true
+            else
+                integer started = TryStarts(container)
+                if started = NO_START
+                    AdvanceNextNonspace()
+                    matchedLeaf = true
+                else
+                    container = tip
+                    if started = LEAF_STARTED
+                        matchedLeaf = true
+                    end
+                end
+            end
+        end
+
+        if not allClosed and not blank and tip:GetKind() = tip:PARAGRAPH
+            /*
+                A lazy continuation line of a paragraph.
+            */
+            AddLine()
+        else
+            CloseUnmatchedBlocks()
+            if blank
+                MarkdownBlock last = container:GetLastChild()
+                if last not= undefined
+                    last:SetLastLineBlank(true)
+                end
+            end
+            integer kind = container:GetKind()
+            boolean lastLineBlank = blank
+            if kind = container:BLOCK_QUOTE or kind = container:FENCED_CODE
+                lastLineBlank = false
+            elseif kind = container:ITEM and not container:HasChildren() and container:GetStartLine() = lineNumber
+                lastLineBlank = false
+            end
+            MarkdownBlock walker = container
+            repeat while walker not= undefined
+                walker:SetLastLineBlank(lastLineBlank)
+                walker = walker:GetParentBlock()
+            end
+
+            if kind = container:PARAGRAPH or container:TakesRawLines() or kind = container:TABLE
+                AddLine()
+                if kind = container:HTML and container:GetHtmlType() >= HTML_RAW_TEXT and container:GetHtmlType() <= HTML_CHARACTER_DATA
+                    if HtmlBlockEnds(container:GetHtmlType(), line:GetSubtext(offset))
+                        Finalize(container)
+                    end
+                end
+            elseif offset < lineLength and not blank
+                AddChild(root:PARAGRAPH)
+                AdvanceNextNonspace()
+                AddLine()
+            end
+        end
+    end
+
+    /*
+        Returns whether a character may start a block other than a
+        paragraph. Lines starting with any other character, and not
+        indented, are added without looking for new blocks.
+
+        Attribute: Parameter code The character code.
+        Attribute: Returns True if a block other than a paragraph may start
+        with it.
+    */
+    private action MaybeSpecial(integer code) returns boolean
+        if code = constants:CODE_HASH or code = constants:CODE_BACKTICK or code = constants:CODE_TILDE or code = constants:CODE_STAR or code = constants:CODE_PLUS
+            return true
+        end
+        if code = constants:CODE_UNDERSCORE or code = constants:CODE_EQUALS or code = constants:CODE_LESS or code = constants:CODE_GREATER or code = constants:CODE_MINUS
+            return true
+        end
+        if code = constants:CODE_PIPE or code = constants:CODE_OPEN_BRACKET or code = constants:CODE_COLON
+            return true
+        end
+        return code >= constants:CODE_ZERO and code <= constants:CODE_NINE
+    end
+
+    /*
+        Returns 0 if the block goes on, 1 if it doesn't, and 2 if the line
+        ended the block and nothing else is needed.
+
+        Attribute: Parameter container The open block.
+        Attribute: Returns BLOCK_CONTINUES, BLOCK_ENDS or LINE_FINISHED.
+    */
+    private action Continue(MarkdownBlock container) returns integer
+        integer kind = container:GetKind()
+        if kind = container:BLOCK_QUOTE
+            if not indented and Peek(nextNonspace) = constants:CODE_GREATER
+                AdvanceNextNonspace()
+                AdvanceOffset(1, false)
+                if characters:IsSpaceOrTab(Peek(offset))
+                    AdvanceOffset(1, true)
+                end
+                return BLOCK_CONTINUES
+            end
+            return BLOCK_ENDS
+        elseif kind = container:ITEM
+            if blank
+                if not container:HasChildren()
+                    return BLOCK_ENDS
+                end
+                AdvanceNextNonspace()
+                return BLOCK_CONTINUES
+            elseif indent >= container:GetMarkerOffset() + container:GetPadding()
+                AdvanceOffset(container:GetMarkerOffset() + container:GetPadding(), true)
+                return BLOCK_CONTINUES
+            end
+            return BLOCK_ENDS
+        elseif kind = container:FOOTNOTE
+            if blank
+                if not container:HasChildren()
+                    return BLOCK_ENDS
+                end
+                AdvanceNextNonspace()
+                return BLOCK_CONTINUES
+            elseif indent >= FOOTNOTE_INDENT
+                AdvanceOffset(FOOTNOTE_INDENT, true)
+                return BLOCK_CONTINUES
+            end
+            return BLOCK_ENDS
+        elseif kind = container:HEADING or kind = container:THEMATIC_BREAK
+            return BLOCK_ENDS
+        elseif kind = container:FENCED_CODE
+            if indent < CODE_INDENT and Peek(nextNonspace) = container:GetFenceCharacter()
+                integer fence = CountRun(nextNonspace, container:GetFenceCharacter())
+                if fence >= container:GetFenceLength() and IsBlankFrom(nextNonspace + fence)
+                    Finalize(container)
+                    return LINE_FINISHED
+                end
+            end
+            integer i = container:GetFenceOffset()
+            repeat while i > 0 and characters:IsSpaceOrTab(Peek(offset))
+                AdvanceOffset(1, true)
+                i = i - 1
+            end
+            return BLOCK_CONTINUES
+        elseif kind = container:INDENTED_CODE
+            if indent >= CODE_INDENT
+                AdvanceOffset(CODE_INDENT, true)
+            elseif blank
+                AdvanceNextNonspace()
+            else
+                return BLOCK_ENDS
+            end
+            return BLOCK_CONTINUES
+        elseif kind = container:HTML
+            if blank and (container:GetHtmlType() = HTML_BLOCK_TAG or container:GetHtmlType() = HTML_OTHER_TAG)
+                return BLOCK_ENDS
+            end
+            return BLOCK_CONTINUES
+        elseif kind = container:PARAGRAPH or kind = container:TABLE
+            if blank
+                return BLOCK_ENDS
+            end
+            return BLOCK_CONTINUES
+        end
+        return BLOCK_CONTINUES
+    end
+
+    /*
+        Returns how many times a character repeats in the current line,
+        starting at a position.
+
+        Attribute: Parameter position The position.
+        Attribute: Parameter code The character code.
+        Attribute: Returns The length of the run.
+    */
+    private action CountRun(integer position, integer code) returns integer
+        integer count = 0
+        repeat while Peek(position + count) = code
+            count = count + 1
+        end
+        return count
+    end
+
+    /*
+        Returns whether the current line holds only spaces and tabs from a
+        position to its end.
+
+        Attribute: Parameter position The position.
+        Attribute: Returns True if the rest of the line is blank.
+    */
+    private action IsBlankFrom(integer position) returns boolean
+        integer i = position
+        repeat while i < lineLength
+            if not characters:IsSpaceOrTab(line:GetUnicodeInteger(i))
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        Returns 0 if no block starts here, 1 if a container started, and 2
+        if a leaf block started.
+
+        Attribute: Parameter container The deepest open block the line
+        continued.
+        Attribute: Returns NO_START, CONTAINER_STARTED or LEAF_STARTED.
+    */
+    private action TryStarts(MarkdownBlock container) returns integer
+        integer first = Peek(nextNonspace)
+        if not indented
+            if first = constants:CODE_GREATER
+                AdvanceNextNonspace()
+                AdvanceOffset(1, false)
+                if characters:IsSpaceOrTab(Peek(offset))
+                    AdvanceOffset(1, true)
+                end
+                CloseUnmatchedBlocks()
+                AddChild(root:BLOCK_QUOTE)
+                return CONTAINER_STARTED
+            end
+            if first = constants:CODE_HASH
+                integer result = TryHeading()
+                if result not= NO_START
+                    return result
+                end
+            end
+            if first = constants:CODE_BACKTICK or first = constants:CODE_TILDE
+                integer result = TryFence()
+                if result not= NO_START
+                    return result
+                end
+            end
+            if first = constants:CODE_LESS
+                integer result = TryHtmlBlock(container)
+                if result not= NO_START
+                    return result
+                end
+            end
+            if tablesEnabled and container:GetKind() = container:PARAGRAPH
+                integer result = TryTable(container)
+                if result not= NO_START
+                    return result
+                end
+            end
+            if container:GetKind() = container:PARAGRAPH and (first = constants:CODE_EQUALS or first = constants:CODE_MINUS)
+                integer result = TrySetextHeading(container)
+                if result not= NO_START
+                    return result
+                end
+            end
+            if first = constants:CODE_STAR or first = constants:CODE_MINUS or first = constants:CODE_UNDERSCORE
+                if IsThematicBreak()
+                    CloseUnmatchedBlocks()
+                    AddChild(root:THEMATIC_BREAK)
+                    AdvanceOffset(lineLength - offset, false)
+                    return LEAF_STARTED
+                end
+            end
+            if footnotesEnabled and first = constants:CODE_OPEN_BRACKET and Peek(nextNonspace + 1) = constants:CODE_CARET
+                integer result = TryFootnote()
+                if result not= NO_START
+                    return result
+                end
+            end
+        end
+        if not indented or container:GetKind() = container:LIST
+            integer result = TryListItem(container)
+            if result not= NO_START
+                return result
+            end
+        end
+        if indented and tip:GetKind() not= tip:PARAGRAPH and not blank
+            AdvanceOffset(CODE_INDENT, true)
+            CloseUnmatchedBlocks()
+            AddChild(root:INDENTED_CODE)
+            return LEAF_STARTED
+        end
+        return NO_START
+    end
+
+    /*
+        Tries to start a heading marked with 1 to 6 number signs, followed
+        by a space, a tab or the end of the line. The heading's text is the
+        rest of the line, without a closing run of number signs.
+
+        Attribute: Returns NO_START or LEAF_STARTED.
+    */
+    private action TryHeading returns integer
+        integer level = CountRun(nextNonspace, constants:CODE_HASH)
+        if level < constants:MINIMUM_HEADING_LEVEL or level > constants:MAXIMUM_HEADING_LEVEL
+            return NO_START
+        end
+        integer after = Peek(nextNonspace + level)
+        if after not= -1 and not characters:IsSpaceOrTab(after)
+            return NO_START
+        end
+        AdvanceNextNonspace()
+        AdvanceOffset(level, false)
+        CloseUnmatchedBlocks()
+        MarkdownBlock heading = AddChild(root:HEADING)
+        heading:SetLevel(level)
+        text content = ""
+        if offset < lineLength
+            content = line:GetSubtext(offset)
+        end
+        heading:SetContent(RemoveClosingHashes(content))
+        AdvanceOffset(lineLength - offset, false)
+        return LEAF_STARTED
+    end
+
+    /*
+        Removes the spaces and tabs around a heading's text, and a closing
+        run of number signs if it stands alone: it is the whole text, or a
+        space or tab comes before it.
+
+        Attribute: Parameter content The text after the opening number
+        signs.
+        Attribute: Returns The heading's text.
+    */
+    private action RemoveClosingHashes(text content) returns text
+        /*
+            Trim the end, then remove a closing run of # if it stands alone.
+        */
+        integer finish = content:GetSize()
+        repeat while finish > 0 and characters:IsSpaceOrTab(content:GetUnicodeInteger(finish - 1))
+            finish = finish - 1
+        end
+        integer hashes = finish
+        repeat while hashes > 0 and content:GetUnicodeInteger(hashes - 1) = constants:CODE_HASH
+            hashes = hashes - 1
+        end
+        if hashes < finish
+            if hashes = 0
+                finish = 0
+            elseif characters:IsSpaceOrTab(content:GetUnicodeInteger(hashes - 1))
+                finish = hashes
+            end
+        end
+        integer start = 0
+        repeat while start < finish and characters:IsSpaceOrTab(content:GetUnicodeInteger(start))
+            start = start + 1
+        end
+        repeat while finish > start and characters:IsSpaceOrTab(content:GetUnicodeInteger(finish - 1))
+            finish = finish - 1
+        end
+        return content:GetSubtext(start, finish)
+    end
+
+    /*
+        Tries to start a fenced code block: a line starting with at least 3
+        backticks or 3 tildes. A backtick fence can't have backticks after
+        it on the line. The rest of the line is added as the block's first
+        line, and Finalize later makes it the info string, which names the
+        code's language.
+
+        Attribute: Returns NO_START or LEAF_STARTED.
+    */
+    private action TryFence returns integer
+        integer fenceCharacter = Peek(nextNonspace)
+        integer length = CountRun(nextNonspace, fenceCharacter)
+        if length < FENCE_MINIMUM
+            return NO_START
+        end
+        if fenceCharacter = constants:CODE_BACKTICK
+            integer i = nextNonspace + length
+            repeat while i < lineLength
+                if line:GetUnicodeInteger(i) = constants:CODE_BACKTICK
+                    return NO_START
+                end
+                i = i + 1
+            end
+        end
+        CloseUnmatchedBlocks()
+        MarkdownBlock code = AddChild(root:FENCED_CODE)
+        code:SetFenceCharacter(fenceCharacter)
+        code:SetFenceLength(length)
+        code:SetFenceOffset(indent)
+        AdvanceNextNonspace()
+        AdvanceOffset(length, false)
+        return LEAF_STARTED
+    end
+
+    /*
+        Returns whether the current line is a thematic break, the Markdown
+        divider: 3 or more of the same star, dash or underscore, with only
+        spaces and tabs between and after them.
+
+        Attribute: Returns True if the line is a divider.
+    */
+    private action IsThematicBreak returns boolean
+        integer marker = Peek(nextNonspace)
+        integer count = 0
+        integer i = nextNonspace
+        repeat while i < lineLength
+            integer code = line:GetUnicodeInteger(i)
+            if code = marker
+                count = count + 1
+            elseif not characters:IsSpaceOrTab(code)
+                return false
+            end
+            i = i + 1
+        end
+        return count >= THEMATIC_BREAK_MARKS
+    end
+
+    /*
+        Tries to make a paragraph a heading underlined by a line of equals
+        signs, for level 1, or dashes, for level 2. Only spaces and tabs may
+        follow the underline. Link reference definitions at the start of the
+        paragraph are removed first, and if nothing is left there is no
+        heading.
+
+        Attribute: Parameter container The paragraph.
+        Attribute: Returns NO_START or LEAF_STARTED.
+    */
+    private action TrySetextHeading(MarkdownBlock container) returns integer
+        integer marker = Peek(nextNonspace)
+        integer length = CountRun(nextNonspace, marker)
+        if not IsBlankFrom(nextNonspace + length)
+            return NO_START
+        end
+        CloseUnmatchedBlocks()
+        text content = JoinLines(container:GetLines())
+        content = RemoveReferenceDefinitions(content)
+        if content:Trim():IsEmpty()
+            return NO_START
+        end
+        MarkdownBlock heading
+        heading:SetKind(heading:HEADING)
+        heading:SetStartLine(container:GetStartLine())
+        if marker = constants:CODE_EQUALS
+            heading:SetLevel(EQUALS_UNDERLINE_LEVEL)
+        else
+            heading:SetLevel(DASH_UNDERLINE_LEVEL)
+        end
+        heading:SetContent(content)
+        MarkdownBlock above = container:GetParentBlock()
+        Array<MarkdownBlock> siblings = above:GetChildren()
+        integer place = siblings:GetFirstLocation(container)
+        siblings:Set(place, heading)
+        heading:SetParentBlock(above)
+        tip = heading
+        AdvanceOffset(lineLength - offset, false)
+        return LEAF_STARTED
+    end
+
+    /*
+        Tries to start a list item: a star, plus sign or dash, or a number
+        of up to 9 digits followed by a period or closing parenthesis, and
+        then a space, a tab or the end of the line. An item that would
+        interrupt a paragraph can't be empty, and if it is numbered it must
+        start at 1.
+
+        The item's padding, how many columns its content is indented, is the
+        width of the marker plus the spaces after it. If there are more than
+        4 columns of spaces, or none, or the item is empty, the padding is
+        the width plus one. A new list starts unless the open list uses the
+        same kind of marker.
+
+        Attribute: Parameter container The deepest open block the line
+        continued.
+        Attribute: Returns NO_START or CONTAINER_STARTED.
+    */
+    private action TryListItem(MarkdownBlock container) returns integer
+        if indent >= CODE_INDENT
+            return NO_START
+        end
+        integer first = Peek(nextNonspace)
+        boolean ordered = false
+        integer bullet = 0
+        integer delimiter = 0
+        integer start = 1
+        integer markerLength = 0
+        if first = constants:CODE_STAR or first = constants:CODE_PLUS or first = constants:CODE_MINUS
+            bullet = first
+            markerLength = 1
+        elseif first >= constants:CODE_ZERO and first <= constants:CODE_NINE
+            integer digits = 0
+            integer value = 0
+            repeat while digits <= LIST_NUMBER_DIGITS and characters:IsDigit(Peek(nextNonspace + digits))
+                value = value * binaryConstants:DECIMAL_BASE + characters:GetDigitValue(Peek(nextNonspace + digits))
+                digits = digits + 1
+            end
+            if digits > LIST_NUMBER_DIGITS
+                return NO_START
+            end
+            integer after = Peek(nextNonspace + digits)
+            if after not= constants:CODE_DOT and after not= constants:CODE_CLOSE_PAREN
+                return NO_START
+            end
+            if container:GetKind() = container:PARAGRAPH and value not= 1
+                return NO_START
+            end
+            ordered = true
+            delimiter = after
+            start = value
+            markerLength = digits + 1
+        else
+            return NO_START
+        end
+
+        integer next = Peek(nextNonspace + markerLength)
+        if next not= -1 and not characters:IsSpaceOrTab(next)
+            return NO_START
+        end
+        if container:GetKind() = container:PARAGRAPH and IsBlankFrom(nextNonspace + markerLength)
+            return NO_START
+        end
+
+        integer markerOffset = indent
+        AdvanceNextNonspace()
+        AdvanceOffset(markerLength, true)
+        integer spacesStartColumn = column
+        integer spacesStartOffset = offset
+        boolean going = true
+        repeat while going
+            AdvanceOffset(1, true)
+            next = Peek(offset)
+            going = column - spacesStartColumn < CODE_INDENT + 1 and characters:IsSpaceOrTab(next)
+        end
+        boolean blankItem = (Peek(offset) = -1)
+        integer spacesAfterMarker = column - spacesStartColumn
+        integer padding = 0
+        if spacesAfterMarker > CODE_INDENT or spacesAfterMarker < 1 or blankItem
+            padding = markerLength + 1
+            column = spacesStartColumn
+            offset = spacesStartOffset
+            partiallyConsumedTab = false
+            if characters:IsSpaceOrTab(Peek(offset))
+                AdvanceOffset(1, true)
+            end
+        else
+            padding = markerLength + spacesAfterMarker
+        end
+
+        CloseUnmatchedBlocks()
+        boolean matches = false
+        if tip:GetKind() = tip:LIST
+            matches = (tip:IsOrdered() = ordered) and (tip:GetBulletCharacter() = bullet) and (tip:GetDelimiter() = delimiter)
+        end
+        if not matches
+            MarkdownBlock list = AddChild(root:LIST)
+            list:SetOrdered(ordered)
+            list:SetBulletCharacter(bullet)
+            list:SetDelimiter(delimiter)
+            list:SetStart(start)
+        end
+        MarkdownBlock item = AddChild(root:ITEM)
+        item:SetMarkerOffset(markerOffset)
+        item:SetPadding(padding)
+        return CONTAINER_STARTED
+    end
+
+    /*
+        Tries to start a footnote definition: a square bracket, a caret, a
+        label without spaces, tabs or brackets, a closing square bracket and
+        a colon. The label is given to the inline parser too, so references
+        to it become footnote references.
+
+        Attribute: Returns NO_START or CONTAINER_STARTED.
+    */
+    private action TryFootnote returns integer
+        integer i = nextNonspace + FOOTNOTE_PREFIX_SIZE
+        repeat while i < lineLength and line:GetUnicodeInteger(i) not= constants:CODE_CLOSE_BRACKET
+            integer code = line:GetUnicodeInteger(i)
+            if code = constants:CODE_SPACE or code = constants:CODE_TAB or code = constants:CODE_OPEN_BRACKET
+                return NO_START
+            end
+            i = i + 1
+        end
+        if i >= lineLength or i = nextNonspace + FOOTNOTE_PREFIX_SIZE or Peek(i + 1) not= constants:CODE_COLON
+            return NO_START
+        end
+        text label = line:GetSubtext(nextNonspace + FOOTNOTE_PREFIX_SIZE, i)
+        CloseUnmatchedBlocks()
+        MarkdownBlock footnote = AddChild(root:FOOTNOTE)
+        footnote:SetLabel(label)
+        inlineParser:AddFootnoteLabel(label)
+        AdvanceNextNonspace()
+        AdvanceOffset(i + 2 - offset, false)
+        repeat while characters:IsSpaceOrTab(Peek(offset))
+            AdvanceOffset(1, true)
+        end
+        return CONTAINER_STARTED
+    end
+
+    /* ----- Tables ----- */
+
+    /*
+        Tries to start a table whose header row is the last line of a
+        paragraph. The current line must be a delimiter row with as many
+        cells as the header row, and a table of one column needs a pipe in
+        it. The header line is taken out of the paragraph, and the paragraph
+        is closed, or removed if nothing is left in it.
+
+        Attribute: Parameter container The paragraph.
+        Attribute: Returns NO_START or LEAF_STARTED.
+    */
+    private action TryTable(MarkdownBlock container) returns integer
+        text rest = RestOfLine()
+        if not rest:Contains("|") and not rest:Contains(":")
+            return NO_START
+        end
+        Array<integer> alignments = ParseDelimiterRow(rest)
+        if alignments = undefined
+            return NO_START
+        end
+        Array<text> containerLines = container:GetLines()
+        if containerLines:IsEmpty()
+            return NO_START
+        end
+        text headerLine = containerLines:Get(containerLines:GetSize() - 1)
+        Array<text> headerCells = SplitRow(headerLine)
+        if headerCells:GetSize() not= alignments:GetSize()
+            return NO_START
+        end
+        if alignments:GetSize() = 1 and not rest:Contains("|")
+            return NO_START
+        end
+        CloseUnmatchedBlocks()
+        containerLines:RemoveAt(containerLines:GetSize() - 1)
+        MarkdownBlock above = container:GetParentBlock()
+        if containerLines:IsEmpty()
+            above:RemoveChild(container)
+            tip = above
+        else
+            Finalize(container)
+        end
+        MarkdownBlock table = AddChild(root:TABLE)
+        /*
+            The table starts at its header row, the line before this one.
+        */
+        table:SetStartLine(lineNumber - 1)
+        table:SetHeaderCells(headerCells)
+        table:SetAlignments(alignments)
+        AdvanceOffset(lineLength - offset, false)
+        return LEAF_STARTED
+    end
+
+    /*
+        Reads a table's delimiter row, the line under the header row. Each
+        cell must be one or more dashes, with an optional colon at either
+        end: a colon on the left aligns the column left, on the right aligns
+        it right, and on both centers it.
+
+        Attribute: Parameter value The row's text.
+        Attribute: Returns The alignment of each column, from
+        RichTextConstants, or undefined if the row isn't a delimiter row.
+    */
+    private action ParseDelimiterRow(text value) returns Array<integer>
+        Array<text> cells = SplitRow(value)
+        if cells:IsEmpty()
+            return undefined
+        end
+        Array<integer> alignments
+        integer i = 0
+        repeat while i < cells:GetSize()
+            text cell = cells:Get(i)
+            cell = cell:Trim()
+            integer size = cell:GetSize()
+            if size = 0
+                return undefined
+            end
+            boolean left = cell:GetUnicodeInteger(0) = constants:CODE_COLON
+            boolean right = cell:GetUnicodeInteger(size - 1) = constants:CODE_COLON
+            integer start = 0
+            integer finish = size
+            if left
+                start = 1
+            end
+            if right and finish > start
+                finish = finish - 1
+            end
+            if finish <= start
+                return undefined
+            end
+            integer k = start
+            repeat while k < finish
+                if cell:GetUnicodeInteger(k) not= constants:CODE_MINUS
+                    return undefined
+                end
+                k = k + 1
+            end
+            if left and right
+                alignments:Add(constants:ALIGN_CENTER)
+            elseif left
+                alignments:Add(constants:ALIGN_LEFT)
+            elseif right
+                alignments:Add(constants:ALIGN_RIGHT)
+            else
+                alignments:Add(constants:ALIGN_NONE)
+            end
+            i = i + 1
+        end
+        return alignments
+    end
+
+    /*
+        Splits a table row into cells at each pipe that isn't escaped with
+        a backslash. A pipe at the start or end of the row is dropped.
+        MarkdownReader uses this; people reading Markdown don't.
+
+        Attribute: Parameter row The row's text.
+        Attribute: Returns The cells' texts, not yet trimmed.
+    */
+    action SplitRow(text row) returns Array<text>
+        Array<text> cells
+        text trimmed = row:Trim()
+        integer size = trimmed:GetSize()
+        integer start = 0
+        if size > 0 and trimmed:GetUnicodeInteger(0) = constants:CODE_PIPE
+            start = 1
+        end
+        integer finish = size
+        if finish > start and trimmed:GetUnicodeInteger(finish - 1) = constants:CODE_PIPE
+            if finish < 2 or trimmed:GetUnicodeInteger(finish - 2) not= constants:CODE_BACKSLASH
+                finish = finish - 1
+            end
+        end
+        TextBuilder cell
+        integer i = start
+        repeat while i < finish
+            integer code = trimmed:GetUnicodeInteger(i)
+            if code = constants:CODE_BACKSLASH and i + 1 < finish and trimmed:GetUnicodeInteger(i + 1) = constants:CODE_PIPE
+                cell:Append("|")
+                i = i + 2
+            elseif code = constants:CODE_PIPE
+                cells:Add(cell:ToText())
+                TextBuilder fresh
+                cell = fresh
+                i = i + 1
+            else
+                cell:Append(trimmed:GetSubtext(i, i + 1))
+                i = i + 1
+            end
+        end
+        cells:Add(cell:ToText())
+        return cells
+    end
+
+    /* ----- HTML blocks ----- */
+
+    /*
+        Tries to start an HTML block, one of the 7 kinds CommonMark
+        recognizes by how the line starts: a script, pre, style or textarea
+        tag; a comment; a processing instruction; a CDATA section; a
+        declaration; a tag for a known block element; or any other complete
+        tag alone on a line, which can't interrupt a paragraph. The block is
+        kept as code rather than passed on as HTML, and a problem is
+        reported.
+
+        Attribute: Parameter container The deepest open block the line
+        continued.
+        Attribute: Returns NO_START or LEAF_STARTED.
+    */
+    private action TryHtmlBlock(MarkdownBlock container) returns integer
+        text rest = RestOfLine()
+        text lower = rest:ToLowerCase()
+        integer type = HTML_NONE
+        if StartsWithTag(lower, "<script") or StartsWithTag(lower, "<pre") or StartsWithTag(lower, "<style") or StartsWithTag(lower, "<textarea")
+            type = HTML_RAW_TEXT
+        elseif lower:StartsWith("<!--")
+            type = HTML_COMMENT
+        elseif lower:StartsWith("<?")
+            type = HTML_PROCESSING_INSTRUCTION
+        elseif lower:StartsWith("<![cdata[")
+            type = HTML_CHARACTER_DATA
+        elseif lower:GetSize() > 2 and lower:StartsWith("<!") and characters:IsAsciiLetter(lower:GetUnicodeInteger(2))
+            type = HTML_DECLARATION
+        elseif IsBlockTagStart(lower)
+            type = HTML_BLOCK_TAG
+        elseif container:GetKind() not= container:PARAGRAPH and IsCompleteTagLine(rest)
+            type = HTML_OTHER_TAG
+        end
+        if type = HTML_NONE
+            return NO_START
+        end
+        CloseUnmatchedBlocks()
+        MarkdownBlock html = AddChild(root:HTML)
+        html:SetHtmlType(type)
+        AddProblem("Raw HTML was kept as a code block instead of being passed on.")
+        return LEAF_STARTED
+    end
+
+    /*
+        Returns whether a line starts with a tag's angle bracket and name,
+        followed by a space, a tab, a closing angle bracket or the end of
+        the line.
+
+        Attribute: Parameter lower The line, in lower case.
+        Attribute: Parameter tagStart The angle bracket and the tag's name.
+        Attribute: Returns True if the line starts with the tag.
+    */
+    private action StartsWithTag(text lower, text tagStart) returns boolean
+        if not lower:StartsWith(tagStart)
+            return false
+        end
+        if lower:GetSize() = tagStart:GetSize()
+            return true
+        end
+        integer after = lower:GetUnicodeInteger(tagStart:GetSize())
+        return after = constants:CODE_SPACE or after = constants:CODE_TAB or after = constants:CODE_GREATER
+    end
+
+    /*
+        Returns whether a line starts with an opening or closing tag for one
+        of the block elements CommonMark lists, such as div, p or table. The
+        name must be followed by a space, a tab, a closing angle bracket, a
+        slash and a closing angle bracket, or the end of the line.
+
+        Attribute: Parameter lower The line, in lower case.
+        Attribute: Returns True if the line starts with such a tag.
+    */
+    private action IsBlockTagStart(text lower) returns boolean
+        integer start = 1
+        if lower:GetSize() > 1 and lower:GetUnicodeInteger(1) = constants:CODE_SLASH
+            start = 2
+        end
+        integer finish = start
+        repeat while finish < lower:GetSize() and (characters:IsAsciiLetter(lower:GetUnicodeInteger(finish)) or (lower:GetUnicodeInteger(finish) >= constants:CODE_ZERO and lower:GetUnicodeInteger(finish) <= constants:CODE_NINE))
+            finish = finish + 1
+        end
+        if finish = start
+            return false
+        end
+        if finish < lower:GetSize()
+            integer after = lower:GetUnicodeInteger(finish)
+            boolean closes = after = constants:CODE_GREATER or after = constants:CODE_SPACE or after = constants:CODE_TAB
+            if not closes and after = constants:CODE_SLASH and finish + 1 < lower:GetSize() and lower:GetUnicodeInteger(finish + 1) = constants:CODE_GREATER
+                closes = true
+            end
+            if not closes
+                return false
+            end
+        end
+        text name = lower:GetSubtext(start, finish)
+        text names = ",address,article,aside,base,basefont,blockquote,body,caption,center,col,colgroup,dd,details,dialog,dir,div,dl,dt,fieldset,figcaption,figure,footer,form,frame,frameset,h1,h2,h3,h4,h5,h6,head,header,hr,html,iframe,legend,li,link,main,menu,menuitem,nav,noframes,ol,optgroup,option,p,param,search,section,summary,table,tbody,td,tfoot,th,thead,title,tr,track,ul,"
+        return names:Contains("," + name + ",")
+    end
+
+    /*
+        Returns whether a line holds one complete opening or closing tag,
+        with nothing after it but white space.
+
+        Attribute: Parameter rest The line, from its first character that
+        isn't a space or tab.
+        Attribute: Returns True if the line is one complete tag.
+    */
+    private action IsCompleteTagLine(text rest) returns boolean
+        MarkdownWebTagFinder matcher
+        integer finish = matcher:MatchTag(rest, 0)
+        if finish < 0
+            return false
+        end
+        return rest:GetSubtext(finish):Trim():IsEmpty()
+    end
+
+    /*
+        Returns whether a line ends an HTML block of one of the first 5
+        kinds, which end at the line holding their closing text, such as a
+        closing script tag or the end of a comment. The other kinds end at a
+        blank line.
+
+        Attribute: Parameter type The kind of HTML block, one of the HTML_
+        constants.
+        Attribute: Parameter value The line.
+        Attribute: Returns True if the line ends the block.
+    */
+    private action HtmlBlockEnds(integer type, text value) returns boolean
+        text lower = value:ToLowerCase()
+        if type = HTML_RAW_TEXT
+            return lower:Contains("</script>") or lower:Contains("</pre>") or lower:Contains("</style>") or lower:Contains("</textarea>")
+        elseif type = HTML_COMMENT
+            return lower:Contains("-->")
+        elseif type = HTML_PROCESSING_INSTRUCTION
+            return lower:Contains("?>")
+        elseif type = HTML_DECLARATION
+            return lower:Contains(">")
+        elseif type = HTML_CHARACTER_DATA
+            return lower:Contains("]]>")
+        end
+        return false
+    end
+
+    /* ----- Finishing blocks ----- */
+
+    /*
+        Joins lines into one text, with a line feed between each two.
+
+        Attribute: Parameter values The lines.
+        Attribute: Returns The joined text.
+    */
+    private action JoinLines(Array<text> values) returns text
+        TextBuilder builder
+        integer i = 0
+        repeat while i < values:GetSize()
+            if i > 0
+                builder:Append(lineFeed)
+            end
+            builder:Append(values:Get(i))
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Reads the link reference definitions at the start of a paragraph's
+        text and removes them. The inline parser records each one.
+
+        Attribute: Parameter content The paragraph's text.
+        Attribute: Returns The text after the definitions.
+    */
+    private action RemoveReferenceDefinitions(text content) returns text
+        text remaining = content
+        boolean going = true
+        repeat while going
+            if remaining:IsEmpty() or remaining:GetUnicodeInteger(0) not= constants:CODE_OPEN_BRACKET
+                going = false
+            else
+                integer consumed = inlineParser:ParseReference(remaining)
+                if consumed = 0
+                    going = false
+                else
+                    remaining = remaining:GetSubtext(consumed)
+                end
+            end
+        end
+        return remaining
+    end
+
+    /*
+        Closes a block and makes its parent the tip. A paragraph's link
+        reference definitions are read and removed; a paragraph that held
+        only definitions is removed, and if it was at the top level its
+        start line is kept so AttachSources can keep its lines. A fenced
+        code block's first line becomes its info string. Blank lines at the
+        end of indented code are removed, and a list records whether it is
+        tight.
+
+        Attribute: Parameter block The block to close.
+    */
+    private action Finalize(MarkdownBlock block)
+        MarkdownBlock above = block:GetParentBlock()
+        block:SetOpen(false)
+        integer kind = block:GetKind()
+        if kind = block:PARAGRAPH
+            text content = JoinLines(block:GetLines())
+            text remaining = RemoveReferenceDefinitions(content)
+            block:GetLines():Empty()
+            if remaining:Trim():IsEmpty()
+                if above not= undefined
+                    if above = root
+                        definitionStarts:Add(block:GetStartLine())
+                    end
+                    above:RemoveChild(block)
+                end
+            else
+                block:SetContent(remaining)
+            end
+        elseif kind = block:FENCED_CODE
+            Array<text> codeLines = block:GetLines()
+            if not codeLines:IsEmpty()
+                text info = codeLines:RemoveAt(0)
+                block:SetInfo(inlineParser:Unescape(info:Trim()))
+            end
+        elseif kind = block:INDENTED_CODE
+            Array<text> codeLines = block:GetLines()
+            repeat while not codeLines:IsEmpty() and IsBlankText(codeLines:Get(codeLines:GetSize() - 1))
+                codeLines:RemoveAt(codeLines:GetSize() - 1)
+            end
+        elseif kind = block:LIST
+            block:SetTight(IsTight(block))
+        end
+        tip = above
+    end
+
+    /*
+        Returns whether a text is empty or only white space.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns True if the text is blank.
+    */
+    private action IsBlankText(text value) returns boolean
+        return value:Trim():IsEmpty()
+    end
+
+    /*
+        Returns whether a block ends with a blank line, looking into the
+        last child of lists and list items. Each block is looked into only
+        once.
+
+        Attribute: Parameter start The block.
+        Attribute: Returns True if it ends with a blank line.
+    */
+    private action EndsWithBlankLine(MarkdownBlock start) returns boolean
+        MarkdownBlock block = start
+        repeat while block not= undefined
+            if block:IsLastLineBlank()
+                return true
+            end
+            integer kind = block:GetKind()
+            if not block:IsLastLineChecked() and (kind = block:LIST or kind = block:ITEM)
+                block:SetLastLineChecked(true)
+                block = block:GetLastChild()
+            else
+                block:SetLastLineChecked(true)
+                return false
+            end
+        end
+        return false
+    end
+
+    /*
+        Returns whether a list is tight: no blank line comes between its
+        items, or between the blocks inside an item. A blank line at the end
+        of the list doesn't count.
+
+        Attribute: Parameter list The list.
+        Attribute: Returns True if the list is tight.
+    */
+    private action IsTight(MarkdownBlock list) returns boolean
+        Array<MarkdownBlock> items = list:GetChildren()
+        integer i = 0
+        repeat while i < items:GetSize()
+            MarkdownBlock item = items:Get(i)
+            boolean hasNext = i < items:GetSize() - 1
+            if EndsWithBlankLine(item) and hasNext
+                return false
+            end
+            Array<MarkdownBlock> parts = item:GetChildren()
+            integer k = 0
+            repeat while k < parts:GetSize()
+                MarkdownBlock part = parts:Get(k)
+                boolean partHasNext = k < parts:GetSize() - 1
+                if EndsWithBlankLine(part) and (hasNext or partHasNext)
+                    return false
+                end
+                k = k + 1
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /* ----- Turning blocks into a Document ----- */
+
+    /*
+        Turns the block tree into a Document. Footnote definitions found
+        anywhere are added at the end, and the document's title is set from
+        its headings.
+
+        Attribute: Parameter block The root block.
+        Attribute: Returns The document.
+    */
+    private action Convert(MarkdownBlock block) returns Document
+        Document document
+        Array<MarkdownBlock> footnotes
+        ConvertChildren(block, document, footnotes)
+        integer i = 0
+        repeat while i < footnotes:GetSize()
+            MarkdownBlock footnote = footnotes:Get(i)
+            FootnoteDefinition definition
+            definition:SetLabel(footnote:GetLabel())
+            Array<MarkdownBlock> unused
+            ConvertChildren(footnote, definition, unused)
+            document:Add(definition)
+            i = i + 1
+        end
+        document:SetTitleFromHeading()
+        return document
+    end
+
+    /*
+        Converts a block's children and adds them to a node. Footnote
+        definitions are collected instead, to be added at the end of the
+        document. For the root block, each child's start line and node are
+        also recorded for AttachSources.
+
+        Attribute: Parameter block The block whose children are converted.
+        Attribute: Parameter target The node to add them to.
+        Attribute: Parameter footnotes Where footnote definitions are
+        collected.
+    */
+    private action ConvertChildren(MarkdownBlock block, DocumentNode target, Array<MarkdownBlock> footnotes)
+        Array<MarkdownBlock> parts = block:GetChildren()
+        integer i = 0
+        repeat while i < parts:GetSize()
+            MarkdownBlock part = parts:Get(i)
+            DocumentNode node = undefined
+            if part:GetKind() = part:FOOTNOTE
+                footnotes:Add(part)
+            else
+                node = ConvertBlock(part, footnotes)
+                if node not= undefined
+                    target:Add(node)
+                end
+            end
+            if block = root
+                topStarts:Add(part:GetStartLine())
+                topNodes:Add(node)
+                topHasNode:Add(node not= undefined)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Converts one block to a document node. Paragraphs and headings have
+        their text read by the inline parser, and containers have their
+        children converted. HTML blocks become a RawMarkupBlock kept as
+        written, code blocks take the first word of their info string as
+        their language, and dividers and tables become a Divider and a
+        Table.
+
+        Attribute: Parameter block The block.
+        Attribute: Parameter footnotes Where footnote definitions inside it
+        are collected.
+        Attribute: Returns The node, or undefined for a kind of block it
+        doesn't convert.
+    */
+    private action ConvertBlock(MarkdownBlock block, Array<MarkdownBlock> footnotes) returns DocumentNode
+        integer kind = block:GetKind()
+        if kind = block:PARAGRAPH
+            Paragraph paragraph
+            inlineParser:Parse(block:GetContent(), paragraph)
+            return paragraph
+        elseif kind = block:HEADING
+            Heading heading
+            heading:SetLevel(block:GetLevel())
+            inlineParser:Parse(block:GetContent(), heading)
+            return heading
+        elseif kind = block:BLOCK_QUOTE
+            BlockQuote quote
+            ConvertChildren(block, quote, footnotes)
+            return quote
+        elseif kind = block:LIST
+            DocumentNode list = undefined
+            if block:IsOrdered()
+                NumberedList numbered
+                numbered:SetStart(block:GetStart())
+                numbered:SetTight(block:IsTight())
+                list = numbered
+            else
+                BulletList bullets
+                bullets:SetTight(block:IsTight())
+                list = bullets
+            end
+            ConvertChildren(block, list, footnotes)
+            return list
+        elseif kind = block:ITEM
+            ListItem item
+            ConvertChildren(block, item, footnotes)
+            if taskListsEnabled
+                MarkTask(item)
+            end
+            return item
+        elseif kind = block:HTML
+            /*
+                Kept as written, never read as Markdown or run as HTML.
+            */
+            RawMarkupBlock markup
+            if not block:GetLines():IsEmpty()
+                markup:SetValue(JoinLines(block:GetLines()) + lineFeed)
+            end
+            markup:SetLanguage("html")
+            return markup
+        elseif kind = block:FENCED_CODE or kind = block:INDENTED_CODE
+            CodeBlock code
+            text value = ""
+            if not block:GetLines():IsEmpty()
+                value = JoinLines(block:GetLines()) + lineFeed
+            end
+            code:SetValue(value)
+            if kind = block:FENCED_CODE
+                text info = block:GetInfo()
+                integer space = info:IndexOf(" ")
+                if space >= 0
+                    info = info:GetSubtext(0, space)
+                end
+                code:SetLanguage(info)
+            end
+            return code
+        elseif kind = block:THEMATIC_BREAK
+            Divider divider
+            return divider
+        elseif kind = block:TABLE
+            return ConvertTable(block)
+        end
+        return undefined
+    end
+
+    /*
+        Makes a list item a task if its first paragraph starts with a task
+        marker: a space or the letter x, in either case, inside square
+        brackets, then a space or tab. A space means not done and an x means
+        done. The marker is removed from the text.
+
+        Attribute: Parameter item The list item.
+    */
+    private action MarkTask(ListItem item)
+        if item:GetChildCount() = 0
+            return now
+        end
+        DocumentNode first = item:GetChild(0)
+        if not (first is Paragraph) or first:GetChildCount() = 0
+            return now
+        end
+        DocumentNode words = first:GetChild(0)
+        if not (words is PlainText)
+            return now
+        end
+        PlainText plain = cast(PlainText, words)
+        text value = plain:GetValue()
+        if value:GetSize() < TASK_MARKER_SIZE or value:GetUnicodeInteger(0) not= constants:CODE_OPEN_BRACKET or value:GetUnicodeInteger(2) not= constants:CODE_CLOSE_BRACKET
+            return now
+        end
+        integer after = value:GetUnicodeInteger(TASK_MARKER_SIZE - 1)
+        if after not= constants:CODE_SPACE and after not= constants:CODE_TAB
+            return now
+        end
+        integer mark = value:GetUnicodeInteger(1)
+        if mark = constants:CODE_SPACE
+            item:SetTaskState(constants:TASK_NOT_DONE)
+        elseif mark = constants:CODE_LOWER_X or mark = constants:CODE_UPPER_X
+            item:SetTaskState(constants:TASK_DONE)
+        else
+            return now
+        end
+        plain:SetValue(value:GetSubtext(TASK_MARKER_SIZE))
+    end
+
+    /*
+        Converts a table block to a Table: a header row from the header
+        cells, then a row for each line that isn't blank.
+
+        Attribute: Parameter block The table block.
+        Attribute: Returns The Table.
+    */
+    private action ConvertTable(MarkdownBlock block) returns DocumentNode
+        Table table
+        Array<integer> alignments = block:GetAlignments()
+        TableRow header
+        header:SetHeader(true)
+        AddCells(header, block:GetHeaderCells(), alignments, true)
+        table:Add(header)
+        Array<text> rows = block:GetLines()
+        integer i = 0
+        repeat while i < rows:GetSize()
+            text rowText = rows:Get(i)
+            if not rowText:Trim():IsEmpty()
+                TableRow row
+                AddCells(row, SplitRow(rowText), alignments, false)
+                table:Add(row)
+            end
+            i = i + 1
+        end
+        return table
+    end
+
+    /*
+        Adds a cell to a row for each column. Each cell holds a paragraph
+        whose text the inline parser reads. Cells past the last column are
+        dropped, and missing cells are left empty.
+
+        Attribute: Parameter row The row.
+        Attribute: Parameter cells The cells' texts.
+        Attribute: Parameter alignments The alignment of each column.
+        Attribute: Parameter header True for the header row.
+    */
+    private action AddCells(TableRow row, Array<text> cells, Array<integer> alignments, boolean header)
+        integer i = 0
+        repeat while i < alignments:GetSize()
+            TableCell cell
+            cell:SetHeader(header)
+            cell:SetAlignment(alignments:Get(i))
+            Paragraph paragraph
+            if i < cells:GetSize()
+                text value = cells:Get(i)
+                inlineParser:Parse(value:Trim(), paragraph)
+            end
+            cell:Add(paragraph)
+            row:Add(cell)
+            i = i + 1
+        end
+    end
+end

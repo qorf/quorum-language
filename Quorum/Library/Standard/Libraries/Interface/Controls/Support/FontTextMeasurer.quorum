@@ -1,0 +1,241 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Game.Graphics.Font
+use Libraries.Game.Graphics.Glyph
+use Libraries.Game.GameStateManager
+use Libraries.Game.Graphics.Fonts.FontManager
+use Libraries.Game.Graphics.Fonts.FontFileReader
+use Libraries.System.File
+
+/*
+    FontTextMeasurer measures text with the fonts the game engine draws
+    with. Bold and italic come from the regular font's family, named as
+    FontFaceNames lists: for FiraSans-Regular they are FiraSans-Bold,
+    FiraSans-Italic and FiraSans-BoldItalic; for Arial, Arial Bold and so
+    on. When a variation isn't installed, the regular font is used. Sizes
+    are in pixels.
+
+    Advances come from the font file's own tables (hmtx, read with the
+    standard library's FontFileReader), scaled exactly to the size, as a
+    PDF writer measures them, so the screen and a PDF break lines in the
+    same places. A font file that can't be read, or a character the file
+    has no glyph for, is measured with the glyph the game engine draws.
+    The ascent and descent come from the game engine's font.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Support.FontTextMeasurer
+
+    FontTextMeasurer measurer
+    measurer:SetFontNames("FiraSans-Regular", "FiraMono-Regular")
+*/
+class FontTextMeasurer is TextMeasurer, FontFileChooser
+    HashTable<text, Font> fonts
+    HashTable<text, number> advances
+    HashTable<text, FontFileReader> fontFiles
+    HashTable<text, boolean> fontFilesTried
+    FontFaceNames faceNames
+    text regularName = ""
+    text monospaceName = ""
+
+    /*
+        Sets the fonts used for ordinary text and for code.
+
+        Attribute: Parameter regular The name of the regular font.
+        Attribute: Parameter monospace The name of the monospace font.
+    */
+    action SetFontNames(text regular, text monospace)
+        regularName = regular
+        monospaceName = monospace
+        fonts:Empty()
+        advances:Empty()
+        fontFiles:Empty()
+        fontFilesTried:Empty()
+    end
+
+    /*
+        Returns the loaded font for a layout font, loading it the first time.
+
+        Attribute: Parameter spec The layout font.
+        Attribute: Returns The font.
+    */
+    action GetFont(TextLayoutFont spec) returns Font
+        text key = spec:GetKey()
+        if fonts:HasKey(key)
+            return fonts:GetValue(key)
+        end
+        text chosen = ChosenName(spec)
+        Font font
+        integer pixels = cast(integer, spec:GetSize() + 0.5)
+        if pixels < 1
+            pixels = 1
+        end
+        font:SetSize(pixels)
+        font:LoadFont(chosen)
+        fonts:Add(key, font)
+        return font
+    end
+
+    /*
+        Returns the name of the font a layout font is drawn with: its family
+        if that is installed, else the regular or monospace font, in the
+        bold, italic or bold italic face the layout font asks for.
+
+        Attribute: Parameter spec The layout font.
+        Attribute: Returns The font's name.
+    */
+    private action ChosenName(TextLayoutFont spec) returns text
+        text base = regularName
+        if spec:IsMonospace() and not monospaceName:IsEmpty()
+            base = monospaceName
+        end
+        if not spec:GetFamily():IsEmpty() and not spec:IsMonospace()
+            Font probe
+            if probe:IsFontAvailable(spec:GetFamily())
+                base = spec:GetFamily()
+            end
+        end
+        return Variation(base, spec:IsBold(), spec:IsItalic())
+    end
+
+    /*
+        Returns the font file a layout font is drawn with, read the first
+        time it is asked for.
+
+        Attribute: Parameter spec The layout font.
+        Attribute: Returns A reader that has read the font file, or
+        undefined if the file isn't found or can't be read.
+    */
+    action GetFontFile(TextLayoutFont spec) returns FontFileReader
+        /*
+            Files are kept by font name, so each is read once for all sizes.
+        */
+        text key = ChosenName(spec)
+        if fontFilesTried:HasKey(key)
+            if fontFiles:HasKey(key)
+                return fontFiles:GetValue(key)
+            end
+            return undefined
+        end
+        fontFilesTried:Add(key, true)
+        GameStateManager manager
+        FontManager fontManager = manager:GetFontManager()
+        File file = fontManager:FindFontFile(key)
+        if file = undefined
+            return undefined
+        end
+        FontFileReader reader
+        if not reader:Read(file)
+            return undefined
+        end
+        fontFiles:Add(key, reader)
+        return reader
+    end
+
+    /*
+        Returns the font file that draws a character: the layout font's own
+        file, since the screen has no fallback font.
+
+        Attribute: Parameter code The character's Unicode code point.
+        Attribute: Parameter spec The layout font.
+        Attribute: Returns A reader that has read the font file, or
+        undefined.
+    */
+    action GetFontFileFor(integer code, TextLayoutFont spec) returns FontFileReader
+        return GetFontFile(spec)
+    end
+
+    /*
+        Finds the name of the bold, italic, or bold italic face of a font
+        family: the first name FontFaceNames lists that is installed. If
+        none is, it returns the base name.
+
+        Attribute: Parameter base The font's name.
+        Attribute: Parameter bold True for a bold face.
+        Attribute: Parameter italic True for an italic face.
+        Attribute: Returns The name of the face to load.
+    */
+    private action Variation(text base, boolean bold, boolean italic) returns text
+        if not bold and not italic
+            return base
+        end
+        Font probe
+        Array<text> candidates = faceNames:GetFaceNames(base, bold, italic)
+        integer i = 0
+        repeat while i < candidates:GetSize()
+            if probe:IsFontAvailable(candidates:Get(i))
+                return candidates:Get(i)
+            end
+            i = i + 1
+        end
+        return base
+    end
+
+    /*
+        Returns how far a character moves the pen, from the font file's
+        advance for its glyph, scaled to the layout font's size. A font file
+        that can't be read, or a character it has no glyph for, uses the
+        game engine's glyph, and a character that has none measures 0. The
+        answer is kept, so each character is measured once per font.
+
+        Attribute: Parameter character The character.
+        Attribute: Parameter font The layout font.
+        Attribute: Returns The advance, in pixels.
+    */
+    action GetAdvance(text character, TextLayoutFont font) returns number
+        text key = font:GetKey() + "|" + character
+        if advances:HasKey(key)
+            return advances:GetValue(key)
+        end
+        number advance = 0
+        integer glyphNumber = 0
+        FontFileReader reader = undefined
+        if not character:IsEmpty()
+            reader = GetFontFile(font)
+        end
+        if reader not= undefined
+            glyphNumber = reader:GetGlyph(character:GetUnicodeInteger(0))
+        end
+        if glyphNumber not= 0
+            advance = reader:GetAdvance(glyphNumber) * font:GetSize() / reader:GetFileInformation():GetUnitsPerEm()
+        else
+            Glyph glyph = GetFont(font):GetGlyph(character)
+            if glyph not= undefined
+                advance = glyph:horizontalAdvance
+            end
+        end
+        advances:Add(key, advance)
+        return advance
+    end
+
+    /*
+        Returns the font's largest height above the baseline, as a positive
+        number.
+
+        Attribute: Parameter font The layout font.
+        Attribute: Returns The ascent, in pixels.
+    */
+    action GetAscent(TextLayoutFont font) returns number
+        integer value = GetFont(font):GetMaximumAscent()
+        if value < 0
+            return -value
+        end
+        return value
+    end
+
+    /*
+        Returns the font's largest depth below the baseline, as a positive
+        number.
+
+        Attribute: Parameter font The layout font.
+        Attribute: Returns The descent, in pixels.
+    */
+    action GetDescent(TextLayoutFont font) returns number
+        integer value = GetFont(font):GetMaximumDescent()
+        if value < 0
+            return -value
+        end
+        return value
+    end
+end

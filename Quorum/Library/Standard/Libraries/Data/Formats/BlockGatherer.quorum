@@ -1,0 +1,192 @@
+package Libraries.Data.Formats
+
+use Libraries.Containers.Array
+use Libraries.Data.Documents.all
+
+/*
+    BlockGatherer collects the blocks read from one container of a Word or
+    Pages document, such as the body, a table cell or a footnote. Those
+    formats store every list item, quoted paragraph and code line as its
+    own paragraph, so the gatherer joins neighbors into lists, block quotes
+    and code blocks.
+*/
+class BlockGatherer
+    DocumentNode target = undefined
+    Array<DocumentNode> lists
+    Array<integer> levels
+    Array<text> identifiers
+    BlockQuote lastQuote = undefined
+    CodeBlock lastCode = undefined
+    RichTextConstants constants
+    text lineFeed = ""
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+    end
+
+    /*
+        Sets the node that blocks are added to.
+
+        Attribute: Parameter node The container, such as the body or a table cell.
+    */
+    action SetTarget(DocumentNode node)
+        target = node
+    end
+
+    /*
+        Returns the node that blocks are added to.
+
+        Attribute: Returns The container, or undefined if none is set.
+    */
+    action GetTarget returns DocumentNode
+        return target
+    end
+
+    /*
+        Ends any open list, quote or code block.
+    */
+    action End
+        lists:Empty()
+        levels:Empty()
+        identifiers:Empty()
+        lastQuote = undefined
+        lastCode = undefined
+    end
+
+    /*
+        Ends any open list, quote or code block and adds a block to the target.
+
+        Attribute: Parameter block The block to add.
+    */
+    action AddBlock(DocumentNode block)
+        End()
+        target:Add(block)
+    end
+
+    /*
+        Adds a paragraph to the open block quote, starting a new block quote if
+        none is open.
+
+        Attribute: Parameter paragraph The quoted paragraph.
+    */
+    action AddQuoteParagraph(Paragraph paragraph)
+        if lastQuote = undefined
+            BlockQuote quote
+            AddBlock(quote)
+            lastQuote = quote
+        end
+        lastQuote:Add(paragraph)
+    end
+
+    /*
+        Adds a line to the open code block, starting a new code block if none is
+        open. A line feed follows each line.
+
+        Attribute: Parameter line The line of code.
+    */
+    action AddCodeLine(text line)
+        if lastCode = undefined
+            CodeBlock code
+            AddBlock(code)
+            lastCode = code
+        end
+        lastCode:SetValue(lastCode:GetValue() + line + lineFeed)
+    end
+
+    /*
+        Adds a list item at a level, starting, ending or nesting lists as
+        needed. Items with different numbering identifiers are different
+        lists in Word.
+
+        Attribute: Parameter numberingIdentifier The identifier of the
+        numbering the item uses. A change of identifier at the same level
+        starts a new list.
+        Attribute: Parameter level How deep the item is nested, from 0 for
+        the outermost list.
+        Attribute: Parameter ordered True for a numbered list, false for a
+        bulleted one.
+        Attribute: Parameter start The number of a numbered list's first
+        item, used when a new list starts.
+        Attribute: Returns The new, empty list item.
+    */
+    action AddListItem(text numberingIdentifier, integer level, boolean ordered, integer start) returns ListItem
+        lastQuote = undefined
+        lastCode = undefined
+        repeat while not lists:IsEmpty() and levels:Get(levels:GetSize() - 1) > level
+            Pop()
+        end
+        if not lists:IsEmpty() and levels:Get(levels:GetSize() - 1) = level
+            DocumentNode top = lists:Get(lists:GetSize() - 1)
+            boolean topOrdered = (top:GetKind() = constants:NUMBERED_LIST)
+            if topOrdered not= ordered or identifiers:Get(identifiers:GetSize() - 1) not= numberingIdentifier
+                Pop()
+            end
+        end
+        if lists:IsEmpty() or levels:Get(levels:GetSize() - 1) < level
+            DocumentNode list = undefined
+            if ordered
+                NumberedList numbered
+                numbered:SetStart(start)
+                numbered:SetTight(true)
+                list = numbered
+            else
+                BulletList bullets
+                bullets:SetTight(true)
+                list = bullets
+            end
+            if lists:IsEmpty()
+                target:Add(list)
+            else
+                DocumentNode outer = lists:Get(lists:GetSize() - 1)
+                if outer:GetChildCount() = 0
+                    ListItem holder
+                    outer:Add(holder)
+                end
+                DocumentNode lastItem = outer:GetChild(outer:GetChildCount() - 1)
+                lastItem:Add(list)
+            end
+            lists:Add(list)
+            levels:Add(level)
+            identifiers:Add(numberingIdentifier)
+        end
+        ListItem item
+        DocumentNode current = lists:Get(lists:GetSize() - 1)
+        current:Add(item)
+        return item
+    end
+
+    /*
+        Returns true if a list is open, so a following paragraph can join its
+        last item.
+
+        Attribute: Returns Whether a list is open.
+    */
+    action HasOpenList returns boolean
+        return not lists:IsEmpty()
+    end
+
+    /*
+        Adds a paragraph to the last item of the innermost open list.
+
+        Attribute: Parameter paragraph The paragraph to add.
+    */
+    action AddToLastItem(Paragraph paragraph)
+        DocumentNode list = lists:Get(lists:GetSize() - 1)
+        if list:GetChildCount() = 0
+            ListItem holder
+            list:Add(holder)
+        end
+        DocumentNode item = list:GetChild(list:GetChildCount() - 1)
+        item:Add(paragraph)
+    end
+
+    /*
+        Closes the innermost open list, forgetting its level and numbering
+        identifier.
+    */
+    private action Pop
+        lists:RemoveAt(lists:GetSize() - 1)
+        levels:RemoveAt(levels:GetSize() - 1)
+        identifiers:RemoveAt(identifiers:GetSize() - 1)
+    end
+end

@@ -1,0 +1,576 @@
+package Libraries.Data.Formats.Markdown
+
+use Libraries.Containers.Array
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.all
+use Libraries.Data.Formats.CharacterTests
+use Libraries.Data.Formats.Images.ImageAddress
+
+/*
+    MarkdownInlineWriter writes the inline content of a block, such as the
+    text of a paragraph with its strong text, links and code, as Markdown.
+    MarkdownBlockWriter uses it for each heading, paragraph and table cell.
+
+    Styles Markdown has no marks for, such as underline, are written as
+    plain text, and each kind is reported once to the shared ProblemList.
+
+    Each style that wraps text pushes a new TextBuilder when it is entered
+    and, when it is exited, takes its text off and writes it with its marks
+    around it into the builder below. The marks depend on the text inside,
+    since spaces at either end must go outside them.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+    use Libraries.Data.Formats.Markdown.MarkdownInlineWriter
+
+    Paragraph paragraph
+    PlainText words
+    words:SetValue("Hello")
+    paragraph:Add(words)
+    ProblemList problems
+    MarkdownInlineWriter writer
+    writer:SetProblems(problems)
+    output writer:Write(paragraph, false)
+*/
+class MarkdownInlineWriter is DocumentListener
+    ImageAddress addresses
+    RichTextConstants constants
+    TextBuilder textRuns
+    CharacterTests tests
+    ProblemList problems = undefined
+    Array<TextBuilder> builders
+    boolean inTable = false
+    text lineFeed = ""
+    text quote = ""
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+        quote = quote:GetDoubleQuote()
+    end
+
+    /*
+        Sets where problems, such as styles Markdown can't hold, are
+        reported.
+
+        Attribute: Parameter list The problem list.
+    */
+    action SetProblems(ProblemList list)
+        problems = list
+    end
+
+    /*
+        Sets where pictures that hold only bytes get their addresses: data
+        addresses, or files in a picture folder (ImageAddress).
+
+        Attribute: Parameter pictureAddresses The addresses to use.
+    */
+    action SetImageAddresses(ImageAddress pictureAddresses)
+        addresses = pictureAddresses
+    end
+
+    /*
+        Returns the Markdown for the children of a block.
+
+        Attribute: Parameter container The block, such as a paragraph.
+        Attribute: Parameter insideTable True inside a table cell, where |
+        is escaped.
+        Attribute: Returns The Markdown, which may hold line breaks.
+    */
+    action Write(DocumentNode container, boolean insideTable) returns text
+        boolean outerTable = inTable
+        inTable = insideTable
+        Push()
+        container:WalkChildren(me)
+        inTable = outerTable
+        return Pop()
+    end
+
+    /*
+        Returns the Markdown for one inline node and its children, for an
+        inline node found where a block belongs.
+
+        Attribute: Parameter node The node.
+        Attribute: Returns The Markdown.
+    */
+    action WriteNode(DocumentNode node) returns text
+        boolean outerTable = inTable
+        inTable = false
+        Push()
+        node:Walk(me)
+        inTable = outerTable
+        return Pop()
+    end
+
+    /*
+        Writes plain text with the characters that would become formatting
+        escaped.
+
+        Attribute: Parameter plainText The text.
+        Attribute: Returns False, since plain text has no children.
+    */
+    action EnterPlainText(PlainText plainText) returns boolean
+        Top():Append(EscapeText(plainText:GetValue()))
+        return false
+    end
+
+    /*
+        Writes raw markup, such as <kbd>, back as it was, without escaping.
+
+        Attribute: Parameter rawMarkup The node.
+        Attribute: Returns False, since raw markup has no children.
+    */
+    action EnterRawMarkup(RawMarkup rawMarkup) returns boolean
+        Top():Append(rawMarkup:GetValue())
+        return false
+    end
+
+    /*
+        Does nothing; raw markup is written whole when it is entered.
+
+        Attribute: Parameter rawMarkup The node.
+    */
+    action ExitRawMarkup(RawMarkup rawMarkup)
+    end
+
+    /*
+        Starts collecting the text of strong text.
+
+        Attribute: Parameter strongText The strong text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterStrongText(StrongText strongText) returns boolean
+        Push()
+        return true
+    end
+
+    /*
+        Writes strong text between two stars on each side. Where the strong
+        text is the first or last thing inside emphasis and also starts or
+        ends with emphasis, it uses two underscores on each side instead,
+        since the stars would run into the emphasis marks next to them and
+        be read differently.
+
+        Attribute: Parameter strongText The strong text.
+    */
+    action ExitStrongText(StrongText strongText)
+        text marks = "**"
+        if StartsOrEndsWith(strongText, constants:EMPHASIZED_TEXT) and IsInside(strongText, constants:EMPHASIZED_TEXT)
+            marks = "__"
+        end
+        AppendDelimited(Pop(), marks)
+    end
+
+    /*
+        Starts collecting the text of emphasized text. Markdown reads text
+        between three stars on each side as emphasis around strong text, so
+        emphasis holding nothing but strong text is written that way: its
+        strong text's children are written here directly, and
+        ExitEmphasizedText adds the three stars.
+
+        Attribute: Parameter emphasizedText The emphasized text.
+        Attribute: Returns False if it holds only strong text, whose children
+        were already written; otherwise true, so its children are written.
+    */
+    action EnterEmphasizedText(EmphasizedText emphasizedText) returns boolean
+        Push()
+        if HoldsOnlyStrongText(emphasizedText)
+            DocumentNode strong = emphasizedText:GetChild(0)
+            strong:WalkChildren(me)
+            return false
+        end
+        return true
+    end
+
+    /*
+        Writes emphasized text between one star on each side, or three when
+        it holds only strong text. Where it starts or ends with strong text,
+        or is the first or last thing inside strong text or other emphasis,
+        it uses one underscore on each side instead, since a star would run
+        into the marks next to it.
+
+        Attribute: Parameter emphasizedText The emphasized text.
+    */
+    action ExitEmphasizedText(EmphasizedText emphasizedText)
+        text marks = "*"
+        if HoldsOnlyStrongText(emphasizedText)
+            marks = "***"
+        elseif StartsOrEndsWith(emphasizedText, constants:STRONG_TEXT) or IsEdgeOf(emphasizedText, constants:STRONG_TEXT) or IsEdgeOf(emphasizedText, constants:EMPHASIZED_TEXT)
+            marks = "_"
+        end
+        AppendDelimited(Pop(), marks)
+    end
+
+    /*
+        Starts collecting the text of struck-through text.
+
+        Attribute: Parameter strikeThrough The struck-through text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterStrikeThrough(StrikeThrough strikeThrough) returns boolean
+        Push()
+        return true
+    end
+
+    /*
+        Writes struck-through text between two tildes on each side.
+
+        Attribute: Parameter strikeThrough The struck-through text.
+    */
+    action ExitStrikeThrough(StrikeThrough strikeThrough)
+        AppendDelimited(Pop(), "~~")
+    end
+
+    /*
+        Writes code between backticks, using more backticks than the longest
+        run inside it.
+
+        Attribute: Parameter code The code.
+        Attribute: Returns False, since code has no children.
+    */
+    action EnterCode(Code code) returns boolean
+        Top():Append(CodeSpan(code:GetValue()))
+        return false
+    end
+
+    /*
+        Writes the [ that starts a link.
+
+        Attribute: Parameter link The link.
+        Attribute: Returns True, so the link's text is written.
+    */
+    action EnterLink(Link link) returns boolean
+        Top():Append("[")
+        return true
+    end
+
+    /*
+        Writes the end of a link: ] and the address and title in parentheses.
+
+        Attribute: Parameter link The link.
+    */
+    action ExitLink(Link link)
+        Top():Append("](" + Destination(link:GetAddress()) + TitlePart(link:GetTitle()) + ")")
+    end
+
+    /*
+        Writes a picture as ![description](address "title"). A picture that
+        holds only bytes gets its address from the picture addresses.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Returns False, since the picture is written whole.
+    */
+    action EnterImage(Image picture) returns boolean
+        TextBuilder builder = Top()
+        builder:Append("![" + EscapeText(picture:GetDescription()) + "](")
+        /*
+            A picture with only bytes, such as one read from a Word file,
+            carries them in a data address, or is written to a file.
+        */
+        builder:Append(Destination(addresses:GetAddress(picture)) + TitlePart(picture:GetTitle()) + ")")
+        return false
+    end
+
+    /*
+        Writes a line break as a backslash at the end of the line.
+
+        Attribute: Parameter lineBreak The line break.
+        Attribute: Returns False, since line breaks have no children.
+    */
+    action EnterLineBreak(LineBreak lineBreak) returns boolean
+        Top():Append("\" + lineFeed)
+        return false
+    end
+
+    /*
+        Writes a footnote reference: its label after a caret, in square
+        brackets.
+
+        Attribute: Parameter footnoteReference The footnote reference.
+        Attribute: Returns False, since the reference has no children.
+    */
+    action EnterFootnoteReference(FootnoteReference footnoteReference) returns boolean
+        Top():Append("[^" + footnoteReference:GetLabel() + "]")
+        return false
+    end
+
+    /*
+        Writes underlined text as plain text, since Markdown has no
+        underline, and reports a problem once.
+
+        Attribute: Parameter underlineText The underlined text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterUnderlineText(UnderlineText underlineText) returns boolean
+        problems:AddOnce("underline", "Markdown has no underline, so underlined text was written plain.")
+        return true
+    end
+
+    /*
+        Writes highlighted text as plain text, since Markdown has no
+        highlight, and reports a problem once.
+
+        Attribute: Parameter highlight The highlighted text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterHighlight(Highlight highlight) returns boolean
+        problems:AddOnce("highlight", "Markdown has no highlight, so highlighted text was written plain.")
+        return true
+    end
+
+    /*
+        Writes superscript text as plain text, since Markdown has no
+        superscript, and reports a problem once.
+
+        Attribute: Parameter superscriptText The superscript text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterSuperscriptText(SuperscriptText superscriptText) returns boolean
+        problems:AddOnce("superscript", "Markdown has no superscript, so superscript text was written plain.")
+        return true
+    end
+
+    /*
+        Writes subscript text as plain text, since Markdown has no
+        subscript, and reports a problem once.
+
+        Attribute: Parameter subscriptText The subscript text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterSubscriptText(SubscriptText subscriptText) returns boolean
+        problems:AddOnce("subscript", "Markdown has no subscript, so subscript text was written plain.")
+        return true
+    end
+
+    /*
+        Writes a styled span's text without its font, color or language,
+        since Markdown has none, and reports a problem once.
+
+        Attribute: Parameter styledSpan The styled span.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterStyledSpan(StyledSpan styledSpan) returns boolean
+        problems:AddOnce("span", "Markdown has no fonts, colors or languages for parts of text, so that styling was left out.")
+        return true
+    end
+
+    /*
+        Escapes the characters that would turn plain text into formatting.
+        Ampersands are escaped only before a letter or #, where they could
+        start a character reference. Text that would become a link, such as
+        www. or http://, is broken up with a backslash.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The escaped text.
+    */
+    action EscapeText(text value) returns text
+        TextBuilder builder
+        integer i = 0
+        integer size = value:GetSize()
+        repeat while i < size
+            text character = value:GetCharacter(i)
+            if character = "\" or character = "`" or character = "*" or character = "_" or character = "[" or character = "]" or character = "<" or character = "~"
+                builder:Append("\" + character)
+            elseif character = "!" and (i + 1 = size or value:GetCharacter(i + 1) = "[")
+                builder:Append("\!")
+            elseif character = "|" and inTable
+                builder:Append("\|")
+            elseif character = "&" and i + 1 < size and (tests:IsAsciiLetter(value:GetCharacter(i + 1)) or value:GetCharacter(i + 1) = "#")
+                builder:Append("\&")
+            elseif character = ":" and i + 2 < size and value:GetCharacter(i + 1) = "/" and value:GetCharacter(i + 2) = "/"
+                builder:Append("\:")
+            elseif character = "." and i >= 3 and value:GetSubtext(i - 3, i):ToLowerCase() = "www"
+                builder:Append("\.")
+            elseif character = lineFeed
+                builder:Append("&#10;")
+            elseif character = "@"
+                /*
+                    GitHub Flavored Markdown's extended automatic links
+                    would make an email link of name@place.
+                */
+                builder:Append("\@")
+            else
+                builder:Append(character)
+            end
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Starts a new TextBuilder for the text of a style just entered.
+    */
+    private action Push
+        TextBuilder builder
+        builders:Add(builder)
+    end
+
+    /*
+        Removes the newest TextBuilder, when its style is exited.
+
+        Attribute: Returns The text it collected.
+    */
+    private action Pop returns text
+        TextBuilder builder = builders:RemoveAt(builders:GetSize() - 1)
+        return builder:ToText()
+    end
+
+    /*
+        Returns the TextBuilder text is being written into now.
+
+        Attribute: Returns The newest TextBuilder.
+    */
+    private action Top returns TextBuilder
+        return builders:Get(builders:GetSize() - 1)
+    end
+
+    /*
+        Writes content with marks on each side. Spaces at either end go
+        outside the marks, since Markdown doesn't treat marks followed by a
+        space as the start of a style. Content that is only spaces is
+        written without marks.
+
+        Attribute: Parameter content The styled text.
+        Attribute: Parameter marks The marks to put on each side, such as two
+        stars for strong text.
+    */
+    private action AppendDelimited(text content, text marks)
+        TextBuilder builder = Top()
+        integer start = 0
+        repeat while start < content:GetSize() and content:GetCharacter(start) = " "
+            start = start + 1
+        end
+        if start = content:GetSize()
+            builder:Append(content)
+            return now
+        end
+        integer finish = content:GetSize()
+        repeat while finish > start and content:GetCharacter(finish - 1) = " "
+            finish = finish - 1
+        end
+        builder:Append(content:GetSubtext(0, start))
+        builder:Append(marks + content:GetSubtext(start, finish) + marks)
+        builder:Append(content:GetSubtext(finish))
+    end
+
+    /*
+        Returns whether a node's only child is strong text.
+
+        Attribute: Parameter node The node.
+        Attribute: Returns True if it holds one child, and it is strong text.
+    */
+    private action HoldsOnlyStrongText(DocumentNode node) returns boolean
+        return node:GetChildCount() = 1 and node:GetChild(0):GetKind() = constants:STRONG_TEXT
+    end
+
+    /*
+        Returns whether a node's first or last child is of a kind.
+
+        Attribute: Parameter node The node.
+        Attribute: Parameter kind The kind, from RichTextConstants.
+        Attribute: Returns True if its first or last child is of that kind.
+    */
+    private action StartsOrEndsWith(DocumentNode node, integer kind) returns boolean
+        integer count = node:GetChildCount()
+        if count = 0
+            return false
+        end
+        return node:GetChild(0):GetKind() = kind or node:GetChild(count - 1):GetKind() = kind
+    end
+
+    /*
+        Returns whether a node is the first or last child of a parent of a
+        kind.
+
+        Attribute: Parameter node The node.
+        Attribute: Parameter kind The parent's kind, from RichTextConstants.
+        Attribute: Returns True if its parent is of that kind and it is the
+        parent's first or last child.
+    */
+    private action IsEdgeOf(DocumentNode node, integer kind) returns boolean
+        DocumentNode parentNode = node:GetParentNode()
+        if parentNode = undefined or parentNode:GetKind() not= kind
+            return false
+        end
+        integer count = parentNode:GetChildCount()
+        return parentNode:GetChild(0) = node or parentNode:GetChild(count - 1) = node
+    end
+
+    /*
+        Returns whether a node's parent is of a kind.
+
+        Attribute: Parameter node The node.
+        Attribute: Parameter kind The kind, from RichTextConstants.
+        Attribute: Returns True if its parent is of that kind.
+    */
+    private action IsInside(DocumentNode node, integer kind) returns boolean
+        DocumentNode parentNode = node:GetParentNode()
+        return parentNode not= undefined and parentNode:GetKind() = kind
+    end
+
+    /*
+        Writes code between backticks. It uses one more backtick on each side
+        than the longest run of them inside, so the code can hold backticks.
+        A space goes inside each end when the code starts or ends with a
+        backtick, or starts and ends with spaces, since a reader removes one
+        space from each end.
+
+        Attribute: Parameter value The code.
+        Attribute: Returns The code with its backticks.
+    */
+    private action CodeSpan(text value) returns text
+        text ticks = textRuns:Repeat("`", textRuns:GetLongestRun(value, "`") + 1)
+        text content = value
+        if inTable
+            content = content:Replace("|", "\|")
+        end
+        boolean pad = false
+        if not content:IsEmpty()
+            if content:StartsWith("`") or content:EndsWith("`")
+                pad = true
+            elseif content:StartsWith(" ") and content:EndsWith(" ") and not content:Trim():IsEmpty()
+                pad = true
+            end
+        end
+        if pad
+            return ticks + " " + content + " " + ticks
+        end
+        return ticks + content + ticks
+    end
+
+    /*
+        Writes a link's address. One that is empty or holds spaces,
+        parentheses, angle brackets or backslashes goes between angle
+        brackets, with brackets and backslashes inside escaped, so a reader
+        can tell where it ends.
+
+        Attribute: Parameter address The address.
+        Attribute: Returns The address as Markdown writes it.
+    */
+    private action Destination(text address) returns text
+        if address:Contains(" ") or address:Contains("(") or address:Contains(")") or address:Contains("<") or address:Contains(">") or address:Contains("\") or address:IsEmpty()
+            text inner = address:Replace("\", "\\")
+            inner = inner:Replace("<", "\<")
+            inner = inner:Replace(">", "\>")
+            return "<" + inner + ">"
+        end
+        return address
+    end
+
+    /*
+        Writes a link's title, the text shown when pointing at it, between
+        double quotes after the address, with quotes and backslashes inside
+        escaped.
+
+        Attribute: Parameter title The title.
+        Attribute: Returns A space and the quoted title, or nothing if there
+        is no title.
+    */
+    private action TitlePart(text title) returns text
+        if title:IsEmpty()
+            return ""
+        end
+        text inner = title:Replace("\", "\\")
+        inner = inner:Replace(quote, "\" + quote)
+        return " " + quote + inner + quote
+    end
+end

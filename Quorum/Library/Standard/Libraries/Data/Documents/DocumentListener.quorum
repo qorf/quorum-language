@@ -1,0 +1,580 @@
+package Libraries.Data.Documents
+
+/*
+    DocumentListener is told about each node of a document, in order, as
+    the document is walked with DocumentNode:Walk. It is the rich text
+    version of the compiler's QuorumSourceListener and the
+    JavaScriptObjectNotationListener: each node calls the Enter and Exit
+    actions for its own kind, so a writer overrides only the kinds it cares
+    about and never compares kinds or casts.
+
+    Each Enter action returns true to walk into the node's children, or
+    false to skip them, for a listener that handles a node's children
+    itself. Exit is called either way. The default Enter actions return true
+    and the default Exit actions do nothing.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    class HeadingCounter is DocumentListener
+        integer count = 0
+
+        action EnterHeading(Heading heading) returns boolean
+            count = count + 1
+            return true
+        end
+
+        action GetCount returns integer
+            return count
+        end
+    end
+*/
+class DocumentListener
+    /*
+        Called before the children of the whole document.
+
+        Attribute: Parameter document The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterDocument(Document document) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of the whole document.
+
+        Attribute: Parameter document The node.
+    */
+    action ExitDocument(Document document)
+    end
+
+    /*
+        Called before the children of a heading.
+
+        Attribute: Parameter heading The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterHeading(Heading heading) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a heading.
+
+        Attribute: Parameter heading The node.
+    */
+    action ExitHeading(Heading heading)
+    end
+
+    /*
+        Called before the children of a paragraph.
+
+        Attribute: Parameter paragraph The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterParagraph(Paragraph paragraph) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a paragraph.
+
+        Attribute: Parameter paragraph The node.
+    */
+    action ExitParagraph(Paragraph paragraph)
+    end
+
+    /*
+        Called before the children of a bulleted list.
+
+        Attribute: Parameter bulletList The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterBulletList(BulletList bulletList) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a bulleted list.
+
+        Attribute: Parameter bulletList The node.
+    */
+    action ExitBulletList(BulletList bulletList)
+    end
+
+    /*
+        Called before the children of a numbered list.
+
+        Attribute: Parameter numberedList The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterNumberedList(NumberedList numberedList) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a numbered list.
+
+        Attribute: Parameter numberedList The node.
+    */
+    action ExitNumberedList(NumberedList numberedList)
+    end
+
+    /*
+        Called before the children of one item of a list.
+
+        Attribute: Parameter listItem The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterListItem(ListItem listItem) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of one item of a list.
+
+        Attribute: Parameter listItem The node.
+    */
+    action ExitListItem(ListItem listItem)
+    end
+
+    /*
+        Called before the children of a quotation block.
+
+        Attribute: Parameter blockQuote The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterBlockQuote(BlockQuote blockQuote) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a quotation block.
+
+        Attribute: Parameter blockQuote The node.
+    */
+    action ExitBlockQuote(BlockQuote blockQuote)
+    end
+
+    /*
+        Called before the children of a block of code.
+
+        Attribute: Parameter codeBlock The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterCodeBlock(CodeBlock codeBlock) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a block of code.
+
+        Attribute: Parameter codeBlock The node.
+    */
+    action ExitCodeBlock(CodeBlock codeBlock)
+    end
+
+    /*
+        Called before the children of a block of raw markup, such as an HTML
+        block in a Markdown file. By default it calls EnterCodeBlock, so a
+        listener that doesn't know about raw markup treats it as code.
+
+        Attribute: Parameter rawMarkupBlock The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterRawMarkupBlock(RawMarkupBlock rawMarkupBlock) returns boolean
+        return EnterCodeBlock(rawMarkupBlock)
+    end
+
+    /*
+        Called after the children of a block of raw markup. By default it
+        calls ExitCodeBlock.
+
+        Attribute: Parameter rawMarkupBlock The node.
+    */
+    action ExitRawMarkupBlock(RawMarkupBlock rawMarkupBlock)
+        ExitCodeBlock(rawMarkupBlock)
+    end
+
+    /*
+        Called before the children of a table.
+
+        Attribute: Parameter table The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterTable(Table table) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a table.
+
+        Attribute: Parameter table The node.
+    */
+    action ExitTable(Table table)
+    end
+
+    /*
+        Called before the children of one row of a table.
+
+        Attribute: Parameter tableRow The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterTableRow(TableRow tableRow) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of one row of a table.
+
+        Attribute: Parameter tableRow The node.
+    */
+    action ExitTableRow(TableRow tableRow)
+    end
+
+    /*
+        Called before the children of one cell of a table.
+
+        Attribute: Parameter tableCell The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterTableCell(TableCell tableCell) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of one cell of a table.
+
+        Attribute: Parameter tableCell The node.
+    */
+    action ExitTableCell(TableCell tableCell)
+    end
+
+    /*
+        Called before the children of a divider.
+
+        Attribute: Parameter divider The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterDivider(Divider divider) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a divider.
+
+        Attribute: Parameter divider The node.
+    */
+    action ExitDivider(Divider divider)
+    end
+
+    /*
+        Called before the children of a page break.
+
+        Attribute: Parameter pageBreak The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterPageBreak(PageBreak pageBreak) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a page break.
+
+        Attribute: Parameter pageBreak The node.
+    */
+    action ExitPageBreak(PageBreak pageBreak)
+    end
+
+    /*
+        Called before the children of the text of a footnote.
+
+        Attribute: Parameter footnoteDefinition The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterFootnoteDefinition(FootnoteDefinition footnoteDefinition) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of the text of a footnote.
+
+        Attribute: Parameter footnoteDefinition The node.
+    */
+    action ExitFootnoteDefinition(FootnoteDefinition footnoteDefinition)
+    end
+
+    /*
+        Called before the children of plain text.
+
+        Attribute: Parameter plainText The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterPlainText(PlainText plainText) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of plain text.
+
+        Attribute: Parameter plainText The node.
+    */
+    action ExitPlainText(PlainText plainText)
+    end
+
+    /*
+        Called before the children of raw markup inside a line, such as
+        <kbd> in a Markdown file. By default it calls EnterPlainText, so a
+        listener that doesn't know about raw markup treats it as text.
+
+        Attribute: Parameter rawMarkup The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterRawMarkup(RawMarkup rawMarkup) returns boolean
+        return EnterPlainText(rawMarkup)
+    end
+
+    /*
+        Called after the children of raw markup inside a line. By default it
+        calls ExitPlainText.
+
+        Attribute: Parameter rawMarkup The node.
+    */
+    action ExitRawMarkup(RawMarkup rawMarkup)
+        ExitPlainText(rawMarkup)
+    end
+
+    /*
+        Called before the children of strong text.
+
+        Attribute: Parameter strongText The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterStrongText(StrongText strongText) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of strong text.
+
+        Attribute: Parameter strongText The node.
+    */
+    action ExitStrongText(StrongText strongText)
+    end
+
+    /*
+        Called before the children of emphasized text.
+
+        Attribute: Parameter emphasizedText The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterEmphasizedText(EmphasizedText emphasizedText) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of emphasized text.
+
+        Attribute: Parameter emphasizedText The node.
+    */
+    action ExitEmphasizedText(EmphasizedText emphasizedText)
+    end
+
+    /*
+        Called before the children of underlined text.
+
+        Attribute: Parameter underlineText The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterUnderlineText(UnderlineText underlineText) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of underlined text.
+
+        Attribute: Parameter underlineText The node.
+    */
+    action ExitUnderlineText(UnderlineText underlineText)
+    end
+
+    /*
+        Called before the children of struck-through text.
+
+        Attribute: Parameter strikeThrough The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterStrikeThrough(StrikeThrough strikeThrough) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of struck-through text.
+
+        Attribute: Parameter strikeThrough The node.
+    */
+    action ExitStrikeThrough(StrikeThrough strikeThrough)
+    end
+
+    /*
+        Called before the children of code inside a line.
+
+        Attribute: Parameter code The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterCode(Code code) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of code inside a line.
+
+        Attribute: Parameter code The node.
+    */
+    action ExitCode(Code code)
+    end
+
+    /*
+        Called before the children of superscript text.
+
+        Attribute: Parameter superscriptText The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterSuperscriptText(SuperscriptText superscriptText) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of superscript text.
+
+        Attribute: Parameter superscriptText The node.
+    */
+    action ExitSuperscriptText(SuperscriptText superscriptText)
+    end
+
+    /*
+        Called before the children of subscript text.
+
+        Attribute: Parameter subscriptText The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterSubscriptText(SubscriptText subscriptText) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of subscript text.
+
+        Attribute: Parameter subscriptText The node.
+    */
+    action ExitSubscriptText(SubscriptText subscriptText)
+    end
+
+    /*
+        Called before the children of highlighted text.
+
+        Attribute: Parameter highlight The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterHighlight(Highlight highlight) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of highlighted text.
+
+        Attribute: Parameter highlight The node.
+    */
+    action ExitHighlight(Highlight highlight)
+    end
+
+    /*
+        Called before the children of a link.
+
+        Attribute: Parameter link The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterLink(Link link) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a link.
+
+        Attribute: Parameter link The node.
+    */
+    action ExitLink(Link link)
+    end
+
+    /*
+        Called before the children of a line break.
+
+        Attribute: Parameter lineBreak The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterLineBreak(LineBreak lineBreak) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a line break.
+
+        Attribute: Parameter lineBreak The node.
+    */
+    action ExitLineBreak(LineBreak lineBreak)
+    end
+
+    /*
+        Called before the children of a picture.
+
+        Attribute: Parameter picture The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterImage(Image picture) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a picture.
+
+        Attribute: Parameter picture The node.
+    */
+    action ExitImage(Image picture)
+    end
+
+    /*
+        Called before the children of a footnote's mark in the text.
+
+        Attribute: Parameter footnoteReference The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterFootnoteReference(FootnoteReference footnoteReference) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a footnote's mark in the text.
+
+        Attribute: Parameter footnoteReference The node.
+    */
+    action ExitFootnoteReference(FootnoteReference footnoteReference)
+    end
+
+    /*
+        Called before the children of text with a font, color or language.
+
+        Attribute: Parameter styledSpan The node.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterStyledSpan(StyledSpan styledSpan) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of text with a font, color or language.
+
+        Attribute: Parameter styledSpan The node.
+    */
+    action ExitStyledSpan(StyledSpan styledSpan)
+    end
+end

@@ -1,0 +1,250 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Data.Documents.RichTextColor
+
+/*
+    RichTextBoxPalette chooses the colors a RichTextBox draws with, from
+    four colors of its theme: the background, the text, the accent used for
+    lines, and the selection. A document is drawn on a page, as editors do:
+    nearly black text on white in a light theme, and light gray text on
+    nearly black in a dark one, whatever the theme's own background, which
+    decides only whether the theme is dark. Lines are the theme's accent.
+    Code has the page's background; its font sets it apart. Table header
+    cells are a little darker than the page. Picture backgrounds and the
+    selection are mixed from the page and the text or selection color.
+    Links and highlights have a color for light themes and one for dark
+    ones.
+
+    With Quorum's LightModeOptions and DarkModeOptions, every text color
+    has a WCAG contrast of at least 4.5 with every background it is drawn
+    on, and lines at least 3; Tests/PaletteTests.quorum checks this.
+
+    Attribute: Example
+    use Libraries.Data.Documents.RichTextColor
+    use Libraries.Interface.Controls.Support.RichTextBoxPalette
+
+    RichTextColor background
+    background:Parse("#2B2B2B")
+    RichTextColor text
+    text:Parse("#BAC5D2")
+    RichTextColor accent
+    accent:Parse("#9A9B9D")
+    RichTextColor selection
+    selection:Parse("#2F5BBB")
+    RichTextBoxPalette palette
+    palette:Choose(background, text, accent, selection)
+    output palette:GetCodeBackground():ToWebText()
+*/
+class RichTextBoxPalette
+    /*
+        How far from the background toward the text (or selection) color
+        each mixed color is.
+        Header cells are mixed from the page toward black. A dark page
+        needs more of it to look any different.
+    */
+    constant number LIGHT_HEADER_SHADE = 0.05
+    constant number DARK_HEADER_SHADE = 0.25
+    constant number PICTURE_SHADE = 0.07
+    constant number SELECTION_TINT = 0.25
+    /*
+        Links and highlights need a color of their own for each kind of
+        theme; these were checked against Quorum's light and dark options.
+    */
+    constant text LIGHT_LINK_COLOR = "#0B57D0"
+    constant text DARK_LINK_COLOR = "#8AB4F8"
+    constant text LIGHT_HIGHLIGHT_COLOR = "#FFF176"
+    constant text DARK_HIGHLIGHT_COLOR = "#5C4E00"
+    /*
+        The page and text colors of VS Code's default themes, Light Modern
+        and Dark Modern (editor.background and editor.foreground in
+        extensions/theme-defaults/themes/light_modern.json and
+        dark_modern.json in the microsoft/vscode repository).
+    */
+    constant text LIGHT_PAGE_COLOR = "#FFFFFF"
+    constant text LIGHT_TEXT_COLOR = "#3B3B3B"
+    constant text DARK_PAGE_COLOR = "#1F1F1F"
+    constant text DARK_TEXT_COLOR = "#CCCCCC"
+    /*
+        Text needs at least this contrast with what is behind it (WCAG 2,
+        level AA, success criterion 1.4.3).
+    */
+    constant number MINIMUM_TEXT_CONTRAST = 4.5
+    public constant text WHITE = "#FFFFFF"
+    public constant text BLACK = "#000000"
+
+    RichTextColor background
+    RichTextColor textColor
+    RichTextColor decoration
+    RichTextColor selectionColor
+    RichTextColor pictureFill
+    RichTextColor codeBackground
+    RichTextColor headerCellBackground
+    RichTextColor linkColor
+    RichTextColor highlightBackground
+    RichTextColor white
+    RichTextColor black
+    boolean dark = false
+
+    on create
+        white:Parse(WHITE)
+        black:Parse(BLACK)
+        Choose(white, black, black, white)
+    end
+
+    /*
+        Chooses every color from the theme's four.
+
+        Attribute: Parameter newBackground The theme's background.
+        Attribute: Parameter newText The theme's text color.
+        Attribute: Parameter accent The theme's color for lines.
+        Attribute: Parameter selection The theme's selection color.
+    */
+    action Choose(RichTextColor newBackground, RichTextColor newText, RichTextColor accent, RichTextColor selection)
+        /*
+            A theme is dark if white text reads better on its background
+            than black.
+        */
+        dark = white:GetContrastRatio(newBackground) > black:GetContrastRatio(newBackground)
+        RichTextColor page
+        RichTextColor words
+        number headerShade = LIGHT_HEADER_SHADE
+        if dark
+            page:Parse(DARK_PAGE_COLOR)
+            words:Parse(DARK_TEXT_COLOR)
+            headerShade = DARK_HEADER_SHADE
+            linkColor:Parse(DARK_LINK_COLOR)
+            highlightBackground:Parse(DARK_HIGHLIGHT_COLOR)
+        else
+            page:Parse(LIGHT_PAGE_COLOR)
+            words:Parse(LIGHT_TEXT_COLOR)
+            linkColor:Parse(LIGHT_LINK_COLOR)
+            highlightBackground:Parse(LIGHT_HIGHLIGHT_COLOR)
+        end
+        background = page
+        textColor = words
+        decoration = accent
+        selectionColor = background:Mix(selection, SELECTION_TINT)
+        pictureFill = background:Mix(textColor, PICTURE_SHADE)
+        codeBackground = background
+        headerCellBackground = background:Mix(black, headerShade)
+    end
+
+    /*
+        Returns whether the last theme chosen is dark: white text reads better
+        on its background than black.
+
+        Attribute: Returns True for a dark theme.
+    */
+    action IsDark returns boolean
+        return dark
+    end
+
+    /*
+        Returns the page's color: white in a light theme, nearly black in a
+        dark one.
+
+        Attribute: Returns The color.
+    */
+    action GetBackground returns RichTextColor
+        return background
+    end
+
+    /*
+        Returns the page's text color.
+
+        Attribute: Returns The color.
+    */
+    action GetText returns RichTextColor
+        return textColor
+    end
+
+    /*
+        Returns the color for dividers, quote bars, and table and picture
+        borders.
+
+        Attribute: Returns The color.
+    */
+    action GetDecoration returns RichTextColor
+        return decoration
+    end
+
+    /*
+        Returns the color drawn behind selected text.
+
+        Attribute: Returns The color.
+    */
+    action GetSelection returns RichTextColor
+        return selectionColor
+    end
+
+    /*
+        Returns the color that fills a picture's place while pictures are drawn
+        as frames.
+
+        Attribute: Returns The color.
+    */
+    action GetPictureFill returns RichTextColor
+        return pictureFill
+    end
+
+    /*
+        Returns the color behind code, which is the page's color.
+
+        Attribute: Returns The color.
+    */
+    action GetCodeBackground returns RichTextColor
+        return codeBackground
+    end
+
+    /*
+        Returns the color of table header cells, a little darker than the page.
+
+        Attribute: Returns The color.
+    */
+    action GetHeaderCellBackground returns RichTextColor
+        return headerCellBackground
+    end
+
+    /*
+        Returns the color of links for the theme.
+
+        Attribute: Returns The color.
+    */
+    action GetLinkColor returns RichTextColor
+        return linkColor
+    end
+
+    /*
+        Returns the color behind highlighted text for the theme.
+
+        Attribute: Returns The color.
+    */
+    action GetHighlightBackground returns RichTextColor
+        return highlightBackground
+    end
+
+    /*
+        Returns the color to draw text in over a background. A color the
+        document gives the text is used if it reads well there; otherwise
+        the theme's text color is; and if even that doesn't read well, as
+        on a light background a document gives in dark mode, black or
+        white, whichever reads better.
+
+        Attribute: Parameter documentColor The document's color for the text as #RRGGBB, or empty text for none.
+        Attribute: Parameter behind What is drawn behind the text.
+        Attribute: Returns The color to draw the text in.
+    */
+    action GetReadableText(text documentColor, RichTextColor behind) returns RichTextColor
+        RichTextColor own
+        if own:Parse(documentColor) and own:GetContrastRatio(behind) >= MINIMUM_TEXT_CONTRAST
+            return own
+        end
+        if textColor:GetContrastRatio(behind) >= MINIMUM_TEXT_CONTRAST
+            return textColor
+        end
+        if white:GetContrastRatio(behind) > black:GetContrastRatio(behind)
+            return white
+        end
+        return black
+    end
+end

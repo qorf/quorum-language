@@ -1,0 +1,286 @@
+package Libraries.Data.Formats.Vector
+
+use Libraries.Containers.Array
+
+/*
+    VectorStructureElement is one element of a VectorDrawing's structure:
+    what its parts are to a screen reader, such as a heading, a list, a list
+    item with its label and body, or a figure. Elements form a tree, read in
+    the order they were added, which can differ from the order the drawing
+    paints its items: a chart's title is often painted after its grid.
+
+    An item of the drawing belongs to at most one element (see
+    VectorItem:SetElement); items with none are decoration, which screen
+    readers skip. An element can hold items, other elements, or both; its
+    own items are read before its child elements, as a description comes
+    before the list it describes.
+
+    A writer such as PortableDocumentWriter makes an element of its own for
+    each one. The tag is a PDF standard structure type, such as H1, P, L,
+    LI, Lbl, LBody, Figure or Sect.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Vector.VectorDrawing
+    use Libraries.Data.Formats.Vector.VectorStructureElement
+
+    VectorDrawing drawing
+    VectorStructureElement list = drawing:GetStructure():AddElement("L")
+    VectorStructureElement item = list:AddElement("LI")
+    item:AddElement("Lbl")
+    item:AddElement("LBody")
+*/
+class VectorStructureElement
+    text tag = ""
+    text title = ""
+    text alternateDescription = ""
+    text actualText = ""
+    Array<VectorStructureElement> children
+    VectorStructureElement parentElement = undefined
+    boolean boxed = false
+    number boxLeft = 0
+    number boxTop = 0
+    number boxWidth = 0
+    number boxHeight = 0
+
+    /*
+        Adds a new element at the end of this one's children.
+
+        Attribute: Parameter childTag The new element's tag, such as P or LI.
+        Attribute: Returns The new element.
+    */
+    action AddElement(text childTag) returns VectorStructureElement
+        VectorStructureElement child
+        child:SetTag(childTag)
+        Add(child)
+        return child
+    end
+
+    /*
+        Adds an element at the end of this one's children.
+
+        Attribute: Parameter child The element.
+    */
+    action Add(VectorStructureElement child)
+        child:SetParentElement(me)
+        children:Add(child)
+    end
+
+    /*
+        Returns the child element at a position, in reading order.
+
+        Attribute: Parameter index The position, starting at 0.
+        Attribute: Returns The child element.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorStructureElement
+
+        VectorStructureElement list
+        list:SetTag("L")
+        list:AddElement("LI")
+        VectorStructureElement first = list:GetChild(0)
+    */
+    action GetChild(integer index) returns VectorStructureElement
+        return children:Get(index)
+    end
+
+    /*
+        Returns how many child elements this element has.
+
+        Attribute: Returns The number of children.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorStructureElement
+
+        VectorStructureElement list
+        list:AddElement("LI")
+        output list:GetChildCount()
+    */
+    action GetChildCount returns integer
+        return children:GetSize()
+    end
+
+    /*
+        Returns the element this one is inside.
+
+        Attribute: Returns The parent, or undefined for the root.
+    */
+    action GetParentElement returns VectorStructureElement
+        return parentElement
+    end
+
+    /*
+        Sets the element this one is inside. Add calls it.
+
+        Attribute: Parameter value The parent.
+    */
+    action SetParentElement(VectorStructureElement value)
+        parentElement = value
+    end
+
+    /*
+        Returns the tag, a PDF standard structure type such as H1, P or LI.
+
+        Attribute: Returns The tag.
+    */
+    action GetTag returns text
+        return tag
+    end
+
+    /*
+        Sets the tag, a PDF standard structure type such as H1, P or LI.
+
+        Attribute: Parameter value The tag.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorStructureElement
+
+        VectorStructureElement heading
+        heading:SetTag("H2")
+    */
+    action SetTag(text value)
+        tag = value
+    end
+
+    /*
+        Returns the title (a PDF structure element's /T), which some readers
+        show, or an empty text.
+
+        Attribute: Returns The title.
+    */
+    action GetTitle returns text
+        return title
+    end
+
+    /*
+        Sets the title (a PDF structure element's /T), which some readers show.
+
+        Attribute: Parameter value The title.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorStructureElement
+
+        VectorStructureElement section
+        section:SetTag("Sect")
+        section:SetTitle("Rainfall by Month")
+    */
+    action SetTitle(text value)
+        title = value
+    end
+
+    /*
+        Returns the alternate description, read in place of what the
+        element draws, or an empty text.
+
+        Attribute: Returns The description.
+    */
+    action GetAlternateDescription returns text
+        return alternateDescription
+    end
+
+    /*
+        Sets the alternate description, read in place of what the element
+        draws.
+
+        Attribute: Parameter value The description.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorStructureElement
+
+        VectorStructureElement figure
+        figure:SetTag("Figure")
+        figure:SetAlternateDescription("A bar chart of rainfall by month.")
+    */
+    action SetAlternateDescription(text value)
+        alternateDescription = value
+    end
+
+    /*
+        Returns the actual text, read as if the element were those words,
+        or an empty text.
+
+        Attribute: Returns The actual text.
+    */
+    action GetActualText returns text
+        return actualText
+    end
+
+    /*
+        Sets the actual text, read as if the element were those words.
+
+        Attribute: Parameter value The actual text.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorStructureElement
+
+        VectorStructureElement label
+        label:SetTag("Lbl")
+        label:SetActualText("March")
+    */
+    action SetActualText(text value)
+        actualText = value
+    end
+
+    /*
+        Sets the region the element covers in the drawing, y down from its
+        top, which a writer can give screen readers as the element's
+        bounds, such as a whole sub chart for an element holding its bars.
+
+        Attribute: Parameter left The region's left side.
+        Attribute: Parameter top The region's top.
+        Attribute: Parameter width The region's width.
+        Attribute: Parameter height The region's height.
+    */
+    action SetBox(number left, number top, number width, number height)
+        boxed = true
+        boxLeft = left
+        boxTop = top
+        boxWidth = width
+        boxHeight = height
+    end
+
+    /*
+        Returns whether the element's region was set.
+
+        Attribute: Returns True if SetBox was called.
+    */
+    action HasBox returns boolean
+        return boxed
+    end
+
+    /*
+        Returns the left side of the element's region, as given to SetBox.
+
+        Attribute: Returns The left side, or 0 if no region was set.
+    */
+    action GetBoxLeft returns number
+        return boxLeft
+    end
+
+    /*
+        Returns the top of the element's region, y down from the drawing's top,
+        as given to SetBox.
+
+        Attribute: Returns The top, or 0 if no region was set.
+    */
+    action GetBoxTop returns number
+        return boxTop
+    end
+
+    /*
+        Returns the width of the element's region, as given to SetBox.
+
+        Attribute: Returns The width, or 0 if no region was set.
+    */
+    action GetBoxWidth returns number
+        return boxWidth
+    end
+
+    /*
+        Returns the height of the element's region, as given to SetBox.
+
+        Attribute: Returns The height, or 0 if no region was set.
+    */
+    action GetBoxHeight returns number
+        return boxHeight
+    end
+end

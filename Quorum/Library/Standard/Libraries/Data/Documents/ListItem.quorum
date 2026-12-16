@@ -1,0 +1,134 @@
+package Libraries.Data.Documents
+
+/*
+    ListItem is one item of a BulletList or NumberedList. It holds blocks,
+    usually one Paragraph, and can hold a nested list. An item can also be a
+    task with a check box: GetTaskState returns one of the task states in
+    RichTextConstants, TASK_NONE, TASK_NOT_DONE or TASK_DONE.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    ListItem item
+    Paragraph paragraph
+    item:Add(paragraph)
+*/
+class ListItem is DocumentNode
+    integer taskState = 0
+
+    /*
+        Returns the item's task state: RichTextConstants:TASK_NONE for an
+        ordinary item, TASK_NOT_DONE or TASK_DONE for a task.
+
+        Attribute: Returns The value.
+    */
+    action GetTaskState returns integer
+        return taskState
+    end
+
+    /*
+        Returns true if the item is a task with a check box, done or not.
+
+        Attribute: Returns Whether the item is a task.
+    */
+    action IsTask returns boolean
+        RichTextConstants constants
+        return taskState not= constants:TASK_NONE
+    end
+
+    /*
+        Returns true if the item is a task that is done.
+
+        Attribute: Returns Whether the task is done.
+    */
+    action IsTaskDone returns boolean
+        RichTextConstants constants
+        return taskState = constants:TASK_DONE
+    end
+
+    /*
+        Sets the item's task state: RichTextConstants:TASK_NONE,
+        TASK_NOT_DONE or TASK_DONE.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetTaskState(integer newValue)
+        taskState = newValue
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterListItem(me)
+            WalkChildren(listener)
+        end
+        listener:ExitListItem(me)
+    end
+
+    /*
+        Returns true, since a list item with nothing in it means nothing.
+
+        Attribute: Returns True.
+    */
+    action IsRemovedWhenEmpty returns boolean
+        return true
+    end
+
+    /*
+        Returns LIST_ITEM from RichTextConstants, the kind of every ListItem.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:LIST_ITEM
+    end
+
+    /*
+        Returns "ListItem", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "ListItem"
+    end
+
+    /*
+        Returns true, since a list item is a block.
+
+        Attribute: Returns True.
+    */
+    action IsBlock returns boolean
+        return true
+    end
+
+    /*
+        Returns ListItem, followed by its task state when it is not 0.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "ListItem"
+        if taskState not= 0
+            result = result + " taskState=" + taskState
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this ListItem and everything inside it: a new ListItem
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        ListItem copy
+        copy:SetTaskState(taskState)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

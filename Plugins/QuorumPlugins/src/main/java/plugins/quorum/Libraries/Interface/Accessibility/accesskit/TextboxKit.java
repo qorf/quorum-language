@@ -4,9 +4,7 @@ import plugins.quorum.Libraries.Interface.Accessibility.AccessKitBinding.*;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.HashMap;
-import java.util.logging.Level;
-import java.util.logging.Logger;
+import java.util.IdentityHashMap;
 import plugins.quorum.Libraries.Game.GameStateManager;
 import quorum.Libraries.Game.DesktopDisplay_;
 import quorum.Libraries.Game.Shapes.Rectangle_;
@@ -16,6 +14,13 @@ import quorum.Libraries.Interface.Controls.TextStructure_;
 import quorum.Libraries.Interface.Controls.TextBox_;
 import quorum.Libraries.Interface.Selections.TextBoxSelection_;
 import quorum.Libraries.Interface.Item_;
+import quorum.Libraries.Interface.Controls.RichTextBox_;
+import quorum.Libraries.Data.Documents.DocumentNode_;
+import quorum.Libraries.Data.Documents.Image_;
+import quorum.Libraries.Data.Formats.Vector.VectorDrawing_;
+import quorum.Libraries.Data.Formats.Vector.VectorItem_;
+import quorum.Libraries.Data.Formats.Vector.VectorStructureElement_;
+import quorum.Libraries.Data.Formats.Vector.VectorText_;
 
 /*
     A TextBox for AccessKit. A box reports its text in one of two ways.
@@ -60,34 +65,15 @@ import quorum.Libraries.Interface.Item_;
     Headings and links read their own text, as Quorum's other headings do
     (LabelKit). The places are sent again when the box scrolls
     (RichTextBox tells Accessibility:BoundsChanged).
+
+    Charts: a picture drawn from a structured drawing (RichTextBox:
+    SetDrawing), such as a chart read back from a PDF file, is reported as
+    a running chart is (ChartKit, ChartSectionKit, ChartItemKit): an
+    application named by the picture's description, holding its parts as
+    graphics objects with a name and a description, nested as the drawing
+    nests them, each outlined where the drawing has it (ChartPiece).
 */
 public class TextboxKit extends TextKitBase {
-    /*
-        TEMPORARY: logging for VoiceOver in rich text boxes (2026-12-15):
-        no cursor box, whole paragraphs read as the caret moves, headings
-        chosen from the rotor not scrolled to. Each kind of line is logged
-        at most LOG_LIMIT times. Remove when those work.
-    */
-    private static final int LOG_LIMIT = 30;
-    private static final HashMap<String, Integer> logged = new HashMap<String, Integer>();
-
-    private static void Log(String kind, String message) {
-        Integer count = logged.get(kind);
-        int now = count == null ? 0 : count;
-        if (now >= LOG_LIMIT) {
-            return;
-        }
-        logged.put(kind, now + 1);
-        Logger.getLogger(TextboxKit.class.getName()).log(Level.INFO, "RichText VoiceOver " + kind + ": " + message);
-    }
-
-    private static String Describe(Rect rect) {
-        if (rect == null) {
-            return "no bounds";
-        }
-        return "(" + Math.round(rect.x0) + ", " + Math.round(rect.y0) + ") to (" + Math.round(rect.x1) + ", " + Math.round(rect.y1) + ")";
-    }
-
     private int dirtyLinesStart = 0;
     private int dirtyLinesEnd = -1;
 
@@ -96,6 +82,13 @@ public class TextboxKit extends TextKitBase {
         match a plain line's id (the box's id, then the line's index).
     */
     private static final long PART_FLAG = 0x80000000L;
+    /*
+        The ids of a chart's parts in a picture (ChartPiece) carry this bit
+        as well, and are numbered apart from the box's parts.
+    */
+    private static final long CHART_FLAG = 0x40000000L;
+    /* The bits of an id below the flags: a part's or chart piece's number. */
+    private static final long INDEX_BITS = 0x3fffffffL;
 
     /* The character that stands for a picture in the text. */
     private static final String OBJECT_REPLACEMENT = "\uFFFC";
@@ -124,11 +117,37 @@ public class TextboxKit extends TextKitBase {
         // For runs in a document: the label they are under, or null.
         Part owner;
 
+        // For a picture drawn as a chart: its parts, and the drawing's size.
+        ArrayList<ChartPiece> chart;
+        double drawingWidth;
+        double drawingHeight;
+
         Part(TextRange_ range, int start, int end) {
             this.range = range;
             this.start = start;
             this.end = end;
         }
+    }
+
+    /*
+        A part of a chart drawn in a picture, made from an element of the
+        drawing's structure: a heading, a text label (a P, such as an axis's
+        sentence), or a graphics object for a level of the chart (a bar, a
+        group, a sub chart), named and described as a running chart's
+        ChartItemKit is. Lists (L) aren't parts; their items join the level
+        above, as a running chart's items are its section's children.
+    */
+    private static final class ChartPiece {
+        int index;
+        Part picture;
+        ChartPiece parent;
+        Role role;
+        String label = "";
+        String description = "";
+        int headingLevel;
+        // The element's box in the drawing's units, y down; null to take the parent's place.
+        double[] box;
+        ArrayList<ChartPiece> children = new ArrayList<ChartPiece>();
     }
 
     /* Whether the last layout was structured. */
@@ -161,6 +180,8 @@ public class TextboxKit extends TextKitBase {
     private ArrayList<Part> runs = new ArrayList<Part>();
     /* The parts directly under the box. */
     private ArrayList<Part> topParts = new ArrayList<Part>();
+    /* The parts of every chart in a picture, by number. */
+    private ArrayList<ChartPiece> chartPieces = new ArrayList<ChartPiece>();
     private String layoutText = "";
     private int[] layoutLineStarts = new int[] {0};
     /* The parts flagged as headings for the Mac runtime (MacAccessibilityExtras). */
@@ -197,14 +218,30 @@ public class TextboxKit extends TextKitBase {
 
     // The part an id names (GetPartID), or null if it isn't one of this box's parts.
     private Part GetPart(NodeId id) {
-        if ((id.value >>> 32) != GetNodeID().value || (id.value & PART_FLAG) == 0) {
+        if ((id.value >>> 32) != GetNodeID().value || (id.value & PART_FLAG) == 0 || (id.value & CHART_FLAG) != 0) {
             return null;
         }
-        int index = (int)(id.value & 0x7fffffffL);
+        int index = (int)(id.value & INDEX_BITS);
         if (index >= parts.size()) {
             return null;
         }
         return parts.get(index);
+    }
+
+    private NodeId GetPieceID(ChartPiece piece) {
+        return new NodeId((GetNodeID().value << 32) | PART_FLAG | CHART_FLAG | (long)piece.index);
+    }
+
+    // The chart piece an id names (GetPieceID), or null if it isn't one of this box's.
+    private ChartPiece GetPiece(NodeId id) {
+        if ((id.value >>> 32) != GetNodeID().value || (id.value & PART_FLAG) == 0 || (id.value & CHART_FLAG) == 0) {
+            return null;
+        }
+        int index = (int)(id.value & INDEX_BITS);
+        if (index >= chartPieces.size()) {
+            return null;
+        }
+        return chartPieces.get(index);
     }
 
     private TextBox_ GetBox() {
@@ -238,6 +275,7 @@ public class TextboxKit extends TextKitBase {
             layoutDirty = true;
             if (!now) {
                 ForgetHeadings();
+                chartPieces = new ArrayList<ChartPiece>();
                 parts = new ArrayList<Part>();
                 runs = new ArrayList<Part>();
                 topParts = new ArrayList<Part>();
@@ -340,11 +378,6 @@ public class TextboxKit extends TextKitBase {
                 if (structuredNow) {
                     startPosition = GetPosition(start);
                     endPosition = GetPosition(end);
-                    Part caretRun = GetPart(startPosition.node);
-                    Log("caret", "box caret " + box.GetCaretPosition() + ", selection " + start + " to " + end
-                        + ", sent as part " + (caretRun == null ? "?" : caretRun.index + " (text " + caretRun.start + " to " + caretRun.end
-                        + ", drawn line " + caretRun.line + ")") + " character " + startPosition.characterIndex
-                        + ", box " + Describe(rect));
                 } else {
                     int startLineIndex = value.LineIndexFromCharacterIndex(start);
                     int startIndexInLine = start - value.CharacterIndexFromLineIndex(startLineIndex);
@@ -451,8 +484,6 @@ public class TextboxKit extends TextKitBase {
         double y = box.GetScreenY();
         double firstLineY = box.GetCharacterY(0);
         if (x != sentBoxX || y != sentBoxY || firstLineY != sentFirstLineY) {
-            Log("moved", "box at (" + Math.round(x) + ", " + Math.round(y) + "), first line y " + Math.round(firstLineY)
-                + " (was " + Math.round(sentFirstLineY) + "); every part sent again");
             sentBoxX = x;
             sentBoxY = y;
             sentFirstLineY = firstLineY;
@@ -535,6 +566,9 @@ public class TextboxKit extends TextKitBase {
         for (Part part : parts) {
             result.add(GetPartID(part));
         }
+        for (ChartPiece piece : chartPieces) {
+            result.add(GetPieceID(piece));
+        }
         return result;
     }
 
@@ -596,10 +630,14 @@ public class TextboxKit extends TextKitBase {
         }
         if (IsStructured()) {
             Part part = GetPart(id);
-            if (part == null) {
+            if (part != null) {
+                return BuildPart(box, part);
+            }
+            ChartPiece piece = GetPiece(id);
+            if (piece == null) {
                 throw new IllegalArgumentException("unexpected child ID");
             }
-            return BuildPart(box, part);
+            return BuildPiece(box, piece);
         }
         int lineIndex = GetLineIndex(id);
         if (lineIndex < 0) {
@@ -689,6 +727,12 @@ public class TextboxKit extends TextKitBase {
         runs = new ArrayList<Part>();
         Number(root);
         topParts = root.children;
+        chartPieces = new ArrayList<ChartPiece>();
+        for (Part part : parts) {
+            if (part.range != null && IsPicture(part.range)) {
+                AddChart(box, part);
+            }
+        }
 
         for (int i = 1; i < runs.size(); i++) {
             Part before = runs.get(i - 1);
@@ -706,6 +750,11 @@ public class TextboxKit extends TextKitBase {
                 headingsNow.add(GetPartID(part).value);
             }
         }
+        for (ChartPiece piece : chartPieces) {
+            if (piece.headingLevel > 0) {
+                headingsNow.add(GetPieceID(piece).value);
+            }
+        }
         for (Long id : headingsSent) {
             if (!headingsNow.contains(id)) {
                 MacAccessibilityExtras.remove(new NodeId(id));
@@ -715,15 +764,6 @@ public class TextboxKit extends TextKitBase {
 
         layoutDirty = false;
         sendAll = true;
-
-        StringBuilder firstStarts = new StringBuilder();
-        for (int i = 0; i < Math.min(12, lineStarts.length); i++) {
-            firstStarts.append(i == 0 ? "" : ", ").append(lineStarts[i]);
-        }
-        Log("layout", length + " characters, " + lineStarts.length + " drawn lines (MultipleLineText has "
-            + value.GetLineCount() + "), starts " + firstStarts + (lineStarts.length > 12 ? "..." : "")
-            + "; " + runs.size() + " runs, " + parts.size() + " parts, " + (document ? "document" : "text area")
-            + ", box width " + Math.round(box.GetWidth()));
     }
 
     /*
@@ -863,11 +903,12 @@ public class TextboxKit extends TextKitBase {
         styles (TextOnly) between the parts VoiceOver stops on. A stretch
         that is only spaces and line breaks stays as it is, so VoiceOver
         doesn't stop on it; its runs are still in the tree for the caret.
-        Headings and links read their own text, so the runs under them stay
-        as they are.
+        Headings and links read their own text, and a picture reads its
+        description, so the runs under them stay as they are: a label under a
+        picture would read its object replacement character aloud.
     */
     private void WrapText(Part node) {
-        if (node.range != null && ReadsOwnText(node.range)) {
+        if (node.range != null && (ReadsOwnText(node.range) || IsPicture(node.range))) {
             return;
         }
         ArrayList<Part> wrapped = new ArrayList<Part>();
@@ -941,6 +982,11 @@ public class TextboxKit extends TextKitBase {
         int kind = range.GetKind();
         return kind == range.Get_Libraries_Interface_Controls_TextRange__HEADING_()
             || kind == range.Get_Libraries_Interface_Controls_TextRange__LINK_();
+    }
+
+    /* Whether a range is a picture, which reads its description. */
+    private static boolean IsPicture(TextRange_ range) {
+        return range.GetKind() == range.Get_Libraries_Interface_Controls_TextRange__PICTURE_();
     }
 
     /*
@@ -1073,7 +1119,7 @@ public class TextboxKit extends TextKitBase {
                 replacement character), in a run under the image, so
                 positions still count it. Its description is its label.
             */
-            node = NewNode(leftOut, Role.IMAGE);
+            node = NewNode(leftOut, part.chart != null ? Role.APPLICATION : Role.IMAGE);
             String description = range.GetDescription();
             if (description != null && !description.isEmpty()) {
                 node.setLabel(description);
@@ -1114,7 +1160,13 @@ public class TextboxKit extends TextKitBase {
 
         // leftOut is only ever true in a document.
         if (!leftOut) {
-            Rect bounds = GetTextBounds(box, part.start, part.end);
+            Rect bounds;
+            if (IsPicture(range)) {
+                Rect drawn = GetWholePictureBounds(box, part);
+                bounds = drawn == null ? null : ClipToBox(drawn, GetBoundingRectangle());
+            } else {
+                bounds = GetTextBounds(box, part.start, part.end);
+            }
             if (bounds != null) {
                 node.setBounds(bounds);
             }
@@ -1135,6 +1187,11 @@ public class TextboxKit extends TextKitBase {
 
         for (Part child : part.children) {
             node.addChild(GetPartID(child));
+        }
+        if (part.chart != null) {
+            for (ChartPiece piece : part.chart) {
+                node.addChild(GetPieceID(piece));
+            }
         }
         return node;
     }
@@ -1171,30 +1228,25 @@ public class TextboxKit extends TextKitBase {
         TextBox_ box = GetBox();
         if (box == null || !structured
                 || (request.action != Action.FOCUS && request.action != Action.SCROLL_INTO_VIEW)) {
-            Log("action", (request.action == null ? "unknown action" : request.action.toString()) + " on a part, not handled"
-                + (structured ? "" : " (the box isn't structured)"));
             return;
         }
         Part part = GetPart(request.target);
         if (part == null) {
-            Log("action", request.action + " on an id that is no part now: " + Long.toUnsignedString(request.target.value));
+            // A chart's part: go to the picture it is in.
+            ChartPiece piece = GetPiece(request.target);
+            part = piece == null ? null : piece.picture;
+        }
+        if (part == null) {
             return;
         }
-        boolean wasFocused = box.IsFocused();
         if (!box.IsFocused() && box.IsFocusable()) {
             box.Focus();
         }
         int caret = box.GetCaretPosition();
-        String kind = part.label ? "label" : part.range == null ? "run" : "range kind " + part.range.GetKind();
         if (caret >= part.start && caret <= part.end) {
-            Log("action", request.action + " on part " + part.index + " (" + kind + ", text " + part.start + " to " + part.end
-                + "): caret " + caret + " already inside, not moved; box focused before: " + wasFocused);
             return;
         }
         box.SetCaretPosition(part.start);
-        Log("action", request.action + " on part " + part.index + " (" + kind + ", text " + part.start + " to " + part.end
-            + "): caret moved from " + caret + " to " + box.GetCaretPosition() + "; box focused before: " + wasFocused
-            + ", now: " + box.IsFocused());
     }
 
     /*
@@ -1305,19 +1357,49 @@ public class TextboxKit extends TextKitBase {
         Returns null when there is no display or nothing to measure.
     */
     private Rect GetTextBounds(TextBox_ box, int start, int end) {
-        DesktopDisplay_ display = (DesktopDisplay_) GameStateManager.display;
-        if (display == null || end <= start) {
+        Rect text = GetWholeTextBounds(box, start, end);
+        return text == null ? null : ClipToBox(text, GetBoundingRectangle());
+    }
+
+    /* Where a range of the box's text is, as GetTextBounds, before clipping to the box. */
+    private Rect GetWholeTextBounds(TextBox_ box, int start, int end) {
+        if (end <= start) {
             return null;
         }
-        Rectangle_ rectangle = box.GetTextBoundingBox(start, end - 1);
-        if (rectangle == null || rectangle.GetWidth() <= 0 || rectangle.GetHeight() <= 0) {
+        return ToWindow(box, box.GetTextBoundingBox(start, end - 1));
+    }
+
+    /*
+        Where a picture is drawn (RichTextBox:GetPictureBoundingBox), before
+        clipping to the box: its line can be taller than it, so its line's
+        place (GetWholeTextBounds) would set a chart's parts too high near
+        its top and too low near its bottom. Its line's place stands in for
+        a box that isn't a RichTextBox.
+    */
+    private Rect GetWholePictureBounds(TextBox_ box, Part picture) {
+        if (box instanceof RichTextBox_) {
+            Rect drawn = ToWindow(box, ((RichTextBox_) box).GetPictureBoundingBox(picture.start));
+            if (drawn != null) {
+                return drawn;
+            }
+        }
+        return GetWholeTextBounds(box, picture.start, picture.end);
+    }
+
+    /*
+        A rectangle in the box's global coordinates (y up) in the window's
+        pixels from the top left, or null when there is no display or
+        nothing to measure.
+    */
+    private Rect ToWindow(TextBox_ box, Rectangle_ rectangle) {
+        DesktopDisplay_ display = (DesktopDisplay_) GameStateManager.display;
+        if (display == null || rectangle == null || rectangle.GetWidth() <= 0 || rectangle.GetHeight() <= 0) {
             return null;
         }
         double x = rectangle.GetX() - box.GetGlobalX() + box.GetScreenX();
         double y = rectangle.GetY() - box.GetGlobalY() + box.GetScreenY();
         double windowHeight = display.GetHeight();
-        Rect text = new Rect(x, windowHeight - y - rectangle.GetHeight(), x + rectangle.GetWidth(), windowHeight - y);
-        return ClipToBox(text, GetBoundingRectangle());
+        return new Rect(x, windowHeight - y - rectangle.GetHeight(), x + rectangle.GetWidth(), windowHeight - y);
     }
 
     /*
@@ -1339,9 +1421,9 @@ public class TextboxKit extends TextKitBase {
         one's start; the last one's to the next run's start on the line,
         or else to the run's right edge. Measuring every character takes
         time, so only runs that show get them (IsShown), and scrolling sends
-        every part again (CheckMoved). Returns what was set, for the log.
+        every part again (CheckMoved).
     */
-    private String SetCharacterMetrics(TextBox_ box, Part run, String s, Rect bounds, Node node) {
+    private void SetCharacterMetrics(TextBox_ box, Part run, String s, Rect bounds, Node node) {
         ArrayList<Integer> starts = new ArrayList<Integer>();
         int i = 0;
         while (i < s.length()) {
@@ -1350,7 +1432,7 @@ public class TextboxKit extends TextKitBase {
         }
         int count = starts.size();
         if (count == 0) {
-            return "no characters";
+            return;
         }
         double left = box.GetCharacterX(run.start);
         float[] positions = new float[count];
@@ -1366,7 +1448,6 @@ public class TextboxKit extends TextKitBase {
         }
         node.setCharacterPositions(positions);
         node.setCharacterWidths(widths);
-        return count + " characters, last at " + Math.round(positions[count - 1]) + " wide " + Math.round(widths[count - 1]);
     }
 
     /*
@@ -1425,17 +1506,12 @@ public class TextboxKit extends TextKitBase {
         Node node = BuildTextRun(s, firstStartsWord, i -> box.IsBeginningOfToken(start + i));
         // Its place, for VoiceOver's cursor on the line or text it reads.
         Rect bounds = GetTextBounds(box, run.start, run.end);
-        String metrics = "no metrics";
         if (bounds != null) {
             node.setBounds(bounds);
             if (IsShown(bounds)) {
-                metrics = SetCharacterMetrics(box, run, s, bounds, node);
+                SetCharacterMetrics(box, run, s, bounds, node);
             }
         }
-        String shown = s.length() > 30 ? s.substring(0, 30) + "..." : s;
-        Log("run", "part " + run.index + ", text " + run.start + " to " + run.end + ", drawn line " + run.line
-            + ", " + Describe(bounds) + ", " + metrics + ", next on line " + (run.nextOnLine == null ? "none" : run.nextOnLine.index)
-            + ", [" + shown.replace("\n", "\\n") + "]");
         if (run.nextOnLine != null) {
             node.setNextOnLine(GetPartID(run.nextOnLine));
         }
@@ -1443,5 +1519,282 @@ public class TextboxKit extends TextKitBase {
             node.setPreviousOnLine(GetPartID(run.previousOnLine));
         }
         return node;
+    }
+
+    // ------------------------------------------------------------ Charts
+
+    /*
+        Gives a picture its chart, if the box draws it from a drawing with
+        a structure: a piece for each element under the drawing's root,
+        which is the picture itself.
+    */
+    private void AddChart(TextBox_ box, Part picture) {
+        if (!(box instanceof RichTextBox_)) {
+            return;
+        }
+        RichTextBox_ richBox = (RichTextBox_) box;
+        DocumentNode_ node = richBox.GetPictureAt(picture.start);
+        if (!(node instanceof Image_)) {
+            return;
+        }
+        VectorDrawing_ drawing = richBox.GetDrawing((Image_) node);
+        if (drawing == null || !drawing.IsStructured() || drawing.GetWidth() <= 0 || drawing.GetHeight() <= 0) {
+            return;
+        }
+        picture.drawingWidth = drawing.GetWidth();
+        picture.drawingHeight = drawing.GetHeight();
+        picture.chart = new ArrayList<ChartPiece>();
+        IdentityHashMap<VectorStructureElement_, StringBuilder> words = GetWords(drawing);
+        VectorStructureElement_ root = drawing.GetStructure();
+        for (int i = 0; i < root.GetChildCount(); i++) {
+            AddPiece(picture, null, root.GetChild(i), words, picture.chart);
+        }
+    }
+
+    /*
+        The words of each element's own text items, drawn or hidden, in
+        drawing order.
+    */
+    private static IdentityHashMap<VectorStructureElement_, StringBuilder> GetWords(VectorDrawing_ drawing) {
+        IdentityHashMap<VectorStructureElement_, StringBuilder> words = new IdentityHashMap<VectorStructureElement_, StringBuilder>();
+        for (int i = 0; i < drawing.GetItemCount(); i++) {
+            VectorItem_ item = drawing.GetItem(i);
+            if (!(item instanceof VectorText_) || item.GetElement() == null) {
+                continue;
+            }
+            String value = ((VectorText_) item).GetValue().trim();
+            if (value.isEmpty()) {
+                continue;
+            }
+            StringBuilder builder = words.get(item.GetElement());
+            if (builder == null) {
+                builder = new StringBuilder();
+                words.put(item.GetElement(), builder);
+            } else {
+                builder.append(' ');
+            }
+            builder.append(value);
+        }
+        return words;
+    }
+
+    /*
+        What an element says: its actual text, or else its alternate
+        description, or else its words and those of the elements inside it.
+    */
+    private static String GetText(VectorStructureElement_ element, IdentityHashMap<VectorStructureElement_, StringBuilder> words) {
+        String actual = element.GetActualText();
+        if (actual != null && !actual.isEmpty()) {
+            return actual;
+        }
+        String alternate = element.GetAlternateDescription();
+        if (alternate != null && !alternate.isEmpty()) {
+            return alternate;
+        }
+        StringBuilder result = new StringBuilder();
+        AppendWords(element, words, result);
+        return result.toString();
+    }
+
+    private static void AppendWords(VectorStructureElement_ element, IdentityHashMap<VectorStructureElement_, StringBuilder> words, StringBuilder result) {
+        StringBuilder own = words.get(element);
+        if (own != null) {
+            if (result.length() > 0) {
+                result.append(' ');
+            }
+            result.append(own);
+        }
+        for (int i = 0; i < element.GetChildCount(); i++) {
+            AppendWords(element.GetChild(i), words, result);
+        }
+    }
+
+    /* The level of a heading tag (H, H1 to H6), or 0 for any other tag. */
+    private static int GetHeadingLevel(String tag) {
+        if ("H".equals(tag)) {
+            return 1;
+        }
+        if (tag.length() == 2 && tag.charAt(0) == 'H' && tag.charAt(1) >= '1' && tag.charAt(1) <= '6') {
+            return tag.charAt(1) - '0';
+        }
+        return 0;
+    }
+
+    /* Whether a tag groups a chart's levels: a sub chart or a group (ChartDrawingReader:SetNesting). */
+    private static boolean IsGroupingTag(String tag) {
+        return "Sect".equals(tag) || "Div".equals(tag) || "Part".equals(tag)
+            || "Art".equals(tag) || "Aside".equals(tag) || "NonStruct".equals(tag);
+    }
+
+    /*
+        Adds the piece for an element to a list, as ChartDrawingReader
+        builds a chart's elements:
+        - a heading (H1, the title) is a heading, so it is in the Headings
+          rotor with the box's own;
+        - a list item (LI) is a graphics object named by its label (Lbl)
+          and described by its body's words (LBody), holding any levels
+          inside the body;
+        - a grouping element (Sect or Div) is a graphics object named by its
+          alternate description, or by its first P and described by its
+          second, holding the rest; one that says nothing isn't a piece,
+          and what it holds joins the list;
+        - a list (L) isn't a piece: its items join the list;
+        - anything else with words, such as a P, is a text label.
+    */
+    private void AddPiece(Part picture, ChartPiece parent, VectorStructureElement_ element,
+            IdentityHashMap<VectorStructureElement_, StringBuilder> words, ArrayList<ChartPiece> list) {
+        String tag = element.GetTag() == null ? "" : element.GetTag();
+        if ("L".equals(tag)) {
+            for (int i = 0; i < element.GetChildCount(); i++) {
+                AddPiece(picture, parent, element.GetChild(i), words, list);
+            }
+            return;
+        }
+        ChartPiece piece = new ChartPiece();
+        piece.picture = picture;
+        piece.parent = parent;
+        if (element.HasBox()) {
+            piece.box = new double[] {element.GetBoxLeft(), element.GetBoxTop(), element.GetBoxWidth(), element.GetBoxHeight()};
+        }
+        int level = GetHeadingLevel(tag);
+        if (level > 0) {
+            piece.role = Role.HEADING;
+            piece.headingLevel = level;
+            piece.label = GetText(element, words);
+        } else if ("LI".equals(tag)) {
+            piece.role = Role.GRAPHICS_OBJECT;
+            StringBuilder description = new StringBuilder();
+            for (int i = 0; i < element.GetChildCount(); i++) {
+                VectorStructureElement_ child = element.GetChild(i);
+                if ("Lbl".equals(child.GetTag())) {
+                    piece.label = GetText(child, words);
+                } else if ("LBody".equals(child.GetTag())) {
+                    AddBody(picture, piece, child, words, description);
+                } else {
+                    AddPiece(picture, piece, child, words, piece.children);
+                }
+            }
+            piece.description = description.toString();
+        } else if (IsGroupingTag(tag)) {
+            piece.role = Role.GRAPHICS_OBJECT;
+            String alternate = element.GetAlternateDescription();
+            piece.label = alternate == null ? "" : alternate;
+            int first = 0;
+            if (piece.label.isEmpty() && element.GetChildCount() > 0 && "P".equals(element.GetChild(0).GetTag())) {
+                piece.label = GetText(element.GetChild(0), words);
+                first = 1;
+                if (element.GetChildCount() > 1 && "P".equals(element.GetChild(1).GetTag())) {
+                    piece.description = GetText(element.GetChild(1), words);
+                    first = 2;
+                }
+            }
+            if (piece.label.isEmpty() && piece.description.isEmpty()) {
+                for (int i = 0; i < element.GetChildCount(); i++) {
+                    AddPiece(picture, parent, element.GetChild(i), words, list);
+                }
+                return;
+            }
+            for (int i = first; i < element.GetChildCount(); i++) {
+                AddPiece(picture, piece, element.GetChild(i), words, piece.children);
+            }
+        } else {
+            piece.role = Role.LABEL;
+            piece.label = GetText(element, words);
+            if (piece.label.isEmpty()) {
+                for (int i = 0; i < element.GetChildCount(); i++) {
+                    AddPiece(picture, parent, element.GetChild(i), words, list);
+                }
+                return;
+            }
+        }
+        piece.index = chartPieces.size();
+        chartPieces.add(piece);
+        list.add(piece);
+    }
+
+    /*
+        A list item's body: its own words and its paragraphs describe the
+        item, and the levels inside it (a list of bars) are its pieces.
+    */
+    private void AddBody(Part picture, ChartPiece item, VectorStructureElement_ body,
+            IdentityHashMap<VectorStructureElement_, StringBuilder> words, StringBuilder description) {
+        StringBuilder own = words.get(body);
+        if (own != null) {
+            AppendSentence(description, own.toString());
+        }
+        for (int i = 0; i < body.GetChildCount(); i++) {
+            VectorStructureElement_ child = body.GetChild(i);
+            if ("P".equals(child.GetTag())) {
+                AppendSentence(description, GetText(child, words));
+            } else {
+                AddPiece(picture, item, child, words, item.children);
+            }
+        }
+    }
+
+    private static void AppendSentence(StringBuilder builder, String value) {
+        if (value.isEmpty()) {
+            return;
+        }
+        if (builder.length() > 0) {
+            builder.append(' ');
+        }
+        builder.append(value);
+    }
+
+    /* A chart's part: as a running chart's are, with its place on screen. */
+    private Node BuildPiece(TextBox_ box, ChartPiece piece) {
+        Node node = new Node(piece.role);
+        if (piece.role == Role.HEADING) {
+            // As LabelKit's headings: the text is the title, the level the value.
+            node.setLabel(piece.label);
+            node.setNumericValue(piece.headingLevel);
+            NodeId id = GetPieceID(piece);
+            MacAccessibilityExtras.setInfo(id, MacAccessibilityExtras.HEADING, piece.headingLevel, -1, -1, 0, null);
+            headingsSent.add(id.value);
+        } else if (piece.role == Role.LABEL) {
+            node.setValue(piece.label);
+        } else {
+            node.setLabel(piece.label);
+            if (!piece.description.isEmpty()) {
+                node.setDescription(piece.description);
+            }
+        }
+        Rect bounds = GetPieceBounds(box, piece);
+        if (bounds != null) {
+            node.setBounds(bounds);
+        }
+        AddMoveActions(node);
+        for (ChartPiece child : piece.children) {
+            node.addChild(GetPieceID(child));
+        }
+        return node;
+    }
+
+    /*
+        Where a chart's part is on screen: its box in the drawing, or its
+        nearest enclosing part's, scaled from the drawing's size to where
+        the picture is drawn, and clipped to the box as the other parts
+        are. A part with no box anywhere above it takes the picture's place.
+    */
+    private Rect GetPieceBounds(TextBox_ box, ChartPiece piece) {
+        Part picture = piece.picture;
+        Rect whole = GetWholePictureBounds(box, picture);
+        if (whole == null) {
+            return null;
+        }
+        ChartPiece boxed = piece;
+        while (boxed != null && boxed.box == null) {
+            boxed = boxed.parent;
+        }
+        Rect rect = whole;
+        if (boxed != null) {
+            double scaleX = (whole.x1 - whole.x0) / picture.drawingWidth;
+            double scaleY = (whole.y1 - whole.y0) / picture.drawingHeight;
+            double left = whole.x0 + boxed.box[0] * scaleX;
+            double top = whole.y0 + boxed.box[1] * scaleY;
+            rect = new Rect(left, top, left + boxed.box[2] * scaleX, top + boxed.box[3] * scaleY);
+        }
+        return ClipToBox(rect, GetBoundingRectangle());
     }
 }

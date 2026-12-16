@@ -1,0 +1,315 @@
+package Libraries.Data.Formats.Markup
+
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Data.Formats.TextEncoding
+
+/*
+    XmlText writes text into XML, as Word files and PDF metadata need:
+    escaping the characters XML gives a meaning, quoting attribute values
+    and writing the XML declaration.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Markup.XmlText
+
+    XmlText xml
+    output "<w:t>" + xml:Escape("Fish & chips") + "</w:t>"
+    output "<w:pStyle" + xml:Attribute("w:val", "Heading1") + "/>"
+*/
+class XmlText
+    RichTextConstants constants
+    TextEncoding encoding
+    text quote = ""
+    text lineFeed = ""
+
+    /*
+        XML 1.0 can't hold control characters other than tab, line feed and
+        carriage return, or these two noncharacters.
+    */
+    constant integer FIRST_PRINTABLE_CODE = 32
+    constant integer LAST_ASCII_CODE = 126
+    constant integer NONCHARACTER_FFFE = 65534
+    constant integer NONCHARACTER_FFFF = 65535
+
+    /*
+        The attribute that declares a namespace: alone it sets an element's
+        default namespace, and with a prefix after a colon, as in xmlns:w,
+        it declares that prefix (Namespaces in XML 1.0, section 3).
+    */
+    public constant text NAMESPACE_ATTRIBUTE = "xmlns"
+
+    on create
+        quote = quote:GetDoubleQuote()
+        lineFeed = lineFeed:GetLineFeed()
+    end
+
+    /*
+        Escapes text for XML content or attribute values: &, <, > and " are
+        written as references, and characters XML can't hold are dropped.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The escaped text.
+    */
+    action Escape(text value) returns text
+        TextBuilder builder
+        integer i = 0
+        repeat while i < value:GetSize()
+            integer code = value:GetUnicodeInteger(i)
+            text character = value:GetCharacter(i)
+            if character = "&"
+                builder:Append("&amp;")
+            elseif character = "<"
+                builder:Append("&lt;")
+            elseif character = ">"
+                builder:Append("&gt;")
+            elseif character = quote
+                builder:Append("&quot;")
+            elseif IsForbidden(code)
+                /*
+                    Left out.
+                */
+            else
+                builder:Append(character)
+            end
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Escapes text for XML that must stay in ASCII, such as metadata in a
+        PDF stream: &, < and > are written as references, and every other
+        character outside printable ASCII as a numeric reference to its
+        code point.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The escaped text.
+    */
+    action EscapeAsAscii(text value) returns text
+        TextBuilder builder
+        integer i = 0
+        repeat while i < value:GetSize()
+            integer code = encoding:GetCodePoint(value, i)
+            text character = value:GetCharacter(i)
+            if character = "&"
+                builder:Append("&amp;")
+            elseif character = "<"
+                builder:Append("&lt;")
+            elseif character = ">"
+                builder:Append("&gt;")
+            elseif code < FIRST_PRINTABLE_CODE or code > LAST_ASCII_CODE
+                builder:Append("&#" + code + ";")
+            else
+                builder:Append(character)
+            end
+            i = i + encoding:GetCharacterSize(code)
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Returns a value in double quotation marks, without escaping it.
+
+        Attribute: Parameter value The value.
+        Attribute: Returns The quoted value.
+    */
+    action Quoted(text value) returns text
+        return quote + value + quote
+    end
+
+    /*
+        Returns an attribute, with a space before it and its value escaped
+        and quoted, such as  w:val="Heading1".
+
+        Attribute: Parameter attributeName The attribute's name.
+        Attribute: Parameter value The value.
+        Attribute: Returns The attribute.
+    */
+    action Attribute(text attributeName, text value) returns text
+        return " " + attributeName + "=" + Quoted(Escape(value))
+    end
+
+    /*
+        Returns an XML name in a namespace: its prefix, a colon and its
+        local name, such as dc:title.
+
+        Attribute: Parameter prefix The namespace prefix, such as dc.
+        Attribute: Parameter localName The name within the namespace, such
+        as title.
+        Attribute: Returns The qualified name.
+    */
+    action Qualified(text prefix, text localName) returns text
+        return prefix + ":" + localName
+    end
+
+    /*
+        Returns an element's start tag, such as <dc:title> or, with
+        attributes, <rdf:RDF xmlns:rdf="...">.
+
+        Attribute: Parameter prefix The element's namespace prefix.
+        Attribute: Parameter localName The element's name in that namespace.
+        Attribute: Parameter attributes The attributes, each starting with a
+        space, or an empty text.
+        Attribute: Returns The start tag.
+    */
+    action StartTag(text prefix, text localName, text attributes) returns text
+        return "<" + Qualified(prefix, localName) + attributes + ">"
+    end
+
+    /*
+        Returns an element's end tag, such as </dc:title>.
+
+        Attribute: Parameter prefix The element's namespace prefix.
+        Attribute: Parameter localName The element's name in that namespace.
+        Attribute: Returns The end tag.
+    */
+    action EndTag(text prefix, text localName) returns text
+        return "</" + Qualified(prefix, localName) + ">"
+    end
+
+    /*
+        Returns an element with no attributes around its content, such as
+        <dc:format>application/pdf</dc:format>.
+
+        Attribute: Parameter prefix The element's namespace prefix.
+        Attribute: Parameter localName The element's name in that namespace.
+        Attribute: Parameter content The content, already escaped.
+        Attribute: Returns The element.
+    */
+    action Element(text prefix, text localName, text content) returns text
+        return StartTag(prefix, localName, "") + content + EndTag(prefix, localName)
+    end
+
+    /*
+        Returns the start tag of an element with no attributes, such as
+        <w:p>, from its whole name, prefix included.
+
+        Attribute: Parameter name The element's name, such as w:p.
+        Attribute: Returns The start tag.
+    */
+    action StartTag(text name) returns text
+        return "<" + name + ">"
+    end
+
+    /*
+        Returns an element's start tag from its whole name, prefix included,
+        such as <w:style w:type="paragraph">.
+
+        Attribute: Parameter name The element's name, such as w:style.
+        Attribute: Parameter attributes The attributes, each starting with a
+        space (see Attribute), or an empty text.
+        Attribute: Returns The start tag.
+    */
+    action StartTag(text name, text attributes) returns text
+        return "<" + name + attributes + ">"
+    end
+
+    /*
+        Returns an element's end tag from its whole name, prefix included,
+        such as </w:p>.
+
+        Attribute: Parameter name The element's name, such as w:p.
+        Attribute: Returns The end tag.
+    */
+    action EndTag(text name) returns text
+        return "</" + name + ">"
+    end
+
+    /*
+        Returns an empty element with no attributes, written as one tag that
+        ends with a slash, such as <w:b/>.
+
+        Attribute: Parameter name The element's name, such as w:b.
+        Attribute: Returns The empty element.
+    */
+    action EmptyTag(text name) returns text
+        return "<" + name + "/>"
+    end
+
+    /*
+        Returns an empty element with attributes, written as one tag that
+        ends with a slash, such as <w:br w:type="page"/>.
+
+        Attribute: Parameter name The element's name, such as w:br.
+        Attribute: Parameter attributes The attributes, each starting with a
+        space (see Attribute), or an empty text.
+        Attribute: Returns The empty element.
+    */
+    action EmptyTag(text name, text attributes) returns text
+        return "<" + name + attributes + "/>"
+    end
+
+    /*
+        Returns an empty element with one attribute, its value escaped and
+        quoted, such as <w:jc w:val="center"/>.
+
+        Attribute: Parameter name The element's name, such as w:jc.
+        Attribute: Parameter attributeName The attribute's name, such as
+        w:val.
+        Attribute: Parameter value The attribute's value.
+        Attribute: Returns The empty element.
+    */
+    action EmptyTag(text name, text attributeName, text value) returns text
+        return EmptyTag(name, Attribute(attributeName, value))
+    end
+
+    /*
+        Returns the attribute that declares a namespace prefix, with a space
+        before it, such as  xmlns:w="http://...".
+
+        Attribute: Parameter prefix The prefix, such as w.
+        Attribute: Parameter address The namespace's address.
+        Attribute: Returns The attribute.
+    */
+    action NamespaceDeclaration(text prefix, text address) returns text
+        return Attribute(Qualified(NAMESPACE_ATTRIBUTE, prefix), address)
+    end
+
+    /*
+        Returns the attribute that sets an element's default namespace, with
+        a space before it, such as  xmlns="http://...".
+
+        Attribute: Parameter address The namespace's address.
+        Attribute: Returns The attribute.
+    */
+    action DefaultNamespace(text address) returns text
+        return Attribute(NAMESPACE_ATTRIBUTE, address)
+    end
+
+    /*
+        Returns an element with no attributes around its content, from its
+        whole name, prefix included, such as <w:t>words</w:t>.
+
+        Attribute: Parameter name The element's name, such as w:t.
+        Attribute: Parameter content The content, already escaped.
+        Attribute: Returns The element.
+    */
+    action Element(text name, text content) returns text
+        return StartTag(name) + content + EndTag(name)
+    end
+
+    /*
+        Returns the XML declaration for a standalone UTF-8 file, with a line
+        feed after it.
+
+        Attribute: Returns The declaration.
+    */
+    action Declaration returns text
+        return "<?xml version=" + Quoted("1.0") + " encoding=" + Quoted("UTF-8") + " standalone=" + Quoted("yes") + "?>" + lineFeed
+    end
+
+    /*
+        Returns true for a character XML does not allow: control characters
+        other than tab, line feed and carriage return, and the codes FFFE
+        and FFFF in hexadecimal, which Unicode never uses for characters.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns Whether the character is forbidden.
+    */
+    private action IsForbidden(integer code) returns boolean
+        if code < FIRST_PRINTABLE_CODE
+            return code not= constants:CODE_TAB and code not= constants:CODE_LINE_FEED and code not= constants:CODE_CARRIAGE_RETURN
+        end
+        return code = NONCHARACTER_FFFE or code = NONCHARACTER_FFFF
+    end
+end

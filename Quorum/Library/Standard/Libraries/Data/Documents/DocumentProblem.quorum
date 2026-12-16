@@ -1,0 +1,91 @@
+package Libraries.Data.Documents
+
+/*
+    DocumentProblem describes something a reader or writer could not handle
+    fully, such as a picture with no description or a part of a file it
+    skipped. Readers and writers collect these instead of printing them, so
+    a program can decide what to tell people.
+
+    Attribute: Example
+    use Libraries.Data.Documents.DocumentProblem
+
+    DocumentProblem problem
+    problem:SetMessage("A picture has no description.")
+    problem:SetLocation("paragraph 4")
+    output problem:ToText()
+*/
+class DocumentProblem
+    text message = ""
+    text location = ""
+    boolean serious = false
+
+    /*
+        Returns what went wrong, in words to show people.
+
+        Attribute: Returns The message.
+    */
+    action GetMessage returns text
+        return message
+    end
+
+    /*
+        Sets what went wrong, in words to show people.
+
+        Attribute: Parameter value The message.
+    */
+    action SetMessage(text value)
+        message = value
+    end
+
+    /*
+        Returns where the problem is, such as a line number or a part of a
+        file, or an empty text if unknown.
+
+        Attribute: Returns The location.
+    */
+    action GetLocation returns text
+        return location
+    end
+
+    /*
+        Sets where the problem is, such as a line number or a part of a
+        file.
+
+        Attribute: Parameter value The location.
+    */
+    action SetLocation(text value)
+        location = value
+    end
+
+    /*
+        Returns true if the problem lost content, such as skipped text,
+        rather than only a detail, such as a font.
+
+        Attribute: Returns Whether the problem is serious.
+    */
+    action IsSerious returns boolean
+        return serious
+    end
+
+    /*
+        Sets whether the problem lost content, such as skipped text, rather
+        than only a detail, such as a font.
+
+        Attribute: Parameter value Whether the problem is serious.
+    */
+    action SetSerious(boolean value)
+        serious = value
+    end
+
+    /*
+        Returns the problem as one line of text.
+
+        Attribute: Returns The text.
+    */
+    action ToText returns text
+        if location:IsEmpty()
+            return message
+        end
+        return location + ": " + message
+    end
+end

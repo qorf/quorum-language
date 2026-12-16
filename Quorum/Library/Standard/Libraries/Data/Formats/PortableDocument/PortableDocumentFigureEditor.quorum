@@ -1,0 +1,248 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Containers.HashTable
+use Libraries.System.File
+use Libraries.Data.Formats.IntegerArrayBuilder
+
+/*
+    PortableDocumentFigureEditor reads a tagged PDF file, lists its figures
+    with their alternate descriptions (/Alt), and saves new descriptions as
+    an incremental update. Every byte of the original file stays the same;
+    the changed structure elements are added at the end, so only what was
+    changed is different, and a digital signature over the original bytes
+    still covers them.
+
+    It needs a tagged file: one with a structure tree (/StructTreeRoot).
+    Untagged files have nowhere to keep a description, and encrypted files
+    can't be changed; Read reports both.
+
+    PortableDocumentStructureReader reads the structure tree; GetTree
+    returns it, so a program can show the whole structure, and
+    SetAlternateDescription can change any element, not only figures.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentFigureEditor
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentFigureEditor editor
+    if editor:Read(file)
+        integer i = 0
+        repeat while i < editor:GetFigureCount()
+            if editor:GetFigure(i):GetAlternateDescription():IsEmpty()
+                editor:SetAlternateDescription(i, "A chart of rainfall by month")
+            end
+            i = i + 1
+        end
+        File changed
+        changed:SetPath("report-described.pdf")
+        editor:Write(changed)
+    else
+        output editor:GetProblem()
+    end
+*/
+class PortableDocumentFigureEditor
+    PortableDocumentReader reader
+    PortableDocumentStructureReader structure
+    PortableDocumentStructureTree tree = undefined
+    Array<PortableDocumentFigure> figures
+    HashTable<integer, integer> changedOwners
+    IntegerArrayBuilder changedOrder
+    text problem = ""
+
+    /*
+        Sets whether Read also reads the pages' content, for the text and
+        images inside each element, as
+        PortableDocumentStructureReader:SetContentRead says. It is off by
+        default.
+
+        Attribute: Parameter value True to read the content.
+    */
+    action SetContentRead(boolean value)
+        structure:SetContentRead(value)
+    end
+
+    /*
+        Reads a PDF file and finds its figures.
+
+        Attribute: Parameter file The file.
+        Attribute: Returns Whether figures could be read; if not, GetProblem says why.
+    */
+    action Read(File file) returns boolean
+        if not reader:Read(file)
+            problem = reader:GetProblem()
+            return false
+        end
+        return FindFigures()
+    end
+
+    /*
+        Reads a PDF file's bytes and finds its figures.
+
+        Attribute: Parameter bytes The file's bytes.
+        Attribute: Returns Whether figures could be read; if not, GetProblem says why.
+    */
+    action Read(ByteArray bytes) returns boolean
+        if not reader:Read(bytes)
+            problem = reader:GetProblem()
+            return false
+        end
+        return FindFigures()
+    end
+
+    /*
+        Returns why the last Read or Write failed, or an empty text.
+
+        Attribute: Returns The problem.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Returns the reader holding the file's objects.
+
+        Attribute: Returns The reader.
+    */
+    action GetReader returns PortableDocumentReader
+        return reader
+    end
+
+    /*
+        Returns the file's structure tree, or undefined if Read failed.
+
+        Attribute: Returns The tree.
+    */
+    action GetTree returns PortableDocumentStructureTree
+        return tree
+    end
+
+    /*
+        Returns how many figures the file has, in reading order.
+
+        Attribute: Returns The count.
+    */
+    action GetFigureCount returns integer
+        return figures:GetSize()
+    end
+
+    /*
+        Returns one of the figures, in reading order.
+
+        Attribute: Parameter index The figure's place, from 0.
+        Attribute: Returns The figure.
+    */
+    action GetFigure(integer index) returns PortableDocumentFigure
+        return figures:Get(index)
+    end
+
+    /*
+        Sets a figure's alternate description. The change is kept until
+        GetBytes or Write saves it.
+
+        Attribute: Parameter index The figure's place, from 0.
+        Attribute: Parameter description The new description.
+    */
+    action SetAlternateDescription(integer index, text description)
+        SetAlternateDescription(figures:Get(index), description)
+    end
+
+    /*
+        Sets any structure element's alternate description. The change is
+        kept until GetBytes or Write saves it.
+
+        Attribute: Parameter element An element of this editor's tree.
+        Attribute: Parameter description The new description.
+    */
+    action SetAlternateDescription(PortableDocumentStructureElement element, text description)
+        element:SetAlternateDescription(description)
+        integer owner = element:GetOwnerObjectNumber()
+        if not changedOwners:HasKey(owner)
+            changedOwners:Add(owner, owner)
+            changedOrder:Add(owner)
+        end
+    end
+
+    /*
+        Returns true if any description has been changed since Read.
+
+        Attribute: Returns Whether there are changes.
+    */
+    action HasChanges returns boolean
+        return not changedOrder:IsEmpty()
+    end
+
+    /*
+        Returns the file with the changed descriptions: the original bytes,
+        then an update holding the changed structure elements.
+
+        Attribute: Returns The bytes, or undefined if they could not be made.
+    */
+    action GetBytes returns ByteArray
+        PortableDocumentIncrementalWriter writer = MakeWriter()
+        ByteArray result = writer:GetBytes()
+        problem = writer:GetProblem()
+        return result
+    end
+
+    /*
+        Writes the file with the changed descriptions.
+
+        Attribute: Parameter file The file to write, which should not be the file that was read.
+        Attribute: Returns Whether it was written; if not, GetProblem says why.
+    */
+    action Write(File file) returns boolean
+        PortableDocumentIncrementalWriter writer = MakeWriter()
+        boolean written = writer:Write(file)
+        problem = writer:GetProblem()
+        return written
+    end
+
+    /*
+        Makes an incremental writer that adds the changed objects to the file
+        that was read, in the order they were changed.
+
+        Attribute: Returns The writer.
+    */
+    private action MakeWriter returns PortableDocumentIncrementalWriter
+        PortableDocumentIncrementalWriter writer
+        writer:SetReader(reader)
+        integer i = 0
+        repeat while i < changedOrder:GetSize()
+            integer owner = changedOrder:Get(i)
+            writer:Change(owner, reader:GetObject(owner))
+            i = i + 1
+        end
+        return writer
+    end
+
+    /*
+        Reads the file's structure tree and finds its figures, forgetting any
+        earlier changes. If the file is not tagged, the problem says it has
+        nowhere to keep descriptions.
+
+        Attribute: Returns True if the structure tree was read; if not,
+            the problem says why.
+    */
+    private action FindFigures returns boolean
+        figures:Empty()
+        changedOwners:Empty()
+        changedOrder:Empty()
+        problem = ""
+        tree = structure:Read(reader)
+        if tree = undefined
+            problem = structure:GetProblem()
+            if problem:Contains("not tagged")
+                problem = problem + " It has nowhere to keep descriptions."
+            end
+            return false
+        end
+        PortableDocumentFigureCollector collector
+        tree:Walk(collector)
+        figures = collector:GetFigures()
+        return true
+    end
+end

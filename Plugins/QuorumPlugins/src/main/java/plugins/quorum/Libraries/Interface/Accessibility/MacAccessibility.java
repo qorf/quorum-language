@@ -284,23 +284,9 @@ public class MacAccessibility {
         rebuilt too, for what no event reports (a list row opened by its
         list's behavior).
     */
-    /*
-        TEMPORARY: logs the actions VoiceOver sends, at most
-        ACTION_LOG_LIMIT, to learn what choosing a heading from the rotor
-        asks for (2026-12-15). Remove once headings scroll into view.
-    */
-    private static final int ACTION_LOG_LIMIT = 40;
-    private int actionsLogged = 0;
-
     private void RunPendingActions() {
         ActionRequest request = pendingActions.poll();
         while (request != null) {
-            if (actionsLogged < ACTION_LOG_LIMIT && request.action != null) {
-                actionsLogged = actionsLogged + 1;
-                Logger.getLogger(MacAccessibility.class.getName()).log(Level.INFO,
-                    "VoiceOver action " + request.action + " on node " + Long.toUnsignedString(request.target.value)
-                    + (items.containsKey(request.target) ? "" : " (a part of node " + (request.target.value >>> 32) + ")"));
-            }
             ItemKit kit = items.get(request.target);
             if (kit != null && request.action != null) {
                 try {

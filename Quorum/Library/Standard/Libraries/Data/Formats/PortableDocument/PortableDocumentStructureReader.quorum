@@ -1,0 +1,528 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+
+/*
+    PortableDocumentStructureReader reads a tagged PDF file's structure
+    tree (/StructTreeRoot) into PortableDocumentStructureNode objects: the
+    tree, its structure elements, figures, marked content and object
+    references, in reading order, with the page each is on. Walk the tree
+    with a PortableDocumentStructureListener.
+
+    With SetContentRead(true), it also reads the pages' content streams
+    and gives each piece of marked content the text it shows and the images
+    it draws, so an element's GetText says what a screen reader would read
+    and a figure's GetImages finds its picture.
+
+    Elements the tree's /K does not reach, but the parent tree (/ParentTree)
+    lists, are added at the end of the tree: some writers, such as
+    LibreOffice for floating pictures, leave them out of /K.
+
+    The walk follows Apache PDFBox's
+    org.apache.pdfbox.pdmodel.documentinterchange.logicalstructure classes
+    (PDStructureTreeRoot, PDStructureElement and PDStructureNode) and the
+    PDF specification (ISO 32000-1, 14.7). Changed: translated to Quorum,
+    building listener nodes, with loop and depth limits. The ported parts
+    are licensed under the Apache License, Version 2.0; see
+    ThirdParty/PDFBox/LICENSE.txt and NOTICE.txt.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureReader
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureTree
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureDump
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentReader reader
+    if reader:Read(file)
+        PortableDocumentStructureReader structure
+        structure:SetContentRead(true)
+        PortableDocumentStructureTree tree = structure:Read(reader)
+        if tree = undefined
+            output structure:GetProblem()
+        else
+            PortableDocumentStructureDump dump
+            tree:Walk(dump)
+            output dump:GetText()
+        end
+    end
+*/
+class PortableDocumentStructureReader
+    PortableDocumentReader reader = undefined
+    HashTable<integer, integer> pageNumbers
+    Array<PortableDocumentValue> pages
+    HashTable<integer, integer> visited
+    Array<PortableDocumentMarkedContent> markedContent
+    PortableDocumentValue roleMap = undefined
+    boolean contentRead = false
+    text problem = ""
+
+    /*
+        Role maps longer than this are taken as a loop.
+    */
+    constant integer MAXIMUM_ROLE_STEPS = 16
+    /*
+        Deeper trees than this are taken as damage.
+    */
+    constant integer MAXIMUM_DEPTH = 256
+    /*
+        A number tree's /Nums array holds pairs, a key and then its value
+        (ISO 32000-1, 7.9.7). In the parent tree the values are the
+        second of each pair.
+    */
+    constant integer NUMBERS_PER_PAIR = 2
+    constant integer PAIR_VALUE = 1
+
+    /*
+        The key in the structure tree root for the role map, a dictionary
+        that maps each custom structure type the file uses to a standard
+        type, or to another custom type that maps on (ISO 32000-1, 14.7.3).
+    */
+    private constant text ROLE_MAP = "RoleMap"
+
+    /*
+        The key in a marked-content reference (MCR) for the content stream
+        that holds the marked content, when it is not the page's own
+        content, such as a form XObject (ISO 32000-1, 14.7.4.2).
+    */
+    private constant text CONTENT_STREAM = "Stm"
+
+    PortableDocumentConstants pdf
+
+    /*
+        Sets whether Read also reads the pages' content, to give each piece
+        of marked content the text it shows and the images it draws. It is
+        off by default, since it reads every page.
+
+        Attribute: Parameter value True to read the content.
+    */
+    action SetContentRead(boolean value)
+        contentRead = value
+    end
+
+    /*
+        Returns whether Read also reads the pages' content.
+
+        Attribute: Returns Whether the content is read.
+    */
+    action IsContentRead returns boolean
+        return contentRead
+    end
+
+    /*
+        Reads the structure tree of a file the reader has read.
+
+        Attribute: Parameter fileReader The reader holding the file's objects.
+        Attribute: Returns The tree, or undefined if the file has none or is encrypted; GetProblem says why.
+    */
+    action Read(PortableDocumentReader fileReader) returns PortableDocumentStructureTree
+        reader = fileReader
+        pageNumbers:Empty()
+        pages:Empty()
+        visited:Empty()
+        markedContent:Empty()
+        problem = ""
+        if reader:IsEncrypted()
+            problem = "The file is encrypted, so its structure can't be read."
+            return undefined
+        end
+        PortableDocumentValue catalog = reader:GetCatalog()
+        if catalog = undefined
+            problem = "The file has no catalog."
+            return undefined
+        end
+        NumberPages(catalog)
+        PortableDocumentValue rootValue = catalog:Get(pdf:KEY_STRUCTURE_TREE_ROOT)
+        PortableDocumentValue root = reader:Resolve(rootValue)
+        if root = undefined or not root:IsDictionary()
+            problem = "The file is not tagged: it has no structure tree."
+            return undefined
+        end
+        roleMap = reader:Resolve(root:Get(ROLE_MAP))
+        PortableDocumentStructureTree tree
+        tree:SetDictionary(root)
+        integer owner = OwnerOf(rootValue, OwnerOf(reader:GetTrailer():Get(pdf:KEY_ROOT), -1))
+        WalkKids(tree, root:Get(pdf:KEY_KIDS), owner, 0, 0)
+        WalkParentTree(tree, root:Get(pdf:KEY_PARENT_TREE), 0)
+        if contentRead
+            ReadContent(tree)
+        end
+        return tree
+    end
+
+    /*
+        Returns why the last Read failed, or an empty text.
+
+        Attribute: Returns The problem.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Returns how many pages the file has.
+
+        Attribute: Returns The count.
+    */
+    action GetPageCount returns integer
+        return pages:GetSize()
+    end
+
+    /*
+        Returns a page's dictionary.
+
+        Attribute: Parameter pageNumber The page, from 1.
+        Attribute: Returns The page dictionary.
+    */
+    action GetPage(integer pageNumber) returns PortableDocumentValue
+        return reader:Resolve(pages:Get(pageNumber - 1))
+    end
+
+    /*
+        Returns the standard type the file's role map gives a structure
+        type, or the type itself.
+
+        Attribute: Parameter type The type.
+        Attribute: Returns The standard type.
+    */
+    action GetStandardType(text type) returns text
+        text current = type
+        integer steps = 0
+        repeat while roleMap not= undefined and roleMap:IsDictionary() and roleMap:Has(current) and steps < MAXIMUM_ROLE_STEPS
+            PortableDocumentValue mapped = reader:Resolve(roleMap:Get(current))
+            if mapped = undefined or not mapped:IsName() or mapped:GetNameText() = current
+                return current
+            end
+            current = mapped:GetNameText()
+            steps = steps + 1
+        end
+        return current
+    end
+
+    /*
+        Gives each piece of marked content its text and images, reading
+        each page once, and gives the tree each page's content. Marked content
+        inside a form XObject (with /Stm) is not read.
+
+        Attribute: Parameter tree The structure tree being read.
+    */
+    private action ReadContent(PortableDocumentStructureTree tree)
+        HashTable<integer, PortableDocumentContentReader> pageContent
+        integer i = 0
+        repeat while i < markedContent:GetSize()
+            PortableDocumentMarkedContent content = markedContent:Get(i)
+            integer page = content:GetPageNumber()
+            if page > 0 and content:GetStreamObjectNumber() < 0
+                if not pageContent:HasKey(page)
+                    PortableDocumentContentReader contentReader
+                    contentReader:Read(reader, GetPage(page))
+                    pageContent:Add(page, contentReader)
+                    tree:SetPageContent(page, contentReader)
+                end
+                PortableDocumentContentReader found = pageContent:GetValue(page)
+                content:SetContentText(found:GetText(content:GetIdentifier()))
+                content:SetImages(found:GetImages(content:GetIdentifier()))
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Walks a number tree: /Nums [key value key value ...] and /Kids.
+        The parent tree maps each page and annotation to its elements, so this
+        finds elements the walk from the structure tree root did not reach.
+
+        Attribute: Parameter tree The structure tree, which gets any elements
+            found.
+        Attribute: Parameter nodeValue The number tree node, or a reference
+            to it.
+        Attribute: Parameter depth How deep the node is, to stop on trees that
+            are too deep.
+    */
+    private action WalkParentTree(PortableDocumentStructureTree tree, PortableDocumentValue nodeValue, integer depth)
+        PortableDocumentValue node = reader:Resolve(nodeValue)
+        if node = undefined or not node:IsDictionary() or depth > MAXIMUM_DEPTH
+            return now
+        end
+        if nodeValue:IsReference()
+            if visited:HasKey(nodeValue:GetObjectNumber())
+                return now
+            end
+            visited:Add(nodeValue:GetObjectNumber(), 0)
+        end
+        PortableDocumentValue numbers = reader:Resolve(node:Get(pdf:KEY_NUMBERS))
+        if numbers not= undefined and numbers:IsArray()
+            integer i = PAIR_VALUE
+            repeat while i < numbers:GetItemCount()
+                PortableDocumentValue entry = numbers:GetItem(i)
+                /*
+                    A page's entry is an array of elements; an annotation's is one element.
+                */
+                PortableDocumentValue resolved = reader:Resolve(entry)
+                if resolved not= undefined and resolved:IsArray()
+                    integer k = 0
+                    repeat while k < resolved:GetItemCount()
+                        WalkOrphan(tree, resolved:GetItem(k))
+                        k = k + 1
+                    end
+                else
+                    WalkOrphan(tree, entry)
+                end
+                i = i + NUMBERS_PER_PAIR
+            end
+        end
+        PortableDocumentValue kids = reader:Resolve(node:Get(pdf:KEY_TREE_NODE_KIDS))
+        if kids not= undefined and kids:IsArray()
+            integer i = 0
+            repeat while i < kids:GetItemCount()
+                WalkParentTree(tree, kids:GetItem(i), depth + 1)
+                i = i + 1
+            end
+        end
+    end
+
+    /*
+        An element the tree walk did not reach. Elements in the parent tree
+        are always separate objects, so the element is its own owner.
+
+        Attribute: Parameter tree The structure tree the element is added to.
+        Attribute: Parameter element A reference to the element; other values
+            are skipped.
+    */
+    private action WalkOrphan(PortableDocumentStructureTree tree, PortableDocumentValue element)
+        if element = undefined or not element:IsReference()
+            return now
+        end
+        WalkKid(tree, element, element:GetObjectNumber(), 0, 0)
+    end
+
+    /*
+        The object that holds a value: the value's own number if it is a
+        reference, or else the object it is written inside.
+
+        Attribute: Parameter value The value.
+        Attribute: Parameter inside The number of the object the value is
+            written inside.
+        Attribute: Returns The owner's object number.
+    */
+    private action OwnerOf(PortableDocumentValue value, integer inside) returns integer
+        if value not= undefined and value:IsReference()
+            return value:GetObjectNumber()
+        end
+        return inside
+    end
+
+    /*
+        The page number a dictionary names with /Pg, or else the page it
+        inherits from the element above it.
+
+        Attribute: Parameter dictionary The element, marked-content reference
+            or object reference dictionary.
+        Attribute: Parameter inherited The page number of the element above
+            it, or 0 if it is not known.
+        Attribute: Returns The page number, from 1, or 0 if it is not known.
+    */
+    private action PageOf(PortableDocumentValue dictionary, integer inherited) returns integer
+        PortableDocumentValue pageValue = dictionary:Get(pdf:KEY_PAGE)
+        if pageValue not= undefined and pageValue:IsReference() and pageNumbers:HasKey(pageValue:GetObjectNumber())
+            return pageNumbers:GetValue(pageValue:GetObjectNumber())
+        end
+        return inherited
+    end
+
+    /*
+        Walks an element's kids (/K): one kid, or an array of them.
+
+        Attribute: Parameter into The node the kids are added to.
+        Attribute: Parameter kids The /K value, or undefined.
+        Attribute: Parameter owner The number of the object the kids are
+            written inside.
+        Attribute: Parameter page The page the kids are on unless they name
+            their own, or 0.
+        Attribute: Parameter depth How deep the kids are, to stop on trees
+            that are too deep.
+    */
+    private action WalkKids(PortableDocumentStructureNode into, PortableDocumentValue kids, integer owner, integer page, integer depth)
+        if kids = undefined or depth > MAXIMUM_DEPTH
+            return now
+        end
+        PortableDocumentValue resolved = reader:Resolve(kids)
+        if resolved = undefined
+            return now
+        end
+        if resolved:IsArray()
+            integer arrayOwner = OwnerOf(kids, owner)
+            integer i = 0
+            repeat while i < resolved:GetItemCount()
+                WalkKid(into, resolved:GetItem(i), arrayOwner, page, depth)
+                i = i + 1
+            end
+        else
+            WalkKid(into, kids, owner, page, depth)
+        end
+    end
+
+    /*
+        Reads one kid and adds it to a node: a number is marked content on the
+        page, an MCR dictionary is marked content that may be on another page
+        or in a form XObject, an OBJR dictionary is an object reference such
+        as a link annotation, and a dictionary with a structure type (/S) is
+        an element, whose own kids are walked. Kids already visited are
+        skipped, so a tree that loops ends.
+
+        Attribute: Parameter into The node the kid is added to.
+        Attribute: Parameter kid The kid, or a reference to it.
+        Attribute: Parameter owner The number of the object the kid is
+            written inside.
+        Attribute: Parameter page The page the kid is on unless it names its
+            own, or 0.
+        Attribute: Parameter depth How deep the kid is.
+    */
+    private action WalkKid(PortableDocumentStructureNode into, PortableDocumentValue kid, integer owner, integer page, integer depth)
+        if kid:IsReference()
+            if visited:HasKey(kid:GetObjectNumber())
+                return now
+            end
+            visited:Add(kid:GetObjectNumber(), 0)
+        end
+        PortableDocumentValue value = reader:Resolve(kid)
+        if value = undefined
+            return now
+        end
+        /*
+            A number is marked content on the element's page.
+        */
+        if value:IsNumber()
+            AddMarkedContent(into, value:GetInteger(), page, -1)
+            return now
+        end
+        if not value:IsDictionary()
+            return now
+        end
+        text kidType = value:GetName(pdf:KEY_TYPE)
+        if kidType = pdf:NAME_MARKED_CONTENT_REFERENCE or (not value:Has(pdf:KEY_STRUCTURE_TYPE) and value:Has(pdf:KEY_MARKED_CONTENT_IDENTIFIER))
+            integer streamObject = -1
+            PortableDocumentValue stream = value:Get(CONTENT_STREAM)
+            if stream not= undefined and stream:IsReference()
+                streamObject = stream:GetObjectNumber()
+            end
+            PortableDocumentValue identifier = reader:Resolve(value:Get(pdf:KEY_MARKED_CONTENT_IDENTIFIER))
+            if identifier not= undefined and identifier:IsNumber()
+                AddMarkedContent(into, identifier:GetInteger(), PageOf(value, page), streamObject)
+            end
+            return now
+        end
+        if kidType = pdf:NAME_OBJECT_REFERENCE or (not value:Has(pdf:KEY_STRUCTURE_TYPE) and value:Has(pdf:KEY_OBJECT))
+            PortableDocumentObjectReference reference
+            reference:SetPageNumber(PageOf(value, page))
+            PortableDocumentValue target = value:Get(pdf:KEY_OBJECT)
+            if target not= undefined and target:IsReference()
+                reference:SetObjectNumber(target:GetObjectNumber())
+                PortableDocumentValue annotation = reader:Resolve(target)
+                if annotation not= undefined and annotation:IsDictionary()
+                    text subtype = annotation:GetName(pdf:KEY_SUBTYPE)
+                    if subtype:IsEmpty()
+                        subtype = annotation:GetName(pdf:KEY_TYPE)
+                    end
+                    reference:SetObjectType(subtype)
+                end
+            end
+            into:Add(reference)
+            return now
+        end
+        if not value:Has(pdf:KEY_STRUCTURE_TYPE)
+            return now
+        end
+        integer elementOwner = OwnerOf(kid, owner)
+        text standardType = GetStandardType(value:GetName(pdf:KEY_STRUCTURE_TYPE))
+        PortableDocumentStructureElement element = undefined
+        if standardType = pdf:NAME_FIGURE
+            PortableDocumentFigure figure
+            element = figure
+        else
+            PortableDocumentStructureElement plain
+            element = plain
+        end
+        element:SetUp(value, elementOwner, standardType, reader)
+        element:SetPageNumber(PageOf(value, page))
+        into:Add(element)
+        WalkKids(element, value:Get(pdf:KEY_KIDS), elementOwner, element:GetPageNumber(), depth + 1)
+        /*
+            An element without /Pg may name its page only in its content.
+        */
+        if element:GetPageNumber() = 0
+            integer i = 0
+            repeat while i < element:GetChildCount() and element:GetPageNumber() = 0
+                element:SetPageNumber(element:GetChild(i):GetPageNumber())
+                i = i + 1
+            end
+        end
+    end
+
+    /*
+        Adds a piece of marked content to a node, and keeps it so its text
+        and images can be read later.
+
+        Attribute: Parameter into The node it is added to.
+        Attribute: Parameter identifier The marked-content identifier (/MCID).
+        Attribute: Parameter page The page number, or 0 if it is not known.
+        Attribute: Parameter streamObject The number of the form XObject the
+            content is in, or -1 if it is in the page's own content.
+    */
+    private action AddMarkedContent(PortableDocumentStructureNode into, integer identifier, integer page, integer streamObject)
+        PortableDocumentMarkedContent content
+        content:SetIdentifier(identifier)
+        content:SetPageNumber(page)
+        content:SetStreamObjectNumber(streamObject)
+        into:Add(content)
+        markedContent:Add(content)
+    end
+
+    /*
+        Numbers the pages, from 1, by walking the page tree.
+
+        Attribute: Parameter catalog The document catalog.
+    */
+    private action NumberPages(PortableDocumentValue catalog)
+        Array<PortableDocumentValue> stack
+        PortableDocumentValue root = catalog:Get(pdf:KEY_PAGES)
+        if root = undefined
+            return now
+        end
+        stack:Add(root)
+        HashTable<integer, integer> seen
+        repeat while not stack:IsEmpty()
+            PortableDocumentValue current = stack:RemoveAt(stack:GetSize() - 1)
+            boolean fresh = true
+            if current:IsReference()
+                if seen:HasKey(current:GetObjectNumber())
+                    fresh = false
+                else
+                    seen:Add(current:GetObjectNumber(), 0)
+                end
+            end
+            PortableDocumentValue node = reader:Resolve(current)
+            if fresh and node not= undefined and node:IsDictionary()
+                PortableDocumentValue kids = reader:Resolve(node:Get(pdf:KEY_TREE_NODE_KIDS))
+                if kids not= undefined and kids:IsArray()
+                    /*
+                        Pushed last first, so pages come off in order.
+                    */
+                    integer i = kids:GetItemCount() - 1
+                    repeat while i >= 0
+                        stack:Add(kids:GetItem(i))
+                        i = i - 1
+                    end
+                else
+                    pages:Add(current)
+                    if current:IsReference()
+                        pageNumbers:Add(current:GetObjectNumber(), pages:GetSize())
+                    end
+                end
+            end
+        end
+    end
+end

@@ -1,0 +1,101 @@
+package Libraries.Data.Documents
+
+use Libraries.Language.Support.TextBuilder
+
+/*
+    PlainText is words with no style of their own. The nodes around it give
+    it style: PlainText inside StrongText is strong. It has no children; the
+    words are its value.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    PlainText words
+    words:SetValue("Hello")
+*/
+class PlainText is DocumentNode
+    text value = ""
+
+    /*
+        Returns the words.
+
+        Attribute: Returns The value.
+    */
+    action GetValue returns text
+        return value
+    end
+
+    /*
+        Sets the words.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetValue(text newValue)
+        value = newValue
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterPlainText(me)
+            WalkChildren(listener)
+        end
+        listener:ExitPlainText(me)
+    end
+
+    /*
+        Returns PLAIN_TEXT from RichTextConstants, the kind of every PlainText.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:PLAIN_TEXT
+    end
+
+    /*
+        Returns "PlainText", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "PlainText"
+    end
+
+    /*
+        Adds the text to a TextBuilder.
+
+        Attribute: Parameter builder Where to add the text.
+    */
+    action AppendText(TextBuilder builder)
+        builder:Append(value)
+    end
+
+    /*
+        Returns PlainText followed by the text, escaped.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "PlainText"
+        result = result + " " + EscapeText(value)
+        return result
+    end
+
+    /*
+        Returns a copy of this PlainText and everything inside it: a new PlainText
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        PlainText copy
+        copy:SetValue(value)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

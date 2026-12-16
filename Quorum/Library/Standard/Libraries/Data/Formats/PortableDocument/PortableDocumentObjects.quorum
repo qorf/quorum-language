@@ -1,0 +1,470 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Data.Formats.IntegerArrayBuilder
+use Libraries.Containers.Array
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.HexadecimalDigits
+use Libraries.Containers.HashTable
+use Libraries.Containers.ByteArray
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Formats.ByteArrayBuilder
+use Libraries.Data.Formats.TextEncoding
+
+/*
+    PortableDocumentObjects collects the numbered objects of a PDF file and
+    writes the file: the header, each object, the cross-reference table
+    and the trailer. Every object is text made only of ASCII characters,
+    so its length in characters is its length in bytes.
+
+    Binary data, such as fonts and pictures, goes in binary streams
+    (SetBinaryStream). WriteBytes writes them as they are, for a file.
+    Write gives the whole file as text instead, with each binary stream
+    encoded as hexadecimal (/ASCIIHexDecode), which is twice as large but
+    can be compared and searched as text.
+*/
+class PortableDocumentObjects
+    BinaryConstants binaryConstants
+    PortableDocumentTextString strings
+    HashTable<integer, text> bodies
+    HashTable<integer, text> binaryEntries
+    HashTable<integer, text> binaryFilters
+    HashTable<integer, ByteArray> binaryContents
+    PortableDocumentConstants pdf
+    /*
+        The PDF version a file's header names unless SetVersion gives
+        another: 2.0, the version ISO 32000-2 describes.
+    */
+    constant text DEFAULT_VERSION = "2.0"
+    text version = DEFAULT_VERSION
+    TextEncoding encoding
+    integer count = 0
+    text lineFeed = ""
+    HexadecimalDigits hexadecimal
+    TextBuilder textRuns
+
+    /*
+        Hexadecimal streams break their lines after this many bytes.
+    */
+    constant integer BYTES_PER_LINE = 64
+
+    /*
+        Cross-reference entries (ISO 32000-1, section 7.5.4): a 10-digit
+        offset and a 5-digit generation.
+    */
+    constant integer OFFSET_DIGITS = 10
+    constant integer GENERATION_DIGITS = 5
+
+    /*
+        The first object number this class gives out. Object 0 is never an
+        object: it heads the free list (ISO 32000-1, 7.5.4).
+    */
+    constant integer FIRST_OBJECT_NUMBER = 1
+
+    /*
+        The bytes of the comment on a binary file's second line, the
+        characters a with circumflex, a with tilde, capital I with
+        diaeresis and capital O with acute in Latin-1. ISO 32000-1, 7.5.2,
+        asks for at least four bytes above 127 there, so programs that
+        guess a file's kind treat it as binary; any such bytes would do.
+    */
+    constant integer BINARY_MARK_FIRST = 226
+    constant integer BINARY_MARK_SECOND = 227
+    constant integer BINARY_MARK_THIRD = 207
+    constant integer BINARY_MARK_FOURTH = 211
+
+    /*
+        Starts a comment, which runs to the end of the line
+        (ISO 32000-1, 7.2.3). The second line of a binary file is a
+        comment holding bytes above 127.
+    */
+    constant text COMMENT_START = "%"
+
+    /*
+        Ends the data of an ASCIIHexDecode stream: the end-of-data
+        marker, a greater-than sign (ISO 32000-1, 7.4.2).
+    */
+    constant text HEXADECIMAL_END_OF_DATA = ">"
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+    end
+
+    /*
+        Reserves the next object number.
+
+        Attribute: Returns The new object number, starting at 1.
+    */
+    action Allocate returns integer
+        count = count + 1
+        return count
+    end
+
+    /*
+        Returns how many object numbers have been reserved, which is also the
+        largest one.
+
+        Attribute: Returns The number of objects.
+    */
+    action GetCount returns integer
+        return count
+    end
+
+    /*
+        Sets an object's body, such as "<< /Type /Page ... >>".
+
+        Attribute: Parameter objectNumber The object's number, from Allocate.
+        Attribute: Parameter body The object's text, without the "obj" and
+        "endobj" lines.
+    */
+    action Set(integer objectNumber, text body)
+        bodies:Set(objectNumber, body)
+    end
+
+    /*
+        Sets the PDF version the file's header names, such as "2.0" (the
+        default) or "1.7".
+
+        Attribute: Parameter value The version.
+    */
+    action SetVersion(text value)
+        version = value
+    end
+
+    /*
+        Returns the PDF version the file's header names, such as "2.0".
+
+        Attribute: Returns The version.
+    */
+    action GetVersion returns text
+        return version
+    end
+
+    /*
+        Sets an object to a stream of bytes. The dictionary's entries are
+        given without the << >>, /Length and /Filter. The filter is the
+        one the bytes already have, such as /DCTDecode for a JPEG picture,
+        or an empty text for none; the text form (Write) adds
+        /ASCIIHexDecode before it.
+
+        Attribute: Parameter objectNumber The object's number, from Allocate.
+        Attribute: Parameter entries The dictionary's other entries.
+        Attribute: Parameter filter The filter the bytes already have, or an empty text.
+        Attribute: Parameter content The bytes.
+    */
+    action SetBinaryStream(integer objectNumber, text entries, text filter, ByteArray content)
+        binaryEntries:Set(objectNumber, entries)
+        binaryFilters:Set(objectNumber, filter)
+        binaryContents:Set(objectNumber, content)
+    end
+
+    /*
+        Sets an object to a stream. The dictionary's entries are given
+        without the << >> and without /Length, which is added.
+
+        Attribute: Parameter objectNumber The object's number, from Allocate.
+        Attribute: Parameter entries The dictionary's other entries.
+        Attribute: Parameter content The stream's text, which must be ASCII so
+        its length in characters is its length in bytes.
+    */
+    action SetStream(integer objectNumber, text entries, text content)
+        bodies:Set(objectNumber, "<< " + entries + " " + Entry(pdf:KEY_LENGTH, "" + content:GetSize()) + " >>" + lineFeed + pdf:KEYWORD_STREAM + lineFeed + content + lineFeed + pdf:KEYWORD_END_STREAM)
+    end
+
+    /*
+        Returns a PDF name: the word with a slash before it, as in /Type
+        (ISO 32000-1, 7.3.5). The constants in PortableDocumentConstants
+        and in the writers are kept without the slash.
+
+        Attribute: Parameter word The name without its slash, such as Type.
+        Attribute: Returns The name as it is written in the file, such as /Type.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentObjects
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentConstants
+
+        PortableDocumentObjects objects
+        PortableDocumentConstants pdf
+        output objects:Name(pdf:NAME_CATALOG)
+    */
+    action Name(text word) returns text
+        return "/" + word
+    end
+
+    /*
+        Returns a dictionary entry: the key as a name, a space and the
+        value, as in /Type /Catalog (ISO 32000-1, 7.3.7).
+
+        Attribute: Parameter key The key without its slash, such as Type.
+        Attribute: Parameter value The value as it is written in the file,
+        such as /Catalog or 12 0 R.
+        Attribute: Returns The entry's text.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentObjects
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentConstants
+
+        PortableDocumentObjects objects
+        PortableDocumentConstants pdf
+        output objects:Entry(pdf:KEY_TYPE, objects:Name(pdf:NAME_CATALOG))
+    */
+    action Entry(text key, text value) returns text
+        return Name(key) + " " + value
+    end
+
+    /*
+        Returns an indirect reference to an object: its number, its
+        generation, 0, and R, as in 12 0 R (ISO 32000-1, 7.3.10).
+
+        Attribute: Parameter objectNumber The object's number, from Allocate.
+        Attribute: Returns The reference's text.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentObjects
+
+        PortableDocumentObjects objects
+        output objects:Reference(objects:Allocate())
+    */
+    action Reference(integer objectNumber) returns text
+        return objectNumber + " " + pdf:FIRST_GENERATION + " " + pdf:KEYWORD_INDIRECT_REFERENCE
+    end
+
+    /*
+        Encodes bytes as hexadecimal for an /ASCIIHexDecode stream, ending
+        with the > end marker.
+
+        A line break follows every 64 bytes.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Returns The hexadecimal text.
+    */
+    action Hexadecimal(ByteArray bytes) returns text
+        TextBuilder builder
+        integer i = 0
+        repeat while i < bytes:GetSize()
+            builder:Append(HexadecimalByte(bytes:Get(i)))
+            if i mod BYTES_PER_LINE = BYTES_PER_LINE - 1
+                builder:Append(lineFeed)
+            end
+            i = i + 1
+        end
+        builder:Append(HEXADECIMAL_END_OF_DATA)
+        return builder:ToText()
+    end
+
+    /*
+        Returns a byte as two capital hexadecimal digits. Negative values, as
+        signed bytes are, are counted from 256.
+
+        Attribute: Parameter value The byte.
+        Attribute: Returns The two digits.
+    */
+    action HexadecimalByte(integer value) returns text
+        return hexadecimal:ByteToText(value)
+    end
+
+    /*
+        Four hexadecimal digits, as used for glyphs and UTF-16 code units.
+
+        Attribute: Parameter value The number, from 0 to 65535.
+        Attribute: Returns The four digits.
+    */
+    action HexadecimalWord(integer value) returns text
+        return hexadecimal:WordToText(value)
+    end
+
+    /*
+        Returns a PDF text string, as used for titles, descriptions and
+        link addresses: a literal string in parentheses when the text is
+        printable ASCII, otherwise UTF-16 in hexadecimal, starting with a
+        byte order mark (ISO 32000-1, section 7.9.2.2).
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The string, ready to put in the file.
+    */
+    action TextString(text value) returns text
+        return strings:FormatText(strings:Encode(value), false)
+    end
+
+    /*
+        Returns a cross-reference table entry without its 2-byte line ending:
+        a 10-digit byte offset, a 5-digit generation number and the kind,
+        n for an object in use or f for a free one (ISO 32000-1, section
+        7.5.4). With the ending, each entry is exactly 20 bytes.
+
+        Attribute: Parameter offset The object's byte offset in the file.
+        Attribute: Parameter generation The object's generation number.
+        Attribute: Parameter kind n or f.
+        Attribute: Returns The entry, 18 characters long.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentObjects
+
+        PortableDocumentObjects objects
+        output objects:CrossReferenceEntry(1234, 0, "n")
+    */
+    action CrossReferenceEntry(integer offset, integer generation, text kind) returns text
+        return textRuns:PadWithZeros(offset, OFFSET_DIGITS) + " " + textRuns:PadWithZeros(generation, GENERATION_DIGITS) + " " + kind
+    end
+
+    /*
+        Writes the whole file as text, with binary streams as hexadecimal.
+
+        Attribute: Parameter catalog The catalog's object number.
+        Attribute: Parameter information The document information dictionary's object number, or -1.
+        Attribute: Parameter identifier Hexadecimal digits for the file identifier.
+        Attribute: Returns The file's text.
+    */
+    action Write(integer catalog, integer information, text identifier) returns text
+        TextBuilder builder
+        builder:Append(pdf:KEYWORD_HEADER + version + lineFeed)
+        integer position = builder:GetSize()
+        IntegerArrayBuilder offsets
+        integer i = FIRST_OBJECT_NUMBER
+        repeat while i <= count
+            offsets:Add(position)
+            text entry = ObjectStart(i) + TextBody(i) + lineFeed + pdf:KEYWORD_END_OBJECT + lineFeed
+            builder:Append(entry)
+            position = position + entry:GetSize()
+            i = i + 1
+        end
+        builder:Append(Ending(offsets, position, catalog, information, identifier))
+        return builder:ToText()
+    end
+
+    /*
+        Writes the whole file as bytes, with binary streams as they are.
+
+        Attribute: Parameter catalog The catalog's object number.
+        Attribute: Parameter information The document information dictionary's object number, or -1.
+        Attribute: Parameter identifier Hexadecimal digits for the file identifier.
+        Attribute: Returns The file's bytes.
+    */
+    action WriteBytes(integer catalog, integer information, text identifier) returns ByteArray
+        ByteArrayBuilder builder
+        /*
+            A comment of bytes above 127 tells programs the file is binary
+            (ISO 32000-1, section 7.5.2).
+        */
+        AddText(builder, pdf:KEYWORD_HEADER + version + lineFeed + COMMENT_START)
+        builder:Add(BINARY_MARK_FIRST)
+        builder:Add(BINARY_MARK_SECOND)
+        builder:Add(BINARY_MARK_THIRD)
+        builder:Add(BINARY_MARK_FOURTH)
+        AddText(builder, lineFeed)
+        IntegerArrayBuilder offsets
+        integer i = FIRST_OBJECT_NUMBER
+        repeat while i <= count
+            offsets:Add(builder:GetSize())
+            AddText(builder, ObjectStart(i))
+            if binaryContents:HasKey(i)
+                ByteArray content = binaryContents:GetValue(i)
+                text filter = binaryFilters:GetValue(i)
+                if not filter:IsEmpty()
+                    filter = " " + Entry(pdf:KEY_FILTER, filter)
+                end
+                AddText(builder, "<< " + binaryEntries:GetValue(i) + filter + " " + Entry(pdf:KEY_LENGTH, "" + content:GetSize()) + " >>" + lineFeed + pdf:KEYWORD_STREAM + lineFeed)
+                builder:AddBytes(content)
+                AddText(builder, lineFeed + pdf:KEYWORD_END_STREAM)
+            else
+                AddText(builder, TextBody(i))
+            end
+            AddText(builder, lineFeed + pdf:KEYWORD_END_OBJECT + lineFeed)
+            i = i + 1
+        end
+        AddText(builder, Ending(offsets, builder:GetSize(), catalog, information, identifier))
+        return builder:ToByteArray()
+    end
+
+    /*
+        Returns the line that starts an indirect object: its number, its
+        generation and obj, as in 12 0 obj (ISO 32000-1, 7.3.10).
+
+        Attribute: Parameter objectNumber The object's number.
+        Attribute: Returns The line, with its line feed.
+    */
+    private action ObjectStart(integer objectNumber) returns text
+        return objectNumber + " " + pdf:FIRST_GENERATION + " " + pdf:KEYWORD_OBJECT + lineFeed
+    end
+
+    /*
+        Adds text to a byte builder as UTF-8 bytes.
+
+        Attribute: Parameter builder The bytes being built.
+        Attribute: Parameter value The text to add.
+    */
+    private action AddText(ByteArrayBuilder builder, text value)
+        builder:AddBytes(encoding:ToUtf8(value))
+    end
+
+    /*
+        An object's body as text, with a binary stream as hexadecimal.
+
+        An object with no body is written as null.
+
+        Attribute: Parameter objectNumber The object's number.
+        Attribute: Returns The body text.
+    */
+    private action TextBody(integer objectNumber) returns text
+        if binaryContents:HasKey(objectNumber)
+            text filter = Name(pdf:NAME_ASCII_HEX_DECODE)
+            text kept = binaryFilters:GetValue(objectNumber)
+            if not kept:IsEmpty()
+                filter = "[" + Name(pdf:NAME_ASCII_HEX_DECODE) + " " + kept + "]"
+            end
+            text content = Hexadecimal(binaryContents:GetValue(objectNumber))
+            return "<< " + binaryEntries:GetValue(objectNumber) + " " + Entry(pdf:KEY_FILTER, filter) + " " + Entry(pdf:KEY_LENGTH, "" + content:GetSize()) + " >>" + lineFeed + pdf:KEYWORD_STREAM + lineFeed + content + lineFeed + pdf:KEYWORD_END_STREAM
+        end
+        if bodies:HasKey(objectNumber)
+            return bodies:GetValue(objectNumber)
+        end
+        return pdf:KEYWORD_NULL
+    end
+
+    /*
+        The cross-reference table and the trailer.
+
+        The trailer is the dictionary at the end of the file that names the
+        catalog (the root object of the document), the information dictionary
+        and the file identifier. The startxref line after it gives the byte
+        offset of the cross-reference table, so a reader can find every object.
+
+        Attribute: Parameter offsets The byte offset of each object, in order
+        from object 1.
+        Attribute: Parameter crossReference The byte offset where the
+        cross-reference table starts.
+        Attribute: Parameter catalog The catalog's object number.
+        Attribute: Parameter information The document information dictionary's
+        object number, or -1 for none.
+        Attribute: Parameter identifier Hexadecimal digits for the file
+        identifier, used for both of its parts.
+        Attribute: Returns The text that ends the file.
+    */
+    private action Ending(IntegerArrayBuilder offsets, integer crossReference, integer catalog, integer information, text identifier) returns text
+        TextBuilder builder
+        /*
+            Each cross-reference line is exactly 20 bytes, ending in a space
+            and a line feed.
+        */
+        /*
+            One subsection from object 0 to the last object: its first
+            object number and how many entries it has. Object 0's entry
+            comes first; a free entry's first field is the next free object
+            number, and object 0 ends the list (ISO 32000-1, 7.5.4).
+        */
+        builder:Append(pdf:KEYWORD_CROSS_REFERENCE + lineFeed + pdf:FREE_LIST_HEAD + " " + (count + 1) + lineFeed)
+        builder:Append(CrossReferenceEntry(pdf:FREE_LIST_HEAD, pdf:FREE_LIST_HEAD_GENERATION, pdf:KEYWORD_FREE_ENTRY) + " " + lineFeed)
+        integer i = 0
+        repeat while i < offsets:GetSize()
+            builder:Append(CrossReferenceEntry(offsets:Get(i), pdf:FIRST_GENERATION, pdf:KEYWORD_IN_USE_ENTRY) + " " + lineFeed)
+            i = i + 1
+        end
+        text trailer = pdf:KEYWORD_TRAILER + lineFeed + "<< " + Entry(pdf:KEY_SIZE, "" + (count + 1)) + " " + Entry(pdf:KEY_ROOT, Reference(catalog))
+        if information >= 0
+            trailer = trailer + " " + Entry(pdf:KEY_INFORMATION, Reference(information))
+        end
+        trailer = trailer + " " + Entry(pdf:KEY_IDENTIFIER, "[<" + identifier + "> <" + identifier + ">]") + " >>" + lineFeed
+        builder:Append(trailer)
+        builder:Append(pdf:KEYWORD_START_CROSS_REFERENCE + lineFeed + crossReference + lineFeed + pdf:KEYWORD_END_OF_FILE + lineFeed)
+        return builder:ToText()
+    end
+end

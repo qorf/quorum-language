@@ -1,0 +1,302 @@
+package Libraries.Data.Formats
+
+use Libraries.Containers.ByteArray
+use Libraries.Language.Support.TextBuilder
+
+/*
+    TextEncoding turns bytes in the UTF-8 encoding into text, and text into
+    UTF-8 bytes. Most files store their text in UTF-8, including zip entry
+    names, Word documents and Pages documents.
+
+    Characters outside the basic plane, such as most emoji, become two text
+    characters (a surrogate pair), as Quorum's text stores them. Bytes that
+    are not valid UTF-8 become the replacement character, a question mark in
+    a diamond.
+
+    Attribute: Example
+    use Libraries.Data.Formats.TextEncoding
+    use Libraries.Containers.ByteArray
+
+    TextEncoding encoding
+    ByteArray bytes = encoding:ToUtf8("café")
+    output encoding:FromUtf8(bytes, 0, bytes:GetSize())
+*/
+class TextEncoding
+    text replacement = ""
+
+    constant integer REPLACEMENT_CODE = 65533
+
+    /*
+        UTF-8 (RFC 3629). A lead byte's high bits say how many continuation
+        bytes follow; each continuation byte carries 6 bits of the code.
+    */
+    constant integer ONE_BYTE_LIMIT = 128
+    constant integer CONTINUATION_START = 128
+    constant integer TWO_BYTE_LEAD = 192
+    constant integer THREE_BYTE_LEAD = 224
+    constant integer FOUR_BYTE_LEAD = 240
+    constant integer FOUR_BYTE_LEAD_LIMIT = 248
+    constant integer CONTINUATION_VALUES = 64
+    constant integer TWO_CONTINUATIONS = 4096
+    constant integer THREE_CONTINUATIONS = 262144
+    constant integer TWO_BYTE_LIMIT = 2048
+
+    /*
+        The byte order mark, EF BB BF, that some files start with.
+    */
+    constant integer ORDER_MARK_FIRST = 239
+    constant integer ORDER_MARK_SECOND = 187
+    constant integer ORDER_MARK_THIRD = 191
+    constant integer ORDER_MARK_SIZE = 3
+
+    /*
+        UTF-16 surrogates: a code point past the basic plane is stored as a
+        high surrogate and a low surrogate, each holding 10 bits.
+    */
+    constant integer BASIC_PLANE_LIMIT = 65536
+    constant integer CODE_POINT_LIMIT = 1114112
+    constant integer HIGH_SURROGATE_FIRST = 55296
+    constant integer LOW_SURROGATE_FIRST = 56320
+    constant integer SURROGATE_LIMIT = 57344
+    constant integer SURROGATE_VALUES = 1024
+
+    on create
+        replacement = replacement:GetUnicodeValue(REPLACEMENT_CODE)
+    end
+
+    /*
+        Turns UTF-8 bytes into text.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Parameter start The first byte to read.
+        Attribute: Parameter finish The position after the last byte to read.
+        Attribute: Returns The text.
+    */
+    action FromUtf8(ByteArray bytes, integer start, integer finish) returns text
+        TextBuilder builder
+        text helper = ""
+        integer i = start
+        /*
+            Skip a byte order mark at the start.
+        */
+        if finish - start >= ORDER_MARK_SIZE
+            if bytes:GetUnsigned(i) = ORDER_MARK_FIRST and bytes:GetUnsigned(i + 1) = ORDER_MARK_SECOND and bytes:GetUnsigned(i + 2) = ORDER_MARK_THIRD
+                i = i + ORDER_MARK_SIZE
+            end
+        end
+        repeat while i < finish
+            integer first = bytes:GetUnsigned(i)
+            if first < ONE_BYTE_LIMIT
+                builder:Append(helper:GetUnicodeValue(first))
+                i = i + 1
+            else
+                integer extra = 0
+                integer code = 0
+                if first >= FOUR_BYTE_LEAD and first < FOUR_BYTE_LEAD_LIMIT
+                    extra = 3
+                    code = first - FOUR_BYTE_LEAD
+                elseif first >= THREE_BYTE_LEAD and first < FOUR_BYTE_LEAD
+                    extra = 2
+                    code = first - THREE_BYTE_LEAD
+                elseif first >= TWO_BYTE_LEAD and first < THREE_BYTE_LEAD
+                    extra = 1
+                    code = first - TWO_BYTE_LEAD
+                end
+
+                boolean valid = extra > 0 and i + extra < finish
+                integer k = 1
+                repeat while valid and k <= extra
+                    integer next = bytes:GetUnsigned(i + k)
+                    if next < CONTINUATION_START or next >= TWO_BYTE_LEAD
+                        valid = false
+                    else
+                        code = code * CONTINUATION_VALUES + (next - CONTINUATION_START)
+                    end
+                    k = k + 1
+                end
+
+                if valid
+                    AppendCode(builder, code)
+                    i = i + extra + 1
+                else
+                    builder:Append(replacement)
+                    i = i + 1
+                end
+            end
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Turns all of the bytes, read as UTF-8, into text.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Returns The text.
+    */
+    action FromUtf8(ByteArray bytes) returns text
+        return FromUtf8(bytes, 0, bytes:GetSize())
+    end
+
+    /*
+        Adds one Unicode code point to the text, as a surrogate pair if it is
+        outside the basic plane.
+
+        Attribute: Parameter builder The text being built.
+        Attribute: Parameter code The code point.
+    */
+    action AppendCode(TextBuilder builder, integer code)
+        text helper = ""
+        if code < BASIC_PLANE_LIMIT
+            builder:Append(helper:GetUnicodeValue(code))
+        elseif code < CODE_POINT_LIMIT
+            integer value = code - BASIC_PLANE_LIMIT
+            builder:Append(helper:GetUnicodeValue(HIGH_SURROGATE_FIRST + value / SURROGATE_VALUES))
+            builder:Append(helper:GetUnicodeValue(LOW_SURROGATE_FIRST + value mod SURROGATE_VALUES))
+        else
+            builder:Append(replacement)
+        end
+    end
+
+    /*
+        Returns true if a text character is the first half of a surrogate
+        pair, the two characters that store a code point outside the basic
+        plane, such as most emoji.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns True for a high surrogate.
+    */
+    action IsHighSurrogate(integer code) returns boolean
+        return code >= HIGH_SURROGATE_FIRST and code < LOW_SURROGATE_FIRST
+    end
+
+    /*
+        Returns true if a text character is the second half of a surrogate
+        pair.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns True for a low surrogate.
+    */
+    action IsLowSurrogate(integer code) returns boolean
+        return code >= LOW_SURROGATE_FIRST and code < SURROGATE_LIMIT
+    end
+
+    /*
+        Returns true if a number is a Unicode scalar value: a code point
+        from 0 to 10FFFF that isn't a surrogate, so it can stand for a
+        character.
+
+        Attribute: Parameter code The number.
+        Attribute: Returns True if it can stand for a character.
+    */
+    action IsScalarValue(integer code) returns boolean
+        return code >= 0 and code < CODE_POINT_LIMIT and not (code >= HIGH_SURROGATE_FIRST and code < SURROGATE_LIMIT)
+    end
+
+    /*
+        Returns the code point that starts at the given place in the text,
+        joining a surrogate pair into one value.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter index Where the character starts.
+        Attribute: Returns The code point.
+    */
+    action GetCodePoint(text value, integer index) returns integer
+        integer code = value:GetUnicodeInteger(index)
+        if IsHighSurrogate(code) and index + 1 < value:GetSize()
+            integer low = value:GetUnicodeInteger(index + 1)
+            if IsLowSurrogate(low)
+                return BASIC_PLANE_LIMIT + (code - HIGH_SURROGATE_FIRST) * SURROGATE_VALUES + (low - LOW_SURROGATE_FIRST)
+            end
+        end
+        return code
+    end
+
+    /*
+        Returns how many text characters a code point takes: 2 for a code
+        point outside the basic plane, stored as a surrogate pair, and 1 for
+        the rest.
+
+        Attribute: Parameter code The code point.
+        Attribute: Returns 1 or 2.
+    */
+    action GetCharacterSize(integer code) returns integer
+        if code >= BASIC_PLANE_LIMIT
+            return 2
+        end
+        return 1
+    end
+
+    /*
+        Returns how many bytes the text takes in UTF-8.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The number of bytes.
+    */
+    action GetUtf8Size(text value) returns integer
+        integer size = 0
+        integer i = 0
+        integer length = value:GetSize()
+        repeat while i < length
+            integer code = GetCodePoint(value, i)
+            if code < ONE_BYTE_LIMIT
+                size = size + 1
+            elseif code < TWO_BYTE_LIMIT
+                size = size + 2
+            elseif code < BASIC_PLANE_LIMIT
+                size = size + 3
+            else
+                size = size + 4
+            end
+            i = i + GetCharacterSize(code)
+        end
+        return size
+    end
+
+    /*
+        Turns text into UTF-8 bytes.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The bytes.
+    */
+    action ToUtf8(text value) returns ByteArray
+        ByteArray bytes
+        bytes:SetSize(GetUtf8Size(value))
+        integer place = 0
+        integer i = 0
+        integer length = value:GetSize()
+        repeat while i < length
+            integer code = GetCodePoint(value, i)
+            if code < ONE_BYTE_LIMIT
+                bytes:Set(place, code)
+                place = place + 1
+            elseif code < TWO_BYTE_LIMIT
+                bytes:Set(place, TWO_BYTE_LEAD + code / CONTINUATION_VALUES)
+                bytes:Set(place + 1, Continuation(code))
+                place = place + 2
+            elseif code < BASIC_PLANE_LIMIT
+                bytes:Set(place, THREE_BYTE_LEAD + code / TWO_CONTINUATIONS)
+                bytes:Set(place + 1, Continuation(code / CONTINUATION_VALUES))
+                bytes:Set(place + 2, Continuation(code))
+                place = place + 3
+            else
+                bytes:Set(place, FOUR_BYTE_LEAD + code / THREE_CONTINUATIONS)
+                bytes:Set(place + 1, Continuation(code / TWO_CONTINUATIONS))
+                bytes:Set(place + 2, Continuation(code / CONTINUATION_VALUES))
+                bytes:Set(place + 3, Continuation(code))
+                place = place + 4
+            end
+            i = i + GetCharacterSize(code)
+        end
+        return bytes
+    end
+
+    /*
+        A continuation byte holding the low 6 bits of a value.
+
+        Attribute: Parameter value The value. Only its low 6 bits are used.
+        Attribute: Returns The byte, from 128 to 191.
+    */
+    private action Continuation(integer value) returns integer
+        return CONTINUATION_START + value mod CONTINUATION_VALUES
+    end
+end

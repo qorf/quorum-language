@@ -1,0 +1,64 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Interface.Undo.TextBoxEditManager
+use Libraries.Interface.Events.TextChangeEvent
+use Libraries.Interface.Controls.RichTextBox
+
+/*
+    RichTextBoxEditManager sends the undo and redo keys a TextBox has
+    (Command+Z and Command+Shift+Z, Control on Windows and Linux) to a
+    RichTextBox's own history. A RichTextBox's text is made from its
+    document, so the text changes a TextBox records can't be undone on
+    their own.
+*/
+class RichTextBoxEditManager is TextBoxEditManager
+    RichTextBox box = undefined
+
+    /*
+        Sets the box whose history the undo and redo keys use.
+
+        Attribute: Parameter value The box.
+    */
+    action SetRichTextBox(RichTextBox value)
+        box = value
+    end
+
+    /*
+        Does nothing. The text is made from the document, so there is nothing
+        to record here; the box keeps its own history.
+
+        Attribute: Parameter event The change to the text.
+    */
+    action TextChanged(TextChangeEvent event)
+    end
+
+    /*
+        Returns whether the box has an edit to undo, or false if no box is set.
+
+        Attribute: Returns True if there is an edit to undo.
+    */
+    action CanUndo returns boolean
+        if box = undefined
+            return false
+        end
+        return box:CanUndo()
+    end
+
+    /*
+        Undoes the box's last edit. It does nothing if no box is set.
+    */
+    action Undo
+        if box not= undefined
+            box:Undo()
+        end
+    end
+
+    /*
+        Redoes the box's last undone edit. It does nothing if no box is set.
+    */
+    action Redo
+        if box not= undefined
+            box:Redo()
+        end
+    end
+end

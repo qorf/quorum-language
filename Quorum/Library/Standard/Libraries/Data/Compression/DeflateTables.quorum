@@ -1,0 +1,164 @@
+package Libraries.Data.Compression
+
+use Libraries.Containers.Array
+use Libraries.Containers.Integer32BitArray
+
+/*
+    DeflateTables holds the tables of RFC 1951 that both ZipEntryCompressor
+    and ZipEntryDecompressor use.
+
+    Deflate data stores a repeated run of bytes as a length and a distance
+    back. Each is written as a code followed by a few extra bits (section
+    3.2.5): the code gives the smallest value of a range, its base, and the
+    extra bits give how far into the range the exact value is. For example,
+    length code 9 (the tenth) stands for 11 or 12: a base of 11 and 1 extra
+    bit. There are 29 length codes and 30 distance codes.
+
+    A dynamic block also lists the lengths of its code length codes in a
+    fixed order (section 3.2.7), from the most to the least likely to be
+    used, so that unused ones at the end can be left out.
+
+    The tables are kept in Integer32BitArray objects, which hold integers
+    without boxing each one, since they are read for every length and
+    distance.
+
+    Attribute: Example
+    use Libraries.Data.Compression.DeflateTables
+
+    DeflateTables tables
+    output tables:GetLengthBase(9)
+    output tables:GetLengthExtraBits(9)
+*/
+class DeflateTables
+    Integer32BitArray lengthBases
+    Integer32BitArray lengthExtraBits
+    Integer32BitArray distanceBases
+    Integer32BitArray distanceExtraBits
+    Integer32BitArray codeLengthOrder
+
+    /*
+        How many length, distance and code length codes there are.
+    */
+    public constant integer LENGTH_CODES = 29
+    public constant integer DISTANCE_CODES = 30
+    public constant integer CODE_LENGTH_CODES = 19
+
+    on create
+        lengthBases = ToIntegers("3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258")
+        lengthExtraBits = ToIntegers("0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0")
+        distanceBases = ToIntegers("1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577")
+        distanceExtraBits = ToIntegers("0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13")
+        codeLengthOrder = ToIntegers("16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15")
+    end
+
+    /*
+        Returns the smallest length a length code stands for.
+
+        Attribute: Parameter code The length code, from 0 to 28 (symbols 257 to 285 less 257).
+        Attribute: Returns The base, from 3 to 258.
+    */
+    action GetLengthBase(integer code) returns integer
+        return lengthBases:Get(code)
+    end
+
+    /*
+        Returns how many extra bits follow a length code.
+
+        Attribute: Parameter code The length code, from 0 to 28.
+        Attribute: Returns The bit count, from 0 to 5.
+    */
+    action GetLengthExtraBits(integer code) returns integer
+        return lengthExtraBits:Get(code)
+    end
+
+    /*
+        Returns the smallest distance a distance code stands for.
+
+        Attribute: Parameter code The distance code, from 0 to 29.
+        Attribute: Returns The base, from 1 to 24577.
+    */
+    action GetDistanceBase(integer code) returns integer
+        return distanceBases:Get(code)
+    end
+
+    /*
+        Returns how many extra bits follow a distance code.
+
+        Attribute: Parameter code The distance code, from 0 to 29.
+        Attribute: Returns The bit count, from 0 to 13.
+    */
+    action GetDistanceExtraBits(integer code) returns integer
+        return distanceExtraBits:Get(code)
+    end
+
+    /*
+        Returns the code length code a dynamic block's header gives next:
+        the header lists code length codes' lengths in this order.
+
+        Attribute: Parameter index The place in the header, from 0 to 18.
+        Attribute: Returns The code length code, from 0 to 18.
+    */
+    action GetCodeLengthOrder(integer index) returns integer
+        return codeLengthOrder:Get(index)
+    end
+
+    /*
+        Returns the length code for a length: the last code whose base is
+        at most the length.
+
+        Attribute: Parameter length The length, from 3 to 258.
+        Attribute: Returns The length code, from 0 to 28.
+    */
+    action FindLengthCode(integer length) returns integer
+        return FindBase(lengthBases, length)
+    end
+
+    /*
+        Returns the distance code for a distance: the last code whose base
+        is at most the distance.
+
+        Attribute: Parameter distance The distance, from 1 to 32768.
+        Attribute: Returns The distance code, from 0 to 29.
+    */
+    action FindDistanceCode(integer distance) returns integer
+        return FindBase(distanceBases, distance)
+    end
+
+    /*
+        Returns the index of the last base in a table that is at most the
+        value, searching back from the end. Index 0 is returned if no later
+        base fits.
+
+        Attribute: Parameter bases The table of bases, smallest first.
+        Attribute: Parameter value The length or distance to look up.
+        Attribute: Returns The index of the code whose range holds the
+        value.
+    */
+    private action FindBase(Integer32BitArray bases, integer value) returns integer
+        integer index = bases:GetSize() - 1
+        repeat while index > 0 and bases:Get(index) > value
+            index = index - 1
+        end
+        return index
+    end
+
+    /*
+        Turns a list of numbers separated by commas, such as "1,2,3", into
+        integers. This runs once for each table, when it is made.
+
+        Attribute: Parameter values The numbers, separated by commas.
+        Attribute: Returns The numbers as an array.
+    */
+    private action ToIntegers(text values) returns Integer32BitArray
+        Array<text> parts = values:Split(",")
+        Integer32BitArray numbers
+        numbers:SetSize(parts:GetSize())
+        integer i = 0
+        repeat while i < parts:GetSize()
+            text part = parts:Get(i)
+            numbers:Set(i, part:ParseInteger())
+            i = i + 1
+        end
+        return numbers
+    end
+end

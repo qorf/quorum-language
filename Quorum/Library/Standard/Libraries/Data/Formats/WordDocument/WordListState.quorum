@@ -1,0 +1,122 @@
+package Libraries.Data.Formats.WordDocument
+
+use Libraries.Data.Documents.DocumentNode
+
+/*
+    WordListState is what WordBlockWriter remembers about a list while it
+    writes the list's items: its numbering and level, and for the item
+    being written, the check box it starts with and whether its numbered
+    paragraph has been written yet. Word numbers paragraphs, not items, so
+    an item's first paragraph carries the number and its later paragraphs
+    are only indented.
+
+    Attribute: Example
+    use Libraries.Data.Formats.WordDocument.WordListState
+
+    WordListState state
+    state:SetLevel(0)
+    output state:GetLevel()
+*/
+class WordListState
+    text numberingProperties = ""
+    integer level = 0
+    DocumentNode item = undefined
+    text box = ""
+    boolean numberWritten = true
+    integer outerQuoteDepth = 0
+
+    /*
+        Returns the paragraph properties that give a paragraph this list's numbering: the ListParagraph style, the level and the numbering identifier.
+
+        Attribute: Returns The properties as XML.
+    */
+    action GetNumberingProperties returns text
+        return numberingProperties
+    end
+
+    /*
+        Sets the paragraph properties that give a paragraph this list's numbering.
+
+        Attribute: Parameter value The properties as XML.
+    */
+    action SetNumberingProperties(text value)
+        numberingProperties = value
+    end
+
+    /*
+        Returns how deep the list is nested, from 0 for a list not inside another list.
+
+        Attribute: Returns The level.
+    */
+    action GetLevel returns integer
+        return level
+    end
+
+    /*
+        Sets how deep the list is nested, from 0 for a list not inside another list.
+
+        Attribute: Parameter value The level.
+    */
+    action SetLevel(integer value)
+        level = value
+    end
+
+    /*
+        Starts an item: its number is still to be written.
+
+        Attribute: Parameter listItem The item.
+        Attribute: Parameter checkBox The check box text it starts with, or an empty text.
+        Attribute: Parameter quoteDepth How deep in quotes the list is, to restore after the item.
+    */
+    action StartItem(DocumentNode listItem, text checkBox, integer quoteDepth)
+        item = listItem
+        box = checkBox
+        numberWritten = false
+        outerQuoteDepth = quoteDepth
+    end
+
+    /*
+        Returns the item being written, or undefined before the first item.
+
+        Attribute: Returns The item.
+    */
+    action GetItem returns DocumentNode
+        return item
+    end
+
+    /*
+        Returns the check box text the item being written starts with, or an empty text if it isn't a task.
+
+        Attribute: Returns The check box text.
+    */
+    action GetBox returns text
+        return box
+    end
+
+    /*
+        Returns true once the paragraph with the current item's number has been written.
+
+        Attribute: Returns Whether the number is written.
+    */
+    action IsNumberWritten returns boolean
+        return numberWritten
+    end
+
+    /*
+        Sets whether the paragraph with the current item's number has been written.
+
+        Attribute: Parameter value Whether the number is written.
+    */
+    action SetNumberWritten(boolean value)
+        numberWritten = value
+    end
+
+    /*
+        Returns how deep in quotes the list was when the current item started, to restore after the item.
+
+        Attribute: Returns The quote depth.
+    */
+    action GetOuterQuoteDepth returns integer
+        return outerQuoteDepth
+    end
+end

@@ -1,0 +1,589 @@
+package Libraries.Data.Formats.WebDocument
+
+use Libraries.Containers.Array
+use Libraries.Web.WebTextEscaper
+use Libraries.Web.Page.WebTag
+use Libraries.Web.Page.BlockQuote
+use Libraries.Web.Page.CodeBlock
+use Libraries.Web.Page.Division
+use Libraries.Web.Page.Heading
+use Libraries.Web.Page.HorizontalRule
+use Libraries.Web.Page.Input
+use Libraries.Web.Page.ListItem
+use Libraries.Web.Page.OrderedList
+use Libraries.Web.Page.Paragraph
+use Libraries.Web.Page.PreformattedText
+use Libraries.Web.Page.Section
+use Libraries.Web.Page.Span
+use Libraries.Web.Page.TableCaption
+use Libraries.Web.Page.TableData
+use Libraries.Web.Page.TableHeaderCell
+use Libraries.Web.Page.TableRow
+use Libraries.Web.Page.UnorderedList
+use Libraries.Web.Page.WebTable
+use Libraries.Data.Documents.DocumentBlockListener
+use Libraries.Data.Documents.DocumentNode
+use Libraries.Data.Documents.FootnoteDefinition
+use Libraries.Data.Documents.FootnoteNumbering
+use Libraries.Data.Documents.ItemList
+use Libraries.Data.Documents.RichTextConstants
+
+/*
+    WebBlockWriter walks a document's blocks and writes each as plain web
+    tags: headings, paragraphs, lists, quotes, code, tables and dividers.
+    WebDocumentWriter uses it; most programs should use WebDocumentWriter
+    instead.
+
+    Each container block, such as a list or a quote, pushes its tag when
+    it is entered, so the blocks inside are added to it, and is added to
+    the tag below when it is exited. Headings and paragraphs are written
+    whole when they are entered, with WebInlineWriter writing their text.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+    use Libraries.Data.Formats.WebDocument.all
+    use Libraries.Web.Page.Division
+
+    Document document
+    document:Paragraph("Hello")
+    ProblemList problems
+    FootnoteNumbering numbering
+    WebInlineWriter inline
+    inline:Begin(problems, numbering)
+    HeadingIdentifiers identifiers
+    WebBlockWriter writer
+    writer:Begin(inline, identifiers)
+    Division division
+    writer:WriteBlocks(document, division)
+    output division:Generate()
+*/
+class WebBlockWriter is DocumentBlockListener
+    WebTextEscaper escaper
+    RichTextConstants constants
+    WebDocumentConstants web
+    WebInlineWriter inline = undefined
+    HeadingIdentifiers identifiers = undefined
+    Array<WebTag> tags
+
+    /*
+        The footnotes' heading is a section of the page.
+    */
+    constant integer FOOTNOTES_HEADING_LEVEL = 2
+
+    /*
+        The class of the section that holds the footnotes at the end of the
+        page, so a site's style sheet can set them apart.
+    */
+    constant text FOOTNOTES_CLASS = "footnotes"
+
+    /*
+        The CSS property that aligns a paragraph's or a cell's lines
+        (CSS Text Module Level 3, text-align).
+    */
+    constant text TEXT_ALIGN_PROPERTY = "text-align"
+
+    /*
+        The text-align values for the four alignments a paragraph or cell
+        can have: lines start at the left edge, are centered, end at the
+        right edge, or fill the line (CSS Text Module Level 3, text-align).
+    */
+    constant text ALIGN_LEFT_VALUE = "left"
+    constant text ALIGN_CENTER_VALUE = "center"
+    constant text ALIGN_RIGHT_VALUE = "right"
+    constant text ALIGN_JUSTIFY_VALUE = "justify"
+
+    /*
+        Starts the class of a code block whose fence names a language; the
+        language follows, as in language-quorum. The CommonMark
+        specification suggests this class for a fenced code block's info
+        string (CommonMark, fenced code blocks).
+    */
+    constant text LANGUAGE_CLASS_PREFIX = "language-"
+
+    /*
+        The type of input a task list item's check box is (HTML Living
+        Standard, the input element's checkbox state).
+    */
+    constant text CHECK_BOX_TYPE = "checkbox"
+
+    /*
+        The scope values of a header cell: col for a cell that heads the
+        cells below it, row for one that heads the cells to its right
+        (HTML Living Standard, the th element's scope attribute).
+    */
+    constant text COLUMN_SCOPE = "col"
+    constant text ROW_SCOPE = "row"
+
+    /*
+        Separates a task list item's check box from its words.
+    */
+    constant text CHECK_BOX_SPACE = " "
+
+    /*
+        Starts a new document.
+
+        Attribute: Parameter inlineWriter The writer for text inside blocks.
+        Attribute: Parameter headingIdentifiers The identifiers made so far.
+    */
+    action Begin(WebInlineWriter inlineWriter, HeadingIdentifiers headingIdentifiers)
+        inline = inlineWriter
+        identifiers = headingIdentifiers
+        tags:Empty()
+    end
+
+    /*
+        Writes the blocks inside a node into a tag.
+
+        Attribute: Parameter node The node, such as a document.
+        Attribute: Parameter container The tag to write into.
+    */
+    action WriteBlocks(DocumentNode node, WebTag container)
+        tags:Add(container)
+        node:WalkChildren(me)
+        tags:RemoveAt(tags:GetSize() - 1)
+    end
+
+    /*
+        Returns the tag for one block, or undefined for a block web pages
+        don't show, such as a page break.
+
+        Attribute: Parameter node The block.
+        Attribute: Returns The tag.
+    */
+    action WriteBlock(DocumentNode node) returns WebTag
+        Division holder
+        tags:Add(holder)
+        node:Walk(me)
+        tags:RemoveAt(tags:GetSize() - 1)
+        if holder:GetNumberOfNestedTags() = 0
+            return undefined
+        end
+        return holder:GetTag(0)
+    end
+
+    /*
+        Writes the footnotes at the end, as a numbered list in a section,
+        in the order they are numbered. A footnote that is referred to but
+        never defined gets an empty item, so the numbers still match.
+
+        Attribute: Parameter numbering The document's footnote numbers.
+        Attribute: Parameter container The tag to write into.
+    */
+    action WriteFootnotes(FootnoteNumbering numbering, WebTag container)
+        if numbering:GetCount() = 0
+            return now
+        end
+        Section notes
+        notes:SetClassAttribute(FOOTNOTES_CLASS)
+        Heading label
+        label:SetScale(FOOTNOTES_HEADING_LEVEL)
+        label:SetIdentifier(web:FOOTNOTES_LABEL_IDENTIFIER)
+        label:AddText("Footnotes")
+        notes:AddNestedTag(label)
+        OrderedList list
+        integer noteNumber = 1
+        repeat while noteNumber <= numbering:GetCount()
+            ListItem item
+            item:SetIdentifier(web:FOOTNOTE_IDENTIFIER_PREFIX + noteNumber)
+            FootnoteDefinition definition = numbering:GetDefinition(numbering:GetLabel(noteNumber))
+            if definition not= undefined
+                WriteBlocks(definition, item)
+            end
+            list:AddNestedTag(item)
+            noteNumber = noteNumber + 1
+        end
+        notes:AddNestedTag(list)
+        container:AddNestedTag(notes)
+    end
+
+    /* ----- Blocks written whole ----- */
+
+    /*
+        Writes a heading as an h tag of its level, with an identifier made
+        from its text and its bookmarks.
+
+        Attribute: Parameter heading The heading.
+        Attribute: Returns False, since the heading's text is already written.
+    */
+    action EnterHeading(Libraries.Data.Documents.Heading heading) returns boolean
+        Heading tag
+        tag:SetScale(heading:GetLevel())
+        tag:SetIdentifier(identifiers:Make(heading:GetText()))
+        AddBookmarks(heading, tag)
+        inline:Write(heading, tag)
+        Top():AddNestedTag(tag)
+        return false
+    end
+
+    /*
+        Writes a paragraph as a p tag, with its alignment and bookmarks. In
+        a tight list item its text is written straight into the item,
+        without a p tag.
+
+        Attribute: Parameter paragraph The paragraph.
+        Attribute: Returns False, since the paragraph's text is already written.
+    */
+    action EnterParagraph(Libraries.Data.Documents.Paragraph paragraph) returns boolean
+        if IsInTightItem(paragraph)
+            /*
+                A tight item's paragraphs are written without paragraph tags.
+            */
+            AddBookmarks(paragraph, Top())
+            inline:Write(paragraph, Top())
+        else
+            Paragraph tag
+            text alignment = AlignmentName(paragraph:GetAlignment())
+            if not alignment:IsEmpty()
+                tag:SetStyle(TEXT_ALIGN_PROPERTY + web:PROPERTY_SEPARATOR + alignment)
+            end
+            AddBookmarks(paragraph, tag)
+            inline:Write(paragraph, tag)
+            Top():AddNestedTag(tag)
+        end
+        return false
+    end
+
+    /*
+        Writes an inline node found among blocks inside a p tag.
+
+        Attribute: Parameter node The inline node.
+        Attribute: Returns False, since the node is already written.
+    */
+    action EnterInlineAsBlock(DocumentNode node) returns boolean
+        Paragraph tag
+        inline:WriteNode(node, tag)
+        Top():AddNestedTag(tag)
+        return false
+    end
+
+    /*
+        Writes a code block as a code tag inside a pre tag, with a language-
+        class when the block has a language.
+
+        Attribute: Parameter codeBlock The code block.
+        Attribute: Returns False, since the code is already written.
+    */
+    action EnterCodeBlock(Libraries.Data.Documents.CodeBlock codeBlock) returns boolean
+        PreformattedText preformatted
+        CodeBlock code
+        if not codeBlock:GetLanguage():IsEmpty()
+            code:SetClassAttribute(LANGUAGE_CLASS_PREFIX + escaper:EscapeAttribute(codeBlock:GetLanguage()))
+        end
+        code:AddText(escaper:Escape(codeBlock:GetValue()))
+        preformatted:AddNestedTag(code)
+        Top():AddNestedTag(preformatted)
+        return false
+    end
+
+    /*
+        Writes a divider as an hr tag.
+
+        Attribute: Parameter divider The divider.
+        Attribute: Returns False, since dividers have no children.
+    */
+    action EnterDivider(Libraries.Data.Documents.Divider divider) returns boolean
+        HorizontalRule rule
+        Top():AddNestedTag(rule)
+        return false
+    end
+
+    /*
+        Leaves out a page break, since web pages have none, and reports that
+        once.
+
+        Attribute: Parameter pageBreak The page break.
+        Attribute: Returns False, since nothing is written.
+    */
+    action EnterPageBreak(Libraries.Data.Documents.PageBreak pageBreak) returns boolean
+        inline:AddProblemOnce("page break", "Web pages have no page breaks, so they were left out.")
+        return false
+    end
+
+    /*
+        Footnotes are written at the end, by WriteFootnotes.
+
+        Attribute: Parameter footnoteDefinition The footnote definition.
+        Attribute: Returns False, so it isn't written here.
+    */
+    action EnterFootnoteDefinition(FootnoteDefinition footnoteDefinition) returns boolean
+        return false
+    end
+
+    /*
+        Writes a table as a table tag, with its caption, rows and cells.
+
+        Attribute: Parameter table The table.
+        Attribute: Returns False, since the table is already written.
+    */
+    action EnterTable(Libraries.Data.Documents.Table table) returns boolean
+        Top():AddNestedTag(WriteTable(table))
+        return false
+    end
+
+    /* ----- Containers ----- */
+
+    /*
+        Starts a blockquote tag, so the quote's blocks are added to it.
+
+        Attribute: Parameter blockQuote The quote.
+        Attribute: Returns True, so the quote's blocks are written.
+    */
+    action EnterBlockQuote(Libraries.Data.Documents.BlockQuote blockQuote) returns boolean
+        BlockQuote tag
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished blockquote tag to the tag that holds it.
+
+        Attribute: Parameter blockQuote The quote.
+    */
+    action ExitBlockQuote(Libraries.Data.Documents.BlockQuote blockQuote)
+        PopIntoTop()
+    end
+
+    /*
+        Starts a ul tag for a bullet list, so its items are added to it.
+
+        Attribute: Parameter bulletList The list.
+        Attribute: Returns True, so the list's items are written.
+    */
+    action EnterBulletList(Libraries.Data.Documents.BulletList bulletList) returns boolean
+        UnorderedList tag
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished ul tag to the tag that holds it.
+
+        Attribute: Parameter bulletList The list.
+    */
+    action ExitBulletList(Libraries.Data.Documents.BulletList bulletList)
+        PopIntoTop()
+    end
+
+    /*
+        Starts an ol tag for a numbered list, with a start value when the
+        list doesn't start at 1.
+
+        Attribute: Parameter numberedList The list.
+        Attribute: Returns True, so the list's items are written.
+    */
+    action EnterNumberedList(Libraries.Data.Documents.NumberedList numberedList) returns boolean
+        OrderedList tag
+        if numberedList:GetStart() not= 1
+            tag:SetStartValue("" + numberedList:GetStart())
+        end
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished ol tag to the tag that holds it.
+
+        Attribute: Parameter numberedList The list.
+    */
+    action ExitNumberedList(Libraries.Data.Documents.NumberedList numberedList)
+        PopIntoTop()
+    end
+
+    /*
+        Starts an li tag for a list item. A task item begins with a disabled
+        checkbox, checked if the task is done.
+
+        Attribute: Parameter listItem The item.
+        Attribute: Returns True, so the item's blocks are written.
+    */
+    action EnterListItem(Libraries.Data.Documents.ListItem listItem) returns boolean
+        ListItem tag
+        if listItem:IsTask()
+            Input box
+            box:SetType(CHECK_BOX_TYPE)
+            box:SetDisabled(true)
+            if listItem:IsTaskDone()
+                box:SetChecked(true)
+            end
+            tag:AddNestedTag(box)
+            tag:AddText(CHECK_BOX_SPACE)
+        end
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished li tag to the tag that holds it.
+
+        Attribute: Parameter listItem The item.
+    */
+    action ExitListItem(Libraries.Data.Documents.ListItem listItem)
+        PopIntoTop()
+    end
+
+    /* ----- Helpers ----- */
+
+    /*
+        Returns the tag being written into, the last one on the stack.
+
+        Attribute: Returns The tag.
+    */
+    private action Top returns WebTag
+        return tags:Get(tags:GetSize() - 1)
+    end
+
+    /*
+        Takes the last tag off the stack and adds it to the tag below it.
+    */
+    private action PopIntoTop
+        WebTag tag = tags:RemoveAt(tags:GetSize() - 1)
+        Top():AddNestedTag(tag)
+    end
+
+    /*
+        Returns whether a paragraph is directly inside an item of a tight
+        list.
+
+        Attribute: Parameter paragraph The paragraph.
+        Attribute: Returns True if its item is in a tight list.
+    */
+    private action IsInTightItem(DocumentNode paragraph) returns boolean
+        DocumentNode item = paragraph:GetParentNode()
+        if item = undefined or not (item is Libraries.Data.Documents.ListItem)
+            return false
+        end
+        DocumentNode list = item:GetParentNode()
+        if list = undefined or not (list is ItemList)
+            return false
+        end
+        ItemList itemList = cast(ItemList, list)
+        return itemList:IsTight()
+    end
+
+    /*
+        Writes a table as a table tag: its caption, then a row tag for each
+        row with a cell tag for each cell. A cell's alignment becomes a
+        text-align style.
+
+        Attribute: Parameter table The table.
+        Attribute: Returns The table tag.
+    */
+    private action WriteTable(Libraries.Data.Documents.Table table) returns WebTable
+        WebTable tag
+        if not table:GetCaption():IsEmpty()
+            TableCaption caption
+            caption:AddText(escaper:Escape(table:GetCaption()))
+            tag:Add(caption)
+        end
+        integer r = 0
+        repeat while r < table:GetChildCount()
+            Libraries.Data.Documents.TableRow row = cast(Libraries.Data.Documents.TableRow, table:GetChild(r))
+            TableRow rowTag
+            integer c = 0
+            repeat while c < row:GetChildCount()
+                Libraries.Data.Documents.TableCell cell = cast(Libraries.Data.Documents.TableCell, row:GetChild(c))
+                WebTag cellTag = CellTag(row, cell)
+                text alignment = AlignmentName(cell:GetAlignment())
+                if not alignment:IsEmpty()
+                    cellTag:SetStyle(TEXT_ALIGN_PROPERTY + web:PROPERTY_SEPARATOR + alignment)
+                end
+                WriteCellContent(cell, cellTag)
+                rowTag:AddNestedTag(cellTag)
+                c = c + 1
+            end
+            tag:Add(rowTag)
+            r = r + 1
+        end
+        return tag
+    end
+
+    /*
+        Returns the tag for a cell, without its content. A header cell is a
+        th tag, with a scope of col in a header row and row elsewhere; any
+        other cell is a td tag. Spans over more than one column or row are
+        set.
+
+        Attribute: Parameter row The cell's row.
+        Attribute: Parameter cell The cell.
+        Attribute: Returns The cell tag.
+    */
+    private action CellTag(Libraries.Data.Documents.TableRow row, Libraries.Data.Documents.TableCell cell) returns WebTag
+        if cell:IsHeaderCell()
+            TableHeaderCell header
+            if row:IsHeader()
+                header:SetScope(COLUMN_SCOPE)
+            else
+                header:SetScope(ROW_SCOPE)
+            end
+            if cell:GetColumnSpan() > 1
+                header:SetColumnSpan(cell:GetColumnSpan())
+            end
+            if cell:GetRowSpan() > 1
+                header:SetRowSpan(cell:GetRowSpan())
+            end
+            return header
+        end
+        TableData data
+        if cell:GetColumnSpan() > 1
+            data:SetColumnSpan(cell:GetColumnSpan())
+        end
+        if cell:GetRowSpan() > 1
+            data:SetRowSpan(cell:GetRowSpan())
+        end
+        return data
+    end
+
+    /*
+        A cell holding one paragraph gets its text directly, without a
+        paragraph tag.
+
+        Attribute: Parameter cell The cell.
+        Attribute: Parameter cellTag The tag to write its content into.
+    */
+    private action WriteCellContent(Libraries.Data.Documents.TableCell cell, WebTag cellTag)
+        if cell:HoldsOneParagraph()
+            inline:Write(cell:GetChild(0), cellTag)
+        else
+            WriteBlocks(cell, cellTag)
+        end
+    end
+
+    /*
+        An empty span with each bookmark's name as its id, so links to the
+        bookmark have a place to go.
+
+        Attribute: Parameter block The block whose bookmarks are added.
+        Attribute: Parameter tag The tag to add the spans to.
+    */
+    private action AddBookmarks(DocumentNode block, WebTag tag)
+        Array<text> names = block:GetBookmarks()
+        integer i = 0
+        repeat while i < names:GetSize()
+            Span mark
+            mark:SetIdentifier(escaper:EscapeAttribute(names:Get(i)))
+            tag:AddNestedTag(mark)
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns the name a text-align style uses for an alignment.
+
+        Attribute: Parameter alignment The alignment, from
+        RichTextConstants.
+        Attribute: Returns left, center, right or justify, or empty text for
+        no alignment.
+    */
+    private action AlignmentName(integer alignment) returns text
+        if alignment = constants:ALIGN_LEFT
+            return ALIGN_LEFT_VALUE
+        elseif alignment = constants:ALIGN_CENTER
+            return ALIGN_CENTER_VALUE
+        elseif alignment = constants:ALIGN_RIGHT
+            return ALIGN_RIGHT_VALUE
+        elseif alignment = constants:ALIGN_JUSTIFY
+            return ALIGN_JUSTIFY_VALUE
+        end
+        return ""
+    end
+end

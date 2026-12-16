@@ -1,0 +1,357 @@
+package Libraries.Interface.Controls.Support
+
+/*
+    DocumentLayoutStyle holds the look DocumentLayoutBuilder gives a
+    document: the size of body text, and how big, spaced and colored each
+    kind of block and style is. Sizes and spaces are given as multiples of
+    the body text size, so the whole look scales with SetBaseSize.
+
+    The defaults are the look RichTextBox and the PDF writer use.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Support.DocumentLayoutStyle
+
+    DocumentLayoutStyle style
+    style:SetBaseSize(20)
+    output style:GetHeadingSize(1)
+*/
+class DocumentLayoutStyle
+    number baseSize = 16
+    text family = ""
+
+    /*
+        The body size stands for 12 point text: a run with a font size of
+        its own, in points, is scaled from this.
+    */
+    number basePoints = 12
+
+    /*
+        Heading sizes for levels 1 to 5; level 6 is body size.
+    */
+    number heading1Scale = 2
+    number heading2Scale = 1.625
+    number heading3Scale = 1.375
+    number heading4Scale = 1.2
+    number heading5Scale = 1.05
+    number headingSpaceBefore = 0.6
+    number headingSpaceAfter = 0.3
+
+    number paragraphSpaceAfter = 0.6
+    number listItemSpaceAfter = 0.25
+    number quoteIndent = 1.5
+    number listIndent = 1.75
+    number noteIndent = 1.5
+    number noteMarkerScale = 0.85
+
+    number codeScale = 0.9
+    number codeLineSpacing = 1.1
+    text codeBackground = "#F2F2F2"
+    text headerCellBackground = "#E8E8E8"
+    text highlightBackground = "#FFF176"
+    text linkColor = "#0B57D0"
+
+    /*
+        Superscript, subscript and footnote marks are smaller and moved up
+        or down from the line.
+    */
+    number raisedScale = 0.7
+    number superscriptShift = 0.35
+    number subscriptShift = 0.15
+
+    /*
+        A picture with no size of its own gets this one.
+    */
+    number pictureWidth = 10
+    number pictureHeight = 7.5
+
+    /*
+        Sets the size of body text, in the units the measurer uses. The
+        default is 16.
+
+        Attribute: Parameter size The size.
+    */
+    action SetBaseSize(number size)
+        baseSize = size
+    end
+
+    /*
+        Returns the size of body text.
+
+        Attribute: Returns The size.
+    */
+    action GetBaseSize returns number
+        return baseSize
+    end
+
+    /*
+        Sets the font family every run uses; an empty text means the
+        measurer's default.
+
+        Attribute: Parameter value The family.
+    */
+    action SetFamily(text value)
+        family = value
+    end
+
+    /*
+        Returns the font family every run uses, or an empty text for the
+        measurer's default.
+
+        Attribute: Returns The family.
+    */
+    action GetFamily returns text
+        return family
+    end
+
+    /*
+        Returns the size of a heading's text.
+
+        Attribute: Parameter level The heading's level, from 1.
+        Attribute: Returns The size.
+    */
+    action GetHeadingSize(integer level) returns number
+        if level <= 1
+            return baseSize * heading1Scale
+        elseif level = 2
+            return baseSize * heading2Scale
+        elseif level = 3
+            return baseSize * heading3Scale
+        elseif level = 4
+            return baseSize * heading4Scale
+        elseif level = 5
+            return baseSize * heading5Scale
+        end
+        return baseSize
+    end
+
+    /*
+        Returns the space above a heading, from the size of its text.
+
+        Attribute: Parameter headingSize The size of the heading's text.
+        Attribute: Returns The space.
+    */
+    action GetHeadingSpaceBefore(number headingSize) returns number
+        return headingSize * headingSpaceBefore
+    end
+
+    /*
+        Returns the space below a heading, from the size of its text.
+
+        Attribute: Parameter headingSize The size of the heading's text.
+        Attribute: Returns The space.
+    */
+    action GetHeadingSpaceAfter(number headingSize) returns number
+        return headingSize * headingSpaceAfter
+    end
+
+    /*
+        Returns the space after a paragraph, a code block and a table.
+
+        Attribute: Returns The space.
+    */
+    action GetParagraphSpaceAfter returns number
+        return baseSize * paragraphSpaceAfter
+    end
+
+    /*
+        Returns the space after a list item.
+
+        Attribute: Returns The space.
+    */
+    action GetListItemSpaceAfter returns number
+        return baseSize * listItemSpaceAfter
+    end
+
+    /*
+        Returns how far a block quote is indented.
+
+        Attribute: Returns The indent.
+    */
+    action GetQuoteIndent returns number
+        return baseSize * quoteIndent
+    end
+
+    /*
+        Returns how far each level of a list is indented.
+
+        Attribute: Returns The indent.
+    */
+    action GetListIndent returns number
+        return baseSize * listIndent
+    end
+
+    /*
+        Returns how far a footnote's text is indented.
+
+        Attribute: Returns The indent.
+    */
+    action GetNoteIndent returns number
+        return baseSize * noteIndent
+    end
+
+    /*
+        Returns the size of the number before a footnote.
+
+        Attribute: Returns The size.
+    */
+    action GetNoteMarkerSize returns number
+        return baseSize * noteMarkerScale
+    end
+
+    /*
+        Returns the size of code, from the size of the text around it.
+
+        Attribute: Parameter size The size of the text around it.
+        Attribute: Returns The size.
+    */
+    action GetCodeSize(number size) returns number
+        return size * codeScale
+    end
+
+    /*
+        Returns how many times their natural height the lines of a code block
+        are.
+
+        Attribute: Returns The line spacing.
+    */
+    action GetCodeLineSpacing returns number
+        return codeLineSpacing
+    end
+
+    /*
+        Sets the color of code blocks and code in a line, as #RRGGBB. The default suits a
+        light background; RichTextBox sets colors for its theme.
+
+        Attribute: Parameter value The color.
+    */
+    action SetCodeBackground(text value)
+        codeBackground = value
+    end
+
+    /*
+        Returns the color of code blocks and code in a line, as #RRGGBB.
+
+        Attribute: Returns The color.
+    */
+    action GetCodeBackground returns text
+        return codeBackground
+    end
+
+    /*
+        Sets the color of table header cells, as #RRGGBB. The default suits a
+        light background; RichTextBox sets colors for its theme.
+
+        Attribute: Parameter value The color.
+    */
+    action SetHeaderCellBackground(text value)
+        headerCellBackground = value
+    end
+
+    /*
+        Returns the color of table header cells, as #RRGGBB.
+
+        Attribute: Returns The color.
+    */
+    action GetHeaderCellBackground returns text
+        return headerCellBackground
+    end
+
+    /*
+        Sets the color of highlighted text, as #RRGGBB. The default suits a
+        light background; RichTextBox sets colors for its theme.
+
+        Attribute: Parameter value The color.
+    */
+    action SetHighlightBackground(text value)
+        highlightBackground = value
+    end
+
+    /*
+        Returns the color of highlighted text, as #RRGGBB.
+
+        Attribute: Returns The color.
+    */
+    action GetHighlightBackground returns text
+        return highlightBackground
+    end
+
+    /*
+        Sets the color of links, as #RRGGBB. The default suits a
+        light background; RichTextBox sets colors for its theme.
+
+        Attribute: Parameter value The color.
+    */
+    action SetLinkColor(text value)
+        linkColor = value
+    end
+
+    /*
+        Returns the color of links, as #RRGGBB.
+
+        Attribute: Returns The color.
+    */
+    action GetLinkColor returns text
+        return linkColor
+    end
+
+    /*
+        Returns the size, on screen, of a run whose own font size is given
+        in points.
+
+        Attribute: Parameter points The run's font size.
+        Attribute: Returns The size.
+    */
+    action GetSizeOfPoints(number points) returns number
+        return points * baseSize / basePoints
+    end
+
+    /*
+        Returns the size of superscript, subscript and footnote marks.
+
+        Attribute: Parameter size The size of the text around them.
+        Attribute: Returns The size.
+    */
+    action GetRaisedSize(number size) returns number
+        return size * raisedScale
+    end
+
+    /*
+        Returns how far superscript and footnote marks are raised above the
+        baseline.
+
+        Attribute: Parameter size The size of the text around them.
+        Attribute: Returns The distance.
+    */
+    action GetSuperscriptShift(number size) returns number
+        return size * superscriptShift
+    end
+
+    /*
+        Returns how far subscript is moved from the baseline, as a negative
+        number because it sits below.
+
+        Attribute: Parameter size The size of the text around it.
+        Attribute: Returns The distance.
+    */
+    action GetSubscriptShift(number size) returns number
+        return 0 - size * subscriptShift
+    end
+
+    /*
+        Returns the width given to a picture that has no size of its own.
+
+        Attribute: Returns The width.
+    */
+    action GetPictureWidth returns number
+        return baseSize * pictureWidth
+    end
+
+    /*
+        Returns the height given to a picture that has no size of its own.
+
+        Attribute: Returns The height.
+    */
+    action GetPictureHeight returns number
+        return baseSize * pictureHeight
+    end
+end

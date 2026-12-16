@@ -1,0 +1,122 @@
+package Libraries.Data.Formats.WebDocument
+
+use Libraries.Containers.Array
+
+/*
+    QuorumSourceStatement is one statement of the Quorum source a
+    QuorumPageSourceWriter records: a call on the page, such as
+    Paragraph("Hello"):Code("x"), or the lines that build an included tag
+    and the Include call after them. It also notes whether the statement
+    starts a new part of the page, for splitting the source into actions,
+    and whether its first Text call can move into the page call, as
+    Paragraph():Text("Hello") becomes Paragraph("Hello").
+
+    Attribute: Example
+    use Libraries.Data.Formats.WebDocument.QuorumSourceStatement
+
+    QuorumSourceStatement statement
+    statement:AddLine("Paragraph()")
+    statement:AddToLastLine(":NewLine()")
+    output statement:GetLine(0)
+*/
+class QuorumSourceStatement
+    Array<text> lines
+    boolean startsPart = false
+    boolean foldsFirstText = false
+    integer callCount = 0
+
+    /*
+        Adds a line to the statement.
+
+        Attribute: Parameter line The line, without indentation.
+    */
+    action AddLine(text line)
+        lines:Add(line)
+    end
+
+    /*
+        Adds code to the end of the statement's last line, such as a call
+        chained onto it.
+
+        Attribute: Parameter code The code to add.
+    */
+    action AddToLastLine(text code)
+        integer last = lines:GetSize() - 1
+        lines:Set(last, lines:Get(last) + code)
+    end
+
+    /*
+        Replaces the statement's last line.
+
+        Attribute: Parameter line The new line.
+    */
+    action SetLastLine(text line)
+        lines:Set(lines:GetSize() - 1, line)
+    end
+
+    /*
+        Returns one of the statement's lines.
+
+        Attribute: Parameter index The line's position, from 0.
+        Attribute: Returns The line.
+    */
+    action GetLine(integer index) returns text
+        return lines:Get(index)
+    end
+
+    /*
+        Returns how many lines the statement has.
+
+        Attribute: Returns The number of lines.
+    */
+    action GetLineCount returns integer
+        return lines:GetSize()
+    end
+
+    /*
+        Sets whether the statement starts a new part of the page, such as a
+        title or a section.
+
+        Attribute: Parameter value True if it starts a part.
+    */
+    action SetStartsPart(boolean value)
+        startsPart = value
+    end
+
+    /*
+        Returns whether the statement starts a new part of the page.
+
+        Attribute: Returns True if it starts a part.
+    */
+    action StartsPart returns boolean
+        return startsPart
+    end
+
+    /*
+        Sets whether a first Text call can move into the page call, which
+        is true for a page action whose form with words adds them with Text
+        and does nothing else, such as Paragraph and ListItem.
+
+        Attribute: Parameter value True if the first Text call folds in.
+    */
+    action SetFoldsFirstText(boolean value)
+        foldsFirstText = value
+    end
+
+    /*
+        Returns whether the next call is the first and can fold in, if it is
+        a Text call.
+
+        Attribute: Returns True if a Text call now folds into the page call.
+    */
+    action CanFoldText returns boolean
+        return foldsFirstText and callCount = 0
+    end
+
+    /*
+        Counts a call chained onto the statement.
+    */
+    action CountCall
+        callCount = callCount + 1
+    end
+end

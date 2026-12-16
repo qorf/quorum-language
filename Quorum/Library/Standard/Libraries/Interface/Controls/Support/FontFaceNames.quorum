@@ -1,0 +1,106 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Containers.Array
+
+/*
+    FontFaceNames lists the names a bold, italic or bold italic face of a
+    font family may have, in the order to try them. Font files are named in
+    a few common ways, so the list has a name for each:
+
+    - with a dash, as Fira and Roboto name theirs: FiraSans-Bold,
+      FiraSans-Italic, FiraSans-BoldItalic;
+    - with a space, as macOS names Arial's: Arial Bold, Arial Italic, Arial
+      Bold Italic;
+    - with Oblique for italic, as DejaVu names its sans serif faces:
+      DejaVuSans-Oblique, DejaVuSans-BoldOblique;
+    - with a short ending, as Windows names its core fonts' files: arialbd,
+      ariali, arialbi, courbd.
+
+    A -Regular ending is dropped from the family's name first, so
+    FiraSans-Regular gives FiraSans-Bold. The on-screen text measurer and
+    the PDF font set both choose faces with it, so a document's bold and
+    italic text uses the same faces on screen and in its PDF file.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Support.FontFaceNames
+    use Libraries.Containers.Array
+
+    FontFaceNames names
+    Array<text> candidates = names:GetFaceNames("Arial", true, false)
+    output candidates:Get(0)
+*/
+class FontFaceNames
+    /*
+        The ending of a family's regular face, dropped before an ending for
+        bold or italic is added.
+    */
+    constant text REGULAR_ENDING = "-Regular"
+
+    /*
+        Endings joined with a dash.
+    */
+    constant text DASH_BOLD = "-Bold"
+    constant text DASH_ITALIC = "-Italic"
+    constant text DASH_BOLD_ITALIC = "-BoldItalic"
+
+    /*
+        Endings joined with a space.
+    */
+    constant text SPACE_BOLD = " Bold"
+    constant text SPACE_ITALIC = " Italic"
+    constant text SPACE_BOLD_ITALIC = " Bold Italic"
+
+    /*
+        Endings of families whose slanted faces are called oblique; their
+        bold face uses the dash ending above.
+    */
+    constant text DASH_OBLIQUE = "-Oblique"
+    constant text DASH_BOLD_OBLIQUE = "-BoldOblique"
+
+    /*
+        The short endings of the Windows core fonts' file names, such as
+        arialbd.ttf, ariali.ttf and arialbi.ttf.
+    */
+    constant text SHORT_BOLD = "bd"
+    constant text SHORT_ITALIC = "i"
+    constant text SHORT_BOLD_ITALIC = "bi"
+
+    /*
+        Returns the names a face of a font family may have, in the order to
+        try them. The regular face is the family's name itself.
+
+        Attribute: Parameter base The name of the family's regular face,
+        such as Arial or FiraSans-Regular.
+        Attribute: Parameter bold True for a bold face.
+        Attribute: Parameter italic True for an italic face.
+        Attribute: Returns The names to try, first to last. For the regular
+        face, only the base name.
+    */
+    action GetFaceNames(text base, boolean bold, boolean italic) returns Array<text>
+        Array<text> result
+        if not bold and not italic
+            result:Add(base)
+            return result
+        end
+        text stem = base
+        if base:EndsWith(REGULAR_ENDING)
+            stem = base:GetSubtext(0, base:GetSize() - REGULAR_ENDING:GetSize())
+        end
+        if bold and italic
+            result:Add(stem + DASH_BOLD_ITALIC)
+            result:Add(stem + SPACE_BOLD_ITALIC)
+            result:Add(stem + DASH_BOLD_OBLIQUE)
+            result:Add(stem + SHORT_BOLD_ITALIC)
+        elseif bold
+            result:Add(stem + DASH_BOLD)
+            result:Add(stem + SPACE_BOLD)
+            result:Add(stem + SHORT_BOLD)
+        else
+            result:Add(stem + DASH_ITALIC)
+            result:Add(stem + SPACE_ITALIC)
+            result:Add(stem + DASH_OBLIQUE)
+            result:Add(stem + SHORT_ITALIC)
+        end
+        return result
+    end
+end

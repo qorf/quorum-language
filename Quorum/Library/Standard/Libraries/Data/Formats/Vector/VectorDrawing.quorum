@@ -1,0 +1,186 @@
+package Libraries.Data.Formats.Vector
+
+use Libraries.Containers.Array
+use Libraries.Data.Formats.PortableDocument.PortableDocumentConstants
+
+/*
+    VectorDrawing is a picture made of shapes and text instead of pixels,
+    such as a chart read by ChartDrawingReader.
+    It keeps its items in drawing order, each saying what it is to a screen
+    reader (see VectorStructureElement), so a writer such as PortableDocumentWriter can
+    draw it sharply at any size and tag its parts.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Vector.VectorDrawing
+    use Libraries.Data.Formats.Vector.VectorPath
+
+    VectorDrawing drawing
+    drawing:SetSize(100, 50)
+    VectorPath box
+    box:MoveTo(0, 0)
+    box:LineTo(100, 0)
+    box:LineTo(100, 50)
+    box:LineTo(0, 50)
+    box:Close()
+    box:SetFill(0.2, 0.3, 0.75)
+    drawing:Add(box)
+    output drawing:GetItemCount()
+*/
+class VectorDrawing
+    number width = 0
+    number height = 0
+    Array<VectorItem> items
+    VectorStructureElement structure
+    PortableDocumentConstants pdf
+
+    on create
+        structure:SetTag(pdf:NAME_DIVISION)
+    end
+
+    /*
+        Tells a painter about every item, in drawing order.
+
+        Attribute: Parameter painter The painter.
+    */
+    action Paint(VectorPainter painter)
+        integer i = 0
+        repeat while i < items:GetSize()
+            items:Get(i):Paint(painter)
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns the root of the drawing's structure, which holds its parts
+        in reading order. Its tag is Div unless changed, such as to Sect,
+        and its title is the PDF element's /T.
+
+        Attribute: Returns The root element.
+    */
+    action GetStructure returns VectorStructureElement
+        return structure
+    end
+
+    /*
+        Sets the drawing's size, in its own units.
+
+        Attribute: Parameter newWidth The width.
+        Attribute: Parameter newHeight The height.
+    */
+    action SetSize(number newWidth, number newHeight)
+        width = newWidth
+        height = newHeight
+    end
+
+    /*
+        Returns the drawing's width, in its own units.
+
+        Attribute: Returns The width.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorDrawing
+
+        VectorDrawing drawing
+        drawing:SetSize(100, 50)
+        output drawing:GetWidth()
+    */
+    action GetWidth returns number
+        return width
+    end
+
+    /*
+        Returns the drawing's height, in its own units.
+
+        Attribute: Returns The height.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorDrawing
+
+        VectorDrawing drawing
+        drawing:SetSize(100, 50)
+        output drawing:GetHeight()
+    */
+    action GetHeight returns number
+        return height
+    end
+
+    /*
+        Adds an item after the others, so it is drawn on top of them.
+
+        Attribute: Parameter item The path or text to add.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorDrawing
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorDrawing drawing
+        drawing:SetSize(100, 50)
+        VectorText label
+        label:SetValue("Rainfall")
+        drawing:Add(label)
+    */
+    action Add(VectorItem item)
+        items:Add(item)
+    end
+
+    /*
+        Returns the item at a position in drawing order.
+
+        Attribute: Parameter index The position, starting at 0.
+        Attribute: Returns The item.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorDrawing
+        use Libraries.Data.Formats.Vector.VectorItem
+        use Libraries.Data.Formats.Vector.VectorPath
+
+        VectorDrawing drawing
+        VectorPath line
+        line:MoveTo(0, 0)
+        line:LineTo(10, 10)
+        drawing:Add(line)
+        VectorItem first = drawing:GetItem(0)
+    */
+    action GetItem(integer index) returns VectorItem
+        return items:Get(index)
+    end
+
+    /*
+        Returns how many items the drawing has.
+
+        Attribute: Returns The number of items.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorDrawing
+
+        VectorDrawing drawing
+        output drawing:GetItemCount()
+    */
+    action GetItemCount returns integer
+        return items:GetSize()
+    end
+
+    /*
+        Returns true if the drawing's structure has elements, so a writer
+        should tag the drawing's parts rather than the drawing as one
+        figure.
+
+        Attribute: Returns Whether the drawing is structured.
+    */
+    action IsStructured returns boolean
+        return structure:GetChildCount() > 0
+    end
+
+    /*
+        Returns the first text item whose text is a value, or undefined.
+
+        Attribute: Parameter value The text to find.
+        Attribute: Returns The item.
+    */
+    action FindText(text value) returns VectorText
+        TextFinder finder
+        finder:SetWanted(value)
+        Paint(finder)
+        return finder:GetFound()
+    end
+end

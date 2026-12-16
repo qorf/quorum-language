@@ -1,0 +1,796 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Containers.Array
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.all
+
+/*
+    DocumentLayoutBuilder turns a Document into TextLayout blocks and the
+    plain text they show. Each block is one line of the plain text, so a
+    text box holding the plain text has one line per heading, paragraph,
+    list item, code block or table cell. A line break inside a block is
+    the line separator character (U+2028), and a picture is the object
+    replacement character (U+FFFC), so indexes in the plain text and in
+    the layout always agree.
+
+    List markers, quote bars and table borders are drawn, not part of the
+    text.
+
+    The builder is a DocumentListener: each block adds its layout block when
+    it is entered, and quotes, lists and footnotes change the indent while
+    their blocks are walked. The look, such as sizes and colors, comes from
+    a DocumentLayoutStyle.
+
+    Attribute: Example
+    use Libraries.Data.Documents.Document
+    use Libraries.Interface.Controls.Support.DocumentLayoutBuilder
+
+    Document document
+    document:Title("Notes")
+    DocumentLayoutBuilder builder
+    builder:Build(document, 600)
+    text plain = builder:GetText()
+*/
+class DocumentLayoutBuilder is DocumentBlockListener
+    /*
+        The width to lay out in until Build gives one.
+    */
+    public constant number DEFAULT_WIDTH = 600
+    RichTextConstants constants
+    DocumentLayoutStyle style
+    InlineFlattener flattener
+    FootnoteNumbering numbering
+    Array<TextLayoutBlock> blocks
+    TextBuilder plain
+    integer index = 0
+    integer rowCount = 0
+    number width = DEFAULT_WIDTH
+    number indent = 0
+    integer quoteDepth = 0
+    Array<number> outerIndents
+    Array<DocumentLayoutListState> lists
+    Array<integer> noteStarts
+    text lineFeed = ""
+    text lineSeparator = ""
+    text objectCharacter = ""
+    text bullet = ""
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+        lineSeparator = lineFeed:GetUnicodeValue(constants:CODE_LINE_SEPARATOR)
+        objectCharacter = lineFeed:GetUnicodeValue(constants:CODE_OBJECT_REPLACEMENT)
+        bullet = lineFeed:GetUnicodeValue(constants:CODE_BULLET)
+    end
+
+    /*
+        Sets the size of body text, in the units the measurer uses. Headings
+        and code are sized from it. The default is 16.
+
+        Attribute: Parameter size The size.
+    */
+    action SetBaseSize(number size)
+        style:SetBaseSize(size)
+    end
+
+    /*
+        Returns the size of body text.
+
+        Attribute: Returns The size.
+    */
+    action GetBaseSize returns number
+        return style:GetBaseSize()
+    end
+
+    /*
+        Sets the font family every run uses.
+
+        Attribute: Parameter value The family's name; "" means the measurer's
+        default.
+    */
+    action SetFamily(text value)
+        style:SetFamily(value)
+    end
+
+    /*
+        Returns the look the builder gives documents, to read or change.
+
+        Attribute: Returns The style.
+    */
+    action GetStyle returns DocumentLayoutStyle
+        return style
+    end
+
+    /*
+        Builds the blocks for a document laid out in a width. Tables need
+        the width to place their columns.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter newWidth The width the layout will fill.
+    */
+    action Build(Document document, number newWidth)
+        Array<TextLayoutBlock> fresh
+        blocks = fresh
+        TextBuilder freshText
+        plain = freshText
+        index = 0
+        rowCount = 0
+        width = newWidth
+        indent = 0
+        quoteDepth = 0
+        outerIndents:Empty()
+        lists:Empty()
+        noteStarts:Empty()
+        numbering:Number(document)
+        document:WalkChildren(me)
+    end
+
+    /*
+        Returns the blocks made by the last call to Build, in order.
+
+        Attribute: Returns The blocks.
+    */
+    action GetBlocks returns Array<TextLayoutBlock>
+        return blocks
+    end
+
+    /*
+        Returns the plain text made by the last call to Build, one line per
+        block.
+
+        Attribute: Returns The plain text.
+    */
+    action GetText returns text
+        return plain:ToText()
+    end
+
+    /* ----- Blocks ----- */
+
+    /*
+        Adds a block for a heading, in a bold font sized for its level, with
+        space before and after sized from the font.
+
+        Attribute: Parameter heading The heading.
+        Attribute: Returns False, since its inline children are already in the
+        block.
+    */
+
+    action EnterHeading(Heading heading) returns boolean
+        integer level = heading:GetLevel()
+        TextLayoutBlock block = NewBlock(constants:ROLE_HEADING + level, heading)
+        number size = style:GetHeadingSize(level)
+        block:SetSpaceBefore(style:GetHeadingSpaceBefore(size))
+        block:SetSpaceAfter(style:GetHeadingSpaceAfter(size))
+        AddRuns(block, flattener:GetRuns(heading), Font(size, true, false, false))
+        return false
+    end
+
+    /*
+        Adds a block for a paragraph: a list item block if the paragraph is
+        directly in the item being laid out, a quote block inside a block
+        quote, and a paragraph block otherwise.
+
+        Attribute: Parameter paragraph The paragraph.
+        Attribute: Returns False, since its inline children are already in the block.
+    */
+    action EnterParagraph(Paragraph paragraph) returns boolean
+        if IsItemParagraph(paragraph)
+            TextLayoutBlock block = NewBlock(constants:ROLE_LIST_ITEM, paragraph)
+            block:SetSpaceAfter(style:GetListItemSpaceAfter())
+            AddRuns(block, flattener:GetRuns(paragraph), BodyFont())
+            return false
+        end
+        text role = constants:ROLE_PARAGRAPH
+        if quoteDepth > 0
+            role = constants:ROLE_QUOTE
+        end
+        TextLayoutBlock block = NewBlock(role, paragraph)
+        block:SetSpaceAfter(style:GetParagraphSpaceAfter())
+        AddRuns(block, flattener:GetRuns(paragraph), BodyFont())
+        return false
+    end
+
+    /*
+        Adds a paragraph block for an inline node found where a block belongs.
+
+        Attribute: Parameter node The inline node.
+        Attribute: Returns False, since its children are already in the block.
+    */
+    action EnterInlineAsBlock(DocumentNode node) returns boolean
+        TextLayoutBlock block = NewBlock(constants:ROLE_PARAGRAPH, node)
+        AddRuns(block, flattener:GetRunsOfNode(node), BodyFont())
+        return false
+    end
+
+    /*
+        Adds a block for a code block, in a monospace font with the code
+        background. Line feeds in the code become line separators, so the
+        code stays one block.
+
+        Attribute: Parameter codeBlock The code block.
+        Attribute: Returns False.
+    */
+    action EnterCodeBlock(CodeBlock codeBlock) returns boolean
+        TextLayoutBlock block = NewBlock(constants:ROLE_CODE, codeBlock)
+        block:SetBackgroundColor(style:GetCodeBackground())
+        block:SetSpaceAfter(style:GetParagraphSpaceAfter())
+        block:SetLineSpacing(style:GetCodeLineSpacing())
+        text value = codeBlock:GetValueWithoutFinalLineFeed()
+        value = value:Replace(lineFeed, lineSeparator)
+        AddPlainRun(block, value, Font(style:GetCodeSize(style:GetBaseSize()), false, false, true))
+        return false
+    end
+
+    /*
+        Adds a divider block, which has no text.
+
+        Attribute: Parameter divider The divider.
+        Attribute: Returns False.
+    */
+    action EnterDivider(Divider divider) returns boolean
+        TextLayoutBlock block = NewBlock(constants:ROLE_DIVIDER, divider)
+        block:SetDivider(true)
+        return false
+    end
+
+    /*
+        Adds a divider block for a page break, since the box has no pages.
+
+        Attribute: Parameter pageBreak The page break.
+        Attribute: Returns False.
+    */
+    action EnterPageBreak(PageBreak pageBreak) returns boolean
+        TextLayoutBlock block = NewBlock(constants:ROLE_DIVIDER, pageBreak)
+        block:SetDivider(true)
+        return false
+    end
+
+    /*
+        Adds a block for the caption, if there is one, and one block per cell,
+        with the layout width shared evenly among the columns.
+
+        Attribute: Parameter table The table.
+        Attribute: Returns False, since the cells are already added.
+    */
+    action EnterTable(Table table) returns boolean
+        AddTable(table)
+        return false
+    end
+
+    /* ----- Containers ----- */
+
+    /*
+        Starts a block quote: indents its blocks, and paragraphs inside it get
+        the quote role.
+
+        Attribute: Parameter blockQuote The block quote.
+        Attribute: Returns True, to walk into the quote's blocks.
+    */
+
+    action EnterBlockQuote(BlockQuote blockQuote) returns boolean
+        PushIndent(style:GetQuoteIndent())
+        quoteDepth = quoteDepth + 1
+        return true
+    end
+
+    /*
+        Ends a block quote and takes back its indent.
+
+        Attribute: Parameter blockQuote The block quote.
+    */
+    action ExitBlockQuote(BlockQuote blockQuote)
+        quoteDepth = quoteDepth - 1
+        PopIndent()
+    end
+
+    /*
+        Starts a footnote. Its text is laid out where it is in the document,
+        indented, and remembers where its first block will be, so it can get
+        the footnote's marker when the footnote ends.
+
+        Attribute: Parameter footnoteDefinition The footnote.
+        Attribute: Returns True, to walk into the footnote's blocks.
+    */
+    action EnterFootnoteDefinition(FootnoteDefinition footnoteDefinition) returns boolean
+        noteStarts:Add(blocks:GetSize())
+        PushIndent(style:GetNoteIndent())
+        return true
+    end
+
+    /*
+        Ends a footnote, takes back its indent, and gives its first block the
+        note role and the footnote's number, or its label if nothing refers to
+        it, as a marker.
+
+        Attribute: Parameter footnoteDefinition The footnote.
+    */
+    action ExitFootnoteDefinition(FootnoteDefinition footnoteDefinition)
+        PopIndent()
+        integer first = noteStarts:RemoveAt(noteStarts:GetSize() - 1)
+        if blocks:GetSize() > first
+            text label = footnoteDefinition:GetLabel()
+            text noteText = label
+            if numbering:IsReferred(label)
+                noteText = "" + numbering:GetNumber(label)
+            end
+            TextLayoutBlock noteBlock = blocks:Get(first)
+            noteBlock:SetRole(constants:ROLE_NOTE)
+            noteBlock:SetMarker(noteText + ".", Font(style:GetNoteMarkerSize(), false, false, false))
+        end
+    end
+
+    /*
+        Starts a bullet list and indents its items.
+
+        Attribute: Parameter bulletList The list.
+        Attribute: Returns True, to walk into the items.
+    */
+    action EnterBulletList(BulletList bulletList) returns boolean
+        EnterList(bulletList)
+        return true
+    end
+
+    /*
+        Ends a bullet list and takes back its indent.
+
+        Attribute: Parameter bulletList The list.
+    */
+    action ExitBulletList(BulletList bulletList)
+        ExitList()
+    end
+
+    /*
+        Starts a numbered list, counting from its start number, and indents
+        its items.
+
+        Attribute: Parameter numberedList The list.
+        Attribute: Returns True, to walk into the items.
+    */
+    action EnterNumberedList(NumberedList numberedList) returns boolean
+        EnterList(numberedList)
+        return true
+    end
+
+    /*
+        Ends a numbered list and takes back its indent.
+
+        Attribute: Parameter numberedList The list.
+    */
+    action ExitNumberedList(NumberedList numberedList)
+        ExitList()
+    end
+
+    /*
+        Starts a list item and chooses its marker: a bullet, its number, or a
+        check box for a task.
+
+        Attribute: Parameter listItem The item.
+        Attribute: Returns True, to walk into the item's blocks.
+    */
+    action EnterListItem(ListItem listItem) returns boolean
+        DocumentLayoutListState state = ListStateOf(listItem)
+        if state = undefined
+            return true
+        end
+        text marker = bullet
+        if state:GetList():IsNumbered()
+            marker = state:GetItemNumber() + "."
+        end
+        if listItem:IsTaskDone()
+            marker = marker:GetUnicodeValue(constants:CODE_BALLOT_BOX_WITH_X)
+        elseif listItem:IsTask()
+            marker = marker:GetUnicodeValue(constants:CODE_BALLOT_BOX)
+        end
+        state:StartItem(listItem, marker, blocks:GetSize())
+        return true
+    end
+
+    /*
+        Ends a list item and puts its marker on its first block. An item with
+        no blocks gets an empty one, so its marker still has a line.
+
+        Attribute: Parameter listItem The item.
+    */
+    action ExitListItem(ListItem listItem)
+        DocumentLayoutListState state = ListStateOf(listItem)
+        if state = undefined
+            return now
+        end
+        if blocks:GetSize() = state:GetFirstBlock()
+            /*
+                An empty item still gets a line for its marker.
+            */
+            NewBlock(constants:ROLE_LIST_ITEM, listItem)
+        end
+        TextLayoutBlock firstBlock = blocks:Get(state:GetFirstBlock())
+        firstBlock:SetMarker(state:GetMarker(), BodyFont())
+        state:EndItem()
+    end
+
+    /* ----- Helpers ----- */
+
+    /*
+        Starts keeping count of a list's items and indents them.
+
+        Attribute: Parameter list The list.
+    */
+
+    private action EnterList(ItemList list)
+        DocumentLayoutListState state
+        state:SetList(list)
+        lists:Add(state)
+        PushIndent(style:GetListIndent())
+    end
+
+    /*
+        Stops keeping count of the innermost list and takes back its indent.
+    */
+    private action ExitList
+        PopIndent()
+        lists:RemoveAt(lists:GetSize() - 1)
+    end
+
+    /*
+        Returns the state of the list an item belongs to.
+
+        Attribute: Parameter item The list item.
+        Attribute: Returns The state, or undefined for an item that isn't
+        directly in the list being laid out.
+    */
+    private action ListStateOf(DocumentNode item) returns DocumentLayoutListState
+        if lists:IsEmpty()
+            return undefined
+        end
+        DocumentLayoutListState state = lists:Get(lists:GetSize() - 1)
+        DocumentNode list = state:GetList()
+        if item:GetParentNode() not= list
+            return undefined
+        end
+        return state
+    end
+
+    /*
+        Returns whether a paragraph is directly inside the list item being laid
+        out, so it is laid out as a list item block.
+
+        Attribute: Parameter paragraph The paragraph.
+        Attribute: Returns True if the paragraph is directly in the item.
+    */
+    private action IsItemParagraph(DocumentNode paragraph) returns boolean
+        if lists:IsEmpty()
+            return false
+        end
+        DocumentLayoutListState state = lists:Get(lists:GetSize() - 1)
+        return state:GetItem() not= undefined and paragraph:GetParentNode() = state:GetItem()
+    end
+
+    /*
+        Adds to the indent, remembering the old one for PopIndent.
+
+        Attribute: Parameter more How much to add.
+    */
+    private action PushIndent(number more)
+        outerIndents:Add(indent)
+        indent = indent + more
+    end
+
+    /*
+        Puts back the indent from before the last PushIndent.
+    */
+    private action PopIndent
+        indent = outerIndents:RemoveAt(outerIndents:GetSize() - 1)
+    end
+
+    /*
+        Makes a font in the style's family.
+
+        Attribute: Parameter size The size.
+        Attribute: Parameter bold True for bold.
+        Attribute: Parameter italic True for italic.
+        Attribute: Parameter monospace True for a monospace font.
+        Attribute: Returns The font.
+    */
+    private action Font(number size, boolean bold, boolean italic, boolean monospace) returns TextLayoutFont
+        TextLayoutFont font
+        font:SetFamily(style:GetFamily())
+        font:SetSize(size)
+        font:SetBold(bold)
+        font:SetItalic(italic)
+        font:SetMonospace(monospace)
+        return font
+    end
+
+    /*
+        Makes the font for body text: the base size, with no bold or italic.
+
+        Attribute: Returns The font.
+    */
+    private action BodyFont returns TextLayoutFont
+        return Font(style:GetBaseSize(), false, false, false)
+    end
+
+    /*
+        Starts a block at the current indent. The block becomes the next line
+        of the plain text.
+
+        Attribute: Parameter role The block's role, such as a paragraph or
+        heading.
+        Attribute: Parameter node The document node the block shows.
+        Attribute: Returns The block.
+    */
+    private action NewBlock(text role, DocumentNode node) returns TextLayoutBlock
+        return NewBlock(role, node, indent)
+    end
+
+    /*
+        Starts a block at an indent and adds it to the list. Every block after
+        the first starts a new line, so a line feed goes into the plain text
+        before it.
+
+        Attribute: Parameter role The block's role, such as a paragraph or
+        heading.
+        Attribute: Parameter node The document node the block shows.
+        Attribute: Parameter blockIndent The block's indent.
+        Attribute: Returns The block.
+    */
+    private action NewBlock(text role, DocumentNode node, number blockIndent) returns TextLayoutBlock
+        TextLayoutBlock block
+        if not blocks:IsEmpty()
+            plain:Append(lineFeed)
+            index = index + 1
+        end
+        block:SetRole(role)
+        block:SetNode(node)
+        block:SetIndent(blockIndent)
+        block:SetTextStart(index)
+        blocks:Add(block)
+        return block
+    end
+
+    /* ----- Tables ----- */
+
+    /*
+        Adds a block for the table's caption, if it has one, and one block per
+        cell. The width left after the indent is shared evenly among the
+        columns, and a cell spanning columns takes their widths together. The
+        space after the table goes on every cell of the last row. A table with
+        no columns adds nothing.
+
+        Attribute: Parameter table The table.
+    */
+
+    private action AddTable(Table table)
+        integer columns = table:GetColumnCount()
+        if columns = 0
+            return now
+        end
+        if not table:GetCaption():IsEmpty()
+            TextLayoutBlock caption = NewBlock(constants:ROLE_CAPTION, table)
+            AddPlainRun(caption, table:GetCaption(), Font(style:GetBaseSize(), true, false, false))
+        end
+        number columnWidth = (width - indent) / columns
+        integer r = 0
+        repeat while r < table:GetChildCount()
+            TableRow row = cast(TableRow, table:GetChild(r))
+            integer column = 0
+            integer c = 0
+            repeat while c < row:GetChildCount()
+                TableCell cell = cast(TableCell, row:GetChild(c))
+                boolean header = cell:IsHeaderCell()
+                text role = constants:ROLE_TABLE_DATA
+                if header
+                    role = constants:ROLE_TABLE_HEADER
+                end
+                /*
+                    Cells place themselves by column, so they have no indent.
+                */
+                TextLayoutBlock block = NewBlock(role, cell, 0)
+                block:SetColumn(indent + column * columnWidth, columnWidth * cell:GetColumnSpan())
+                block:SetRow(rowCount)
+                block:SetBoxed(true)
+                if header
+                    block:SetBackgroundColor(style:GetHeaderCellBackground())
+                end
+                AddCellRuns(block, cell, header)
+                column = column + cell:GetColumnSpan()
+                c = c + 1
+            end
+            rowCount = rowCount + 1
+            r = r + 1
+        end
+        /*
+            The space after the table goes on every cell of the last row, so
+            the row's cells stay the same height.
+        */
+        integer b = blocks:GetSize() - 1
+        repeat while b >= 0 and blocks:Get(b):GetRow() = rowCount - 1
+            blocks:Get(b):SetSpaceAfter(style:GetParagraphSpaceAfter())
+            b = b - 1
+        end
+    end
+
+    /*
+        Adds a cell's text to its block. A cell's paragraphs share its one line
+        of plain text, separated by line separators. A cell with no blocks
+        inside has its inline text added directly.
+
+        Attribute: Parameter block The cell's block.
+        Attribute: Parameter cell The table cell.
+        Attribute: Parameter header True for a header cell, which is bold.
+    */
+    private action AddCellRuns(TextLayoutBlock block, DocumentNode cell, boolean header)
+        TextLayoutFont font = Font(style:GetBaseSize(), header, false, false)
+        integer i = 0
+        boolean first = true
+        repeat while i < cell:GetChildCount()
+            DocumentNode child = cell:GetChild(i)
+            if child:IsBlock()
+                if not first
+                    AddPlainRun(block, lineSeparator, font)
+                end
+                AddRuns(block, flattener:GetRuns(child), font)
+                first = false
+            end
+            i = i + 1
+        end
+        if first
+            AddRuns(block, flattener:GetRuns(cell), font)
+        end
+    end
+
+    /* ----- Runs ----- */
+
+    /*
+        Adds a run of text with one font and no other style. Empty text adds
+        nothing.
+
+        Attribute: Parameter block The block.
+        Attribute: Parameter value The text.
+        Attribute: Parameter font The font.
+    */
+
+    private action AddPlainRun(TextLayoutBlock block, text value, TextLayoutFont font)
+        if value:IsEmpty()
+            return now
+        end
+        TextLayoutRun run
+        run:SetText(value)
+        run:SetFont(font)
+        AddRun(block, run, value)
+    end
+
+    /*
+        Adds a run to a block at the current place in the plain text, and adds
+        its text to the plain text.
+
+        Attribute: Parameter block The block.
+        Attribute: Parameter run The run.
+        Attribute: Parameter value The text the run puts in the plain text.
+    */
+    private action AddRun(TextLayoutBlock block, TextLayoutRun run, text value)
+        run:SetStart(index)
+        block:AddRun(run)
+        plain:Append(value)
+        index = index + value:GetSize()
+    end
+
+    /*
+        Adds a document's text runs to a block, each with its font, colors and
+        baseline shift. A line break becomes a line separator, a footnote
+        reference becomes its raised number (or its label if nothing refers to
+        it), and a picture becomes the object replacement character. A picture
+        with no size gets the style's picture size.
+
+        Attribute: Parameter block The block.
+        Attribute: Parameter runs The runs.
+        Attribute: Parameter base The font the runs start from.
+    */
+    private action AddRuns(TextLayoutBlock block, Array<TextRun> runs, TextLayoutFont base)
+        integer i = 0
+        repeat while i < runs:GetSize()
+            TextRun source = runs:Get(i)
+            RunStyle runStyle = source:GetStyle()
+            TextLayoutFont font = RunFont(runStyle, base)
+            TextLayoutRun run
+            number shift = 0
+            if runStyle:IsSuperscript()
+                font:SetSize(style:GetRaisedSize(font:GetSize()))
+                shift = style:GetSuperscriptShift(base:GetSize())
+            elseif runStyle:IsSubscript()
+                font:SetSize(style:GetRaisedSize(font:GetSize()))
+                shift = style:GetSubscriptShift(base:GetSize())
+            end
+            run:SetFont(font)
+            run:SetBaselineShift(shift)
+            SetRunColors(run, runStyle)
+            run:SetStyle(runStyle)
+            FootnoteReference reference = source:GetFootnoteReference()
+            Image picture = source:GetPicture()
+            if source:IsLineBreak()
+                run:SetText(lineSeparator)
+                AddRun(block, run, lineSeparator)
+            elseif reference not= undefined
+                text mark = reference:GetLabel()
+                if numbering:IsReferred(mark)
+                    mark = "" + numbering:GetNumber(mark)
+                end
+                font:SetSize(style:GetRaisedSize(base:GetSize()))
+                run:SetBaselineShift(style:GetSuperscriptShift(base:GetSize()))
+                run:SetFootnoteMark(true)
+                run:SetText(mark)
+                AddRun(block, run, mark)
+            elseif picture not= undefined
+                number pictureWidth = picture:GetWidth()
+                number pictureHeight = picture:GetHeight()
+                if pictureWidth <= 0 or pictureHeight <= 0
+                    pictureWidth = style:GetPictureWidth()
+                    pictureHeight = style:GetPictureHeight()
+                end
+                run:SetPicture(picture, pictureWidth, pictureHeight)
+                run:SetText(objectCharacter)
+                AddRun(block, run, objectCharacter)
+            else
+                text value = source:GetValue()
+                run:SetText(value)
+                AddRun(block, run, value)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Makes a run's font from the base font and the run's style: bold, italic,
+        code, a size in points, and a font family.
+
+        Attribute: Parameter runStyle The run's style.
+        Attribute: Parameter base The font to start from.
+        Attribute: Returns A new font.
+    */
+    private action RunFont(RunStyle runStyle, TextLayoutFont base) returns TextLayoutFont
+        TextLayoutFont font = base:Copy()
+        if runStyle:IsStrong()
+            font:SetBold(true)
+        end
+        if runStyle:IsEmphasis()
+            font:SetItalic(true)
+        end
+        if runStyle:IsCode()
+            font:SetMonospace(true)
+            font:SetSize(style:GetCodeSize(base:GetSize()))
+        end
+        if runStyle:GetFontSize() > 0
+            font:SetSize(style:GetSizeOfPoints(runStyle:GetFontSize()))
+        end
+        if not runStyle:GetFontFamily():IsEmpty()
+            font:SetFamily(runStyle:GetFontFamily())
+        end
+        return font
+    end
+
+    /*
+        Sets a run's colors, underline and line through from its style.
+        Highlighted text and code get the style's backgrounds, and a link is
+        underlined and gets the link color unless it has its own.
+
+        Attribute: Parameter run The run.
+        Attribute: Parameter runStyle The run's style.
+    */
+    private action SetRunColors(TextLayoutRun run, RunStyle runStyle)
+        run:SetColor(runStyle:GetColor())
+        run:SetBackgroundColor(runStyle:GetBackgroundColor())
+        run:SetUnderline(runStyle:IsUnderline())
+        run:SetStrikeThrough(runStyle:IsStrikeThrough())
+        if runStyle:IsHighlight()
+            run:SetBackgroundColor(style:GetHighlightBackground())
+        end
+        if runStyle:IsCode() and run:GetBackgroundColor():IsEmpty()
+            run:SetBackgroundColor(style:GetCodeBackground())
+        end
+        if runStyle:IsLink()
+            run:SetLinkAddress(runStyle:GetLinkAddress())
+            run:SetUnderline(true)
+            if run:GetColor():IsEmpty()
+                run:SetColor(style:GetLinkColor())
+            end
+        end
+    end
+end

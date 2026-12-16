@@ -1,0 +1,60 @@
+package Libraries.Data.Documents
+
+/*
+    StrongText marks its children as important, usually shown in bold.
+    Markdown's **double stars** and Word's and Pages' bold become
+    StrongText.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    StrongText strong
+    PlainText words
+    words:SetValue("Warning")
+    strong:Add(words)
+*/
+class StrongText is DocumentNode
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterStrongText(me)
+            WalkChildren(listener)
+        end
+        listener:ExitStrongText(me)
+    end
+
+    /*
+        Returns STRONG_TEXT from RichTextConstants, the kind of every StrongText.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:STRONG_TEXT
+    end
+
+    /*
+        Returns "StrongText", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "StrongText"
+    end
+
+    /*
+        Returns a copy of this StrongText and everything inside it: a new StrongText
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        StrongText copy
+        CopyContentsInto(copy)
+        return copy
+    end
+end

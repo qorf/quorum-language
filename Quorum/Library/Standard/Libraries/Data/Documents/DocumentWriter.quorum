@@ -1,0 +1,66 @@
+package Libraries.Data.Documents
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.System.File
+
+/*
+    DocumentWriter is what every writer of a file format has in common:
+    it writes one Document tree to a file, or to a file's bytes. Any
+    document read by a DocumentReader, or built in code, can be written
+    with any writer.
+
+    Formats don't all hold the same things, so some details may be lost
+    on the way out, such as raw HTML in a Word file. A writer never stops
+    for these: it writes what it can and lists the rest as problems, along
+    with problems of the document itself, such as pictures with no
+    description.
+
+    The writers are MarkdownWriter, WordDocumentWriter, WebDocumentWriter
+    and PortableDocumentWriter.
+
+    Attribute: Example
+    use Libraries.Data.Documents.Document
+    use Libraries.Data.Documents.DocumentWriter
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentWriter
+    use Libraries.System.File
+
+    Document document
+    document:Heading("Notes", 1)
+    document:Paragraph("Some text.")
+
+    PortableDocumentWriter portable
+    DocumentWriter writer = portable
+    File file
+    file:SetPath("notes.pdf")
+    if not writer:Write(document, file)
+        output "The file was not written."
+    end
+*/
+class DocumentWriter
+    /*
+        Writes a document to a file.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter file The file to write.
+        Attribute: Returns True if the file was written.
+    */
+    blueprint action Write(Document document, File file) returns boolean
+
+    /*
+        Returns the bytes of a file holding a document, for saving or
+        sending without a file, as a web page must.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns The file's bytes, or undefined if it can't be written.
+    */
+    blueprint action GetBytes(Document document) returns ByteArray
+
+    /*
+        Returns what the last Write could not handle fully, such as pictures
+        with no description, in the order found.
+
+        Attribute: Returns The problems.
+    */
+    blueprint action GetProblems returns Array<DocumentProblem>
+end

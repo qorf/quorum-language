@@ -1,0 +1,496 @@
+package Libraries.Data.Formats.Markup
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Formats.CharacterTests
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.TextEncoding
+
+/*
+    MarkupTreeReader reads XML into a tree of MarkupNodes. Unlike
+    ExtensibleMarkupReader, it keeps text that is only spaces, which Word
+    files depend on, and it can rename namespace prefixes: with
+    SetPrefix, every element and attribute in a namespace gets the same
+    prefix, whatever the file wrote.
+
+    It reads elements, attributes, text, character and the five predefined
+    entity references, CDATA sections, comments and processing
+    instructions. A document type declaration is skipped, and its entities
+    aren't defined. Problems are reported through GetProblem.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Markup.MarkupTreeReader
+    use Libraries.Data.Formats.Markup.MarkupNode
+
+    MarkupTreeReader reader
+    reader:SetPrefix("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "w")
+    MarkupNode root = reader:Read("<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'/>")
+*/
+class MarkupTreeReader
+    BinaryConstants binaryConstants
+    CharacterTests characters
+    public constant text CHARACTER_DATA_START = "<![CDATA["
+    public constant text CHARACTER_DATA_END = "]]>"
+    constant text NAMESPACE_PREFIX = "xmlns:"
+    constant integer LARGEST_CODE_POINT = 1114111
+    HashTable<text, text> chosenPrefixes
+    Array<HashTable<text, text>> scopes
+    text source = ""
+    integer size = 0
+    integer position = 0
+    text problem = ""
+    text quote = ""
+    text apostrophe = "'"
+
+    on create
+        quote = quote:GetDoubleQuote()
+    end
+
+    /*
+        Gives every name in a namespace the same prefix.
+
+        Attribute: Parameter namespaceAddress The namespace, such as http://schemas.openxmlformats.org/wordprocessingml/2006/main.
+        Attribute: Parameter prefix The prefix to use, such as w.
+    */
+    action SetPrefix(text namespaceAddress, text prefix)
+        chosenPrefixes:Set(namespaceAddress, prefix)
+    end
+
+    /*
+        Returns why the last Read failed, or "" if it didn't.
+
+        Attribute: Returns The problem.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Returns true if the last Read failed.
+
+        Attribute: Returns Whether there was a problem.
+    */
+    action HasProblem returns boolean
+        return not problem:IsEmpty()
+    end
+
+    /*
+        Reads XML text into a tree and returns its root element, or
+        undefined if it can't be read.
+
+        Attribute: Parameter xml The XML.
+        Attribute: Returns The root element.
+    */
+    action Read(text xml) returns MarkupNode
+        source = xml
+        size = xml:GetSize()
+        position = 0
+        problem = ""
+        scopes:Empty()
+        MarkupNode holder
+        MarkupNode current = holder
+        Array<MarkupNode> open
+        repeat while position < size and problem:IsEmpty()
+            integer next = source:IndexOf("<", position)
+            if next < 0
+                next = size
+            end
+            if next > position
+                if current not= holder
+                    AddText(current, Decode(source:GetSubtext(position, next)))
+                end
+                position = next
+            end
+            if position < size
+                if StartsHere("<!--")
+                    position = SkipPast("-->")
+                elseif StartsHere(CHARACTER_DATA_START)
+                    integer finish = source:IndexOf(CHARACTER_DATA_END, position)
+                    if finish < 0
+                        Fail("A CDATA section is never closed.")
+                        return undefined
+                    end
+                    AddText(current, source:GetSubtext(position + CHARACTER_DATA_START:GetSize(), finish))
+                    position = finish + CHARACTER_DATA_END:GetSize()
+                elseif StartsHere("<?")
+                    position = SkipPast("?>")
+                elseif StartsHere("<!")
+                    SkipDeclaration()
+                elseif StartsHere("</")
+                    integer close = source:IndexOf(">", position)
+                    if close < 0 or open:IsEmpty()
+                        Fail("An end tag doesn't match an open element.")
+                        return undefined
+                    end
+                    position = close + 1
+                    open:RemoveAt(open:GetSize() - 1)
+                    scopes:RemoveAt(scopes:GetSize() - 1)
+                    if open:IsEmpty()
+                        current = holder
+                    else
+                        current = open:Get(open:GetSize() - 1)
+                    end
+                else
+                    MarkupNode element = ReadStartTag()
+                    if element = undefined
+                        return undefined
+                    end
+                    current:Add(element)
+                    if position > 1 and source:GetSubtext(position - 2, position) = "/>"
+                        scopes:RemoveAt(scopes:GetSize() - 1)
+                    else
+                        open:Add(element)
+                        current = element
+                    end
+                end
+            end
+        end
+        if not problem:IsEmpty()
+            return undefined
+        end
+        integer i = 0
+        repeat while i < holder:GetChildCount()
+            MarkupNode child = holder:GetChild(i)
+            if not child:IsText()
+                child:SetParentNode(undefined)
+                return child
+            end
+            i = i + 1
+        end
+        Fail("There is no root element.")
+        return undefined
+    end
+
+    /*
+        Records why the XML could not be read. Only the first reason is
+        kept.
+
+        Attribute: Parameter message What went wrong.
+    */
+    private action Fail(text message)
+        if problem:IsEmpty()
+            problem = message
+        end
+    end
+
+    /*
+        Returns true if the XML has some text at the current place.
+
+        Attribute: Parameter prefix The text to look for.
+        Attribute: Returns Whether the text starts at the current place.
+    */
+    private action StartsHere(text prefix) returns boolean
+        if position + prefix:GetSize() > size
+            return false
+        end
+        return source:GetSubtext(position, position + prefix:GetSize()) = prefix
+    end
+
+    /*
+        Finds the next copy of some text, such as the end of a comment, and
+        returns the place just past it. If the text isn't found, it fails
+        and returns the end of the XML.
+
+        Attribute: Parameter ending The text to find.
+        Attribute: Returns The place just past the text.
+    */
+    private action SkipPast(text ending) returns integer
+        integer at = source:IndexOf(ending, position)
+        if at < 0
+            Fail("Something starting at character " + position + " is never closed.")
+            return size
+        end
+        return at + ending:GetSize()
+    end
+
+    /*
+        Skips a declaration such as a document type, including any internal
+        subset in square brackets.
+    */
+    private action SkipDeclaration
+        integer depth = 0
+        repeat while position < size
+            text character = source:GetCharacter(position)
+            position = position + 1
+            if character = "["
+                depth = depth + 1
+            elseif character = "]"
+                depth = depth - 1
+            elseif character = ">" and depth <= 0
+                return now
+            end
+        end
+    end
+
+    /*
+        Adds text to an element. If the element's last child is already
+        text, the new text joins it. Empty text adds nothing.
+
+        Attribute: Parameter parentNode The element.
+        Attribute: Parameter content The text.
+    */
+    private action AddText(MarkupNode parentNode, text content)
+        if content:IsEmpty()
+            return now
+        end
+        integer count = parentNode:GetChildCount()
+        if count > 0
+            MarkupNode last = parentNode:GetChild(count - 1)
+            if last:IsText()
+                last:SetText(last:GetValue() + content)
+                return now
+            end
+        end
+        MarkupNode piece
+        piece:SetText(content)
+        parentNode:Add(piece)
+    end
+
+    /*
+        Returns true for a space, line feed, tab or carriage return.
+
+        Attribute: Parameter character The character.
+        Attribute: Returns Whether the character is a space.
+    */
+    private action IsSpace(text character) returns boolean
+        return character = " " or character = character:GetLineFeed() or character = character:GetTab() or character = character:GetCarriageReturn()
+    end
+
+    /*
+        Reads a start tag, from its first less than sign, into an element
+        with its name and attributes. Names are given their chosen prefixes,
+        and declarations of namespaces whose prefixes aren't renamed are
+        kept on the element. The namespaces the tag declares are added as a
+        new scope.
+
+        Attribute: Returns The element, or undefined if the tag is damaged.
+    */
+    private action ReadStartTag returns MarkupNode
+        position = position + 1
+        integer start = position
+        repeat while position < size and not IsSpace(source:GetCharacter(position)) and source:GetCharacter(position) not= ">" and source:GetCharacter(position) not= "/"
+            position = position + 1
+        end
+        text rawName = source:GetSubtext(start, position)
+        Array<text> names
+        Array<text> values
+        boolean reading = true
+        repeat while reading
+            repeat while position < size and IsSpace(source:GetCharacter(position))
+                position = position + 1
+            end
+            if position >= size
+                Fail("The tag " + rawName + " is never closed.")
+                return undefined
+            end
+            text character = source:GetCharacter(position)
+            if character = ">"
+                position = position + 1
+                reading = false
+            elseif character = "/"
+                position = position + 2
+                reading = false
+            else
+                integer nameStart = position
+                repeat while position < size and not IsSpace(source:GetCharacter(position)) and source:GetCharacter(position) not= "="
+                    position = position + 1
+                end
+                text attributeName = source:GetSubtext(nameStart, position)
+                repeat while position < size and source:GetCharacter(position) not= "="
+                    position = position + 1
+                end
+                position = position + 1
+                repeat while position < size and IsSpace(source:GetCharacter(position))
+                    position = position + 1
+                end
+                if position >= size
+                    Fail("The attribute " + attributeName + " has no value.")
+                    return undefined
+                end
+                text delimiter = source:GetCharacter(position)
+                if delimiter not= quote and delimiter not= apostrophe
+                    Fail("The attribute " + attributeName + " has no quotes.")
+                    return undefined
+                end
+                integer valueEnd = source:IndexOf(delimiter, position + 1)
+                if valueEnd < 0
+                    Fail("The attribute " + attributeName + " is never closed.")
+                    return undefined
+                end
+                names:Add(attributeName)
+                values:Add(Decode(source:GetSubtext(position + 1, valueEnd)))
+                position = valueEnd + 1
+            end
+        end
+
+        /*
+            Namespace declarations first, so the element's own name can use them.
+        */
+        HashTable<text, text> scope
+        integer i = 0
+        repeat while i < names:GetSize()
+            text attributeName = names:Get(i)
+            if attributeName = "xmlns"
+                scope:Set("", values:Get(i))
+            elseif attributeName:StartsWith(NAMESPACE_PREFIX)
+                scope:Set(attributeName:GetSubtext(NAMESPACE_PREFIX:GetSize()), values:Get(i))
+            end
+            i = i + 1
+        end
+        scopes:Add(scope)
+
+        MarkupNode element
+        element:SetName(Resolve(rawName, true))
+        /*
+            Declarations of namespaces whose prefixes aren't renamed are kept,
+            so MarkupNode:ToMarkup can write them back.
+        */
+        Array<text> declared = scope:CopyToKeyArray()
+        i = 0
+        repeat while i < declared:GetSize()
+            text declaredPrefix = declared:Get(i)
+            text address = scope:GetValue(declaredPrefix)
+            if not chosenPrefixes:HasKey(address)
+                element:AddNamespace(declaredPrefix, address)
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < names:GetSize()
+            text attributeName = names:Get(i)
+            if attributeName not= "xmlns" and not attributeName:StartsWith("xmlns:")
+                element:SetAttribute(Resolve(attributeName, false), values:Get(i))
+            end
+            i = i + 1
+        end
+        return element
+    end
+
+    /*
+        Gives a name the chosen prefix of its namespace. Attributes without a
+        prefix have no namespace.
+
+        Attribute: Parameter rawName The name as the file wrote it, with any
+        prefix.
+        Attribute: Parameter isElement True for an element's name, false for
+        an attribute's.
+        Attribute: Returns The name with its chosen prefix, or as written if
+        its namespace has no chosen prefix.
+    */
+    private action Resolve(text rawName, boolean isElement) returns text
+        integer colon = rawName:IndexOf(":")
+        text prefix = ""
+        text localName = rawName
+        if colon >= 0
+            prefix = rawName:GetSubtext(0, colon)
+            localName = rawName:GetSubtext(colon + 1)
+        elseif not isElement
+            return rawName
+        end
+        if prefix = "xml"
+            return rawName
+        end
+        text address = LookUp(prefix)
+        if address:IsEmpty() or not chosenPrefixes:HasKey(address)
+            return rawName
+        end
+        text chosen = chosenPrefixes:GetValue(address)
+        if chosen:IsEmpty()
+            return localName
+        end
+        return chosen + ":" + localName
+    end
+
+    /*
+        Returns the namespace a prefix stands for, searching the scopes from
+        the innermost element out. An empty prefix gives the default
+        namespace.
+
+        Attribute: Parameter prefix The prefix.
+        Attribute: Returns The namespace's address, or an empty text if the
+        prefix isn't declared.
+    */
+    private action LookUp(text prefix) returns text
+        integer i = scopes:GetSize() - 1
+        repeat while i >= 0
+            HashTable<text, text> scope = scopes:Get(i)
+            if scope:HasKey(prefix)
+                return scope:GetValue(prefix)
+            end
+            i = i - 1
+        end
+        return ""
+    end
+
+    /*
+        Replaces character and predefined entity references. An unknown
+        reference is kept as written.
+
+        Attribute: Parameter value The text as the file wrote it.
+        Attribute: Returns The text with the references replaced.
+    */
+    private action Decode(text value) returns text
+        integer at = value:IndexOf("&")
+        if at < 0
+            return value
+        end
+        TextBuilder builder
+        integer start = 0
+        repeat while at >= 0
+            builder:Append(value:GetSubtext(start, at))
+            integer semicolon = value:IndexOf(";", at)
+            if semicolon < 0
+                builder:Append(value:GetSubtext(at))
+                return builder:ToText()
+            end
+            text reference = value:GetSubtext(at + 1, semicolon)
+            text replacement = ""
+            if reference = "lt"
+                replacement = "<"
+            elseif reference = "gt"
+                replacement = ">"
+            elseif reference = "amp"
+                replacement = "&"
+            elseif reference = "quot"
+                replacement = quote
+            elseif reference = "apos"
+                replacement = apostrophe
+            elseif reference:StartsWith("#x") or reference:StartsWith("#X")
+                replacement = CodeToText(characters:ParseDigits(reference:GetSubtext(2), binaryConstants:HEXADECIMAL_BASE))
+            elseif reference:StartsWith("#")
+                replacement = CodeToText(characters:ParseDigits(reference:GetSubtext(1), binaryConstants:DECIMAL_BASE))
+            end
+            if replacement:IsEmpty()
+                builder:Append(value:GetSubtext(at, semicolon + 1))
+            else
+                builder:Append(replacement)
+            end
+            start = semicolon + 1
+            if start < value:GetSize()
+                at = value:IndexOf("&", start)
+            else
+                at = -1
+            end
+        end
+        builder:Append(value:GetSubtext(start))
+        return builder:ToText()
+    end
+
+    /*
+        Turns a Unicode code into text. Codes that aren't characters, 0 or
+        less or past the largest Unicode code, give an empty text.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns The character, or an empty text.
+    */
+    private action CodeToText(integer code) returns text
+        if code <= 0 or code > LARGEST_CODE_POINT
+            return ""
+        end
+        TextBuilder builder
+        TextEncoding encoding
+        encoding:AppendCode(builder, code)
+        return builder:ToText()
+    end
+end

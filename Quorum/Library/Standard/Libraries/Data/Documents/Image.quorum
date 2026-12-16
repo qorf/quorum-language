@@ -1,0 +1,266 @@
+package Libraries.Data.Documents
+
+use Libraries.Language.Support.TextBuilder
+use Libraries.Containers.ByteArray
+
+/*
+    Image is a picture inside the text. A picture on its own is an Image
+    alone in a Paragraph. The description says what the picture shows, for
+    people who can't see it; every picture needs one. The picture comes from
+    a source, such as a file name or web address, or from bytes read out of
+    a Word or Pages document.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    Image picture
+    picture:SetSource("chart.png")
+    picture:SetDescription("Sales rose each month.")
+*/
+class Image is DocumentNode
+    text source = ""
+    text description = ""
+    text title = ""
+    number width = 0
+    number height = 0
+    ByteArray data = undefined
+    text mediaType = ""
+
+    /*
+        Returns where the picture comes from: a file name or web address.
+
+        Attribute: Returns The value.
+    */
+    action GetSource returns text
+        return source
+    end
+
+    /*
+        Sets where the picture comes from: a file name or web address.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetSource(text newValue)
+        source = newValue
+    end
+
+    /*
+        Returns what the picture shows, for people who can't see it.
+
+        Attribute: Returns The value.
+    */
+    action GetDescription returns text
+        return description
+    end
+
+    /*
+        Sets what the picture shows, for people who can't see it.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetDescription(text newValue)
+        description = newValue
+    end
+
+    /*
+        Returns a title for the picture, or an empty text.
+
+        Attribute: Returns The value.
+    */
+    action GetTitle returns text
+        return title
+    end
+
+    /*
+        Sets a title for the picture, or an empty text.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetTitle(text newValue)
+        title = newValue
+    end
+
+    /*
+        Returns the picture's width in points, or 0 if not set.
+
+        Attribute: Returns The value.
+    */
+    action GetWidth returns number
+        return width
+    end
+
+    /*
+        Sets the picture's width in points, or 0 if not set.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetWidth(number newValue)
+        width = newValue
+    end
+
+    /*
+        Returns the picture's height in points, or 0 if not set.
+
+        Attribute: Returns The value.
+    */
+    action GetHeight returns number
+        return height
+    end
+
+    /*
+        Sets the picture's height in points, or 0 if not set.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetHeight(number newValue)
+        height = newValue
+    end
+
+    /*
+        Returns the picture's bytes, if it came from inside a document, or undefined.
+
+        Attribute: Returns The value.
+    */
+    action GetData returns ByteArray
+        return data
+    end
+
+    /*
+        Sets the picture's bytes, if it came from inside a document, or undefined.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetData(ByteArray newValue)
+        data = newValue
+    end
+
+    /*
+        Returns the picture's format, such as image/png, if known.
+
+        Attribute: Returns The value.
+    */
+    action GetMediaType returns text
+        return mediaType
+    end
+
+    /*
+        Sets the picture's format, such as image/png, if known.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetMediaType(text newValue)
+        mediaType = newValue
+    end
+
+    /*
+        Returns a name for the picture in messages: its address, or its
+        description in quotation marks, or "with no name".
+
+        Attribute: Returns The name.
+    */
+    action GetName returns text
+        if not source:IsEmpty()
+            return source
+        end
+        if not description:IsEmpty()
+            text quote = ""
+            quote = quote:GetDoubleQuote()
+            return quote + description + quote
+        end
+        return "with no name"
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterImage(me)
+            WalkChildren(listener)
+        end
+        listener:ExitImage(me)
+    end
+
+    /*
+        Returns IMAGE from RichTextConstants, the kind of every Image.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:IMAGE
+    end
+
+    /*
+        Returns "Image", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "Image"
+    end
+
+    /*
+        Adds the picture's description to a TextBuilder, so a picture's text
+        is what it shows.
+
+        Attribute: Parameter builder Where to add the text.
+    */
+    action AppendText(TextBuilder builder)
+        builder:Append(description)
+    end
+
+    /*
+        Returns Image, followed by each setting that is set: source,
+        description, title, width, height, the size of its data in bytes and
+        its media type.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "Image"
+        if not source:IsEmpty()
+            result = result + " source=" + EscapeText(source)
+        end
+        if not description:IsEmpty()
+            result = result + " description=" + EscapeText(description)
+        end
+        if not title:IsEmpty()
+            result = result + " title=" + EscapeText(title)
+        end
+        if width not= 0
+            result = result + " width=" + width
+        end
+        if height not= 0
+            result = result + " height=" + height
+        end
+        if data not= undefined
+            result = result + " data=" + data:GetSize() + " bytes"
+        end
+        if not mediaType:IsEmpty()
+            result = result + " mediaType=" + EscapeText(mediaType)
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this Image and everything inside it: a new Image
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        Image copy
+        copy:SetSource(source)
+        copy:SetDescription(description)
+        copy:SetTitle(title)
+        copy:SetWidth(width)
+        copy:SetHeight(height)
+        copy:SetData(data)
+        copy:SetMediaType(mediaType)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

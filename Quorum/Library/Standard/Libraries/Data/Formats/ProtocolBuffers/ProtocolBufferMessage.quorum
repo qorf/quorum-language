@@ -1,0 +1,494 @@
+package Libraries.Data.Formats.ProtocolBuffers
+
+use Libraries.Containers.Array
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.TextEncoding
+use Libraries.Compute.BitwiseOperations
+
+/*
+    ProtocolBufferMessage reads one message in Google's protocol buffer
+    format. The format has no names in it, only field numbers, so this
+    class gives access by number: GetInteger(3), GetText(2), GetMessage(4),
+    GetMessages(5) for a repeated field, and so on. Nested messages are
+    read only when asked for. Pages documents store their contents this
+    way.
+
+    If the bytes are damaged, Read returns false.
+
+    The example reads a message whose field 1 holds 150.
+
+    Attribute: Example
+    use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+    use Libraries.Containers.ByteArray
+
+    ByteArray bytes
+    bytes:SetSize(3)
+    bytes:Set(0, 8)
+    bytes:Set(1, 150)
+    bytes:Set(2, 1)
+    ProtocolBufferMessage message
+    message:Read(bytes, 0, 3)
+    output message:GetInteger(1)
+*/
+class ProtocolBufferMessage
+    BinaryConstants binaryConstants
+    /*
+        A field's key: the field number, shifted left by this many bits,
+        with the wire type in the bits below it.
+    */
+    constant integer KEY_TYPE_BITS = 3
+    constant integer KEY_TYPE_MASK = 7
+
+    /*
+        The sizes of the fixed-size values, in bytes.
+    */
+    constant integer EIGHT_BYTE_SIZE = 8
+    constant integer FOUR_BYTE_SIZE = 4
+
+
+    /*
+        Variable-length integers: each byte holds 7 bits of the value, and
+        bytes below VARIABLE_CONTINUE are the last one.
+    */
+    constant integer VARIABLE_PART_BITS = 7
+    constant integer VARIABLE_PART_MASK = 127
+    constant integer VARIABLE_CONTINUE = 128
+    /*
+        A value's low and high halves are 32 bits each, 64 in all.
+    */
+    constant integer HALF_BITS = 32
+    constant integer VALUE_BITS = 64
+    /*
+        The byte read at this shift is split: its low 4 bits finish the low
+        half and the rest begin the high half.
+    */
+    constant integer SPLIT_SHIFT = 28
+    constant integer SPLIT_LOW_BITS = 4
+    /*
+        A value takes at most 10 bytes, so a shift this large means damage.
+    */
+    constant integer DAMAGED_SHIFT = 70
+
+    ByteArray data = undefined
+    integer messageStart = 0
+    integer messageFinish = 0
+    Array<ProtocolBufferField> fields
+    BitwiseOperations bits
+    TextEncoding encoding
+
+    integer position = 0
+    integer readHigh = 0
+    boolean damaged = false
+
+    /*
+        Reads a message from bytes.
+
+        Attribute: Parameter bytes The bytes that hold the message.
+        Attribute: Parameter start Where the message begins.
+        Attribute: Parameter finish The position after the message's last byte.
+        Attribute: Returns True if the message was read without problems.
+    */
+    action Read(ByteArray bytes, integer start, integer finish) returns boolean
+        data = bytes
+        messageStart = start
+        messageFinish = finish
+        fields:Empty()
+        damaged = false
+        position = start
+        repeat while position < finish and not damaged
+            integer key = ReadVariableInteger()
+            if damaged
+                return false
+            end
+            ProtocolBufferField field
+            field:SetNumber(bits:ShiftRightPositive(key, KEY_TYPE_BITS))
+            integer type = bits:And(key, KEY_TYPE_MASK)
+            field:SetWireType(type)
+            if type = field:VARIABLE_INTEGER
+                field:SetInteger(ReadVariableInteger())
+                field:SetHighInteger(readHigh)
+            elseif type = field:EIGHT_BYTES
+                if position + EIGHT_BYTE_SIZE > finish
+                    damaged = true
+                else
+                    field:SetInteger(data:GetLittleEndian32(position))
+                    field:SetHighInteger(data:GetLittleEndian32(position + FOUR_BYTE_SIZE))
+                    field:SetStart(position)
+                    field:SetFinish(position + EIGHT_BYTE_SIZE)
+                    position = position + EIGHT_BYTE_SIZE
+                end
+            elseif type = field:LENGTH_DELIMITED
+                integer length = ReadVariableInteger()
+                if length < 0 or position + length > finish
+                    damaged = true
+                else
+                    field:SetStart(position)
+                    field:SetFinish(position + length)
+                    position = position + length
+                end
+            elseif type = field:FOUR_BYTES
+                if position + FOUR_BYTE_SIZE > finish
+                    damaged = true
+                else
+                    field:SetInteger(data:GetLittleEndian32(position))
+                    field:SetStart(position)
+                    field:SetFinish(position + FOUR_BYTE_SIZE)
+                    position = position + FOUR_BYTE_SIZE
+                end
+            else
+                damaged = true
+            end
+            if not damaged
+                fields:Add(field)
+            end
+        end
+        return not damaged
+    end
+
+    /*
+        Reads a message that fills all of the bytes.
+
+        Attribute: Parameter bytes The message's bytes.
+        Attribute: Returns True if the message was read without problems.
+    */
+    action Read(ByteArray bytes) returns boolean
+        return Read(bytes, 0, bytes:GetSize())
+    end
+
+    /*
+        Returns the bytes this message was read from.
+
+        Attribute: Returns The bytes.
+    */
+    action GetData returns ByteArray
+        return data
+    end
+
+    /*
+        Returns every field, in the order they appear.
+
+        Attribute: Returns The fields.
+    */
+    action GetFields returns Array<ProtocolBufferField>
+        return fields
+    end
+
+    /*
+        Returns true if the message has at least one field with the number.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns Whether the field is present.
+    */
+    action Has(integer fieldNumber) returns boolean
+        return GetField(fieldNumber) not= undefined
+    end
+
+    /*
+        Returns the last field with the number, which is the one that
+        counts when a field appears more than once, or undefined.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns The field.
+    */
+    action GetField(integer fieldNumber) returns ProtocolBufferField
+        integer i = fields:GetSize() - 1
+        repeat while i >= 0
+            ProtocolBufferField field = fields:Get(i)
+            if field:GetNumber() = fieldNumber
+                return field
+            end
+            i = i - 1
+        end
+        return undefined
+    end
+
+    /*
+        Returns every field with the number, in order: the values of a
+        repeated field.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns The fields.
+    */
+    action GetFields(integer fieldNumber) returns Array<ProtocolBufferField>
+        Array<ProtocolBufferField> result
+        integer i = 0
+        repeat while i < fields:GetSize()
+            ProtocolBufferField field = fields:Get(i)
+            if field:GetNumber() = fieldNumber
+                result:Add(field)
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns a field's integer value, or the default if the field is
+        missing.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter default The value to return if the field is missing.
+        Attribute: Returns The value.
+    */
+    action GetInteger(integer fieldNumber, integer default) returns integer
+        ProtocolBufferField field = GetField(fieldNumber)
+        if field = undefined
+            return default
+        end
+        return field:GetInteger()
+    end
+
+    /*
+        Returns a field's integer value, or 0 if the field is missing.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns The value.
+    */
+    action GetInteger(integer fieldNumber) returns integer
+        return GetInteger(fieldNumber, 0)
+    end
+
+    /*
+        Returns a boolean field's value, or false if it is missing.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns The value.
+    */
+    action GetBoolean(integer fieldNumber) returns boolean
+        return GetInteger(fieldNumber, 0) not= 0
+    end
+
+    /*
+        Returns a 4-byte floating point field's value, or the default if
+        the field is missing.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter default The value to return if the field is missing.
+        Attribute: Returns The value.
+    */
+    action GetFloat(integer fieldNumber, number default) returns number
+        ProtocolBufferField field = GetField(fieldNumber)
+        if field = undefined or field:GetWireType() not= field:FOUR_BYTES
+            return default
+        end
+        return data:GetLittleEndianFloat(field:GetStart())
+    end
+
+    /*
+        Returns an 8-byte floating point field's value, or the default if
+        the field is missing.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter default The value to return if the field is missing.
+        Attribute: Returns The value.
+    */
+    action GetDouble(integer fieldNumber, number default) returns number
+        ProtocolBufferField field = GetField(fieldNumber)
+        if field = undefined or field:GetWireType() not= field:EIGHT_BYTES
+            return default
+        end
+        return data:GetLittleEndianDouble(field:GetStart())
+    end
+
+    /*
+        Returns a text field's value, read as UTF-8, or an empty text if the
+        field is missing.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns The text.
+    */
+    action GetText(integer fieldNumber) returns text
+        ProtocolBufferField field = GetField(fieldNumber)
+        if field = undefined or field:GetWireType() not= field:LENGTH_DELIMITED
+            return ""
+        end
+        return encoding:FromUtf8(data, field:GetStart(), field:GetFinish())
+    end
+
+    /*
+        Returns a field read as text.
+
+        Attribute: Parameter field A length-delimited field of this message.
+        Attribute: Returns The text.
+    */
+    action GetText(ProtocolBufferField field) returns text
+        return encoding:FromUtf8(data, field:GetStart(), field:GetFinish())
+    end
+
+    /*
+        Returns a nested message, or undefined if the field is missing or
+        damaged.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns The nested message.
+    */
+    action GetMessage(integer fieldNumber) returns ProtocolBufferMessage
+        ProtocolBufferField field = GetField(fieldNumber)
+        if field = undefined
+            return undefined
+        end
+        return GetMessage(field)
+    end
+
+    /*
+        Reads a field as a nested message, or returns undefined if it isn't
+        one.
+
+        Attribute: Parameter field A length-delimited field of this message.
+        Attribute: Returns The nested message.
+    */
+    action GetMessage(ProtocolBufferField field) returns ProtocolBufferMessage
+        if field:GetWireType() not= field:LENGTH_DELIMITED
+            return undefined
+        end
+        ProtocolBufferMessage message
+        if not message:Read(data, field:GetStart(), field:GetFinish())
+            return undefined
+        end
+        return message
+    end
+
+    /*
+        Returns every nested message with the number, in order, skipping
+        any that are damaged.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns The nested messages.
+    */
+    action GetMessages(integer fieldNumber) returns Array<ProtocolBufferMessage>
+        Array<ProtocolBufferMessage> result
+        integer i = 0
+        repeat while i < fields:GetSize()
+            ProtocolBufferField field = fields:Get(i)
+            if field:GetNumber() = fieldNumber
+                ProtocolBufferMessage message = GetMessage(field)
+                if message not= undefined
+                    result:Add(message)
+                end
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns the integers of a repeated integer field, whether they are
+        stored one field at a time or packed into one length-delimited
+        field.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns The integers.
+    */
+    action GetIntegers(integer fieldNumber) returns Array<integer>
+        Array<integer> result
+        integer i = 0
+        repeat while i < fields:GetSize()
+            ProtocolBufferField field = fields:Get(i)
+            if field:GetNumber() = fieldNumber
+                if field:GetWireType() = field:LENGTH_DELIMITED
+                    integer saved = position
+                    position = field:GetStart()
+                    repeat while position < field:GetFinish() and not damaged
+                        result:Add(ReadVariableInteger())
+                    end
+                    position = saved
+                else
+                    result:Add(field:GetInteger())
+                end
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns the values of a repeated 4-byte floating point field,
+        whether they are stored one field at a time or packed into one
+        length-delimited field.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns The values.
+    */
+    action GetFloats(integer fieldNumber) returns Array<number>
+        Array<number> result
+        integer i = 0
+        repeat while i < fields:GetSize()
+            ProtocolBufferField field = fields:Get(i)
+            if field:GetNumber() = fieldNumber
+                if field:GetWireType() = field:LENGTH_DELIMITED
+                    integer s = field:GetStart()
+                    repeat while s + FOUR_BYTE_SIZE <= field:GetFinish()
+                        result:Add(data:GetLittleEndianFloat(s))
+                        s = s + FOUR_BYTE_SIZE
+                    end
+                elseif field:GetWireType() = field:FOUR_BYTES
+                    result:Add(data:GetLittleEndianFloat(field:GetStart()))
+                end
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns the bytes of a length-delimited field, copied out.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns The bytes, or undefined if the field is missing.
+    */
+    action GetBytes(integer fieldNumber) returns ByteArray
+        ProtocolBufferField field = GetField(fieldNumber)
+        if field = undefined or field:GetWireType() not= field:LENGTH_DELIMITED
+            return undefined
+        end
+        if field:GetFinish() = field:GetStart()
+            ByteArray empty
+            return empty
+        end
+        return data:GetSubArray(field:GetStart(), field:GetFinish())
+    end
+
+    /*
+        Reads a variable-length integer at the current place and moves past
+        it. Each byte holds 7 bits of the value, lowest first, and every
+        byte but the last is 128 or more. The value can be 64 bits long, so
+        its high 32 bits are kept in readHigh. If the message ends too soon
+        or the value is too long, the message is marked as damaged and 0 is
+        returned.
+
+        Attribute: Returns The low 32 bits of the value.
+    */
+    private action ReadVariableInteger returns integer
+        integer low = 0
+        integer high = 0
+        integer shift = 0
+        repeat while true
+            if position >= messageFinish
+                damaged = true
+                return 0
+            end
+            integer next = bits:And(data:Get(position), binaryConstants:BYTE_MASK)
+            position = position + 1
+            integer part = bits:And(next, VARIABLE_PART_MASK)
+            if shift < HALF_BITS
+                low = bits:Or(low, bits:ShiftLeft(part, shift))
+                if shift = SPLIT_SHIFT
+                    high = bits:ShiftRightPositive(part, SPLIT_LOW_BITS)
+                end
+            elseif shift < VALUE_BITS
+                high = bits:Or(high, bits:ShiftLeft(part, shift - HALF_BITS))
+            end
+            shift = shift + VARIABLE_PART_BITS
+            if next < VARIABLE_CONTINUE
+                readHigh = high
+                return low
+            end
+            if shift >= DAMAGED_SHIFT
+                damaged = true
+                return 0
+            end
+        end
+        return low
+    end
+end

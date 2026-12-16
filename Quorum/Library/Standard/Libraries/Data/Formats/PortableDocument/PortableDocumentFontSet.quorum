@@ -1,0 +1,657 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.System.File
+use Libraries.Data.Formats.TextEncoding
+use Libraries.Game.GameStateManager
+use Libraries.Game.Graphics.Fonts.FontManager
+use Libraries.Game.Graphics.Fonts.FontFileReader
+use Libraries.Interface.Controls.Support.TextLayoutFont
+use Libraries.Interface.Controls.Support.FontFaceNames
+use Libraries.Interface.Controls.Support.FontFileChooser
+
+/*
+    PortableDocumentFontSet chooses the TrueType fonts a PDF file uses: a
+    regular, bold, italic and bold italic font for text, the same four for
+    code, and a fallback font for characters the others don't have.
+
+    Fonts are chosen by name, as the screen chooses them: a family's
+    regular face by its name, and its bold and italic faces by the names
+    FontFaceNames lists. The files are found in the system's font folder,
+    which the standard library's FontManager searches (FindFontFile), and
+    on Linux the folders inside it. By default the text font is the first of Arial
+    and DejaVuSans that is installed, the code font the first of Courier
+    New, cour (Courier New's file name on Windows) and DejaVuSansMono, and
+    the fallback font the first of Arial Unicode, seguisym (Segoe UI
+    Symbol on Windows) and DejaVuSans. SetFontNames chooses other
+    families, and SetTextFonts, SetCodeFonts and SetFallbackFont choose
+    files directly.
+
+    A TrueType collection (.ttc) holds several faces, such as Helvetica's
+    regular, bold and oblique faces in Helvetica.ttc. A face is chosen
+    from it by this rule: first a face whose full name is one of the names
+    FontFaceNames gives for the slot, such as Helvetica Bold, ignoring
+    case, dashes and spaces; else a face whose bold and italic flags (its
+    head table's style flags) match the slot, and of those one of the
+    first face's family if there is one (PTSans.ttc also holds PT Sans
+    Narrow and PT Sans Caption), then the one whose weight class is
+    nearest 400 (regular) or 700 (bold); else the first face. When no file has a bold or italic face's own name but
+    the family's regular face is in a collection, the face is chosen from
+    that collection. Fonts with Compact Font Format outlines (.otf) are
+    embedded whole, since they can't be subset yet; one inside a
+    collection can't be embedded.
+
+    Each character is drawn in the font its style asks for. When that font
+    has no glyph for it, the fallback font is tried. Characters outside the
+    Basic Multilingual Plane, such as most emoji, aren't drawn.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentFontSet
+
+    PortableDocumentFontSet fonts
+    fonts:SetFontNames("Georgia", "Courier New")
+*/
+class PortableDocumentFontSet is FontFileChooser
+    TextEncoding encoding
+    /*
+        Indexes into the font arrays (slots). A slot is the regular slot of
+        its kind, plus BOLD if bold and ITALIC if italic, so 3 is bold
+        italic; code fonts are the four slots from CODE, and the fallback
+        font comes last.
+    */
+    constant integer REGULAR = 0
+    constant integer BOLD = 1
+    constant integer ITALIC = 2
+    constant integer BOLD_ITALIC = 3
+    constant integer CODE = 4
+    constant integer FALLBACK = 8
+
+    /*
+        How many slots each kind, text or code, has: regular, bold, italic
+        and bold italic.
+    */
+    constant integer STYLES_PER_KIND = 4
+
+    /*
+        Each font's resource name, the name its page's content streams use
+        for it (ISO 32000-1, 7.8.3), is this prefix and a number: F1, F2
+        and so on.
+    */
+    constant text RESOURCE_NAME_PREFIX = "F"
+
+    /*
+        The font families tried, in order, for text, for code, and for the
+        fallback font, separated by FAMILY_SEPARATOR. Arial, Courier New
+        and Arial Unicode come with macOS and Windows; DejaVu fonts with
+        most Linux systems. Windows names the files of Courier New cour and
+        of Segoe UI Symbol seguisym, so those names are tried too. The
+        fallback families cover many more characters than the text fonts.
+    */
+    constant text TEXT_FAMILIES = "Arial,DejaVuSans"
+    constant text CODE_FAMILIES = "Courier New,cour,DejaVuSansMono"
+    constant text FALLBACK_FAMILIES = "Arial Unicode,seguisym,DejaVuSans"
+    constant text FAMILY_SEPARATOR = ","
+
+    /*
+        The font file extensions used: a TrueType font, a TrueType
+        collection and an OpenType font, which usually has Compact Font
+        Format outlines. FontManager prefers the .ttf file when a folder
+        holds more than one for one name.
+    */
+    constant text TRUE_TYPE_EXTENSION = "ttf"
+    constant text COLLECTION_EXTENSION = "ttc"
+    constant text OPEN_TYPE_EXTENSION = "otf"
+
+    /*
+        The weight classes (OS/2 usWeightClass) a collection face is
+        matched against: 400 is normal (regular) and 700 bold (OpenType
+        specification, "OS/2").
+    */
+    constant integer REGULAR_WEIGHT = 400
+    constant integer BOLD_WEIGHT = 700
+
+    /*
+        No face chosen yet, when searching a collection.
+    */
+    constant integer NO_FACE = -1
+
+    /*
+        Font names are compared without dashes and spaces, since files and
+        full names write faces in several ways, as Arial-Bold, Arial Bold
+        and PTSans-Bold for PT Sans Bold.
+    */
+    constant text NAME_DASH = "-"
+    constant text NAME_SPACE = " "
+    constant text NAME_JOINED = ""
+
+    Array<text> paths
+    /*
+        The family each slot's face was asked for, such as Helvetica, or an
+        empty text when a file was given directly. It picks the face of a
+        collection.
+    */
+    Array<text> requestedFamilies
+    Array<PortableDocumentFont> fonts
+    Array<boolean> loaded
+    Array<text> failures
+    integer nextName = 1
+    FontFaceNames faceNames
+
+    on create
+        integer i = 0
+        repeat while i <= FALLBACK
+            paths:Add("")
+            requestedFamilies:Add("")
+            fonts:Add(undefined)
+            loaded:Add(false)
+            i = i + 1
+        end
+        UseDefaultFonts()
+    end
+
+    /*
+        Finds the default fonts on this computer: the first installed family
+        of TEXT_FAMILIES for text, of CODE_FAMILIES for code and of
+        FALLBACK_FAMILIES for the fallback font.
+    */
+    action UseDefaultFonts
+        SetFamily(REGULAR, FirstInstalled(TEXT_FAMILIES))
+        SetFamily(CODE, FirstInstalled(CODE_FAMILIES))
+        SetPath(FALLBACK, FindFile(FirstInstalled(FALLBACK_FAMILIES)))
+    end
+
+    /*
+        Chooses the text and code fonts by name, as the screen's
+        FontTextMeasurer:SetFontNames does: each name is a family's regular
+        face, and its bold and italic faces are found by the names
+        FontFaceNames lists. A face that isn't installed uses the regular
+        face of its kind.
+
+        Attribute: Parameter regular The name of the text font's regular
+        face, such as Arial or FiraSans-Regular.
+        Attribute: Parameter monospace The name of the code font's regular
+        face, such as Courier New or FiraMono-Regular.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentFontSet
+
+        PortableDocumentFontSet fonts
+        fonts:SetFontNames("Georgia", "Courier New")
+    */
+    action SetFontNames(text regular, text monospace)
+        SetFamily(REGULAR, regular)
+        SetFamily(CODE, monospace)
+    end
+
+    /*
+        Sets the four slots of a kind, text or code, from a family's name:
+        the regular face and the first installed name FontFaceNames lists
+        for each of the others. A face not found leaves its slot empty.
+
+        Attribute: Parameter kind REGULAR for text or CODE for code.
+        Attribute: Parameter family The name of the family's regular face,
+        or "" for none.
+    */
+    private action SetFamily(integer kind, text family)
+        SetFace(kind + REGULAR, family, false, false)
+        SetFace(kind + BOLD, family, true, false)
+        SetFace(kind + ITALIC, family, false, true)
+        SetFace(kind + BOLD_ITALIC, family, true, true)
+    end
+
+    /*
+        Sets one slot to a face of a family: its file, as FindFace finds
+        it, and the family, which picks the face when the file is a
+        collection.
+
+        Attribute: Parameter slot The index into the font arrays.
+        Attribute: Parameter family The name of the family's regular face,
+        or "" for none.
+        Attribute: Parameter bold True for a bold face.
+        Attribute: Parameter italic True for an italic face.
+    */
+    private action SetFace(integer slot, text family, boolean bold, boolean italic)
+        SetPath(slot, FindFace(family, bold, italic))
+        requestedFamilies:Set(slot, family)
+    end
+
+    /*
+        Returns the file of a face of a family: the first of the names
+        FontFaceNames lists that has a file.
+
+        Attribute: Parameter family The name of the family's regular face.
+        Attribute: Parameter bold True for a bold face.
+        Attribute: Parameter italic True for an italic face.
+        Attribute: Returns The face's file path, or "" if none is installed.
+    */
+    private action FindFace(text family, boolean bold, boolean italic) returns text
+        if family:IsEmpty()
+            return ""
+        end
+        Array<text> candidates = faceNames:GetFaceNames(family, bold, italic)
+        integer i = 0
+        repeat while i < candidates:GetSize()
+            text path = FindFile(candidates:Get(i))
+            if not path:IsEmpty()
+                return path
+            end
+            i = i + 1
+        end
+        /*
+            A family kept in one collection, such as Helvetica.ttc, has no
+            file for its bold or italic face: that face is chosen from the
+            collection when it is loaded.
+        */
+        text regular = FindFile(family)
+        if regular:IsEmpty()
+            return ""
+        end
+        File file
+        file:SetAbsolutePath(regular)
+        if file:GetFileExtension():ToLowerCase() = COLLECTION_EXTENSION
+            return regular
+        end
+        return ""
+    end
+
+    /*
+        Returns the first family in a list whose regular face is installed.
+
+        Attribute: Parameter families The names, separated by
+        FAMILY_SEPARATOR.
+        Attribute: Returns The first installed name, or "" if none is.
+    */
+    private action FirstInstalled(text families) returns text
+        Array<text> names = families:Split(FAMILY_SEPARATOR)
+        integer i = 0
+        repeat while i < names:GetSize()
+            if not FindFile(names:Get(i)):IsEmpty()
+                return names:Get(i)
+            end
+            i = i + 1
+        end
+        return ""
+    end
+
+    /*
+        Returns the file of a font by its name, the file's name without its
+        extension, as FontManager:FindFontFile finds it. Only TrueType fonts,
+        collections and OpenType fonts are used.
+
+        Attribute: Parameter name The font's name, such as Arial Bold.
+        Attribute: Returns The file's path, or "" if no TrueType font file
+        has the name.
+    */
+    private action FindFile(text name) returns text
+        GameStateManager manager
+        FontManager fontManager = manager:GetFontManager()
+        File file = fontManager:FindFontFile(name)
+        if file = undefined
+            return ""
+        end
+        text extension = file:GetFileExtension():ToLowerCase()
+        if extension not= TRUE_TYPE_EXTENSION and extension not= COLLECTION_EXTENSION and extension not= OPEN_TYPE_EXTENSION
+            return ""
+        end
+        return file:GetAbsolutePath()
+    end
+
+    /*
+        Sets the files of the four text fonts. A variant left empty uses
+        the regular font.
+
+        Attribute: Parameter regular The regular font's .ttf file.
+        Attribute: Parameter bold The bold font, or "".
+        Attribute: Parameter italic The italic font, or "".
+        Attribute: Parameter boldItalic The bold italic font, or "".
+    */
+    action SetTextFonts(text regular, text bold, text italic, text boldItalic)
+        SetPath(REGULAR, regular)
+        SetPath(BOLD, bold)
+        SetPath(ITALIC, italic)
+        SetPath(BOLD_ITALIC, boldItalic)
+    end
+
+    /*
+        Sets the files of the four code fonts. A variant left empty uses
+        the regular code font.
+
+        Attribute: Parameter regular The regular code font's .ttf file.
+        Attribute: Parameter bold The bold code font, or "".
+        Attribute: Parameter italic The italic code font, or "".
+        Attribute: Parameter boldItalic The bold italic code font, or "".
+    */
+    action SetCodeFonts(text regular, text bold, text italic, text boldItalic)
+        SetPath(CODE + REGULAR, regular)
+        SetPath(CODE + BOLD, bold)
+        SetPath(CODE + ITALIC, italic)
+        SetPath(CODE + BOLD_ITALIC, boldItalic)
+    end
+
+    /*
+        Sets the font tried for characters the other fonts don't have.
+
+        Attribute: Parameter path The fallback font's .ttf file.
+    */
+    action SetFallbackFont(text path)
+        SetPath(FALLBACK, path)
+    end
+
+    /*
+        Sets the file of one font slot and forgets any font already loaded for
+        it, so the new file is read the next time the slot is used.
+
+        Attribute: Parameter slot The index into the font arrays.
+        Attribute: Parameter path The font's .ttf file, or "" for none.
+    */
+    private action SetPath(integer slot, text path)
+        paths:Set(slot, path)
+        requestedFamilies:Set(slot, "")
+        fonts:Set(slot, undefined)
+        loaded:Set(slot, false)
+    end
+
+    /*
+        Forgets the fonts read so far and their problems, but keeps the files
+        and families chosen, so the next file written reads its fonts again
+        and records only the glyphs it uses. PortableDocumentWriter calls it
+        before each file it writes.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentFontSet
+
+        PortableDocumentFontSet fonts
+        fonts:SetFontNames("Georgia", "Courier New")
+        fonts:ForgetLoadedFonts()
+    */
+    action ForgetLoadedFonts
+        integer i = 0
+        repeat while i < fonts:GetSize()
+            fonts:Set(i, undefined)
+            loaded:Set(i, false)
+            i = i + 1
+        end
+        failures:Empty()
+        nextName = 1
+    end
+
+    /*
+        Problems loading fonts, such as a missing file.
+
+        Attribute: Returns A message for each font that couldn't be used.
+    */
+    action GetProblems returns Array<text>
+        return failures
+    end
+
+    /*
+        Returns the font of a slot, reading its file the first time. A file that
+        can't be read, or whose font doesn't allow embedding, adds a problem
+        message and gives undefined.
+
+        Attribute: Parameter slot The index into the font arrays.
+        Attribute: Returns The font, or undefined if the slot has no usable
+        file.
+    */
+    private action Load(integer slot) returns PortableDocumentFont
+        if loaded:Get(slot)
+            return fonts:Get(slot)
+        end
+        loaded:Set(slot, true)
+        text path = paths:Get(slot)
+        if path:IsEmpty()
+            return undefined
+        end
+        File file
+        file:SetAbsolutePath(path)
+        FontFileReader reader
+        if not reader:Read(file)
+            failures:Add("The font " + path + " couldn't be used: " + reader:GetProblem())
+            return undefined
+        end
+        if reader:IsCollection()
+            integer face = ChooseFace(reader, slot)
+            if face not= reader:GetFaceIndex()
+                FontFileReader chosen
+                if not chosen:Read(reader:GetBytes(), face)
+                    failures:Add("The font " + path + " couldn't be used: " + chosen:GetProblem())
+                    return undefined
+                end
+                reader = chosen
+            end
+        end
+        if not reader:HasTrueTypeOutlines() and not reader:HasCompactFontFormatOutlines()
+            failures:Add("The font " + path + " couldn't be used: it has no TrueType or Compact Font Format outlines.")
+            return undefined
+        end
+        if reader:IsCollection() and not reader:HasTrueTypeOutlines()
+            failures:Add("The font " + path + " couldn't be used: a face with Compact Font Format outlines inside a collection can't be embedded yet; choose an .otf or .ttf file.")
+            return undefined
+        end
+        if not reader:MayEmbed()
+            failures:Add("The font " + path + " doesn't allow embedding, so it wasn't used.")
+            return undefined
+        end
+        /*
+            Fonts read from the same file share one PDF font.
+        */
+        integer i = 0
+        repeat while i < fonts:GetSize()
+            if i not= slot and loaded:Get(i) and fonts:Get(i) not= undefined and paths:Get(i) = path and fonts:Get(i):GetReader():GetFaceIndex() = reader:GetFaceIndex()
+                fonts:Set(slot, fonts:Get(i))
+                return fonts:Get(i)
+            end
+            i = i + 1
+        end
+        PortableDocumentFont font
+        font:SetReader(reader)
+        font:SetResourceName(RESOURCE_NAME_PREFIX + nextName)
+        nextName = nextName + 1
+        fonts:Set(slot, font)
+        return font
+    end
+
+    /*
+        Chooses the face of a collection a slot uses: a face whose full
+        name is one of the names FontFaceNames gives for the slot's family
+        and style, ignoring case, dashes and spaces; else a face whose bold
+        and italic flags match the slot, of the first face's family if one
+        is, nearest in weight class to REGULAR_WEIGHT or BOLD_WEIGHT; else
+        the first face.
+
+        Attribute: Parameter collection The collection, read at its first
+        face.
+        Attribute: Parameter slot The index into the font arrays.
+        Attribute: Returns The face's number.
+    */
+    private action ChooseFace(FontFileReader collection, integer slot) returns integer
+        boolean bold = false
+        boolean italic = false
+        if slot not= FALLBACK
+            integer style = slot mod STYLES_PER_KIND
+            bold = style = BOLD or style = BOLD_ITALIC
+            italic = style = ITALIC or style = BOLD_ITALIC
+        end
+        integer target = REGULAR_WEIGHT
+        if bold
+            target = BOLD_WEIGHT
+        end
+        Array<text> wanted
+        text family = requestedFamilies:Get(slot)
+        if not family:IsEmpty()
+            Array<text> names = faceNames:GetFaceNames(family, bold, italic)
+            integer n = 0
+            repeat while n < names:GetSize()
+                wanted:Add(names:Get(n):ToLowerCase():Replace(NAME_DASH, NAME_JOINED):Replace(NAME_SPACE, NAME_JOINED))
+                n = n + 1
+            end
+        end
+        /*
+            A collection can hold more than one family, as PTSans.ttc holds
+            PT Sans, PT Sans Narrow and PT Sans Caption, so a face of the
+            first face's family comes before a face of another.
+        */
+        text mainFamily = collection:GetFamilyName()
+        integer best = NO_FACE
+        integer bestDistance = 0
+        boolean bestInFamily = false
+        integer face = 0
+        repeat while face < collection:GetFaceCount()
+            FontFileReader candidate
+            if candidate:Read(collection:GetBytes(), face)
+                text fullName = candidate:GetFullName()
+                if wanted:Has(fullName:ToLowerCase():Replace(NAME_DASH, NAME_JOINED):Replace(NAME_SPACE, NAME_JOINED))
+                    return face
+                end
+                if candidate:IsBold() = bold and candidate:IsItalic() = italic
+                    integer distance = candidate:GetFileInformation():GetWeightClass() - target
+                    if distance < 0
+                        distance = -distance
+                    end
+                    boolean inFamily = candidate:GetFamilyName() = mainFamily
+                    if best = NO_FACE or (inFamily and not bestInFamily) or (inFamily = bestInFamily and distance < bestDistance)
+                        best = face
+                        bestDistance = distance
+                        bestInFamily = inFamily
+                    end
+                end
+            end
+            face = face + 1
+        end
+        if best = NO_FACE
+            return 0
+        end
+        return best
+    end
+
+    /*
+        Returns the font for a style: the variant asked for, else the
+        regular font of its kind, else the regular text font.
+
+        Attribute: Parameter style The style, from the layout.
+        Attribute: Returns The font, or undefined if no font could be loaded.
+    */
+    action GetFont(TextLayoutFont style) returns PortableDocumentFont
+        integer slot = REGULAR
+        if style:IsBold()
+            slot = slot + BOLD
+        end
+        if style:IsItalic()
+            slot = slot + ITALIC
+        end
+        if style:IsMonospace()
+            slot = slot + CODE
+        end
+        PortableDocumentFont font = Load(slot)
+        if font = undefined and style:IsMonospace()
+            font = Load(CODE + REGULAR)
+        end
+        if font = undefined
+            font = Load(slot mod STYLES_PER_KIND)
+        end
+        if font = undefined
+            font = Load(REGULAR)
+        end
+        return font
+    end
+
+    /*
+        Returns the font tried for characters the other fonts don't have,
+        loading it the first time.
+
+        Attribute: Returns The font, or undefined if its file is not set or can't be read.
+    */
+    action GetFallback returns PortableDocumentFont
+        return Load(FALLBACK)
+    end
+
+    /*
+        Every font loaded, once each.
+
+        Attribute: Returns The fonts, with no font listed twice even when it
+        fills more than one slot.
+    */
+    action GetLoadedFonts returns Array<PortableDocumentFont>
+        Array<PortableDocumentFont> result
+        integer i = 0
+        repeat while i < fonts:GetSize()
+            PortableDocumentFont font = fonts:Get(i)
+            if font not= undefined
+                boolean seen = false
+                integer k = 0
+                repeat while k < result:GetSize()
+                    if result:Get(k) = font
+                        seen = true
+                    end
+                    k = k + 1
+                end
+                if not seen
+                    result:Add(font)
+                end
+            end
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns the font that draws a character in a style: the style's
+        font if it has a glyph, else the fallback font if it has one, else
+        undefined.
+
+        Attribute: Parameter code The character's code (below 65536).
+        Attribute: Parameter style The style.
+        Attribute: Returns The font, or undefined if no font has the character.
+    */
+    action FontFor(integer code, TextLayoutFont style) returns PortableDocumentFont
+        if encoding:IsHighSurrogate(code) or encoding:IsLowSurrogate(code)
+            return undefined
+        end
+        PortableDocumentFont font = GetFont(style)
+        if font = undefined
+            return undefined
+        end
+        if font:GetReader():GetGlyph(code) not= 0
+            return font
+        end
+        PortableDocumentFont fallback = GetFallback()
+        if fallback not= undefined and fallback:GetReader():GetGlyph(code) not= 0
+            return fallback
+        end
+        return undefined
+    end
+
+    /*
+        Returns the font file for a style, as GetFont chooses it, so a
+        FontFileTextMeasurer measures with the fonts the PDF embeds.
+
+        Attribute: Parameter style The style, from the layout.
+        Attribute: Returns The font's reader, or undefined if no font could
+        be loaded.
+    */
+    action GetFontFile(TextLayoutFont style) returns FontFileReader
+        PortableDocumentFont font = GetFont(style)
+        if font = undefined
+            return undefined
+        end
+        return font:GetReader()
+    end
+
+    /*
+        Returns the font file that draws a character in a style, as FontFor
+        chooses it.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Parameter style The style, from the layout.
+        Attribute: Returns The font's reader, or undefined if no font has
+        the character.
+    */
+    action GetFontFileFor(integer code, TextLayoutFont style) returns FontFileReader
+        PortableDocumentFont font = FontFor(code, style)
+        if font = undefined
+            return undefined
+        end
+        return font:GetReader()
+    end
+end

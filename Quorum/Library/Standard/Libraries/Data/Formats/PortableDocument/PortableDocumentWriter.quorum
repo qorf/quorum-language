@@ -1,0 +1,2533 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Data.Formats.NumberArrayBuilder
+use Libraries.Data.Formats.IntegerArrayBuilder
+use Libraries.Containers.Array
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Containers.HashTable
+use Libraries.Containers.ByteArray
+use Libraries.System.File
+use Libraries.System.BinaryFileWriter
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.all
+use Libraries.Data.Formats.Images.PortableNetworkGraphicsDecoder
+use Libraries.Data.Formats.Images.ImageSource
+use Libraries.Data.Formats.Images.ImageHeader
+use Libraries.Data.Formats.TextEncoding
+use Libraries.Data.Formats.Markup.XmlText
+use Libraries.Interface.Controls.Support.TextLayout
+use Libraries.Interface.Controls.Support.TextLayoutBlock
+use Libraries.Interface.Controls.Support.TextLayoutLine
+use Libraries.Interface.Controls.Support.TextLayoutPiece
+use Libraries.Interface.Controls.Support.TextLayoutRun
+use Libraries.Interface.Controls.Support.TextLayoutFont
+use Libraries.Interface.Controls.Support.FontFileTextMeasurer
+use Libraries.Compute.Math
+use Libraries.Data.Formats.Vector.VectorDrawing
+use Libraries.Data.Formats.Vector.VectorItem
+use Libraries.Data.Formats.Vector.VectorPainter
+use Libraries.Data.Formats.Vector.VectorPath
+use Libraries.Data.Formats.Vector.VectorText
+use Libraries.Data.Formats.Vector.VectorStructureElement
+
+/*
+    PortableDocumentWriter writes a Document as a tagged PDF file. By
+    default it is a PDF 2.0 file (ISO 32000-2) meant to meet PDF/UA-2
+    (ISO 14289-2), the standard for accessible PDF files, and PDF/A-4
+    (ISO 19005-4), the standard for archived PDF files; SetStandard
+    chooses another set, such as PDF 1.7 with PDF/UA-1 and PDF/A-2a.
+    Every heading, paragraph, list, table, picture, link and footnote is
+    in the file's structure tree, so screen readers can read the file in
+    order and move by headings, lists and tables. Pictures carry their
+    descriptions, table header cells say which cells they head, links are
+    annotations tied to their text, and the file has a title shown in the
+    window, a language, and embedded fonts that map back to the text.
+
+    Pages are laid out with TextLayout, the same layout RichTextBox uses,
+    measured with TrueType fonts that are embedded in the file. By default
+    the fonts are Arial and Courier New (DejaVu on Linux); see
+    GetFontSet to choose others.
+
+    A picture can also be drawn from a VectorDrawing, such as a chart read
+    by ChartDrawingReader (see SetDrawing): it is drawn as shapes and text,
+    sharp at any size, and its tagged parts, such as a title and bars,
+    become elements of their own. The writer is the VectorPainter the
+    drawing's items are given to.
+
+    Some things can't be written, and GetProblems says so: pictures in
+    formats other than PNG and JPEG, pictures with no description (they
+    are written as decoration, which screen readers skip), and characters
+    no font has, such as emoji.
+
+    Attribute: Example
+    use Libraries.System.File
+    use Libraries.Data.Documents.Document
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentWriter
+
+    Document document
+    document:Title("Field Notes")
+    document:Paragraph("The river rose two feet overnight.")
+    PortableDocumentWriter writer
+    File file
+    file:SetPath("Notes.pdf")
+    writer:Write(document, file)
+*/
+class PortableDocumentWriter is VectorPainter, DocumentWriter
+    BinaryConstants binaryConstants
+    /*
+        Unit kinds for breaking pages.
+    */
+    constant integer LINE_UNIT = 0
+    constant integer ROW_UNIT = 1
+    constant integer DIVIDER_UNIT = 2
+    constant integer PAGE_BREAK_UNIT = 3
+
+    /*
+        Pages are measured in points, 72 to an inch. The default page is US
+        Letter, 8.5 by 11 inches, with a margin of one inch.
+    */
+    constant integer POINTS_PER_INCH = 72
+    constant integer LETTER_WIDTH = 612
+    constant integer LETTER_HEIGHT = 792
+    constant integer DEFAULT_BASE_SIZE = 11
+
+    /*
+        Decoration drawn around text, in points or as a share of a size.
+    */
+    constant number BACKGROUND_PADDING = 4
+    constant number QUOTE_BAR_OFFSET = 0.9
+    constant number QUOTE_BAR_WIDTH = 2.5
+    constant text QUOTE_BAR_COLOR = "#C8C8C8"
+    constant number DIVIDER_THICKNESS = 1
+    constant text DIVIDER_COLOR = "#BBBBBB"
+    constant number BORDER_WIDTH = 0.75
+    constant text BORDER_COLOR = "#999999"
+    constant number MARKER_GAP = 0.5
+    constant number UNDERLINE_OFFSET = 0.1
+    constant number STRIKE_THROUGH_OFFSET = 0.3
+    constant number TEXT_LINE_THICKNESS = 0.06
+    constant text BLACK = "#000000"
+
+    /*
+        The General Punctuation block holds spaces and invisible marks, such
+        as the zero-width joiner, that are left out without a problem.
+    */
+    constant integer GENERAL_PUNCTUATION_FIRST = 8192
+    constant integer GENERAL_PUNCTUATION_LAST = 8303
+
+    /*
+        Numbers are written with at most three decimal places.
+    */
+    constant integer FIXED_SCALE = 1000
+    constant integer FIXED_DIGITS = 3
+
+    /*
+        Added before a number is cut to a whole number, so it rounds to the
+        nearest one instead of down.
+    */
+    constant number ROUNDING = 0.5
+
+    /*
+        The points the curve operator c takes: two control points and the
+        end point (ISO 32000-1, 8.5.2.2, Table 59).
+    */
+    constant integer CURVE_POINTS = 3
+
+    /*
+        The file identifier is two running hashes of the page contents and
+        the title. Only some characters of each page are hashed, for speed.
+    */
+    constant integer FIRST_HASH_START = 17
+    constant integer FIRST_HASH_MULTIPLIER = 131
+    constant integer FIRST_HASH_MODULUS = 2147483
+    constant integer SECOND_HASH_START = 31
+    constant integer SECOND_HASH_MULTIPLIER = 137
+    constant integer SECOND_HASH_MODULUS = 2147479
+    constant integer HASH_SAMPLE_STEP = 64
+    constant integer FIRST_MIX_MULTIPLIER = 31
+    constant integer FIRST_MIX_ADDEND = 7
+    constant integer SECOND_MIX_MULTIPLIER = 37
+    constant integer SECOND_MIX_ADDEND = 11
+    constant integer IDENTIFIER_ROUNDS = 4
+
+    /*
+        A JPEG picture's color components (ImageHeader:GetComponents).
+    */
+    constant integer JPEG_GRAY_COMPONENTS = 1
+    constant integer JPEG_CMYK_COMPONENTS = 4
+    constant integer OPAQUE = 255
+
+    number pageWidth = 0
+    number pageHeight = 0
+    number margin = 0
+    number baseSize = 0
+    ImageSource pictures
+    boolean undescribedPicturesTagged = false
+    text defaultLanguage = ""
+    PortableDocumentFontSet fontSet
+    FontFileTextMeasurer measurer
+
+    PortableDocumentObjects objects
+    integer builtCatalog = 0
+    integer builtInformation = 0
+    text builtIdentifier = ""
+    ProblemList problems
+    RichTextConstants constants
+    TextEncoding encoding
+    XmlText xml
+    TextBuilder textRuns
+    PortableDocumentConstants pdf
+    text lineFeed = ""
+    text quote = ""
+
+    Array<TextLayoutBlock> blocks
+    Array<TextLayoutLine> lines
+    IntegerArrayBuilder blockFirstLine
+    TaggedDocumentLayoutBuilder tags = undefined
+    /*
+        Elements made while drawing for blocks the structure tree missed.
+    */
+    Array<PortableDocumentElement> extraElements
+    PortableDocumentElement documentElement = undefined
+
+    IntegerArrayBuilder unitKinds
+    IntegerArrayBuilder unitFirst
+    IntegerArrayBuilder unitLast
+    NumberArrayBuilder unitTops
+    NumberArrayBuilder unitBottoms
+    IntegerArrayBuilder unitPages
+    NumberArrayBuilder pageTops
+
+    /*
+        The page being drawn.
+    */
+    TextBuilder content
+    integer pageObject = -1
+    number pageTop = 0
+    integer markedCount = 0
+    IntegerArrayBuilder pageParents
+    IntegerArrayBuilder pageAnnotations
+    HashTable<text, integer> pageFonts
+    HashTable<text, integer> pageImages
+    PortableDocumentElement linkElement = undefined
+    TextLayoutRun linkRun = undefined
+    integer linkBlock = -1
+
+    Array<text> parentTreeEntries
+    integer nextParentKey = 0
+    integer imageCount = 0
+
+    /*
+        Pictures drawn from vector drawings, and the drawing being drawn: its
+        top left corner in layout coordinates and its scale.
+    */
+    Array<Image> drawingPictures
+    Array<VectorDrawing> drawings
+    number drawingLeft = 0
+    number drawingTop = 0
+    number drawingScale = 1
+    Math math
+
+    /*
+        The standards a file is written to meet (see SetStandard):
+        - ARCHIVAL_PDF_2_0, the default: PDF 2.0 (ISO 32000-2), PDF/UA-2
+          (ISO 14289-2) and PDF/A-4 (ISO 19005-4);
+        - ARCHIVAL_PDF_1_7: PDF 1.7, PDF/UA-1 (ISO 14289-1) and PDF/A-2a
+          (ISO 19005-2), with an sRGB output intent;
+        - ACCESSIBLE_PDF_1_7: PDF 1.7 and PDF/UA-1 only.
+    */
+    public constant integer ARCHIVAL_PDF_1_7 = 0
+    public constant integer ARCHIVAL_PDF_2_0 = 1
+    public constant integer ACCESSIBLE_PDF_1_7 = 2
+    integer standard = ARCHIVAL_PDF_2_0
+    /*
+        The output intent's names for the sRGB profile, as the profile's
+        description gives it.
+    */
+    constant text OUTPUT_CONDITION = "sRGB IEC61966-2.1"
+    /*
+        The namespace of PDF 2.0's standard structure types (ISO 32000-2,
+        14.8.6).
+    */
+    constant text PDF_2_NAMESPACE = "http://iso.org/pdf2/ssn"
+    constant number DEGREES_PER_HALF_TURN = 180
+    /*
+        Fitted text is measured at this size, and scaling is in percent.
+    */
+    constant number FIT_MEASURING_SIZE = 100
+    constant number PERCENT = 100
+
+    /* ----- PDF words only the writer uses (ISO 32000-1 unless named) ----- */
+
+    /*
+        The PDF version of files written to PDF 2.0 (ISO 32000-2).
+    */
+    constant text PDF_2_VERSION = "2.0"
+
+    /*
+        The PDF version of files written to PDF 1.7 (ISO 32000-1), for
+        ARCHIVAL_PDF_1_7 and ACCESSIBLE_PDF_1_7.
+    */
+    constant text PDF_1_7_VERSION = "1.7"
+
+    /*
+        The Type of a page object and of the page tree node above the
+        pages (ISO 32000-1, 7.7.3).
+    */
+    constant text PAGE_TYPE = "Page"
+    constant text PAGE_TREE_TYPE = "Pages"
+
+    /*
+        Page entries (ISO 32000-1, 7.7.3.3): MediaBox, the page's size as a
+        rectangle; StructParents, the page's key in the structure tree's
+        parent tree (14.7.4.4); Tabs, the order of its annotations for the
+        keyboard, here S, structure order, which PDF/UA asks for
+        (ISO 14289-1, 7.18.3); Annots, the page's annotations.
+    */
+    constant text MEDIA_BOX = "MediaBox"
+    constant text STRUCTURE_PARENTS = "StructParents"
+    constant text TAB_ORDER = "Tabs"
+    constant text STRUCTURE_TAB_ORDER = "S"
+    constant text ANNOTATIONS = "Annots"
+
+    /*
+        The number of pages under a page tree node (ISO 32000-1, 7.7.3.2).
+    */
+    constant text COUNT = "Count"
+
+    /*
+        The structure tree root's next free parent tree key
+        (ISO 32000-1, 14.7.2).
+    */
+    constant text PARENT_TREE_NEXT_KEY = "ParentTreeNextKey"
+
+    /*
+        PDF 2.0 namespaces (ISO 32000-2, 14.7.4): a Namespace dictionary,
+        with NS, its address; the structure tree root's Namespaces list;
+        and an element's NS, the namespace its type comes from.
+    */
+    constant text NAMESPACE_TYPE = "Namespace"
+    constant text NAMESPACE = "NS"
+    constant text NAMESPACES = "Namespaces"
+
+    /*
+        Catalog entries (ISO 32000-1, 7.7.2): MarkInfo, whose Marked entry
+        says the file is tagged (14.7.1); ViewerPreferences, whose
+        DisplayDocTitle asks viewers to show the title, not the file name
+        (12.2), as PDF/UA asks (ISO 14289-1, 7.1); Metadata, the XMP
+        metadata stream (14.3.2); OutputIntents (14.11.5).
+    */
+    constant text MARK_INFORMATION = "MarkInfo"
+    constant text MARKED = "Marked"
+    constant text VIEWER_PREFERENCES = "ViewerPreferences"
+    constant text DISPLAY_DOCUMENT_TITLE = "DisplayDocTitle"
+    constant text METADATA = "Metadata"
+    constant text OUTPUT_INTENTS = "OutputIntents"
+
+    /*
+        The Type and Subtype of a metadata stream, which holds XML
+        (ISO 32000-1, 14.3.2).
+    */
+    constant text METADATA_TYPE = "Metadata"
+    constant text XML_SUBTYPE = "XML"
+
+    /*
+        An output intent dictionary (ISO 32000-1, 14.11.5): its Type; its
+        subtype S, GTS_PDFA1, which PDF/A uses (ISO 19005-2, 6.2.3); the
+        OutputConditionIdentifier and Info that name the condition; and
+        DestOutputProfile, the ICC profile.
+    */
+    constant text OUTPUT_INTENT_TYPE = "OutputIntent"
+    constant text OUTPUT_INTENT_SUBTYPE = "S"
+    constant text PDFA_OUTPUT_INTENT = "GTS_PDFA1"
+    constant text OUTPUT_CONDITION_IDENTIFIER = "OutputConditionIdentifier"
+    constant text OUTPUT_CONDITION_INFORMATION = "Info"
+    constant text DESTINATION_OUTPUT_PROFILE = "DestOutputProfile"
+
+    /*
+        An RGB color has three components, red, green and blue: an RGB
+        ICC profile stream gives that as its N entry (ISO 32000-1, 8.6.5.5),
+        and each pixel of an RGB image takes three bytes.
+    */
+    constant integer RGB_COMPONENTS = 3
+
+    /*
+        Document information dictionary keys (ISO 32000-1, 14.3.3).
+    */
+    constant text TITLE = "Title"
+    constant text PRODUCER = "Producer"
+    constant text AUTHOR = "Author"
+    constant text SUBJECT = "Subject"
+
+    /*
+        The program named as the file's producer, in the information
+        dictionary and the XMP metadata.
+    */
+    constant text PRODUCER_NAME = "Quorum PortableDocumentWriter"
+
+    /*
+        The title given to a document that has none and no heading, so the
+        file still has a title.
+    */
+    constant text DEFAULT_TITLE = "Untitled"
+
+    /*
+        The tag of marked content that is not real content, such as
+        decoration, which screen readers skip (ISO 32000-1, 14.8.2.2).
+    */
+    constant text ARTIFACT = "Artifact"
+
+    /*
+        A link annotation (ISO 32000-1, 12.5.6.5): its Type, Annot, and
+        Subtype, Link; Rect, the clickable area; Border, here no border
+        line; F, the annotation flags (12.5.3), here 4, print, which PDF/A
+        asks for (ISO 19005-2, 6.3.2); StructParent, its key in the parent
+        tree (14.7.4.4).
+    */
+    constant text ANNOTATION_TYPE = "Annot"
+    constant text LINK_SUBTYPE = "Link"
+    constant text RECTANGLE = "Rect"
+    constant text BORDER = "Border"
+    constant text NO_BORDER = "[0 0 0]"
+    constant text ANNOTATION_FLAGS = "F"
+    constant integer PRINT_FLAG = 4
+    constant text STRUCTURE_PARENT = "StructParent"
+
+    /*
+        A link's action (ISO 32000-1, 12.6.4.7): its type, S, is URI, and
+        its URI entry holds the address.
+    */
+    constant text ACTION_TYPE = "S"
+    constant text URI_ACTION = "URI"
+    constant text URI = "URI"
+
+    /*
+        A link address with this character has a scheme, such as https: or
+        mailto: (RFC 3986, 3.1).
+    */
+    constant text SCHEME_SEPARATOR = ":"
+
+    /*
+        Layout attributes (ISO 32000-1, 14.8.5.4): Placement says how an
+        element sits among its neighbors; Inline, within a line.
+    */
+    constant text PLACEMENT = "Placement"
+    constant text INLINE_PLACEMENT = "Inline"
+
+    /*
+        PDF 2.0's ListNumbering value for lists whose labels are not
+        numbers but names, each item described in its body
+        (ISO 32000-2, 14.8.5.5).
+    */
+    constant text DESCRIPTION_NUMBERING = "Description"
+
+    /*
+        Each picture's resource name, the name the page's content uses for
+        it (ISO 32000-1, 7.8.3), is this prefix and its object number.
+    */
+    constant text IMAGE_RESOURCE_PREFIX = "Im"
+
+    /*
+        The Type of an external object, such as an image, drawn by the Do
+        operator (ISO 32000-1, 8.8).
+    */
+    constant text EXTERNAL_OBJECT_TYPE = "XObject"
+
+    /*
+        Pictures are written with 8 bits for each color component
+        (ISO 32000-1, 8.9.5).
+    */
+    constant integer BITS_PER_COMPONENT = 8
+
+    /*
+        A Decode array that inverts each of four components
+        (ISO 32000-1, 8.9.5.2). JPEG files with four components, as
+        Adobe programs write them, store CMYK inverted.
+    */
+    constant text INVERTED_CMYK_DECODE = "[1 0 1 0 1 0 1 0]"
+
+    /*
+        Text rendering mode 3 draws neither fill nor stroke, so the text
+        is invisible but can still be read and searched
+        (ISO 32000-1, 9.3.6).
+    */
+    constant integer INVISIBLE_TEXT_MODE = 3
+
+    /*
+        Black as RGB color operands, red, green and blue each 0.
+    */
+    constant text BLACK_OPERANDS = "0 0 0"
+
+    /*
+        The start of a color in hexadecimal, as in #1A2B3C.
+    */
+    constant text HEXADECIMAL_COLOR_START = "#"
+
+    /*
+        The XMP packet (ISO 16684-1; XMP Specification Part 1, 7.3): the
+        packet's fixed id, and the namespaces of its schemas: XMP's own
+        (adobe:ns:meta/), RDF, Dublin Core, Adobe PDF, PDF/UA
+        identification (ISO 14289-1, 5), PDF/A identification
+        (ISO 19005-2, 6.6.4) and the PDF/A extension schema containers
+        (ISO 19005-2, 6.6.2.3).
+    */
+    constant text XMP_PACKET_IDENTIFIER = "W5M0MpCehiHzreSzNTczkc9d"
+    constant text XMP_NAMESPACE = "adobe:ns:meta/"
+    constant text RDF_NAMESPACE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+    constant text DUBLIN_CORE_NAMESPACE = "http://purl.org/dc/elements/1.1/"
+    constant text ADOBE_PDF_NAMESPACE = "http://ns.adobe.com/pdf/1.3/"
+    constant text PDFUA_NAMESPACE = "http://www.aiim.org/pdfua/ns/id/"
+    constant text PDFA_NAMESPACE = "http://www.aiim.org/pdfa/ns/id/"
+    constant text PDFA_EXTENSION_NAMESPACE = "http://www.aiim.org/pdfa/ns/extension/"
+    constant text PDFA_SCHEMA_NAMESPACE = "http://www.aiim.org/pdfa/ns/schema#"
+    constant text PDFA_PROPERTY_NAMESPACE = "http://www.aiim.org/pdfa/ns/property#"
+
+    /*
+        The end of the XMP packet's trailer: w marks the packet as writable,
+        so other programs may change the metadata in place (XMP
+        Specification Part 1, 7.3).
+    */
+    constant text XMP_PACKET_WRITABLE = "w"
+
+    /*
+        The PDF/UA identification values in the metadata: the part of
+        ISO 14289 the file meets, and for part 2 the year of that part's
+        edition, PDF/UA-2 being ISO 14289-2:2024.
+    */
+    constant text ACCESSIBLE_PART_1 = "1"
+    constant text ACCESSIBLE_PART_2 = "2"
+    constant text ACCESSIBLE_PART_2_REVISION = "2024"
+
+    /*
+        The PDF/A identification values in the metadata (ISO 19005-2,
+        6.6.4, and ISO 19005-4): the part of ISO 19005 the file
+        meets; for PDF/A-2 the conformance level, A for accessible, the
+        level that asks for a tagged file; and for PDF/A-4 the year of its
+        edition, ISO 19005-4:2020.
+    */
+    constant text ARCHIVAL_PART_2 = "2"
+    constant text ARCHIVAL_ACCESSIBLE_CONFORMANCE = "A"
+    constant text ARCHIVAL_PART_4 = "4"
+    constant text ARCHIVAL_PART_4_REVISION = "2020"
+
+    /*
+        The XMP packet's wrapper, an XML processing instruction named
+        xpacket at each end of the metadata. The first one has a begin
+        attribute, left empty here to say the packet is not in UTF-16, and
+        an id attribute holding XMP_PACKET_IDENTIFIER; the last one has an
+        end attribute (XMP Specification Part 1, 7.3).
+    */
+    constant text XMP_PACKET = "xpacket"
+    constant text XMP_PACKET_BEGIN = "begin"
+    constant text XMP_PACKET_ID = "id"
+    constant text XMP_PACKET_END = "end"
+
+    /*
+        The XML namespace prefixes the metadata uses, each bound to one of
+        the namespaces above: x for XMP's own xmpmeta element, rdf for RDF,
+        dc for Dublin Core, pdf for Adobe's PDF schema, pdfuaid for PDF/UA
+        identification, pdfaid for PDF/A identification, and pdfaExtension,
+        pdfaSchema and pdfaProperty for the PDF/A extension schema
+        containers. These are the prefixes the specs show. xml is XML's own
+        prefix, for xml:lang. XmlText's NamespaceDeclaration writes the
+        xmlns attribute that binds a prefix.
+    */
+    constant text XMP_PREFIX = "x"
+    constant text RDF_PREFIX = "rdf"
+    constant text DUBLIN_CORE_PREFIX = "dc"
+    constant text ADOBE_PDF_PREFIX = "pdf"
+    constant text PDFUA_PREFIX = "pdfuaid"
+    constant text PDFA_PREFIX = "pdfaid"
+    constant text PDFA_EXTENSION_PREFIX = "pdfaExtension"
+    constant text PDFA_SCHEMA_PREFIX = "pdfaSchema"
+    constant text PDFA_PROPERTY_PREFIX = "pdfaProperty"
+    constant text XML_PREFIX = "xml"
+
+    /*
+        The XMP element that holds the metadata, xmpmeta (XMP
+        Specification Part 1).
+    */
+    constant text XMP_METADATA = "xmpmeta"
+
+    /*
+        The RDF words of the metadata (W3C RDF/XML Syntax, as XMP
+        Specification Part 1 uses it): RDF, the root; Description,
+        which holds properties about the thing its about attribute names,
+        empty here for this file; Alt, a list of alternatives, here one
+        per language; Seq, an ordered list; Bag, an unordered list; li, an
+        item of a list; and parseType with the value Resource, which makes
+        an item a structure of properties.
+    */
+    constant text RDF_ROOT = "RDF"
+    constant text RDF_DESCRIPTION = "Description"
+    constant text RDF_ABOUT = "about"
+    constant text RDF_ALTERNATIVES = "Alt"
+    constant text RDF_SEQUENCE = "Seq"
+    constant text RDF_BAG = "Bag"
+    constant text RDF_LIST_ITEM = "li"
+    constant text RDF_PARSE_TYPE = "parseType"
+    constant text RDF_RESOURCE = "Resource"
+
+    /*
+        The xml:lang attribute that names an alternative's language, and
+        x-default, the language XMP gives the default alternative (XMP
+        Specification Part 1, language alternatives).
+    */
+    constant text XML_LANGUAGE = "lang"
+    constant text XMP_DEFAULT_LANGUAGE = "x-default"
+
+    /*
+        The Dublin Core properties the metadata gives (XMP Specification
+        Part 2, Dublin Core namespace): format, the file's
+        media type, application/pdf; title; creator, the author; and
+        description.
+    */
+    constant text DUBLIN_CORE_FORMAT = "format"
+    constant text PDF_MEDIA_TYPE = "application/pdf"
+    constant text DUBLIN_CORE_TITLE = "title"
+    constant text DUBLIN_CORE_CREATOR = "creator"
+    constant text DUBLIN_CORE_DESCRIPTION = "description"
+
+    /*
+        The Adobe PDF schema's Producer property, the program that wrote
+        the file (XMP Specification Part 2, Adobe PDF namespace). PDF/A asks it to
+        match the information dictionary's /Producer.
+    */
+    constant text ADOBE_PDF_PRODUCER = "Producer"
+
+    /*
+        The properties of the PDF/UA identification schema (ISO 14289-1,
+        5, and ISO 14289-2) and the PDF/A identification schema
+        (ISO 19005-2, 6.6.4, and ISO 19005-4): part, the part of the
+        standard the file meets; rev, the year of that part's edition; and
+        conformance, PDF/A-2's conformance level.
+    */
+    constant text IDENTIFICATION_PART = "part"
+    constant text IDENTIFICATION_REVISION = "rev"
+    constant text IDENTIFICATION_CONFORMANCE = "conformance"
+
+    /*
+        The fields of a PDF/A extension schema (ISO 19005-2, 6.6.2.3). schemas holds
+        the list of described schemas. Each schema gives schema, a
+        description of it; namespaceURI; prefix; and property, the list of
+        its properties. Each property gives name, valueType, category
+        (internal for values a program sets, external for values a person
+        sets) and description.
+    */
+    constant text EXTENSION_SCHEMAS = "schemas"
+    constant text SCHEMA_DESCRIPTION = "schema"
+    constant text SCHEMA_NAMESPACE_ADDRESS = "namespaceURI"
+    constant text SCHEMA_PREFIX = "prefix"
+    constant text SCHEMA_PROPERTIES = "property"
+    constant text PROPERTY_NAME = "name"
+    constant text PROPERTY_VALUE_TYPE = "valueType"
+    constant text PROPERTY_CATEGORY = "category"
+    constant text PROPERTY_DESCRIPTION = "description"
+
+    /*
+        What the extension schema says about PDF/UA identification: its
+        description, and its one property, part, an Integer an internal
+        program sets, with a description of what it means. These texts
+        are this writer's own wording; validators check only that they
+        are there.
+    */
+    constant text ACCESSIBLE_SCHEMA_DESCRIPTION = "PDF/UA identification"
+    constant text INTEGER_VALUE_TYPE = "Integer"
+    constant text INTERNAL_CATEGORY = "internal"
+    constant text ACCESSIBLE_PART_DESCRIPTION = "The part of ISO 14289 the file meets"
+
+    on create
+        pageWidth = LETTER_WIDTH
+        pageHeight = LETTER_HEIGHT
+        margin = POINTS_PER_INCH
+        baseSize = DEFAULT_BASE_SIZE
+        lineFeed = lineFeed:GetLineFeed()
+        quote = quote:GetDoubleQuote()
+        measurer:SetChooser(fontSet)
+    end
+
+    /*
+        Returns the fonts the writer uses, to choose other TrueType fonts.
+
+        Attribute: Returns The font set.
+    */
+    action GetFontSet returns PortableDocumentFontSet
+        return fontSet
+    end
+
+    /*
+        Sets the page size in points (72 points to an inch). The default is
+        US Letter, 612 by 792.
+
+        Attribute: Parameter width The page width.
+        Attribute: Parameter height The page height.
+    */
+    action SetPageSize(number width, number height)
+        pageWidth = width
+        pageHeight = height
+    end
+
+    /*
+        Sets the margin on every side, in points. The default is 72 (one inch).
+
+        Attribute: Parameter value The margin in points.
+    */
+    action SetMargin(number value)
+        margin = value
+    end
+
+    /*
+        Sets the size of body text, in points. The default is 11.
+
+        Attribute: Parameter size The size in points.
+    */
+    action SetBaseSize(number size)
+        baseSize = size
+    end
+
+    /*
+        Sets the language used when a document doesn't give one, such as
+        "en-US". Markdown files can't say their language, and PDF/UA needs
+        one so screen readers use the right voice.
+
+        Attribute: Parameter language A language tag, such as "en" or "de-DE".
+    */
+    action SetLanguage(text language)
+        defaultLanguage = language
+    end
+
+    /*
+        Sets the folder that pictures given by a relative source are found in.
+
+        Attribute: Parameter folder The folder that relative picture sources
+        start from.
+    */
+    action SetSourceFolder(File folder)
+        pictures:SetFolder(folder)
+    end
+
+    /*
+        Sets how a picture with no description is written. By default it is
+        written as decoration (an artifact), which screen readers skip, as
+        PDF/UA allows. With true, it is tagged as a Figure with no /Alt, as
+        many PDF files in the world are: screen readers then find a figure
+        they can't describe, the file fails PDF/UA, and a description can
+        be added later with PortableDocumentFigureEditor.
+
+        Attribute: Parameter value Whether to tag such pictures as figures.
+    */
+    action SetUndescribedPicturesTagged(boolean value)
+        undescribedPicturesTagged = value
+    end
+
+    /*
+        Sets the standards the file is written to meet: ARCHIVAL_PDF_2_0
+        (the default: PDF 2.0, PDF/UA-2 and PDF/A-4), ARCHIVAL_PDF_1_7
+        (PDF 1.7, PDF/UA-1 and PDF/A-2a) or ACCESSIBLE_PDF_1_7 (PDF 1.7 and
+        PDF/UA-1, with no PDF/A identification or output intent).
+
+        Attribute: Parameter value The standards.
+    */
+    action SetStandard(integer value)
+        standard = value
+    end
+
+    /*
+        Returns the standards the file is written to meet (see
+        SetStandard).
+
+        Attribute: Returns The standards.
+    */
+    action GetStandard returns integer
+        return standard
+    end
+
+    /*
+        Returns true if the file is written to meet a PDF/A standard as well as
+        PDF/UA.
+
+        Attribute: Returns Whether the standard is ARCHIVAL_PDF_1_7 or
+        ARCHIVAL_PDF_2_0.
+    */
+    private action IsArchival returns boolean
+        return standard = ARCHIVAL_PDF_1_7 or standard = ARCHIVAL_PDF_2_0
+    end
+
+    /*
+        Returns true if the file is written as PDF 2.0, with PDF/UA-2 and
+        PDF/A-4.
+
+        Attribute: Returns Whether the standard is ARCHIVAL_PDF_2_0.
+    */
+    private action IsVersion2 returns boolean
+        return standard = ARCHIVAL_PDF_2_0
+    end
+
+    /*
+        Draws a picture from a vector drawing instead of from its picture
+        data: shapes and text, scaled to the picture's size. If the drawing
+        has a structure (see VectorDrawing:GetStructure), each of its
+        elements, such as an H1 heading or a list of bars, becomes an
+        element of the PDF's structure, and items that belong to none are
+        decoration. If it has none, the drawing is one Figure with the
+        picture's description. Give the picture a width and height, such as the
+        drawing's.
+
+        Attribute: Parameter picture The picture in the document.
+        Attribute: Parameter drawing The drawing to draw in its place.
+    */
+    action SetDrawing(Image picture, VectorDrawing drawing)
+        integer index = DrawingIndex(picture)
+        if index >= 0
+            drawings:Set(index, drawing)
+        else
+            drawingPictures:Add(picture)
+            drawings:Add(drawing)
+        end
+    end
+
+    /*
+        Returns the problems found by the last Write, such as pictures with
+        no description.
+
+        Attribute: Returns The problems.
+    */
+    action GetProblems returns Array<DocumentProblem>
+        return problems:GetProblems()
+    end
+
+    /*
+        Writes a document to a PDF file.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter file The file to write.
+        Attribute: Returns True if the file was written.
+    */
+    action Write(Document document, File file) returns boolean
+        ByteArray result = GetBytes(document)
+        if result = undefined
+            return false
+        end
+        BinaryFileWriter writer
+        writer:OpenForWrite(file)
+        writer:WriteBytes(result)
+        writer:Close()
+        return true
+    end
+
+    /*
+        Returns the bytes of a PDF file holding a document, with its fonts
+        and pictures as they are, for saving or sending without a file.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns The file's bytes, or undefined if no font could be found.
+    */
+    action GetBytes(Document document) returns ByteArray
+        if not Build(document)
+            return undefined
+        end
+        return objects:WriteBytes(builtCatalog, builtInformation, builtIdentifier)
+    end
+
+    /*
+        Writes a document as the text of a PDF file. The file is made only
+        of ASCII characters, with fonts and pictures in hexadecimal, so its
+        text can be compared and searched, or saved as it is. Files saved
+        from GetBytes are about half the size. A file saved from this text
+        can't meet PDF/A, which asks for a comment of bytes above 127 after
+        the header (ISO 19005-2, 6.1.2); Write(document, file) and GetBytes
+        write one.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns The file's contents, or an empty text if no font could be found.
+    */
+    action Write(Document document) returns text
+        if not Build(document)
+            return ""
+        end
+        return objects:Write(builtCatalog, builtInformation, builtIdentifier)
+    end
+
+    /*
+        Lays out the document and sets every object of the file. Returns
+        false if no font could be found.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns True if the objects were set, or false if no font
+        could be found.
+    */
+    private action Build(Document document) returns boolean
+        Begin()
+        TextLayoutFont plain
+        plain:SetSize(baseSize)
+        if fontSet:GetFont(plain) = undefined
+            AddFontFailures()
+            problems:Add("No TrueType font could be found, so the PDF file couldn't be written.")
+            return false
+        end
+
+        /*
+            These objects come first, so their numbers stay the same.
+        */
+        integer catalog = objects:Allocate()
+        integer pagesObject = objects:Allocate()
+        integer treeRoot = objects:Allocate()
+        integer parentTree = objects:Allocate()
+        integer metadata = objects:Allocate()
+        integer information = objects:Allocate()
+
+        PortableDocumentElement root
+        root:SetType(pdf:NAME_DOCUMENT)
+        root:SetObjectNumber(objects:Allocate())
+        root:SetRootObject(treeRoot)
+        documentElement = root
+        /*
+            PDF 2.0 names the namespace of the standard structure types,
+            which PDF/UA-2 asks of the Document element (ISO 14289-2,
+            8.2.5.2).
+        */
+        integer namespace = -1
+        if IsVersion2()
+            objects:SetVersion(PDF_2_VERSION)
+            namespace = objects:Allocate()
+            objects:Set(namespace, "<< " + objects:Entry(pdf:KEY_TYPE, objects:Name(NAMESPACE_TYPE)) + " " + objects:Entry(NAMESPACE, objects:TextString(PDF_2_NAMESPACE)) + " >>")
+            root:AddEntries(objects:Entry(NAMESPACE, objects:Reference(namespace)))
+        else
+            objects:SetVersion(PDF_1_7_VERSION)
+        end
+
+        number contentWidth = pageWidth - 2 * margin
+        TaggedDocumentLayoutBuilder builder
+        tags = builder
+        builder:SetBaseSize(baseSize)
+        builder:BeginTags(objects, root)
+        builder:Build(document, contentWidth)
+        blocks = builder:GetBlocks()
+        TextLayout layout
+        layout:Layout(blocks, contentWidth, measurer)
+        lines = layout:GetLines()
+        AddFontFailures()
+
+        integer i = 0
+        repeat while i < blocks:GetSize()
+            blockFirstLine:Add(-1)
+            extraElements:Add(undefined)
+            i = i + 1
+        end
+        i = 0
+        repeat while i < lines:GetSize()
+            integer owner = lines:Get(i):GetBlockIndex()
+            if blockFirstLine:Get(owner) < 0
+                blockFirstLine:Set(owner, i)
+            end
+            i = i + 1
+        end
+
+        BreakPages()
+        integer pageCount = pageTops:GetSize()
+        IntegerArrayBuilder pageObjects
+        i = 0
+        repeat while i < pageCount
+            pageObjects:Add(objects:Allocate())
+            i = i + 1
+        end
+        nextParentKey = pageCount
+
+        Array<text> pageContents
+        Array<text> pageResources
+        Array<text> pageAnnotationLists
+        integer page = 0
+        repeat while page < pageCount
+            BeginPage(pageObjects:Get(page), pageTops:Get(page))
+            integer u = 0
+            repeat while u < unitKinds:GetSize()
+                if unitPages:Get(u) = page
+                    DrawUnit(u)
+                end
+                u = u + 1
+            end
+            pageContents:Add(content:ToText())
+            pageResources:Add(Resources())
+            text annotationList = ""
+            integer a = 0
+            repeat while a < pageAnnotations:GetSize()
+                annotationList = annotationList + objects:Reference(pageAnnotations:Get(a)) + " "
+                a = a + 1
+            end
+            pageAnnotationLists:Add(annotationList)
+            text parents = ""
+            a = 0
+            repeat while a < pageParents:GetSize()
+                parents = parents + objects:Reference(pageParents:Get(a)) + " "
+                a = a + 1
+            end
+            parentTreeEntries:Add(page + " [" + parents + "]")
+            page = page + 1
+        end
+
+        /*
+            Pages, now that every font they use is known.
+        */
+        text kids = ""
+        page = 0
+        repeat while page < pageCount
+            integer contentObject = objects:Allocate()
+            objects:SetStream(contentObject, "", pageContents:Get(page))
+            text pageDictionary = "<< " + objects:Entry(pdf:KEY_TYPE, objects:Name(PAGE_TYPE))
+                + " " + objects:Entry(pdf:KEY_PAGE_TREE_PARENT, objects:Reference(pagesObject))
+                + " " + objects:Entry(MEDIA_BOX, "[0 0 " + Fixed(pageWidth) + " " + Fixed(pageHeight) + "]")
+                + " " + objects:Entry(pdf:KEY_RESOURCES, pageResources:Get(page))
+                + " " + objects:Entry(pdf:KEY_CONTENTS, objects:Reference(contentObject))
+                + " " + objects:Entry(STRUCTURE_PARENTS, "" + page)
+                + " " + objects:Entry(TAB_ORDER, objects:Name(STRUCTURE_TAB_ORDER))
+            if not pageAnnotationLists:Get(page):IsEmpty()
+                pageDictionary = pageDictionary + " " + objects:Entry(ANNOTATIONS, "[" + pageAnnotationLists:Get(page) + "]")
+            end
+            objects:Set(pageObjects:Get(page), pageDictionary + " >>")
+            kids = kids + objects:Reference(pageObjects:Get(page)) + " "
+            page = page + 1
+        end
+        objects:Set(pagesObject, "<< " + objects:Entry(pdf:KEY_TYPE, objects:Name(PAGE_TREE_TYPE)) + " " + objects:Entry(pdf:KEY_TREE_NODE_KIDS, "[" + kids + "]") + " " + objects:Entry(COUNT, "" + pageCount) + " >>")
+
+        Array<PortableDocumentFont> fonts = fontSet:GetLoadedFonts()
+        i = 0
+        repeat while i < fonts:GetSize()
+            if fonts:Get(i):IsUsed()
+                fonts:Get(i):WriteObjects(objects)
+            end
+            i = i + 1
+        end
+
+        /*
+            Elements made while drawing, such as figures and links, are in
+            the same list.
+        */
+        WriteElements(builder:GetElements())
+        TextBuilder nums
+        i = 0
+        repeat while i < parentTreeEntries:GetSize()
+            nums:Append(parentTreeEntries:Get(i) + " ")
+            i = i + 1
+        end
+        objects:Set(parentTree, "<< " + objects:Entry(pdf:KEY_NUMBERS, "[" + nums:ToText() + "]") + " >>")
+        text namespaces = ""
+        if namespace >= 0
+            namespaces = " " + objects:Entry(NAMESPACES, "[" + objects:Reference(namespace) + "]")
+        end
+        objects:Set(treeRoot, "<< " + objects:Entry(pdf:KEY_TYPE, objects:Name(pdf:NAME_STRUCTURE_TREE_ROOT))
+            + " " + objects:Entry(pdf:KEY_KIDS, "[" + objects:Reference(root:GetObjectNumber()) + "]")
+            + " " + objects:Entry(pdf:KEY_PARENT_TREE, objects:Reference(parentTree))
+            + " " + objects:Entry(PARENT_TREE_NEXT_KEY, "" + nextParentKey) + namespaces + " >>")
+
+        text title = document:GetTitleOrFirstHeading()
+        if title:IsEmpty()
+            problems:Add("The document has no title; PDF/UA needs one. Give it a title or a level 1 heading.")
+            title = DEFAULT_TITLE
+        end
+        text language = document:GetLanguage()
+        if language:IsEmpty()
+            language = defaultLanguage
+        end
+        text catalogDictionary = "<< " + objects:Entry(pdf:KEY_TYPE, objects:Name(pdf:NAME_CATALOG))
+            + " " + objects:Entry(pdf:KEY_PAGES, objects:Reference(pagesObject))
+            + " " + objects:Entry(pdf:KEY_STRUCTURE_TREE_ROOT, objects:Reference(treeRoot))
+            + " " + objects:Entry(MARK_INFORMATION, "<< " + objects:Entry(MARKED, pdf:KEYWORD_TRUE) + " >>")
+            + " " + objects:Entry(VIEWER_PREFERENCES, "<< " + objects:Entry(DISPLAY_DOCUMENT_TITLE, pdf:KEYWORD_TRUE) + " >>")
+            + " " + objects:Entry(METADATA, objects:Reference(metadata))
+        if language:IsEmpty()
+            problems:Add("The document has no language, so screen readers may read it in the wrong voice, and the file doesn't meet PDF/UA. Use SetLanguage to give one.")
+        else
+            catalogDictionary = catalogDictionary + " " + objects:Entry(pdf:KEY_LANGUAGE, objects:TextString(language))
+        end
+        if IsArchival()
+            /*
+                PDF/A gives RGB colors a meaning through an output intent
+                with an RGB profile (ISO 19005-2, 6.2.3).
+            */
+            integer profile = objects:Allocate()
+            StandardRedGreenBlueProfile rgb
+            objects:SetBinaryStream(profile, objects:Entry(pdf:KEY_COLOR_COMPONENTS, "" + RGB_COMPONENTS), "", rgb:GetBytes())
+            text intent = "<< " + objects:Entry(pdf:KEY_TYPE, objects:Name(OUTPUT_INTENT_TYPE))
+                + " " + objects:Entry(OUTPUT_INTENT_SUBTYPE, objects:Name(PDFA_OUTPUT_INTENT))
+                + " " + objects:Entry(OUTPUT_CONDITION_IDENTIFIER, objects:TextString(OUTPUT_CONDITION))
+                + " " + objects:Entry(OUTPUT_CONDITION_INFORMATION, objects:TextString(OUTPUT_CONDITION))
+                + " " + objects:Entry(DESTINATION_OUTPUT_PROFILE, objects:Reference(profile)) + " >>"
+            catalogDictionary = catalogDictionary + " " + objects:Entry(OUTPUT_INTENTS, "[" + intent + "]")
+        end
+        objects:Set(catalog, catalogDictionary + " >>")
+        objects:SetStream(metadata, objects:Entry(pdf:KEY_TYPE, objects:Name(METADATA_TYPE)) + " " + objects:Entry(pdf:KEY_SUBTYPE, objects:Name(XML_SUBTYPE)), Metadata(title, document:GetAuthor(), document:GetDocumentDescription()))
+        text info = "<< " + objects:Entry(TITLE, objects:TextString(title)) + " " + objects:Entry(PRODUCER, objects:TextString(PRODUCER_NAME))
+        if not document:GetAuthor():IsEmpty()
+            info = info + " " + objects:Entry(AUTHOR, objects:TextString(document:GetAuthor()))
+        end
+        if not document:GetDocumentDescription():IsEmpty()
+            info = info + " " + objects:Entry(SUBJECT, objects:TextString(document:GetDocumentDescription()))
+        end
+        objects:Set(information, info + " >>")
+
+        builtCatalog = catalog
+        builtInformation = information
+        if IsVersion2()
+            /*
+                PDF 2.0 replaces the document information dictionary with the
+                metadata, and PDF/A-4 allows none (ISO 19005-4, 6.1.3).
+            */
+            builtInformation = -1
+        end
+        builtIdentifier = Identifier(title, pageContents)
+        return true
+    end
+
+    /*
+        Clears everything left from writing an earlier file: the objects, the
+        problems, the page breaking and the structure tree's parent tree. It
+        also starts a new font set, since fonts remember the glyphs of one file.
+    */
+    private action Begin
+        PortableDocumentObjects freshObjects
+        objects = freshObjects
+        problems:Empty()
+        blockFirstLine:Empty()
+        extraElements:Empty()
+        unitKinds:Empty()
+        unitFirst:Empty()
+        unitLast:Empty()
+        unitTops:Empty()
+        unitBottoms:Empty()
+        unitPages:Empty()
+        pageTops:Empty()
+        parentTreeEntries:Empty()
+        nextParentKey = 0
+        imageCount = 0
+        /*
+            Fonts remember the glyphs of one file, so they are read again
+            for each file; the fonts chosen with GetFontSet are kept.
+        */
+        fontSet:ForgetLoadedFonts()
+    end
+
+    /*
+        Adds the font set's problems, such as a font file that couldn't be read,
+        to the writer's problems, each only once.
+    */
+    private action AddFontFailures
+        Array<text> failures = fontSet:GetProblems()
+        integer i = 0
+        repeat while i < failures:GetSize()
+            problems:AddOnce("font:" + failures:Get(i), failures:Get(i))
+            i = i + 1
+        end
+    end
+
+    /* ----- Text in the file ----- */
+
+    /*
+        Writes a number with at most three decimal places and no exponent,
+        as PDF needs.
+
+        Attribute: Parameter value The number.
+        Attribute: Returns The number as text, such as "12.5" or "-3".
+    */
+    private action Fixed(number value) returns text
+        boolean negative = value < 0
+        number size = value
+        if negative
+            size = 0 - value
+        end
+        integer scaled = cast(integer, size * FIXED_SCALE + ROUNDING)
+        integer whole = scaled / FIXED_SCALE
+        integer fraction = scaled mod FIXED_SCALE
+        text result = "" + whole
+        if fraction not= 0
+            text digits = textRuns:PadWithZeros(fraction, FIXED_DIGITS)
+            repeat while digits:EndsWith("0")
+                digits = digits:GetSubtext(0, digits:GetSize() - 1)
+            end
+            result = result + "." + digits
+        end
+        if negative and scaled not= 0
+            result = "-" + result
+        end
+        return result
+    end
+
+    /*
+        Returns the file's XMP metadata: an XML packet that gives the title,
+        author and description, the producer, and the parts of PDF/UA and PDF/A
+        the file claims to meet. Text is escaped so the packet is ASCII.
+
+        Attribute: Parameter title The document's title.
+        Attribute: Parameter author The document's author, or an empty text.
+        Attribute: Parameter description The document's description, or an empty
+        text.
+        Attribute: Returns The XML text of the metadata stream.
+    */
+    private action Metadata(text title, text author, text description) returns text
+        TextBuilder builder
+        builder:Append("<?" + XMP_PACKET + xml:Attribute(XMP_PACKET_BEGIN, "") + xml:Attribute(XMP_PACKET_ID, XMP_PACKET_IDENTIFIER) + "?>" + lineFeed)
+        builder:Append(xml:StartTag(XMP_PREFIX, XMP_METADATA, xml:NamespaceDeclaration(XMP_PREFIX, XMP_NAMESPACE)) + lineFeed)
+        builder:Append(xml:StartTag(RDF_PREFIX, RDF_ROOT, xml:NamespaceDeclaration(RDF_PREFIX, RDF_NAMESPACE)) + lineFeed)
+        builder:Append(DescriptionStart(xml:NamespaceDeclaration(DUBLIN_CORE_PREFIX, DUBLIN_CORE_NAMESPACE) + xml:NamespaceDeclaration(ADOBE_PDF_PREFIX, ADOBE_PDF_NAMESPACE) + xml:NamespaceDeclaration(PDFUA_PREFIX, PDFUA_NAMESPACE)) + lineFeed)
+        builder:Append(xml:Element(DUBLIN_CORE_PREFIX, DUBLIN_CORE_FORMAT, PDF_MEDIA_TYPE) + lineFeed)
+        builder:Append(xml:Element(DUBLIN_CORE_PREFIX, DUBLIN_CORE_TITLE, DefaultAlternative(title)) + lineFeed)
+        if not author:IsEmpty()
+            builder:Append(xml:Element(DUBLIN_CORE_PREFIX, DUBLIN_CORE_CREATOR, xml:Element(RDF_PREFIX, RDF_SEQUENCE, xml:Element(RDF_PREFIX, RDF_LIST_ITEM, xml:EscapeAsAscii(author)))) + lineFeed)
+        end
+        if not description:IsEmpty()
+            builder:Append(xml:Element(DUBLIN_CORE_PREFIX, DUBLIN_CORE_DESCRIPTION, DefaultAlternative(description)) + lineFeed)
+        end
+        builder:Append(xml:Element(ADOBE_PDF_PREFIX, ADOBE_PDF_PRODUCER, PRODUCER_NAME) + lineFeed)
+        if IsVersion2()
+            builder:Append(xml:Element(PDFUA_PREFIX, IDENTIFICATION_PART, ACCESSIBLE_PART_2) + lineFeed)
+            builder:Append(xml:Element(PDFUA_PREFIX, IDENTIFICATION_REVISION, ACCESSIBLE_PART_2_REVISION) + lineFeed)
+        else
+            builder:Append(xml:Element(PDFUA_PREFIX, IDENTIFICATION_PART, ACCESSIBLE_PART_1) + lineFeed)
+        end
+        builder:Append(xml:EndTag(RDF_PREFIX, RDF_DESCRIPTION) + lineFeed)
+        if standard = ARCHIVAL_PDF_1_7
+            builder:Append(DescriptionStart(xml:NamespaceDeclaration(PDFA_PREFIX, PDFA_NAMESPACE)) + lineFeed)
+            builder:Append(xml:Element(PDFA_PREFIX, IDENTIFICATION_PART, ARCHIVAL_PART_2) + lineFeed + xml:Element(PDFA_PREFIX, IDENTIFICATION_CONFORMANCE, ARCHIVAL_ACCESSIBLE_CONFORMANCE) + lineFeed)
+            builder:Append(xml:EndTag(RDF_PREFIX, RDF_DESCRIPTION) + lineFeed)
+            AppendAccessibilitySchema(builder)
+        elseif standard = ARCHIVAL_PDF_2_0
+            builder:Append(DescriptionStart(xml:NamespaceDeclaration(PDFA_PREFIX, PDFA_NAMESPACE)) + lineFeed)
+            builder:Append(xml:Element(PDFA_PREFIX, IDENTIFICATION_PART, ARCHIVAL_PART_4) + lineFeed + xml:Element(PDFA_PREFIX, IDENTIFICATION_REVISION, ARCHIVAL_PART_4_REVISION) + lineFeed)
+            builder:Append(xml:EndTag(RDF_PREFIX, RDF_DESCRIPTION) + lineFeed)
+        end
+        builder:Append(xml:EndTag(RDF_PREFIX, RDF_ROOT) + lineFeed + xml:EndTag(XMP_PREFIX, XMP_METADATA) + lineFeed)
+        builder:Append("<?" + XMP_PACKET + xml:Attribute(XMP_PACKET_END, XMP_PACKET_WRITABLE) + "?>")
+        return builder:ToText()
+    end
+
+    /*
+        PDF/A-2 accepts metadata only from the schemas it names, or from
+        others the file describes in an extension schema (ISO 19005-2,
+        6.6.2.3). PDF/UA's identification schema (ISO 14289-1, 5) is not
+        one of those, so it is described here.
+
+        Attribute: Parameter builder The metadata being built.
+    */
+    private action AppendAccessibilitySchema(TextBuilder builder)
+        text structure = xml:Attribute(xml:Qualified(RDF_PREFIX, RDF_PARSE_TYPE), RDF_RESOURCE)
+        builder:Append(DescriptionStart(xml:NamespaceDeclaration(PDFA_EXTENSION_PREFIX, PDFA_EXTENSION_NAMESPACE) + xml:NamespaceDeclaration(PDFA_SCHEMA_PREFIX, PDFA_SCHEMA_NAMESPACE) + xml:NamespaceDeclaration(PDFA_PROPERTY_PREFIX, PDFA_PROPERTY_NAMESPACE)) + lineFeed)
+        builder:Append(xml:StartTag(PDFA_EXTENSION_PREFIX, EXTENSION_SCHEMAS, "") + xml:StartTag(RDF_PREFIX, RDF_BAG, "") + xml:StartTag(RDF_PREFIX, RDF_LIST_ITEM, structure) + lineFeed)
+        builder:Append(xml:Element(PDFA_SCHEMA_PREFIX, SCHEMA_DESCRIPTION, ACCESSIBLE_SCHEMA_DESCRIPTION) + lineFeed)
+        builder:Append(xml:Element(PDFA_SCHEMA_PREFIX, SCHEMA_NAMESPACE_ADDRESS, PDFUA_NAMESPACE) + lineFeed)
+        builder:Append(xml:Element(PDFA_SCHEMA_PREFIX, SCHEMA_PREFIX, PDFUA_PREFIX) + lineFeed)
+        builder:Append(xml:StartTag(PDFA_SCHEMA_PREFIX, SCHEMA_PROPERTIES, "") + xml:StartTag(RDF_PREFIX, RDF_SEQUENCE, "") + xml:StartTag(RDF_PREFIX, RDF_LIST_ITEM, structure) + lineFeed)
+        builder:Append(xml:Element(PDFA_PROPERTY_PREFIX, PROPERTY_NAME, IDENTIFICATION_PART) + lineFeed)
+        builder:Append(xml:Element(PDFA_PROPERTY_PREFIX, PROPERTY_VALUE_TYPE, INTEGER_VALUE_TYPE) + lineFeed)
+        builder:Append(xml:Element(PDFA_PROPERTY_PREFIX, PROPERTY_CATEGORY, INTERNAL_CATEGORY) + lineFeed)
+        builder:Append(xml:Element(PDFA_PROPERTY_PREFIX, PROPERTY_DESCRIPTION, ACCESSIBLE_PART_DESCRIPTION) + lineFeed)
+        builder:Append(xml:EndTag(RDF_PREFIX, RDF_LIST_ITEM) + xml:EndTag(RDF_PREFIX, RDF_SEQUENCE) + xml:EndTag(PDFA_SCHEMA_PREFIX, SCHEMA_PROPERTIES) + lineFeed)
+        builder:Append(xml:EndTag(RDF_PREFIX, RDF_LIST_ITEM) + xml:EndTag(RDF_PREFIX, RDF_BAG) + xml:EndTag(PDFA_EXTENSION_PREFIX, EXTENSION_SCHEMAS) + lineFeed)
+        builder:Append(xml:EndTag(RDF_PREFIX, RDF_DESCRIPTION) + lineFeed)
+    end
+
+    /*
+        Returns the start tag of an rdf:Description about this file, with
+        rdf:about empty and the given namespace bindings.
+
+        Attribute: Parameter declarations The namespace bindings, as
+        XmlText's NamespaceDeclaration gives them.
+        Attribute: Returns The start tag.
+    */
+    private action DescriptionStart(text declarations) returns text
+        return xml:StartTag(RDF_PREFIX, RDF_DESCRIPTION, xml:Attribute(xml:Qualified(RDF_PREFIX, RDF_ABOUT), "") + declarations)
+    end
+
+    /*
+        Returns a language alternative holding one value, marked as the
+        default language: an rdf:Alt with one rdf:li whose xml:lang is
+        x-default, as XMP gives dc:title and dc:description.
+
+        Attribute: Parameter value The value, not yet escaped.
+        Attribute: Returns The rdf:Alt element.
+    */
+    private action DefaultAlternative(text value) returns text
+        text item = xml:StartTag(RDF_PREFIX, RDF_LIST_ITEM, xml:Attribute(xml:Qualified(XML_PREFIX, XML_LANGUAGE), XMP_DEFAULT_LANGUAGE)) + xml:EscapeAsAscii(value) + xml:EndTag(RDF_PREFIX, RDF_LIST_ITEM)
+        return xml:Element(RDF_PREFIX, RDF_ALTERNATIVES, item)
+    end
+
+    /*
+        The file identifier: 16 bytes worked out from the file's contents,
+        so the same document always gives the same file.
+
+        Attribute: Parameter title The document's title.
+        Attribute: Parameter pageContents The content stream of each page.
+        Attribute: Returns 32 hexadecimal digits.
+    */
+    private action Identifier(text title, Array<text> pageContents) returns text
+        integer first = FIRST_HASH_START
+        integer second = SECOND_HASH_START
+        integer i = 0
+        repeat while i < pageContents:GetSize()
+            text page = pageContents:Get(i)
+            integer k = 0
+            repeat while k < page:GetSize()
+                integer code = page:GetUnicodeInteger(k)
+                first = (first * FIRST_HASH_MULTIPLIER + code) mod FIRST_HASH_MODULUS
+                second = (second * SECOND_HASH_MULTIPLIER + code + k) mod SECOND_HASH_MODULUS
+                k = k + HASH_SAMPLE_STEP
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < title:GetSize()
+            first = (first * FIRST_HASH_MULTIPLIER + title:GetUnicodeInteger(i)) mod FIRST_HASH_MODULUS
+            i = i + 1
+        end
+        text result = ""
+        integer round = 0
+        repeat while round < IDENTIFIER_ROUNDS
+            result = result + objects:HexadecimalWord(first mod binaryConstants:WORD_VALUES) + objects:HexadecimalWord(second mod binaryConstants:WORD_VALUES)
+            first = (first * FIRST_MIX_MULTIPLIER + FIRST_MIX_ADDEND) mod FIRST_HASH_MODULUS
+            second = (second * SECOND_MIX_MULTIPLIER + SECOND_MIX_ADDEND) mod SECOND_HASH_MODULUS
+            round = round + 1
+        end
+        return result
+    end
+
+    /* ----- The structure tree ----- */
+
+    /*
+        Sets the object of each element of the structure tree (the tree of tags,
+        such as headings and paragraphs, that screen readers use) to its
+        dictionary.
+
+        Attribute: Parameter elements The elements, which may include undefined
+        entries that are skipped.
+    */
+    private action WriteElements(Array<PortableDocumentElement> elements)
+        integer i = 0
+        repeat while i < elements:GetSize()
+            PortableDocumentElement element = elements:Get(i)
+            if element not= undefined
+                objects:Set(element:GetObjectNumber(), element:ToObject())
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Adds a new element to the structure tree through the layout builder, so
+        it gets an object number and is written with the others.
+
+        Attribute: Parameter structureType The element's type, such as P or
+        Figure.
+        Attribute: Parameter owner The element that holds it.
+        Attribute: Returns The new element.
+    */
+    private action NewElement(text structureType, PortableDocumentElement owner) returns PortableDocumentElement
+        PortableDocumentElement element = tags:NewElement(structureType, owner)
+        return element
+    end
+
+    /*
+        The element that holds a block's content. A block the structure tree
+        missed gets a paragraph at the end of the document.
+
+        Attribute: Parameter blockIndex The block's index.
+        Attribute: Returns The element.
+    */
+    private action ElementOf(integer blockIndex) returns PortableDocumentElement
+        PortableDocumentElement element = tags:GetBlockElement(blockIndex)
+        if element = undefined
+            element = extraElements:Get(blockIndex)
+        end
+        if element = undefined
+            element = NewElement(constants:ROLE_PARAGRAPH, documentElement)
+            extraElements:Set(blockIndex, element)
+        end
+        return element
+    end
+
+    /* ----- Pages ----- */
+
+    /*
+        Adds a piece of the layout that can't be split across pages. Its page is
+        set later by BreakPages.
+
+        Attribute: Parameter kind LINE_UNIT, ROW_UNIT, DIVIDER_UNIT or
+        PAGE_BREAK_UNIT.
+        Attribute: Parameter first The first line (for a line) or block
+        (otherwise) in the piece.
+        Attribute: Parameter last The last line or block in the piece.
+        Attribute: Parameter top The piece's top, in layout coordinates.
+        Attribute: Parameter bottom The piece's bottom, in layout coordinates.
+    */
+    private action AddUnit(integer kind, integer first, integer last, number top, number bottom)
+        unitKinds:Add(kind)
+        unitFirst:Add(first)
+        unitLast:Add(last)
+        unitTops:Add(top)
+        unitBottoms:Add(bottom)
+        unitPages:Add(0)
+    end
+
+    /*
+        Splits the layout into pieces that can't be split across pages: a
+        line, a table row or a divider. Then gives each a page, starting a
+        new page when a piece doesn't fit or after a page break.
+    */
+    private action BreakPages
+        integer lineCursor = 0
+        integer i = 0
+        repeat while i < blocks:GetSize()
+            TextLayoutBlock block = blocks:Get(i)
+            if block:IsDivider()
+                integer kind = DIVIDER_UNIT
+                DocumentNode node = block:GetNode()
+                if node not= undefined and node:GetKind() = constants:PAGE_BREAK
+                    kind = PAGE_BREAK_UNIT
+                end
+                AddUnit(kind, i, i, block:GetTop(), block:GetBottom())
+                i = i + 1
+            elseif block:GetRow() >= 0
+                integer last = i
+                number top = block:GetTop()
+                number bottom = block:GetBottom()
+                repeat while last + 1 < blocks:GetSize() and blocks:Get(last + 1):GetRow() = block:GetRow()
+                    last = last + 1
+                    if blocks:Get(last):GetBottom() > bottom
+                        bottom = blocks:Get(last):GetBottom()
+                    end
+                end
+                AddUnit(ROW_UNIT, i, last, top, bottom)
+                i = last + 1
+            else
+                repeat while lineCursor < lines:GetSize() and lines:Get(lineCursor):GetBlockIndex() < i
+                    lineCursor = lineCursor + 1
+                end
+                repeat while lineCursor < lines:GetSize() and lines:Get(lineCursor):GetBlockIndex() = i
+                    TextLayoutLine line = lines:Get(lineCursor)
+                    AddUnit(LINE_UNIT, lineCursor, lineCursor, line:GetY(), line:GetY() + line:GetHeight())
+                    lineCursor = lineCursor + 1
+                end
+                i = i + 1
+            end
+        end
+
+        number usable = pageHeight - 2 * margin
+        number top = 0
+        integer page = 0
+        boolean pageEmpty = true
+        boolean breakWanted = false
+        pageTops:Add(0)
+        integer u = 0
+        repeat while u < unitKinds:GetSize()
+            if unitKinds:Get(u) = PAGE_BREAK_UNIT
+                breakWanted = true
+                unitPages:Set(u, page)
+            else
+                boolean tooLow = unitBottoms:Get(u) - top > usable
+                if not pageEmpty and (breakWanted or tooLow)
+                    page = page + 1
+                    top = unitTops:Get(u)
+                    pageTops:Add(top)
+                end
+                breakWanted = false
+                pageEmpty = false
+                unitPages:Set(u, page)
+            end
+            u = u + 1
+        end
+    end
+
+    /*
+        Starts drawing a new page: an empty content stream, and no fonts,
+        pictures, links or marked content yet.
+
+        Attribute: Parameter newPageObject The page's object number.
+        Attribute: Parameter newTop The layout coordinate at the top of the
+        page's content area.
+    */
+    private action BeginPage(integer newPageObject, number newTop)
+        TextBuilder fresh
+        content = fresh
+        pageObject = newPageObject
+        pageTop = newTop
+        markedCount = 0
+        pageParents:Empty()
+        pageAnnotations:Empty()
+        pageFonts:Empty()
+        pageImages:Empty()
+        linkElement = undefined
+        linkRun = undefined
+        linkBlock = -1
+    end
+
+    /*
+        Returns the page's resource dictionary, which names the fonts and
+        pictures (XObjects) the page's content uses, in order of name.
+
+        Attribute: Returns The dictionary as text.
+    */
+    private action Resources returns text
+        text result = "<< " + objects:Name(pdf:KEY_FONT) + " <<"
+        Array<text> names = pageFonts:CopyToKeyArray()
+        names:Sort()
+        integer i = 0
+        repeat while i < names:GetSize()
+            result = result + " " + objects:Entry(names:Get(i), objects:Reference(pageFonts:GetValue(names:Get(i))))
+            i = i + 1
+        end
+        result = result + " >>"
+        if not pageImages:IsEmpty()
+            result = result + " " + objects:Name(pdf:KEY_EXTERNAL_OBJECTS) + " <<"
+            Array<text> images = pageImages:CopyToKeyArray()
+            images:Sort()
+            i = 0
+            repeat while i < images:GetSize()
+                result = result + " " + objects:Entry(images:Get(i), objects:Reference(pageImages:GetValue(images:Get(i))))
+                i = i + 1
+            end
+            result = result + " >>"
+        end
+        return result + " >>"
+    end
+
+    /*
+        Page coordinates: x from the left edge, y up from the bottom edge.
+
+        Attribute: Parameter x The x in layout coordinates.
+        Attribute: Returns The x in page coordinates.
+    */
+    private action PageX(number x) returns number
+        return margin + x
+    end
+
+    /*
+        Turns a y in layout coordinates, which grow down the page, into page
+        coordinates, which grow up from the bottom edge.
+
+        Attribute: Parameter y The y in layout coordinates.
+        Attribute: Returns The y in page coordinates.
+    */
+    private action PageY(number y) returns number
+        return pageHeight - margin - (y - pageTop)
+    end
+
+    /*
+        Adds a line to the page's content stream.
+
+        Attribute: Parameter value The operators and operands, without the line
+        feed.
+    */
+    private action Emit(text value)
+        content:Append(value + lineFeed)
+    end
+
+    /*
+        Begins marked content: a span of the page's content tied to an element
+        of the structure tree by a marked content identifier (MCID), a number
+        counted from 0 on each page.
+
+        Attribute: Parameter element The element the content belongs to.
+        Attribute: Parameter tag The tag written before BDC, usually the
+        element's type.
+    */
+    private action BeginMarked(PortableDocumentElement element, text tag)
+        element:AddMarkedContent(pageObject, markedCount)
+        pageParents:Add(element:GetObjectNumber())
+        Emit(objects:Name(tag) + " << " + objects:Entry(pdf:KEY_MARKED_CONTENT_IDENTIFIER, "" + markedCount) + " >> " + pdf:OPERATOR_BEGIN_MARKED_CONTENT_PROPERTIES)
+        markedCount = markedCount + 1
+    end
+
+    /*
+        Ends the marked content or artifact begun last.
+    */
+    private action EndMarked
+        Emit(pdf:OPERATOR_END_MARKED_CONTENT)
+    end
+
+    /*
+        A color as PDF operands: red, green and blue from 0 to 1. Black
+        if the color can't be read.
+
+        Attribute: Parameter color The color, such as "#1A2B3C".
+        Attribute: Returns Three numbers separated by spaces.
+    */
+    private action ColorOperands(text color) returns text
+        RichTextColor parsed
+        if not color:StartsWith(HEXADECIMAL_COLOR_START) or not parsed:Parse(color)
+            return BLACK_OPERANDS
+        end
+        return RedGreenBlue(parsed:GetRedFraction(), parsed:GetGreenFraction(), parsed:GetBlueFraction())
+    end
+
+    /*
+        Red, green and blue fractions from 0 to 1 as PDF color operands.
+
+        Attribute: Parameter red The red fraction.
+        Attribute: Parameter green The green fraction.
+        Attribute: Parameter blue The blue fraction.
+        Attribute: Returns Three numbers separated by spaces.
+    */
+    private action RedGreenBlue(number red, number green, number blue) returns text
+        return Fixed(red) + " " + Fixed(green) + " " + Fixed(blue)
+    end
+
+    /*
+        A rectangle's operands and the re operator, in page coordinates.
+
+        Attribute: Parameter left The left edge.
+        Attribute: Parameter bottom The bottom edge.
+        Attribute: Parameter width The width.
+        Attribute: Parameter height The height.
+        Attribute: Returns The operation as text.
+    */
+    private action RectangleOperation(number left, number bottom, number width, number height) returns text
+        return Fixed(left) + " " + Fixed(bottom) + " " + Fixed(width) + " " + Fixed(height) + " " + pdf:OPERATOR_RECTANGLE
+    end
+
+    /*
+        A rectangle's outline as operations, in page coordinates: the line's
+        color and width, the rectangle and the stroke, inside q and Q so the
+        color and width don't stay.
+
+        Attribute: Parameter color The line color, such as #999999.
+        Attribute: Parameter lineWidth The line's width in points.
+        Attribute: Parameter left The left edge.
+        Attribute: Parameter bottom The bottom edge.
+        Attribute: Parameter width The width.
+        Attribute: Parameter height The height.
+        Attribute: Returns The operations as text.
+    */
+    private action StrokedRectangle(text color, number lineWidth, number left, number bottom, number width, number height) returns text
+        return pdf:OPERATOR_SAVE_STATE + " " + ColorOperands(color) + " " + pdf:OPERATOR_STROKE_COLOR_RGB + " " + Fixed(lineWidth) + " " + pdf:OPERATOR_LINE_WIDTH
+            + " " + RectangleOperation(left, bottom, width, height) + " " + pdf:OPERATOR_STROKE + " " + pdf:OPERATOR_RESTORE_STATE
+    end
+
+    /*
+        Begins content that screen readers skip, such as decoration.
+    */
+    private action BeginArtifact
+        Emit(objects:Name(ARTIFACT) + " " + pdf:OPERATOR_BEGIN_MARKED_CONTENT)
+    end
+
+    /*
+        A filled rectangle drawn as decoration, given in layout coordinates.
+
+        Attribute: Parameter x The left edge.
+        Attribute: Parameter y The top edge.
+        Attribute: Parameter width The width.
+        Attribute: Parameter height The height.
+        Attribute: Parameter color The fill color, such as "#C8C8C8".
+    */
+    private action FillArtifact(number x, number y, number width, number height, text color)
+        BeginArtifact()
+        Emit(pdf:OPERATOR_SAVE_STATE + " " + ColorOperands(color) + " " + pdf:OPERATOR_FILL_COLOR_RGB + " " + RectangleOperation(PageX(x), PageY(y + height), width, height) + " " + pdf:OPERATOR_FILL + " " + pdf:OPERATOR_RESTORE_STATE)
+        EndMarked()
+    end
+
+    /*
+        Draws a rectangle's outline as decoration, given in layout coordinates.
+
+        Attribute: Parameter x The left edge.
+        Attribute: Parameter y The top edge.
+        Attribute: Parameter width The width.
+        Attribute: Parameter height The height.
+        Attribute: Parameter color The line color, such as "#999999".
+        Attribute: Parameter lineWidth The line's width in points.
+    */
+    private action StrokeArtifact(number x, number y, number width, number height, text color, number lineWidth)
+        BeginArtifact()
+        Emit(StrokedRectangle(color, lineWidth, PageX(x), PageY(y + height), width, height))
+        EndMarked()
+    end
+
+    /*
+        Draws one piece of the layout on the current page: a divider as a thin
+        bar, a table row as its cells with their backgrounds, borders and lines
+        of text, or a single line of text.
+
+        Attribute: Parameter unit The piece's index.
+    */
+    private action DrawUnit(integer unit)
+        integer kind = unitKinds:Get(unit)
+        if kind = DIVIDER_UNIT
+            TextLayoutBlock block = blocks:Get(unitFirst:Get(unit))
+            number middle = (block:GetTop() + block:GetBottom()) / 2
+            FillArtifact(block:GetIndent(), middle, pageWidth - 2 * margin - block:GetIndent(), DIVIDER_THICKNESS, DIVIDER_COLOR)
+        elseif kind = ROW_UNIT
+            integer b = unitFirst:Get(unit)
+            repeat while b <= unitLast:Get(unit)
+                TextLayoutBlock cell = blocks:Get(b)
+                number left = cell:GetColumnLeft() + cell:GetIndent()
+                number height = cell:GetBottom() - cell:GetTop()
+                if not cell:GetBackgroundColor():IsEmpty()
+                    FillArtifact(left, cell:GetTop(), cell:GetColumnWidth(), height, cell:GetBackgroundColor())
+                end
+                StrokeArtifact(left, cell:GetTop(), cell:GetColumnWidth(), height, BORDER_COLOR, BORDER_WIDTH)
+                integer l = blockFirstLine:Get(b)
+                if l >= 0
+                    repeat while l < lines:GetSize() and lines:Get(l):GetBlockIndex() = b
+                        DrawLine(l)
+                        l = l + 1
+                    end
+                else
+                    /*
+                        An empty cell still belongs to the table.
+                    */
+                    PortableDocumentElement unused = ElementOf(b)
+                end
+                b = b + 1
+            end
+        elseif kind = LINE_UNIT
+            DrawLine(unitFirst:Get(unit))
+        end
+    end
+
+    /*
+        Draws one line of text: its block's background and quote bar, the list
+        marker or footnote number if this is the block's first line, then each
+        piece of text or picture.
+
+        Attribute: Parameter lineIndex The line's index in the layout.
+    */
+    private action DrawLine(integer lineIndex)
+        TextLayoutLine line = lines:Get(lineIndex)
+        integer blockIndex = line:GetBlockIndex()
+        TextLayoutBlock block = blocks:Get(blockIndex)
+        if not block:GetBackgroundColor():IsEmpty() and not block:IsBoxed()
+            FillArtifact(line:GetLeft() - BACKGROUND_PADDING, line:GetY(), line:GetWidth() + 2 * BACKGROUND_PADDING, line:GetHeight(), block:GetBackgroundColor())
+        end
+        if block:GetRole() = constants:ROLE_QUOTE
+            FillArtifact(line:GetLeft() - baseSize * QUOTE_BAR_OFFSET, line:GetY(), QUOTE_BAR_WIDTH, line:GetHeight(), QUOTE_BAR_COLOR)
+        end
+        PortableDocumentElement element = ElementOf(blockIndex)
+        number baseline = line:GetY() + line:GetBaseline()
+        if blockFirstLine:Get(blockIndex) = lineIndex and not block:GetMarker():IsEmpty()
+            PortableDocumentElement label = tags:GetBlockLabel(blockIndex)
+            if label = undefined
+                label = element
+            end
+            TextLayoutFont markerFont = block:GetMarkerFont()
+            number markerWidth = measurer:GetWidth(block:GetMarker(), markerFont)
+            number markerX = line:GetLeft() - markerWidth - baseSize * MARKER_GAP
+            BeginMarked(label, label:GetType())
+            DrawText(block:GetMarker(), markerFont, "", markerX, baseline)
+            EndMarked()
+        end
+        Array<TextLayoutPiece> pieces = line:GetPieces()
+        integer i = 0
+        repeat while i < pieces:GetSize()
+            TextLayoutPiece piece = pieces:Get(i)
+            TextLayoutRun run = piece:GetRun()
+            if run:IsPicture()
+                DrawPicture(piece, baseline, element)
+            else
+                DrawPiece(piece, baseline, element, blockIndex)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns true if a link address has a scheme, such as "https:" or
+        "mailto:", so it can be written as a link to outside the file. Other
+        addresses are drawn as plain text.
+
+        Attribute: Parameter address The link's address.
+        Attribute: Returns Whether the address contains a colon.
+    */
+    private action IsExternalLink(text address) returns boolean
+        return address:Contains(SCHEME_SEPARATOR)
+    end
+
+    /*
+        Draws a piece of text with its background, underline and strike through.
+        Text in an external link goes in a Link element, and a link annotation
+        (the clickable area of the link) is added over the piece and tied to
+        that element.
+
+        Attribute: Parameter piece The piece of a line.
+        Attribute: Parameter baseline The line's baseline, in layout
+        coordinates.
+        Attribute: Parameter element The element of the piece's block.
+        Attribute: Parameter blockIndex The block's index, so pieces of one link
+        run in one block share one Link element.
+    */
+    private action DrawPiece(TextLayoutPiece piece, number baseline, PortableDocumentElement element, integer blockIndex)
+        TextLayoutRun run = piece:GetRun()
+        TextLayoutFont font = run:GetFont()
+        number ascent = measurer:GetAscent(font)
+        number descent = measurer:GetDescent(font)
+        number y = baseline - run:GetBaselineShift()
+        if not run:GetBackgroundColor():IsEmpty()
+            FillArtifact(piece:GetX(), y - ascent, piece:GetWidth(), ascent + descent, run:GetBackgroundColor())
+        end
+
+        PortableDocumentElement target = element
+        text address = run:GetLinkAddress()
+        boolean external = not address:IsEmpty() and IsExternalLink(address)
+        if external
+            if linkElement = undefined or linkRun not= run or linkBlock not= blockIndex
+                linkElement = NewElement(pdf:NAME_LINK, element)
+                linkRun = run
+                linkBlock = blockIndex
+            end
+            target = linkElement
+        end
+
+        BeginMarked(target, target:GetType())
+        DrawText(piece:GetText(), font, run:GetColor(), piece:GetX(), y)
+        EndMarked()
+
+        text lineColor = run:GetColor()
+        if lineColor:IsEmpty()
+            lineColor = BLACK
+        end
+        number thickness = font:GetSize() * TEXT_LINE_THICKNESS
+        if run:IsUnderline()
+            FillArtifact(piece:GetX(), y + font:GetSize() * UNDERLINE_OFFSET, piece:GetWidth(), thickness, lineColor)
+        end
+        if run:IsStrikeThrough()
+            FillArtifact(piece:GetX(), y - font:GetSize() * STRIKE_THROUGH_OFFSET, piece:GetWidth(), thickness, lineColor)
+        end
+
+        if external
+            integer annotation = objects:Allocate()
+            integer key = nextParentKey
+            nextParentKey = nextParentKey + 1
+            parentTreeEntries:Add(key + " " + objects:Reference(linkElement:GetObjectNumber()))
+            text rectangle = Fixed(PageX(piece:GetX())) + " " + Fixed(PageY(y + descent)) + " " + Fixed(PageX(piece:GetX() + piece:GetWidth())) + " " + Fixed(PageY(y - ascent))
+            text linkAction = "<< " + objects:Entry(ACTION_TYPE, objects:Name(URI_ACTION)) + " " + objects:Entry(URI, objects:TextString(address)) + " >>"
+            objects:Set(annotation, "<< " + objects:Entry(pdf:KEY_TYPE, objects:Name(ANNOTATION_TYPE))
+                + " " + objects:Entry(pdf:KEY_SUBTYPE, objects:Name(LINK_SUBTYPE))
+                + " " + objects:Entry(RECTANGLE, "[" + rectangle + "]")
+                + " " + objects:Entry(BORDER, NO_BORDER)
+                + " " + objects:Entry(ANNOTATION_FLAGS, "" + PRINT_FLAG)
+                + " " + objects:Entry(pdf:KEY_CONTENTS, objects:TextString(piece:GetText():Trim()))
+                + " " + objects:Entry(STRUCTURE_PARENT, "" + key)
+                + " " + objects:Entry(pdf:KEY_ATTRIBUTES, linkAction) + " >>")
+            linkElement:AddAnnotation(pageObject, annotation)
+            pageAnnotations:Add(annotation)
+        end
+    end
+
+    /*
+        Draws text from a point on the baseline, switching fonts where a
+        character needs the fallback font. Characters no font has are left
+        out; their measured width was 0, so the rest stays in place.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter font The style the text is drawn in.
+        Attribute: Parameter color The color, such as "#000000", or an empty
+        text for black.
+        Attribute: Parameter x The start's x, in layout coordinates.
+        Attribute: Parameter y The baseline's y, in layout coordinates.
+    */
+    private action DrawText(text value, TextLayoutFont font, text color, number x, number y)
+        text fill = BLACK_OPERANDS
+        if not color:IsEmpty()
+            fill = ColorOperands(color)
+        end
+        DrawText(value, font, fill, x, y, 0, false, 1)
+    end
+
+    /*
+        Draws text turned by an angle, in degrees clockwise, around its
+        start, with a fill given as PDF operands. Invisible text uses text
+        render mode 3, which draws nothing but keeps the text to be read,
+        as scanned pages keep their recognized words; the mode is part of
+        the graphics state, so q and Q keep it from later text. A stretch
+        other than 1 scales the text along its direction (Tz).
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter font The style the text is drawn in.
+        Attribute: Parameter fill The fill color as PDF operands, such as "0 0
+        0".
+        Attribute: Parameter x The start's x, in layout coordinates.
+        Attribute: Parameter y The baseline's y, in layout coordinates.
+        Attribute: Parameter angle The angle in degrees, clockwise.
+        Attribute: Parameter invisible True to keep the text without drawing it.
+        Attribute: Parameter stretch How much to scale the text along its
+        direction, where 1 is no change.
+    */
+    private action DrawText(text value, TextLayoutFont font, text fill, number x, number y, number angle, boolean invisible, number stretch)
+        if value:IsEmpty()
+            return now
+        end
+        number radians = angle * math:pi / DEGREES_PER_HALF_TURN
+        number cosine = math:Cosine(radians)
+        number sine = math:Sine(radians)
+        TextBuilder operations
+        number penX = x
+        PortableDocumentFont current = undefined
+        text glyphs = ""
+        number segmentX = x
+        integer i = 0
+        repeat while i < value:GetSize()
+            integer code = value:GetUnicodeInteger(i)
+            text character = value:GetCharacter(i)
+            PortableDocumentFont drawing = fontSet:FontFor(code, font)
+            if drawing = undefined
+                if encoding:IsHighSurrogate(code) and i + 1 < value:GetSize()
+                    problems:AddOnce("missing-glyphs", "Some characters, such as " + value:GetSubtext(i, i + 2) + ", have no glyph in the fonts and were left out.")
+                    i = i + 1
+                elseif code > constants:CODE_SPACE and code not= constants:CODE_NO_BREAK_SPACE and (code < GENERAL_PUNCTUATION_FIRST or code > GENERAL_PUNCTUATION_LAST)
+                    problems:AddOnce("missing-glyphs", "Some characters, such as " + character + ", have no glyph in the fonts and were left out.")
+                end
+            else
+                if drawing not= current
+                    operations:Append(GlyphRun(current, font, x, y, segmentX - x, stretch, cosine, sine, glyphs))
+                    current = drawing
+                    glyphs = ""
+                    segmentX = penX
+                end
+                integer glyph = drawing:GetReader():GetGlyph(code)
+                drawing:Use(glyph, character)
+                glyphs = glyphs + objects:HexadecimalWord(glyph)
+                penX = penX + measurer:GetAdvance(character, font)
+            end
+            i = i + 1
+        end
+        operations:Append(GlyphRun(current, font, x, y, segmentX - x, stretch, cosine, sine, glyphs))
+        if operations:GetSize() > 0
+            /*
+                Render mode and scaling are graphics state, so q and Q keep
+                them from later text.
+            */
+            boolean saved = invisible or stretch not= 1
+            text start = pdf:OPERATOR_BEGIN_TEXT + " " + fill + " " + pdf:OPERATOR_FILL_COLOR_RGB
+            if invisible
+                start = start + " " + INVISIBLE_TEXT_MODE + " " + pdf:OPERATOR_TEXT_RENDERING_MODE
+            end
+            if stretch not= 1
+                start = start + " " + Fixed(stretch * PERCENT) + " " + pdf:OPERATOR_HORIZONTAL_SCALING
+            end
+            if saved
+                start = pdf:OPERATOR_SAVE_STATE + " " + start
+            end
+            Emit(start)
+            content:Append(operations:ToText())
+            if saved
+                Emit(pdf:OPERATOR_END_TEXT + " " + pdf:OPERATOR_RESTORE_STATE)
+            else
+                Emit(pdf:OPERATOR_END_TEXT)
+            end
+        end
+    end
+
+    /*
+        One font's run of glyphs, starting offset along the baseline from
+        the text's start, or nothing if there is no font or glyph yet.
+
+        Attribute: Parameter drawing The PDF font of the run, or undefined.
+        Attribute: Parameter font The style the text is drawn in.
+        Attribute: Parameter x The text's start x, in layout coordinates.
+        Attribute: Parameter y The text's baseline y, in layout coordinates.
+        Attribute: Parameter offset How far along the baseline the run starts,
+        before stretching.
+        Attribute: Parameter stretch How much the text is scaled along its
+        direction.
+        Attribute: Parameter cosine The cosine of the text's angle.
+        Attribute: Parameter sine The sine of the text's angle.
+        Attribute: Parameter glyphs The glyph numbers, as four hexadecimal
+        digits each.
+        Attribute: Returns The text operations, or an empty text.
+    */
+    private action GlyphRun(PortableDocumentFont drawing, TextLayoutFont font, number x, number y, number offset, number stretch, number cosine, number sine, text glyphs) returns text
+        if drawing = undefined or glyphs:IsEmpty()
+            return ""
+        end
+        return TextOperation(drawing, font, x + offset * stretch * cosine, y + offset * stretch * sine, cosine, sine, glyphs)
+    end
+
+    /*
+        Returns the operations that draw a run of glyphs in one font: select the
+        font and size (Tf), place the text with a text matrix (Tm), and show the
+        glyphs (Tj). The font is added to the page's resources.
+
+        The text matrix turns the text clockwise on the page, which is
+        counterclockwise by the negative angle in PDF's y-up coordinates.
+
+        Attribute: Parameter drawing The PDF font.
+        Attribute: Parameter font The style, which gives the size.
+        Attribute: Parameter x The run's start x, in layout coordinates.
+        Attribute: Parameter y The run's baseline y, in layout coordinates.
+        Attribute: Parameter cosine The cosine of the text's angle.
+        Attribute: Parameter sine The sine of the text's angle.
+        Attribute: Parameter glyphs The glyph numbers, as four hexadecimal
+        digits each.
+        Attribute: Returns The operations, ending with a line feed.
+    */
+    private action TextOperation(PortableDocumentFont drawing, TextLayoutFont font, number x, number y, number cosine, number sine, text glyphs) returns text
+        integer fontObject = drawing:GetObjectNumber(objects)
+        pageFonts:Set(drawing:GetResourceName(), fontObject)
+        return objects:Name(drawing:GetResourceName()) + " " + Fixed(font:GetSize()) + " " + pdf:OPERATOR_TEXT_FONT
+            + " " + Fixed(cosine) + " " + Fixed(-sine) + " " + Fixed(sine) + " " + Fixed(cosine) + " " + Fixed(PageX(x)) + " " + Fixed(PageY(y)) + " " + pdf:OPERATOR_TEXT_MATRIX
+            + " <" + glyphs + "> " + pdf:OPERATOR_SHOW_TEXT + lineFeed
+    end
+
+    /* ----- Pictures ----- */
+
+    /*
+        Draws a picture that sits on a line of text, scaled to the piece's
+        width. A picture with a vector drawing (see SetDrawing) is drawn as
+        shapes and text. Other pictures are drawn as image objects; a picture
+        that can't be read gets a frame in its place.
+
+        Attribute: Parameter piece The piece of the line that holds the picture.
+        Attribute: Parameter baseline The line's baseline, in layout
+        coordinates, where the picture's bottom sits.
+        Attribute: Parameter element The element of the picture's block, which
+        holds its Figure.
+    */
+
+    private action DrawPicture(TextLayoutPiece piece, number baseline, PortableDocumentElement element)
+        TextLayoutRun run = piece:GetRun()
+        DocumentNode node = run:GetPicture()
+        if not (node is Image)
+            return now
+        end
+        Image picture = cast(Image, node)
+        number width = piece:GetWidth()
+        number height = run:GetPictureHeight()
+        if run:GetPictureWidth() > 0
+            height = run:GetPictureHeight() * width / run:GetPictureWidth()
+        end
+        number left = PageX(piece:GetX())
+        number bottom = PageY(baseline)
+        text description = picture:GetDescription()
+        if description:IsEmpty()
+            description = picture:GetTitle()
+        end
+        text layout = LayoutAttributes(left, bottom, left + width, bottom + height, INLINE_PLACEMENT)
+        integer drawingIndex = DrawingIndex(picture)
+        if drawingIndex >= 0
+            DrawVector(drawings:Get(drawingIndex), piece:GetX(), baseline - height, width, element, description, layout)
+            return now
+        end
+        integer image = ImageObject(picture)
+        BeginPicture(description, layout, element)
+        if image >= 0
+            imageCount = imageCount + 1
+            text name = IMAGE_RESOURCE_PREFIX + image
+            pageImages:Set(name, image)
+            /*
+                The matrix scales the picture's unit square to its size and
+                moves it to its place (ISO 32000-1, 8.9.4).
+            */
+            Emit(pdf:OPERATOR_SAVE_STATE + " " + Fixed(width) + " 0 0 " + Fixed(height) + " " + Fixed(left) + " " + Fixed(bottom) + " " + pdf:OPERATOR_CONCATENATE_MATRIX
+                + " " + objects:Name(name) + " " + pdf:OPERATOR_DRAW_OBJECT + " " + pdf:OPERATOR_RESTORE_STATE)
+        else
+            Emit(StrokedRectangle(BORDER_COLOR, BORDER_WIDTH, left, bottom, width, height))
+        end
+        EndMarked()
+    end
+
+    /*
+        A layout attribute's bounding box, in page coordinates.
+
+        Attribute: Parameter left The left edge.
+        Attribute: Parameter bottom The bottom edge.
+        Attribute: Parameter right The right edge.
+        Attribute: Parameter top The top edge.
+        Attribute: Returns The /BBox entry.
+    */
+    private action BoundingBox(number left, number bottom, number right, number top) returns text
+        return objects:Entry(pdf:KEY_BOUNDING_BOX, "[" + Fixed(left) + " " + Fixed(bottom) + " " + Fixed(right) + " " + Fixed(top) + "]")
+    end
+
+    /*
+        Returns an element's layout attributes: the bounding box of its content
+        on the page and how it is placed, such as Inline.
+
+        Attribute: Parameter left The left edge, in page coordinates.
+        Attribute: Parameter bottom The bottom edge, in page coordinates.
+        Attribute: Parameter right The right edge, in page coordinates.
+        Attribute: Parameter top The top edge, in page coordinates.
+        Attribute: Parameter placement The placement name, without the slash.
+        Attribute: Returns The /A entry.
+    */
+    private action LayoutAttributes(number left, number bottom, number right, number top, text placement) returns text
+        return objects:Entry(pdf:KEY_ATTRIBUTES, "<< " + objects:Entry(pdf:KEY_ATTRIBUTE_OWNER, objects:Name(pdf:NAME_LAYOUT_OWNER)) + " " + BoundingBox(left, bottom, right, top) + " " + objects:Entry(PLACEMENT, objects:Name(placement)) + " >>")
+    end
+
+    /*
+        Begins a picture's marked content: a Figure with its description,
+        or decoration if it has none.
+
+        A picture with no description adds a problem. It is tagged as a Figure
+        with no /Alt if SetUndescribedPicturesTagged was given true.
+
+        Attribute: Parameter description The picture's description, or an empty
+        text.
+        Attribute: Parameter layout The Figure's layout attributes, from
+        LayoutAttributes.
+        Attribute: Parameter element The element that holds the Figure.
+    */
+    private action BeginPicture(text description, text layout, PortableDocumentElement element)
+        if description:IsEmpty() and undescribedPicturesTagged
+            problems:AddOnce("no-description", "Some pictures have no description, so they were tagged as figures with no alternate description.")
+            PortableDocumentElement undescribed = NewElement(pdf:NAME_FIGURE, element)
+            undescribed:AddEntries(layout)
+            BeginMarked(undescribed, pdf:NAME_FIGURE)
+        elseif description:IsEmpty()
+            problems:AddOnce("no-description", "Some pictures have no description, so they were written as decoration that screen readers skip.")
+            BeginArtifact()
+        else
+            PortableDocumentElement figure = NewElement(pdf:NAME_FIGURE, element)
+            figure:AddEntries(objects:Entry(pdf:KEY_ALTERNATE_DESCRIPTION, objects:TextString(description)) + " " + layout)
+            BeginMarked(figure, pdf:NAME_FIGURE)
+        end
+    end
+
+    /* ----- Vector drawings ----- */
+
+    /*
+        Returns where a picture is in the list of pictures given a vector
+        drawing with SetDrawing.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Returns The index, or -1 if the picture has no drawing.
+    */
+
+    private action DrawingIndex(Image picture) returns integer
+        integer i = 0
+        repeat while i < drawingPictures:GetSize()
+            if drawingPictures:Get(i) = picture
+                return i
+            end
+            i = i + 1
+        end
+        return -1
+    end
+
+    /*
+        Draws a vector drawing with its top left corner at a point in layout
+        coordinates, scaled to a width. If the drawing has a structure, the
+        block's element takes the structure root's tag (Div by default),
+        since a paragraph can't hold headings or lists, and gets an element
+        for each structure element, in the tree's order. Then the items are
+        painted in drawing order: each run of items of one element is one
+        marked content, and items with no element are decoration. An
+        element's own content is read before its child elements.
+
+        Attribute: Parameter drawing The drawing.
+        Attribute: Parameter left The x of the top left corner, in layout
+        coordinates.
+        Attribute: Parameter top The y of the top left corner, in layout
+        coordinates.
+        Attribute: Parameter width The width to draw it at.
+        Attribute: Parameter element The element of the picture's block.
+        Attribute: Parameter description The picture's description, used when
+        the drawing has no structure.
+        Attribute: Parameter layout The Figure's layout attributes, used when
+        the drawing has no structure.
+    */
+    private action DrawVector(VectorDrawing drawing, number left, number top, number width, PortableDocumentElement element, text description, text layout)
+        if drawing:GetWidth() <= 0
+            return now
+        end
+        drawingLeft = left
+        drawingTop = top
+        drawingScale = width / drawing:GetWidth()
+        if not drawing:IsStructured()
+            BeginPicture(description, layout, element)
+            drawing:Paint(me)
+            EndMarked()
+            return now
+        end
+
+        VectorStructureElement root = drawing:GetStructure()
+        element:SetType(root:GetTag())
+        AddStructureEntries(root, element)
+        Array<VectorStructureElement> structures
+        Array<PortableDocumentElement> made
+        structures:Add(root)
+        made:Add(element)
+        integer i = 0
+        repeat while i < root:GetChildCount()
+            MakeElements(root:GetChild(i), element, structures, made)
+            i = i + 1
+        end
+
+        VectorStructureElement openStructure = undefined
+        boolean open = false
+        i = 0
+        repeat while i < drawing:GetItemCount()
+            VectorItem item = drawing:GetItem(i)
+            VectorStructureElement owner = item:GetElement()
+            if not open or owner not= openStructure
+                if open
+                    EndMarked()
+                end
+                PortableDocumentElement target = undefined
+                integer found = 0
+                repeat while owner not= undefined and found < structures:GetSize() and target = undefined
+                    if structures:Get(found) = owner
+                        target = made:Get(found)
+                    end
+                    found = found + 1
+                end
+                if target = undefined
+                    BeginArtifact()
+                else
+                    BeginMarked(target, target:GetType())
+                end
+                open = true
+                openStructure = owner
+            end
+            item:Paint(me)
+            i = i + 1
+        end
+        if open
+            EndMarked()
+        end
+        /*
+            An element's own words are read before its child elements, which
+            were made before any content was painted.
+        */
+        i = 0
+        repeat while i < made:GetSize()
+            made:Get(i):PutContentFirst()
+            i = i + 1
+        end
+    end
+
+    /*
+        Makes a PDF element for a structure element and its children,
+        remembering which is which.
+
+        Attribute: Parameter structure The drawing's structure element.
+        Attribute: Parameter owner The PDF element that holds the new one.
+        Attribute: Parameter structures The structure elements made so far,
+        which this one is added to.
+        Attribute: Parameter made The PDF elements made so far, in the same
+        order as structures.
+    */
+    private action MakeElements(VectorStructureElement structure, PortableDocumentElement owner, Array<VectorStructureElement> structures, Array<PortableDocumentElement> made)
+        PortableDocumentElement part = NewElement(structure:GetTag(), owner)
+        AddStructureEntries(structure, part)
+        structures:Add(structure)
+        made:Add(part)
+        integer i = 0
+        repeat while i < structure:GetChildCount()
+            MakeElements(structure:GetChild(i), part, structures, made)
+            i = i + 1
+        end
+    end
+
+    /*
+        Adds a drawing structure element's entries to its PDF element: its
+        title, alternate description and actual text, a layout bounding box if
+        it has a box, and for a list in PDF 2.0 its numbering.
+
+        Attribute: Parameter structure The drawing's structure element.
+        Attribute: Parameter part The PDF element.
+    */
+    private action AddStructureEntries(VectorStructureElement structure, PortableDocumentElement part)
+        if not structure:GetTitle():IsEmpty()
+            part:AddEntries(objects:Entry(pdf:KEY_TITLE, objects:TextString(structure:GetTitle())))
+        end
+        if not structure:GetAlternateDescription():IsEmpty()
+            part:AddEntries(objects:Entry(pdf:KEY_ALTERNATE_DESCRIPTION, objects:TextString(structure:GetAlternateDescription())))
+        end
+        if not structure:GetActualText():IsEmpty()
+            part:AddEntries(objects:Entry(pdf:KEY_ACTUAL_TEXT, objects:TextString(structure:GetActualText())))
+        end
+        Array<text> attributes
+        if structure:HasBox()
+            number left = DrawingX(structure:GetBoxLeft())
+            number right = DrawingX(structure:GetBoxLeft() + structure:GetBoxWidth())
+            number top = DrawingY(structure:GetBoxTop())
+            number bottom = DrawingY(structure:GetBoxTop() + structure:GetBoxHeight())
+            attributes:Add("<< " + objects:Entry(pdf:KEY_ATTRIBUTE_OWNER, objects:Name(pdf:NAME_LAYOUT_OWNER)) + " " + BoundingBox(left, bottom, right, top) + " >>")
+        end
+        if IsVersion2() and structure:GetTag() = pdf:NAME_LIST
+            /*
+                PDF/UA-2 asks lists whose items have labels to say how they
+                are numbered, and not None (ISO 14289-2, 8.2.5.25). A
+                drawing's lists, such as a chart's bars, label each item with
+                its name and describe it in its body, as PDF 2.0's
+                Description numbering is for.
+            */
+            attributes:Add("<< " + objects:Entry(pdf:KEY_ATTRIBUTE_OWNER, objects:Name(pdf:NAME_LIST_OWNER)) + " " + objects:Entry(pdf:KEY_LIST_NUMBERING, objects:Name(DESCRIPTION_NUMBERING)) + " >>")
+        end
+        if attributes:GetSize() = 1
+            part:AddEntries(objects:Entry(pdf:KEY_ATTRIBUTES, attributes:Get(0)))
+        elseif attributes:GetSize() > 1
+            text list = objects:Name(pdf:KEY_ATTRIBUTES) + " ["
+            integer i = 0
+            repeat while i < attributes:GetSize()
+                list = list + " " + attributes:Get(i)
+                i = i + 1
+            end
+            part:AddEntries(list + " ]")
+        end
+    end
+
+    /*
+        A point of the drawing on the page.
+
+        Attribute: Parameter x The x in the drawing's own coordinates.
+        Attribute: Returns The x in page coordinates.
+    */
+    private action DrawingX(number x) returns number
+        return PageX(drawingLeft + x * drawingScale)
+    end
+
+    /*
+        Turns a y of the drawing being drawn into page coordinates, using its
+        top and scale.
+
+        Attribute: Parameter y The y in the drawing's own coordinates.
+        Attribute: Returns The y in page coordinates.
+    */
+    private action DrawingY(number y) returns number
+        return PageY(drawingTop + y * drawingScale)
+    end
+
+    /*
+        Draws a path of the drawing being drawn. The writer is the
+        VectorPainter that VectorDrawing:Paint gives the drawing's items
+        to; this isn't meant to be called otherwise.
+
+        Attribute: Parameter item The path.
+    */
+    action PaintPath(VectorPath item)
+        if item:IsEmpty() or (not item:IsFilled() and not item:IsStroked())
+            return now
+        end
+        TextBuilder operations
+        operations:Append(pdf:OPERATOR_SAVE_STATE)
+        if item:IsFilled()
+            operations:Append(" " + RedGreenBlue(item:GetFillRed(), item:GetFillGreen(), item:GetFillBlue()) + " " + pdf:OPERATOR_FILL_COLOR_RGB)
+        end
+        if item:IsStroked()
+            operations:Append(" " + RedGreenBlue(item:GetStrokeRed(), item:GetStrokeGreen(), item:GetStrokeBlue()) + " " + pdf:OPERATOR_STROKE_COLOR_RGB + " " + Fixed(item:GetStrokeWidth() * drawingScale) + " " + pdf:OPERATOR_LINE_WIDTH)
+            Array<number> dashes = item:GetDashes()
+            if not dashes:IsEmpty()
+                operations:Append(" [")
+                integer d = 0
+                repeat while d < dashes:GetSize()
+                    operations:Append(" " + Fixed(dashes:Get(d) * drawingScale))
+                    d = d + 1
+                end
+                /*
+                    The dash array and its phase, 0, which starts the
+                    pattern at the path's start (ISO 32000-1, 8.4.3.6).
+                */
+                operations:Append(" ] 0 " + pdf:OPERATOR_DASH_PATTERN)
+            end
+        end
+        Array<integer> commands = item:GetCommands()
+        Array<number> points = item:GetPoints()
+        integer p = 0
+        integer i = 0
+        repeat while i < commands:GetSize()
+            integer command = commands:Get(i)
+            if command = item:CLOSE
+                operations:Append(" " + pdf:OPERATOR_CLOSE_PATH)
+            else
+                integer count = 1
+                text operator = pdf:OPERATOR_MOVE_TO
+                if command = item:LINE
+                    operator = pdf:OPERATOR_LINE_TO
+                elseif command = item:CURVE
+                    count = CURVE_POINTS
+                    operator = pdf:OPERATOR_CURVE_TO
+                end
+                integer k = 0
+                repeat while k < count
+                    operations:Append(" " + Fixed(DrawingX(points:Get(p))) + " " + Fixed(DrawingY(points:Get(p + 1))))
+                    p = p + 2
+                    k = k + 1
+                end
+                operations:Append(" " + operator)
+            end
+            i = i + 1
+        end
+        if item:IsFilled() and item:IsStroked()
+            operations:Append(" " + pdf:OPERATOR_FILL_STROKE)
+        elseif item:IsFilled()
+            operations:Append(" " + pdf:OPERATOR_FILL)
+        else
+            operations:Append(" " + pdf:OPERATOR_STROKE)
+        end
+        operations:Append(" " + pdf:OPERATOR_RESTORE_STATE)
+        Emit(operations:ToText())
+    end
+
+    /*
+        Draws a piece of text of the drawing being drawn, in the writer's
+        fonts. Like PaintPath, it is called by VectorDrawing:Paint.
+
+        Attribute: Parameter item The text.
+    */
+    action PaintText(VectorText item)
+        text value = item:GetValue()
+        TextLayoutFont font
+        font:SetSize(item:GetSize() * drawingScale)
+        font:SetBold(item:IsBold())
+        number x = drawingLeft + item:GetX() * drawingScale
+        number y = drawingTop + item:GetY() * drawingScale
+        number stretch = 1
+        VectorText match = item:GetMatch()
+        if match not= undefined
+            TextLayoutFont drawn
+            drawn:SetSize(match:GetSize() * drawingScale)
+            drawn:SetBold(match:IsBold())
+            font:SetSize(match:GetSize() * drawingScale)
+            font:SetBold(match:IsBold())
+            number natural = measurer:GetWidth(value, font)
+            if natural > 0
+                stretch = measurer:GetWidth(match:GetValue(), drawn) / natural
+            end
+        elseif item:IsHeightFitted()
+            /*
+                The size whose ascent and descent fill the height, measured
+                at a known size.
+            */
+            TextLayoutFont measured
+            measured:SetSize(FIT_MEASURING_SIZE)
+            measured:SetBold(item:IsBold())
+            number extent = (measurer:GetAscent(measured) + measurer:GetDescent(measured)) / FIT_MEASURING_SIZE
+            if extent > 0
+                font:SetSize(item:GetFitHeight() * drawingScale / extent)
+            end
+        end
+        if match = undefined and item:IsWidthFitted()
+            number natural = measurer:GetWidth(value, font)
+            if natural > 0
+                stretch = item:GetFitWidth() * drawingScale / natural
+            end
+        end
+        integer anchor = item:GetAnchor()
+        if match not= undefined
+            anchor = match:GetAnchor()
+        end
+        if anchor not= item:ANCHOR_START
+            number width = measurer:GetWidth(value, font) * stretch
+            if anchor = item:ANCHOR_MIDDLE
+                width = width / 2
+            end
+            number radians = item:GetAngle() * math:pi / DEGREES_PER_HALF_TURN
+            x = x - width * math:Cosine(radians)
+            y = y - width * math:Sine(radians)
+        end
+        text fill = RedGreenBlue(item:GetFillRed(), item:GetFillGreen(), item:GetFillBlue())
+        DrawText(value, font, fill, x, y, item:GetAngle(), item:IsHidden(), stretch)
+    end
+
+    /*
+        Writes a picture as an image object and returns its number, or -1.
+
+        JPEG pictures are copied as they are. PNG pictures are decoded and
+        written as 8 bit RGB, with a soft mask (a gray image of the
+        transparency) if any pixel is not fully opaque. A picture that can't be
+        found or read adds a problem.
+
+        Attribute: Parameter picture The picture in the document.
+        Attribute: Returns The image object's number, or -1.
+    */
+    private action ImageObject(Image picture) returns integer
+        ByteArray bytes = pictures:Read(picture)
+        if bytes = undefined
+            problems:Add("The picture " + picture:GetName() + " couldn't be found, so a frame was drawn in its place.")
+            return -1
+        end
+        ImageHeader header
+        if header:IsJpeg(bytes)
+            return PassThroughImageObject(picture, bytes, header)
+        end
+        PortableNetworkGraphicsDecoder decoder
+        if not decoder:Decode(bytes)
+            problems:Add("The picture " + picture:GetName() + " was left out: only PNG and JPEG pictures can be written to PDF files. " + decoder:GetProblem())
+            return -1
+        end
+        integer width = decoder:GetWidth()
+        integer height = decoder:GetHeight()
+        ByteArray colors
+        colors:SetSize(width * height * RGB_COMPONENTS)
+        ByteArray alpha
+        alpha:SetSize(width * height)
+        boolean transparent = false
+        integer at = 0
+        integer y = 0
+        repeat while y < height
+            integer x = 0
+            repeat while x < width
+                decoder:LoadPixel(x, y)
+                colors:Set(at * RGB_COMPONENTS, decoder:GetRed())
+                colors:Set(at * RGB_COMPONENTS + 1, decoder:GetGreen())
+                colors:Set(at * RGB_COMPONENTS + 2, decoder:GetBlue())
+                alpha:Set(at, decoder:GetAlpha())
+                if decoder:GetAlpha() < OPAQUE
+                    transparent = true
+                end
+                at = at + 1
+                x = x + 1
+            end
+            y = y + 1
+        end
+        integer image = objects:Allocate()
+        text entries = ImageEntries(width, height, objects:Name(pdf:NAME_DEVICE_RGB))
+        if transparent
+            integer mask = objects:Allocate()
+            objects:SetBinaryStream(mask, ImageEntries(width, height, objects:Name(pdf:NAME_DEVICE_GRAY)), "", alpha)
+            entries = entries + " " + objects:Entry(pdf:KEY_SOFT_MASK, objects:Reference(mask))
+        end
+        objects:SetBinaryStream(image, entries, "", colors)
+        return image
+    end
+
+    /*
+        Writes an image the PDF file can hold as it is, with only its
+        dictionary added, and returns its number, or -1. That is a JPEG
+        image: PDF's DCTDecode filter is JPEG's own compression (ISO
+        32000-1, 7.4.8), so a reader decodes the JPEG bytes itself and the
+        image is neither decoded nor compressed again, which would lose
+        quality. PDF has no filter for a whole PNG file, so PNG images are
+        decoded instead (see ImageObject). The size and color components
+        come from the image's header.
+
+        An image whose header can't be read adds a problem.
+
+        Attribute: Parameter picture The picture in the document, for its name
+        in problems.
+        Attribute: Parameter bytes The JPEG file's bytes.
+        Attribute: Parameter header The header reader that found the bytes
+        are a JPEG image.
+        Attribute: Returns The image object's number, or -1.
+    */
+    private action PassThroughImageObject(Image picture, ByteArray bytes, ImageHeader header) returns integer
+        if header:Read(bytes)
+            text space = objects:Name(pdf:NAME_DEVICE_RGB)
+            if header:GetComponents() = JPEG_GRAY_COMPONENTS
+                space = objects:Name(pdf:NAME_DEVICE_GRAY)
+            elseif header:GetComponents() = JPEG_CMYK_COMPONENTS
+                space = objects:Name(pdf:NAME_DEVICE_CMYK) + " " + objects:Entry(pdf:KEY_DECODE, INVERTED_CMYK_DECODE)
+            end
+            integer image = objects:Allocate()
+            objects:SetBinaryStream(image, ImageEntries(header:GetWidth(), header:GetHeight(), space), objects:Name(pdf:NAME_DCT_DECODE), bytes)
+            return image
+        end
+        problems:Add("The JPEG picture " + picture:GetName() + " couldn't be read, so a frame was drawn in its place.")
+        return -1
+    end
+
+    /*
+        Returns an image XObject's dictionary entries, without the stream's
+        Length and Filter: its Type and Subtype, its size in pixels, its
+        color space and 8 bits for each component (ISO 32000-1, 8.9.5).
+
+        Attribute: Parameter width The width in pixels.
+        Attribute: Parameter height The height in pixels.
+        Attribute: Parameter colorSpace The color space as it is written in
+        the file, such as /DeviceRGB, with any entries that go with it.
+        Attribute: Returns The entries as text.
+    */
+    private action ImageEntries(integer width, integer height, text colorSpace) returns text
+        return objects:Entry(pdf:KEY_TYPE, objects:Name(EXTERNAL_OBJECT_TYPE))
+            + " " + objects:Entry(pdf:KEY_SUBTYPE, objects:Name(pdf:NAME_IMAGE))
+            + " " + objects:Entry(pdf:KEY_WIDTH, "" + width)
+            + " " + objects:Entry(pdf:KEY_HEIGHT, "" + height)
+            + " " + objects:Entry(pdf:KEY_COLOR_SPACE, colorSpace)
+            + " " + objects:Entry(pdf:KEY_BITS_PER_COMPONENT, "" + BITS_PER_COMPONENT)
+    end
+end

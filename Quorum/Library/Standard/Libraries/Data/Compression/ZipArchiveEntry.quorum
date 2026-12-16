@@ -1,0 +1,167 @@
+package Libraries.Data.Compression
+
+/*
+    ZipArchiveEntry describes one file inside a zip file: its name, how it
+    is stored, its sizes, and where its data begins. ZipArchiveReader makes
+    these; people read them to learn what a zip file holds.
+
+    Attribute: Example
+    use Libraries.Data.Compression.ZipArchiveReader
+    use Libraries.Data.Compression.ZipArchiveEntry
+    use Libraries.Containers.Array
+    use Libraries.System.File
+
+    File file
+    file:SetPath("Story.docx")
+    ZipArchiveReader reader
+    reader:Read(file)
+    Array<ZipArchiveEntry> entries = reader:GetEntries()
+    ZipArchiveEntry first = entries:Get(0)
+    output first:GetName()
+*/
+class ZipArchiveEntry
+    text name = ""
+    integer method = 0
+    integer compressedSize = 0
+    integer size = 0
+    integer headerOffset = 0
+    integer checkValue = 0
+
+    /*
+        The method number zip files use for entries stored without
+        compression.
+    */
+    public constant integer STORED = 0
+
+    /*
+        The method number zip files use for entries compressed with deflate.
+    */
+    public constant integer DEFLATED = 8
+
+    /*
+        Returns the entry's path inside the zip file. Folder paths end in a
+        slash.
+
+        Attribute: Returns The entry's name.
+
+        Attribute: Example
+        use Libraries.Data.Compression.ZipArchiveEntry
+
+        ZipArchiveEntry entry
+        entry:SetName("word/document.xml")
+        output entry:GetName()
+    */
+    action GetName returns text
+        return name
+    end
+
+    /*
+        Sets the entry's path inside the zip file.
+
+        Attribute: Parameter value The path, with folders separated by slashes.
+    */
+    action SetName(text value)
+        name = value
+    end
+
+    /*
+        Returns how the entry is stored: STORED (0) or DEFLATED (8). Other
+        methods exist but are rare, and ZipArchiveReader can't read them.
+
+        Attribute: Returns The method number.
+    */
+    action GetMethod returns integer
+        return method
+    end
+
+    /*
+        Sets how the entry is stored: STORED (0) or DEFLATED (8).
+
+        Attribute: Parameter value The method number.
+    */
+    action SetMethod(integer value)
+        method = value
+    end
+
+    /*
+        Returns the size of the entry's bytes as stored in the zip file. For a
+        stored entry this is the same as GetSize.
+
+        Attribute: Returns The stored size in bytes.
+    */
+    action GetCompressedSize returns integer
+        return compressedSize
+    end
+
+    /*
+        Sets the size of the entry's bytes as stored in the zip file.
+
+        Attribute: Parameter value The stored size in bytes.
+    */
+    action SetCompressedSize(integer value)
+        compressedSize = value
+    end
+
+    /*
+        Returns the size of the entry's bytes once read back.
+
+        Attribute: Returns The size in bytes.
+    */
+    action GetSize returns integer
+        return size
+    end
+
+    /*
+        Sets the size of the entry's bytes once read back.
+
+        Attribute: Parameter value The size in bytes.
+    */
+    action SetSize(integer value)
+        size = value
+    end
+
+    /*
+        Returns where the entry's local header begins in the zip file.
+
+        Attribute: Returns The position in bytes.
+    */
+    action GetHeaderOffset returns integer
+        return headerOffset
+    end
+
+    /*
+        Sets where the entry's local header begins in the zip file.
+
+        Attribute: Parameter value The position in bytes.
+    */
+    action SetHeaderOffset(integer value)
+        headerOffset = value
+    end
+
+    /*
+        Returns the CRC-32 the zip file records for the entry.
+
+        Attribute: Returns The check value.
+    */
+    action GetCheckValue returns integer
+        return checkValue
+    end
+
+    /*
+        Sets the CRC-32 the zip file records for the entry.
+
+        Attribute: Parameter value The check value.
+    */
+    action SetCheckValue(integer value)
+        checkValue = value
+    end
+
+    /*
+        Returns true if the entry is a folder rather than a file.
+
+        Attribute: Returns Whether the entry is a folder.
+    */
+    action IsFolder returns boolean
+        return name:EndsWith("/")
+    end
+end

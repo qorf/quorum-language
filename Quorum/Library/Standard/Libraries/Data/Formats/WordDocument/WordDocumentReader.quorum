@@ -1,0 +1,2358 @@
+package Libraries.Data.Formats.WordDocument
+
+use Libraries.Containers.Array
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Containers.HashTable
+use Libraries.Containers.ByteArray
+use Libraries.System.File
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Compression.ZipArchiveReader
+use Libraries.Data.Formats.Markup.MarkupTreeReader
+use Libraries.Data.Formats.Markup.MarkupNode
+use Libraries.Data.Formats.BlockGatherer
+use Libraries.Data.Formats.CharacterTests
+use Libraries.Data.Documents.all
+
+/*
+    WordDocumentReader reads a Word file (.docx) into a Document. It reads
+    headings and the title from paragraph styles, lists from Word's
+    numbering, block quotes and code from their styles, bold, italic,
+    underline, strikethrough, superscript, subscript and highlight, links,
+    pictures with their descriptions, tables with header rows and merged
+    cells, footnotes and endnotes, text boxes, and the title, author,
+    description and language of the document.
+
+    By default fonts, sizes and colors are left out, since most Word files
+    set them on every word. SetFormattingKept(true) keeps them as
+    StyledSpan nodes. Parts of the text in a language other than the
+    document's are always kept, so screen readers can pronounce them.
+
+    Word has no task lists; a list item that begins with a ballot box
+    character (U+2610, U+2611 or U+2612) and a space becomes a task.
+
+    The reading follows the approach of mammoth (BSD 2-Clause license,
+    https://github.com/mwilliamson/mammoth.js); no code was copied.
+
+    Attribute: Example
+    use Libraries.System.File
+    use Libraries.Data.Documents.Document
+    use Libraries.Data.Formats.WordDocument.WordDocumentReader
+
+    File file
+    file:SetPath("Report.docx")
+    WordDocumentReader reader
+    Document document = reader:Read(file)
+*/
+class WordDocumentReader is DocumentReader
+    WordFileParts wordParts
+    BinaryConstants binaryConstants
+    ZipArchiveReader zip
+    MarkupTreeReader markup
+    WordPartPaths paths
+    RichTextConstants constants
+    CharacterTests characters
+
+    /*
+        Word's built-in heading styles are named "heading 1" to "heading 9";
+        the levels past 6 become level 6 headings.
+    */
+    constant text HEADING_STYLE_PREFIX = "heading "
+    constant integer WORD_HEADING_LEVELS = 9
+
+    /*
+        The heading level a paragraph in Word's Title style is read as.
+    */
+    constant integer TITLE_LEVEL = 1
+
+    /*
+        What HeadingLevel returns for a style that isn't a heading.
+    */
+    constant integer NO_HEADING = 0
+
+    /*
+        The number a numbered list starts at when its level gives no
+        w:start (17.9).
+    */
+    constant integer DEFAULT_LIST_START = 1
+    /*
+        Style chains are followed at most this far, in case of a loop.
+    */
+    constant integer STYLE_CHAIN_LIMIT = 20
+    /*
+        A task item starts with a ballot box and a space.
+    */
+    constant integer TASK_MARKER_SIZE = 2
+    /*
+        Symbol fonts put their characters in the private use area from F000.
+    */
+    constant integer SYMBOL_FONT_START = 61440
+    WordprocessingConstants word
+
+    /* ----- Strict namespaces (ECMA-376 Part 1, strict conformance) ----- */
+
+    /*
+        The strict forms of the namespaces, which a file saved as Strict Open
+        XML uses in place of the transitional ones in WordprocessingConstants.
+        Each is read with the same prefix as its transitional form.
+    */
+    constant text STRICT_WORDPROCESSING = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+    constant text STRICT_RELATIONSHIP_REFERENCES = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+    constant text STRICT_DRAWING = "http://purl.oclc.org/ooxml/drawingml/main"
+    constant text STRICT_PICTURE = "http://purl.oclc.org/ooxml/drawingml/picture"
+    constant text STRICT_DRAWING_PLACEMENT = "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing"
+    constant text STRICT_MATH = "http://purl.oclc.org/ooxml/officeDocument/math"
+
+    /*
+        The prefix a namespace is read with when its names have none, as a
+        relationships part's Relationship elements.
+    */
+    constant text NO_PREFIX = ""
+
+    /* ----- Parts and relationships read only here ----- */
+
+    /*
+        The endnotes part's usual name, used when the main part has no
+        relationship to it.
+    */
+    constant text PART_ENDNOTES = "word/endnotes.xml"
+
+    /*
+        No usual name: FindRelationship returns this when the part has no
+        relationship.
+    */
+    constant text NO_PART = ""
+
+    /*
+        The last words of the types of the relationships to the comments,
+        header and footer parts, whose contents are left out.
+    */
+    constant text RELATION_TYPE_COMMENTS = "comments"
+    constant text RELATION_TYPE_HEADER = "header"
+    constant text RELATION_TYPE_FOOTER = "footer"
+
+    /*
+        The document's subject in docProps/core.xml, used as its description
+        when it has none (Dublin Core).
+    */
+    constant text ELEMENT_CORE_SUBJECT = "dc:subject"
+
+    /* ----- Elements read only here (ECMA-376 Part 1) ----- */
+
+    /*
+        An endnote in the endnotes part (17.11).
+    */
+    constant text ELEMENT_ENDNOTE = "w:endnote"
+
+    /*
+        A content control and its content, which is read as if the control
+        weren't there (17.5.2).
+    */
+    constant text ELEMENT_STRUCTURED_TAG = "w:sdt"
+    constant text ELEMENT_STRUCTURED_TAG_CONTENT = "w:sdtContent"
+
+    /*
+        Tracked changes (17.13.5): inserted and moved-in text is kept,
+        deleted and moved-out text is left out.
+    */
+    constant text ELEMENT_INSERTION = "w:ins"
+    constant text ELEMENT_MOVE_DESTINATION = "w:moveTo"
+    constant text ELEMENT_DELETION = "w:del"
+    constant text ELEMENT_MOVE_SOURCE = "w:moveFrom"
+
+    /*
+        Wrappers around runs that add meaning but no text: custom XML
+        (17.5.1), smart tags (17.5.1), text direction and bidirectional
+        override (17.3.2). Their contents are read as if they weren't there.
+    */
+    constant text ELEMENT_CUSTOM_MARKUP = "w:customXml"
+    constant text ELEMENT_SMART_TAG = "w:smartTag"
+    constant text ELEMENT_TEXT_DIRECTION = "w:dir"
+    constant text ELEMENT_BIDIRECTIONAL_OVERRIDE = "w:bdo"
+
+    /*
+        Markup compatibility's choice of contents and the fallback read in
+        its place (ECMA-376 Part 3).
+    */
+    constant text ELEMENT_ALTERNATE_CONTENT = "mc:AlternateContent"
+    constant text ELEMENT_FALLBACK = "mc:Fallback"
+
+    /*
+        An older VML picture and an embedded object, read for their picture
+        if they have one (ECMA-376 Part 4).
+    */
+    constant text ELEMENT_VECTOR_PICTURE = "w:pict"
+    constant text ELEMENT_EMBEDDED_OBJECT = "w:object"
+
+    /*
+        A paragraph property that starts it on a new page (17.3.1).
+    */
+    constant text ELEMENT_PAGE_BREAK_BEFORE = "w:pageBreakBefore"
+
+    /*
+        A table's description, its alternative text, used as the caption
+        when it has no w:tblCaption (17.4).
+    */
+    constant text ELEMENT_TABLE_DESCRIPTION = "w:tblDescription"
+
+    /*
+        How many grid columns a row skips before its first cell (17.4).
+    */
+    constant text ELEMENT_GRID_BEFORE = "w:gridBefore"
+
+    /*
+        Fields (17.16): a simple field with its instruction in w:instr, and
+        a complex field marked by w:fldChar characters whose w:fldCharType
+        is begin, separate or end, with its instruction in w:instrText.
+    */
+    constant text ELEMENT_SIMPLE_FIELD = "w:fldSimple"
+    constant text ATTRIBUTE_FIELD_INSTRUCTION = "w:instr"
+    constant text ELEMENT_FIELD_CHARACTER = "w:fldChar"
+    constant text ATTRIBUTE_FIELD_CHARACTER_TYPE = "w:fldCharType"
+    constant text ELEMENT_FIELD_INSTRUCTION_TEXT = "w:instrText"
+    constant text FIELD_BEGIN = "begin"
+    constant text FIELD_SEPARATE = "separate"
+    constant text FIELD_END = "end"
+
+    /*
+        A field instruction that makes a link, and its switch saying the
+        address is a bookmark in the document (17.16.5).
+    */
+    constant text HYPERLINK_FIELD = "HYPERLINK"
+    constant text ANCHOR_SWITCH = "\l"
+
+    /*
+        Equations, kept as plain text (ECMA-376 Part 1, 22.1).
+    */
+    constant text ELEMENT_MATH = "m:oMath"
+    constant text ELEMENT_MATH_PARAGRAPH = "m:oMathPara"
+
+    /*
+        Run contents read as text (17.3.3): a positional tab, a carriage
+        return, a non-breaking hyphen, and a symbol from a symbol font
+        given by its code in w:char.
+    */
+    constant text ELEMENT_POSITIONAL_TAB = "w:ptab"
+    constant text ELEMENT_CARRIAGE_RETURN = "w:cr"
+    constant text ELEMENT_NON_BREAKING_HYPHEN = "w:noBreakHyphen"
+    constant text ELEMENT_SYMBOL = "w:sym"
+    constant text ATTRIBUTE_SYMBOL_CHARACTER = "w:char"
+
+    /*
+        The text a non-breaking hyphen is read as.
+    */
+    constant text HYPHEN_TEXT = "-"
+
+    /*
+        Double strikethrough, read as strikethrough (17.3.2).
+    */
+    constant text ELEMENT_DOUBLE_STRIKETHROUGH = "w:dstrike"
+
+    /*
+        A text box's contents inside a drawing or VML picture, read as
+        paragraphs.
+    */
+    constant text ELEMENT_TEXT_BOX_CONTENT = "w:txbxContent"
+
+    /*
+        A floating drawing, placed apart from the text (20.4), read like an
+        inline one.
+    */
+    constant text ELEMENT_FLOATING = "wp:anchor"
+
+    /*
+        A picture linked from outside the file instead of embedded, by
+        relationship Id (20.1).
+    */
+    constant text ATTRIBUTE_LINK = "r:link"
+
+    /*
+        A VML picture's image data and shape, and their alternative text in
+        alt and o:title (ECMA-376 Part 4).
+    */
+    constant text ELEMENT_VECTOR_IMAGE_DATA = "v:imagedata"
+    constant text ELEMENT_VECTOR_SHAPE = "v:shape"
+    constant text ATTRIBUTE_VECTOR_ALTERNATE_TEXT = "alt"
+    constant text ATTRIBUTE_VECTOR_TITLE = "o:title"
+
+    /* ----- Attribute values read only here ----- */
+
+    /*
+        The w:type of an ordinary note; others, such as separator, are
+        skipped (17.11).
+    */
+    constant text VALUE_NORMAL_NOTE = "normal"
+
+    /*
+        The w:type of a column break, read as a page break (17.3.3).
+    */
+    constant text VALUE_COLUMN = "column"
+
+    /*
+        Justification values for the end and start of the line and spread
+        lettering, the strict and newer forms of right, left and both
+        (17.18.44).
+    */
+    constant text VALUE_END = "end"
+    constant text VALUE_START = "start"
+    constant text VALUE_DISTRIBUTE = "distribute"
+
+    /*
+        No numbering format, no highlight, or a toggle that is off.
+    */
+    constant text VALUE_NONE = "none"
+
+    /*
+        The ways an XML boolean (on/off) value can be written: 1, true or on
+        for true, 0, false or off for false (17.17.4).
+    */
+    constant text TRUE_DIGIT = "1"
+    constant text TRUE_WORD = "true"
+    constant text TRUE_ON = "on"
+    constant text FALSE_DIGIT = "0"
+    constant text FALSE_WORD = "false"
+    constant text FALSE_OFF = "off"
+
+    /*
+        A paragraph's w:numId of 0 takes away the numbering its style gives
+        it (17.9).
+    */
+    constant text NO_NUMBERING_IDENTIFIER = "0"
+
+    /*
+        The name of Word's built-in Title style, in lowercase.
+    */
+    constant text STYLE_NAME_TITLE = "title"
+
+    /*
+        The bookmark Word adds at the last place edited; it isn't a target
+        anyone made.
+    */
+    constant text HIDDEN_BOOKMARK = "_GoBack"
+
+    /* ----- Labels and keys made here ----- */
+
+    /*
+        Put before a note's w:id to make its label, so footnotes and
+        endnotes with the same id don't share a label.
+    */
+    constant text FOOTNOTE_LABEL_PREFIX = ""
+    constant text ENDNOTE_LABEL_PREFIX = "endnote-"
+
+    /*
+        Separates a list's numbering id from its level in the key of its
+        counter, as in 3/0.
+    */
+    constant text COUNTER_KEY_SEPARATOR = "/"
+
+    /*
+        Put before a hexadecimal color, such as FF0000, to make a document
+        color, as in CSS.
+    */
+    constant text COLOR_PREFIX = "#"
+
+    /*
+        The sign before a negative number.
+    */
+    constant text MINUS_SIGN = "-"
+
+    /*
+        Keys for problems that are reported once per file, and the messages
+        reported more than once.
+    */
+    constant text PROBLEM_TRACKED_CHANGES = "tracked"
+    constant text PROBLEM_MATH = "math"
+    constant text PROBLEM_DRAWING = "drawing"
+    constant text PROBLEM_FORMATTING = "formatting"
+    constant text TRACKED_CHANGES_MESSAGE = "Tracked changes were accepted: inserted text was kept as plain text and deleted text was left out."
+    constant text FORMATTING_MESSAGE = "Fonts, font sizes and colors were left out. SetFormattingKept(true) keeps them."
+
+    /* ----- Pictures ----- */
+
+    /*
+        Separates a file name from its extension.
+    */
+    constant text EXTENSION_SEPARATOR = "."
+
+    /*
+        Picture formats Word files may hold besides PNG, JPEG and GIF, by
+        extension and media type: BMP, TIFF, SVG, and Windows' enhanced and
+        older metafiles. Anything else is application/octet-stream, any
+        bytes (RFC 2046, 4.5.1).
+    */
+    constant text BITMAP_EXTENSION = "bmp"
+    constant text BITMAP_TYPE = "image/bmp"
+    constant text TIFF_EXTENSION = "tif"
+    constant text TIFF_LONG_EXTENSION = "tiff"
+    constant text TIFF_TYPE = "image/tiff"
+    constant text SVG_EXTENSION = "svg"
+    constant text SVG_TYPE = "image/svg+xml"
+    constant text ENHANCED_METAFILE_EXTENSION = "emf"
+    constant text ENHANCED_METAFILE_TYPE = "image/emf"
+    constant text WINDOWS_METAFILE_EXTENSION = "wmf"
+    constant text WINDOWS_METAFILE_TYPE = "image/wmf"
+    constant text UNKNOWN_BINARY_TYPE = "application/octet-stream"
+
+    /* ----- Style and font names ----- */
+
+    /*
+        Separates the names in the lists below.
+    */
+    constant text NAME_LIST_SEPARATOR = ","
+
+    /*
+        The lowercase names of paragraph styles read as block quotes: Quote,
+        Intense Quote and Block Text.
+    */
+    constant text QUOTE_STYLE_NAMES = "quote,intense quote,block text"
+
+    /*
+        The paragraph style Word gives the later paragraphs of a list item.
+    */
+    constant text LIST_PARAGRAPH_STYLE_NAME = "list paragraph"
+
+    /*
+        The lowercase names of paragraph styles read as code blocks.
+    */
+    constant text CODE_STYLE_NAMES = "source code,html preformatted,code,code block,macro text,preformatted text"
+
+    /*
+        The lowercase names of character styles read as inline code.
+    */
+    constant text CODE_CHARACTER_STYLE_NAMES = "verbatim char,html code,html typewriter,source code,code,code char,inline code"
+
+    /*
+        Common monospace font families, in lowercase; a run in one of them is
+        read as code.
+    */
+    constant text MONOSPACE_FONT_NAMES = "courier new,courier,consolas,menlo,monaco,lucida console,source code pro,fira code,fira mono,cascadia code,cascadia mono,dejavu sans mono,liberation mono,roboto mono,jetbrains mono,sf mono,andale mono,ubuntu mono"
+
+    /*
+        The lists above, split once.
+    */
+    Array<text> quoteStyleNames
+    Array<text> listParagraphStyleNames
+    Array<text> codeStyleNames
+    Array<text> codeCharacterStyleNames
+    Array<text> monospaceFontNames
+    ProblemList problems
+    HashTable<text, text> relationTargets
+    HashTable<text, boolean> relationExternal
+    HashTable<text, text> relationTypes
+    HashTable<text, MarkupNode> styles
+    text defaultParagraphStyle = ""
+    HashTable<text, MarkupNode> abstractNumbers
+    HashTable<text, MarkupNode> numberNodes
+    HashTable<text, integer> listCounters
+    HashTable<text, MarkupNode> noteNodes
+    Array<text> noteOrder
+    HashTable<text, boolean> noteSeen
+    Array<DocumentNode> pendingBlocks
+    boolean pageBreakPending = false
+    Array<text> fieldInstructions
+    Array<boolean> fieldSeparated
+    boolean formattingKept = false
+    text defaultLanguage = ""
+    text lineFeed = ""
+    text tab = ""
+    text quote = ""
+    Document document = undefined
+    WordOrigin origin = undefined
+    boolean keepingSources = false
+    boolean readingBody = false
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+        tab = tab:GetTab()
+        quote = quote:GetDoubleQuote()
+        markup:SetPrefix(word:NAMESPACE_WORDPROCESSING, word:PREFIX_WORDPROCESSING)
+        markup:SetPrefix(STRICT_WORDPROCESSING, word:PREFIX_WORDPROCESSING)
+        markup:SetPrefix(word:NAMESPACE_RELATIONSHIP_REFERENCES, word:PREFIX_RELATIONSHIP_REFERENCES)
+        markup:SetPrefix(STRICT_RELATIONSHIP_REFERENCES, word:PREFIX_RELATIONSHIP_REFERENCES)
+        markup:SetPrefix(word:NAMESPACE_DRAWING, word:PREFIX_DRAWING)
+        markup:SetPrefix(STRICT_DRAWING, word:PREFIX_DRAWING)
+        markup:SetPrefix(word:NAMESPACE_PICTURE, word:PREFIX_PICTURE)
+        markup:SetPrefix(STRICT_PICTURE, word:PREFIX_PICTURE)
+        markup:SetPrefix(word:NAMESPACE_DRAWING_PLACEMENT, word:PREFIX_DRAWING_PLACEMENT)
+        markup:SetPrefix(STRICT_DRAWING_PLACEMENT, word:PREFIX_DRAWING_PLACEMENT)
+        markup:SetPrefix(word:NAMESPACE_MATH, word:PREFIX_MATH)
+        markup:SetPrefix(STRICT_MATH, word:PREFIX_MATH)
+        markup:SetPrefix(word:NAMESPACE_MARKUP_COMPATIBILITY, word:PREFIX_MARKUP_COMPATIBILITY)
+        markup:SetPrefix(word:NAMESPACE_PACKAGE_RELATIONSHIPS, NO_PREFIX)
+        markup:SetPrefix(word:NAMESPACE_CORE_PROPERTIES, word:PREFIX_CORE_PROPERTIES)
+        markup:SetPrefix(word:NAMESPACE_DUBLIN_CORE, word:PREFIX_DUBLIN_CORE)
+        markup:SetPrefix(word:NAMESPACE_VECTOR_MARKUP, word:PREFIX_VECTOR_MARKUP)
+        markup:SetPrefix(word:NAMESPACE_OFFICE_VECTOR_MARKUP, word:PREFIX_OFFICE_VECTOR_MARKUP)
+        quoteStyleNames = QUOTE_STYLE_NAMES:Split(NAME_LIST_SEPARATOR)
+        codeStyleNames = CODE_STYLE_NAMES:Split(NAME_LIST_SEPARATOR)
+        codeCharacterStyleNames = CODE_CHARACTER_STYLE_NAMES:Split(NAME_LIST_SEPARATOR)
+        monospaceFontNames = MONOSPACE_FONT_NAMES:Split(NAME_LIST_SEPARATOR)
+        listParagraphStyleNames:Add(LIST_PARAGRAPH_STYLE_NAME)
+    end
+
+    /*
+        Keeps fonts, sizes and colors as StyledSpan nodes when true. They are
+        left out by default.
+
+        Attribute: Parameter keep True to keep them.
+    */
+    action SetFormattingKept(boolean keep)
+        formattingKept = keep
+    end
+
+    /*
+        Returns whether fonts, sizes and colors are kept as StyledSpan nodes when a file is read. This is false by default.
+
+        Attribute: Returns True if formatting is kept.
+        Attribute: Example
+        use Libraries.Data.Formats.WordDocument.WordDocumentReader
+
+        WordDocumentReader reader
+        reader:SetFormattingKept(true)
+        output reader:IsFormattingKept()
+    */
+    action IsFormattingKept returns boolean
+        return formattingKept
+    end
+
+    /*
+        Returns the problems found by the last Read, such as pictures with
+        no description or parts that were left out.
+
+        Attribute: Returns The problems.
+    */
+    action GetProblems returns Array<DocumentProblem>
+        return problems:GetProblems()
+    end
+
+    /*
+        Reads a Word file.
+
+        Attribute: Parameter file The .docx file.
+        Attribute: Returns The document. If the file can't be read, it is empty and GetProblems says why.
+    */
+    action Read(File file) returns Document
+        Reset()
+        if not zip:Read(file)
+            problems:AddSerious("The file couldn't be read as a Word file: " + zip:GetProblem())
+            return document
+        end
+        ReadPackage()
+        return document
+    end
+
+    /*
+        Reads a Word file's bytes.
+
+        Attribute: Parameter bytes The bytes of a .docx file.
+        Attribute: Returns The document.
+    */
+    action Read(ByteArray bytes) returns Document
+        Reset()
+        if not zip:Read(bytes)
+            problems:AddSerious("The bytes couldn't be read as a Word file: " + zip:GetProblem())
+            return document
+        end
+        ReadPackage()
+        return document
+    end
+
+    /*
+        Clears everything kept from the last file, so a new file starts with
+        an empty document, no styles, no numbering, no notes and no
+        problems.
+    */
+    private action Reset
+        Document fresh
+        document = fresh
+        /*
+            A new archive for each file, since the document's origin keeps it.
+        */
+        ZipArchiveReader freshArchive
+        zip = freshArchive
+        origin = undefined
+        keepingSources = false
+        readingBody = false
+        problems:Empty()
+        styles:Empty()
+        defaultParagraphStyle = ""
+        abstractNumbers:Empty()
+        numberNodes:Empty()
+        listCounters:Empty()
+        noteNodes:Empty()
+        noteOrder:Empty()
+        noteSeen:Empty()
+        pendingBlocks:Empty()
+        fieldInstructions:Empty()
+        fieldSeparated:Empty()
+        defaultLanguage = ""
+    end
+
+    /* ----- The package ----- */
+
+    /*
+        Reads the file's parts in order. It finds the main document and its
+        styles, numbering, footnotes and endnotes through the relationships,
+        reads the body into the document, then adds the notes that were
+        referred to and the document's properties. Comments, headers and
+        footers are left out, and this is added to the problems.
+    */
+    private action ReadPackage
+        LoadRelationships("")
+        text mainPart = FindRelationship(word:PART_SEPARATOR + word:RELATION_TYPE_OFFICE_DOCUMENT, word:PART_DOCUMENT)
+        text propertiesPart = FindRelationship(word:PART_SEPARATOR + word:RELATION_TYPE_CORE_PROPERTIES, word:PART_CORE_PROPERTIES)
+        LoadRelationships(mainPart)
+        text stylesPart = FindRelationship(word:PART_SEPARATOR + word:RELATION_TYPE_STYLES, word:PART_STYLES)
+        text numberingPart = FindRelationship(word:PART_SEPARATOR + word:RELATION_TYPE_NUMBERING, word:PART_NUMBERING)
+        text footnotesPart = FindRelationship(word:PART_SEPARATOR + word:RELATION_TYPE_FOOTNOTES, word:PART_FOOTNOTES)
+        text endnotesPart = FindRelationship(word:PART_SEPARATOR + word:RELATION_TYPE_ENDNOTES, PART_ENDNOTES)
+        text commentsPart = FindRelationship(word:PART_SEPARATOR + RELATION_TYPE_COMMENTS, NO_PART)
+
+        ReadStyles(stylesPart)
+        ReadNumbering(numberingPart)
+        ReadNotes(footnotesPart, word:ELEMENT_FOOTNOTE, FOOTNOTE_LABEL_PREFIX)
+        ReadNotes(endnotesPart, ELEMENT_ENDNOTE, ENDNOTE_LABEL_PREFIX)
+        if not commentsPart:IsEmpty() and zip:HasEntry(commentsPart)
+            problems:Add("The file's comments were left out.")
+        end
+        if not FindRelationship(word:PART_SEPARATOR + RELATION_TYPE_HEADER, NO_PART):IsEmpty() or not FindRelationship(word:PART_SEPARATOR + RELATION_TYPE_FOOTER, NO_PART):IsEmpty()
+            problems:Add("The file's headers and footers were left out.")
+        end
+
+        MarkupNode root = ReadPart(mainPart)
+        if root = undefined
+            problems:AddSerious("The file has no main document part.")
+            return now
+        end
+        WordOrigin gathered
+        if gathered:Gather(zip, markup, mainPart, root, stylesPart)
+            origin = gathered
+            keepingSources = true
+            document:SetOrigin(gathered)
+            document:SetSourceFormat(constants:SOURCE_WORD)
+        end
+
+        MarkupNode body = root:GetChild(word:ELEMENT_BODY)
+        if body not= undefined
+            BlockGatherer gatherer
+            gatherer:SetTarget(document)
+            readingBody = true
+            ReadBlocks(body, gatherer)
+            readingBody = false
+            gatherer:End()
+        end
+
+        ReadNoteDefinitions(footnotesPart, endnotesPart)
+        ReadProperties(propertiesPart)
+        if document:GetLanguage():IsEmpty() and not defaultLanguage:IsEmpty()
+            document:SetLanguage(defaultLanguage)
+        end
+        document:SetTitleFromHeading()
+    end
+
+    /*
+        Reads a part of the zip archive as XML. A part that can't be read is
+        added to the problems.
+
+        Attribute: Parameter partName The part, such as word/document.xml.
+        Attribute: Returns The part's root element, or undefined if the part
+        is missing or can't be read.
+    */
+    private action ReadPart(text partName) returns MarkupNode
+        if partName:IsEmpty() or not zip:HasEntry(partName)
+            return undefined
+        end
+        MarkupNode root = markup:Read(zip:GetText(partName))
+        if root = undefined
+            problems:Add("The part " + partName + " couldn't be read: " + markup:GetProblem())
+        end
+        return root
+    end
+
+    /*
+        Loads the relationships of a part; "" loads the package's own.
+
+        Attribute: Parameter partName The part whose relationships are
+        loaded, such as word/document.xml.
+    */
+    private action LoadRelationships(text partName)
+        relationTargets:Empty()
+        relationExternal:Empty()
+        relationTypes:Empty()
+        text folder = paths:FolderOf(partName)
+        text relationsPart = paths:RelationsOf(partName)
+        MarkupNode root = ReadPart(relationsPart)
+        if root = undefined
+            return now
+        end
+        Array<MarkupNode> relations = root:GetChildren(word:RELATIONSHIP_ELEMENT)
+        integer i = 0
+        repeat while i < relations:GetSize()
+            MarkupNode relation = relations:Get(i)
+            text identifier = relation:GetAttribute(word:RELATIONSHIP_IDENTIFIER)
+            text target = relation:GetAttribute(word:RELATIONSHIP_TARGET)
+            boolean external = (relation:GetAttribute(word:RELATIONSHIP_TARGET_MODE) = word:RELATIONSHIP_EXTERNAL)
+            if not external
+                target = paths:ResolvePath(folder, target)
+            end
+            relationTargets:Set(identifier, target)
+            relationExternal:Set(identifier, external)
+            relationTypes:Set(identifier, relation:GetAttribute(word:RELATIONSHIP_TYPE))
+            i = i + 1
+        end
+    end
+
+    /*
+        The target of the first relationship whose type ends with the suffix.
+
+        Attribute: Parameter typeSuffix The end of the relationship type,
+        such as /styles.
+        Attribute: Parameter fallback The part to use if no relationship has
+        that type.
+        Attribute: Returns The target part, or the fallback.
+    */
+    private action FindRelationship(text typeSuffix, text fallback) returns text
+        Array<text> identifiers = relationTypes:CopyToKeyArray()
+        integer i = 0
+        repeat while i < identifiers:GetSize()
+            text identifier = identifiers:Get(i)
+            if relationTypes:GetValue(identifier):EndsWith(typeSuffix)
+                return relationTargets:GetValue(identifier)
+            end
+            i = i + 1
+        end
+        return fallback
+    end
+
+    /*
+        Reads the title, author, description and language from the core
+        properties part (docProps/core.xml). The subject is used as the
+        description if there is no description.
+
+        Attribute: Parameter partName The core properties part.
+    */
+    private action ReadProperties(text partName)
+        MarkupNode root = ReadPart(partName)
+        if root = undefined
+            return now
+        end
+        document:SetTitle(ChildText(root, word:ELEMENT_CORE_TITLE))
+        document:SetAuthor(ChildText(root, word:ELEMENT_CORE_CREATOR))
+        text description = ChildText(root, word:ELEMENT_CORE_DESCRIPTION)
+        if description:IsEmpty()
+            description = ChildText(root, ELEMENT_CORE_SUBJECT)
+        end
+        document:SetDocumentDescription(description)
+        document:SetLanguage(ChildText(root, word:ELEMENT_CORE_LANGUAGE))
+    end
+
+    /*
+        Returns the trimmed text of a node's first child with a name.
+
+        Attribute: Parameter node The node.
+        Attribute: Parameter childName The child's name, such as dc:title.
+        Attribute: Returns The text, or "" if there is no such child.
+    */
+    private action ChildText(MarkupNode node, text childName) returns text
+        MarkupNode child = node:GetChild(childName)
+        if child = undefined
+            return ""
+        end
+        text value = child:GetText()
+        return value:Trim()
+    end
+
+    /* ----- Styles and numbering ----- */
+
+    /*
+        Reads the styles part (word/styles.xml). Each w:style element is
+        kept by its identifier, the default paragraph style is noted, and
+        the document's default language is read from the run defaults.
+
+        Attribute: Parameter partName The styles part.
+    */
+    private action ReadStyles(text partName)
+        MarkupNode root = ReadPart(partName)
+        if root = undefined
+            return now
+        end
+        Array<MarkupNode> all = root:GetChildren(word:ELEMENT_STYLE)
+        integer i = 0
+        repeat while i < all:GetSize()
+            MarkupNode style = all:Get(i)
+            text identifier = style:GetAttribute(word:ATTRIBUTE_STYLE_IDENTIFIER)
+            styles:Set(identifier, style)
+            if style:GetAttribute(word:ATTRIBUTE_TYPE) = word:VALUE_PARAGRAPH and IsTrue(style:GetAttribute(word:ATTRIBUTE_DEFAULT))
+                defaultParagraphStyle = identifier
+            end
+            i = i + 1
+        end
+        MarkupNode defaults = root:GetChild(word:ELEMENT_DOCUMENT_DEFAULTS)
+        if defaults not= undefined
+            MarkupNode runDefaults = defaults:GetChild(word:ELEMENT_RUN_PROPERTIES_DEFAULT)
+            if runDefaults not= undefined
+                MarkupNode properties = runDefaults:GetChild(word:ELEMENT_RUN_PROPERTIES)
+                if properties not= undefined and properties:HasChild(word:ELEMENT_LANGUAGE)
+                    defaultLanguage = properties:GetChild(word:ELEMENT_LANGUAGE):GetAttribute(word:ATTRIBUTE_VALUE)
+                end
+            end
+        end
+    end
+
+    /*
+        Returns whether an XML attribute value means true.
+
+        Attribute: Parameter value The value.
+        Attribute: Returns True for 1, true or on.
+    */
+    private action IsTrue(text value) returns boolean
+        return value = TRUE_DIGIT or value = TRUE_WORD or value = TRUE_ON
+    end
+
+    /*
+        The lowercase names of a style and the styles it is based on.
+
+        Attribute: Parameter styleIdentifier The style's w:styleId.
+        Attribute: Returns The names, the style's own first. If none are
+        found, the lowercase identifier.
+    */
+    private action StyleNames(text styleIdentifier) returns Array<text>
+        Array<text> names
+        text current = styleIdentifier
+        integer guard = 0
+        repeat while not current:IsEmpty() and styles:HasKey(current) and guard < STYLE_CHAIN_LIMIT
+            MarkupNode style = styles:GetValue(current)
+            MarkupNode nameNode = style:GetChild(word:ELEMENT_STYLE_NAME)
+            if nameNode not= undefined
+                text styleName = nameNode:GetAttribute(word:ATTRIBUTE_VALUE)
+                names:Add(styleName:ToLowerCase())
+            end
+            MarkupNode basedOn = style:GetChild(word:ELEMENT_BASED_ON)
+            if basedOn = undefined
+                current = ""
+            else
+                current = basedOn:GetAttribute(word:ATTRIBUTE_VALUE)
+            end
+            guard = guard + 1
+        end
+        if names:IsEmpty()
+            names:Add(styleIdentifier:ToLowerCase())
+        end
+        return names
+    end
+
+    /*
+        Returns the heading level of a paragraph style, from its name or the
+        names of the styles it is based on. The title style is level 1, and
+        heading 7 to heading 9 become level 6.
+
+        Attribute: Parameter styleIdentifier The paragraph style's
+        identifier.
+        Attribute: Returns The level, or 0 if the style isn't a heading.
+    */
+    private action HeadingLevel(text styleIdentifier) returns integer
+        Array<text> names = StyleNames(styleIdentifier)
+        integer i = 0
+        repeat while i < names:GetSize()
+            text styleName = names:Get(i)
+            if styleName = STYLE_NAME_TITLE
+                return TITLE_LEVEL
+            end
+            integer prefix = HEADING_STYLE_PREFIX:GetSize()
+            if styleName:StartsWith(HEADING_STYLE_PREFIX) and styleName:GetSize() = prefix + 1
+                integer level = ParseWhole(styleName:GetSubtext(prefix))
+                if level >= constants:MINIMUM_HEADING_LEVEL and level <= WORD_HEADING_LEVELS
+                    if level > constants:MAXIMUM_HEADING_LEVEL
+                        return constants:MAXIMUM_HEADING_LEVEL
+                    end
+                    return level
+                end
+            end
+            i = i + 1
+        end
+        return NO_HEADING
+    end
+
+    /*
+        Returns whether a style or one it is based on has one of the names.
+
+        Attribute: Parameter styleIdentifier The style's identifier.
+        Attribute: Parameter wanted The lowercase names to find.
+        Attribute: Returns True if one of the names is found.
+    */
+    private action HasStyleName(text styleIdentifier, Array<text> wanted) returns boolean
+        Array<text> names = StyleNames(styleIdentifier)
+        integer i = 0
+        repeat while i < names:GetSize()
+            if wanted:Has(names:Get(i))
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        Returns whether a paragraph style is a block quote style: Quote,
+        Intense Quote or Block Text.
+
+        Attribute: Parameter styleIdentifier The style's identifier.
+        Attribute: Returns True for a quote style.
+    */
+    private action IsQuoteStyle(text styleIdentifier) returns boolean
+        return HasStyleName(styleIdentifier, quoteStyleNames)
+    end
+
+    /*
+        Returns whether a paragraph style is List Paragraph, which Word
+        gives to the later paragraphs of a list item.
+
+        Attribute: Parameter styleIdentifier The style's identifier.
+        Attribute: Returns True for List Paragraph.
+    */
+    private action IsListParagraphStyle(text styleIdentifier) returns boolean
+        return HasStyleName(styleIdentifier, listParagraphStyleNames)
+    end
+
+    /*
+        Returns whether a paragraph style is one used for code, such as
+        Source Code or HTML Preformatted.
+
+        Attribute: Parameter styleIdentifier The style's identifier.
+        Attribute: Returns True for a code style.
+    */
+    private action IsCodeStyle(text styleIdentifier) returns boolean
+        return HasStyleName(styleIdentifier, codeStyleNames)
+    end
+
+    /*
+        Returns whether a character style is one used for code, such as
+        Verbatim Char or HTML Code.
+
+        Attribute: Parameter styleIdentifier The style's identifier.
+        Attribute: Returns True for a code style.
+    */
+    private action IsCodeCharacterStyle(text styleIdentifier) returns boolean
+        return HasStyleName(styleIdentifier, codeCharacterStyleNames)
+    end
+
+    /*
+        Returns whether a font family is one of a list of common monospace
+        fonts, such as Courier New or Consolas.
+
+        Attribute: Parameter family The font family.
+        Attribute: Returns True for a monospace font.
+    */
+    private action IsMonospaceFont(text family) returns boolean
+        return monospaceFontNames:Has(family:ToLowerCase())
+    end
+
+    /*
+        Reads the numbering part (word/numbering.xml). A numbering
+        definition (w:abstractNum) says how each level of a list is numbered
+        or bulleted; a numbering instance (w:num) is what a paragraph refers
+        to, and it points to a definition. Both are kept by their
+        identifiers.
+
+        Attribute: Parameter partName The numbering part.
+    */
+    private action ReadNumbering(text partName)
+        MarkupNode root = ReadPart(partName)
+        if root = undefined
+            return now
+        end
+        Array<MarkupNode> abstracts = root:GetChildren(word:ELEMENT_ABSTRACT_NUMBERING)
+        integer i = 0
+        repeat while i < abstracts:GetSize()
+            MarkupNode abstract = abstracts:Get(i)
+            abstractNumbers:Set(abstract:GetAttribute(word:ELEMENT_ABSTRACT_NUMBERING_IDENTIFIER), abstract)
+            i = i + 1
+        end
+        Array<MarkupNode> numbers = root:GetChildren(word:ELEMENT_NUMBERING_INSTANCE)
+        i = 0
+        repeat while i < numbers:GetSize()
+            MarkupNode numbering = numbers:Get(i)
+            numberNodes:Set(numbering:GetAttribute(word:ELEMENT_NUMBERING_IDENTIFIER), numbering)
+            i = i + 1
+        end
+    end
+
+    /*
+        The w:lvl of a numbering at a level, or undefined.
+
+        Attribute: Parameter numberingIdentifier The numbering instance's
+        w:numId.
+        Attribute: Parameter level The level, from 0.
+        Attribute: Returns The level's element, or undefined.
+    */
+    private action FindLevel(text numberingIdentifier, integer level) returns MarkupNode
+        if not numberNodes:HasKey(numberingIdentifier)
+            return undefined
+        end
+        MarkupNode numbering = numberNodes:GetValue(numberingIdentifier)
+        MarkupNode abstractReference = numbering:GetChild(word:ELEMENT_ABSTRACT_NUMBERING_IDENTIFIER)
+        if abstractReference = undefined
+            return undefined
+        end
+        text abstractIdentifier = abstractReference:GetAttribute(word:ATTRIBUTE_VALUE)
+        if not abstractNumbers:HasKey(abstractIdentifier)
+            return undefined
+        end
+        MarkupNode abstract = abstractNumbers:GetValue(abstractIdentifier)
+        Array<MarkupNode> levels = abstract:GetChildren(word:ELEMENT_LEVEL)
+        integer i = 0
+        repeat while i < levels:GetSize()
+            MarkupNode candidate = levels:Get(i)
+            if ParseWhole(candidate:GetAttribute(word:ELEMENT_LIST_LEVEL)) = level
+                return candidate
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Returns whether a list level is numbered rather than bulleted. A
+        level with no number format counts as numbered.
+
+        Attribute: Parameter levelNode The w:lvl element, or undefined.
+        Attribute: Returns True if the level is numbered; false for bullets,
+        no marker, or no level.
+    */
+    private action IsOrderedLevel(MarkupNode levelNode) returns boolean
+        if levelNode = undefined
+            return false
+        end
+        MarkupNode format = levelNode:GetChild(word:ELEMENT_NUMBER_FORMAT)
+        if format = undefined
+            return true
+        end
+        text value = format:GetAttribute(word:ATTRIBUTE_VALUE)
+        return value not= word:VALUE_BULLET and value not= VALUE_NONE
+    end
+
+    /*
+        Returns the first number of a list level. A start override on the
+        numbering instance comes first, then the level's own start, then 1.
+
+        Attribute: Parameter numberingIdentifier The numbering instance's
+        w:numId.
+        Attribute: Parameter level The level, from 0.
+        Attribute: Parameter levelNode The w:lvl element, or undefined.
+        Attribute: Returns The first number.
+    */
+    private action LevelStart(text numberingIdentifier, integer level, MarkupNode levelNode) returns integer
+        if numberNodes:HasKey(numberingIdentifier)
+            MarkupNode numbering = numberNodes:GetValue(numberingIdentifier)
+            Array<MarkupNode> overrides = numbering:GetChildren(word:ELEMENT_LEVEL_OVERRIDE)
+            integer i = 0
+            repeat while i < overrides:GetSize()
+                MarkupNode override = overrides:Get(i)
+                if ParseWhole(override:GetAttribute(word:ELEMENT_LIST_LEVEL)) = level and override:HasChild(word:ELEMENT_START_OVERRIDE)
+                    return ParseWhole(override:GetChild(word:ELEMENT_START_OVERRIDE):GetAttribute(word:ATTRIBUTE_VALUE))
+                end
+                i = i + 1
+            end
+        end
+        if levelNode not= undefined and levelNode:HasChild(word:ELEMENT_START)
+            return ParseWhole(levelNode:GetChild(word:ELEMENT_START):GetAttribute(word:ATTRIBUTE_VALUE))
+        end
+        return DEFAULT_LIST_START
+    end
+
+    /*
+        Reads a whole number, with an optional minus sign, stopping at the
+        first character that isn't a digit.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The number, or 0 for empty text.
+    */
+    private action ParseWhole(text value) returns integer
+        if value:IsEmpty()
+            return 0
+        end
+        integer sign = 1
+        integer i = 0
+        if value:StartsWith(MINUS_SIGN)
+            sign = -1
+            i = MINUS_SIGN:GetSize()
+        end
+        integer result = 0
+        repeat while i < value:GetSize()
+            integer code = value:GetUnicodeInteger(i)
+            if not characters:IsDigit(code)
+                return sign * result
+            end
+            result = result * binaryConstants:DECIMAL_BASE + characters:GetDigitValue(code)
+            i = i + 1
+        end
+        return sign * result
+    end
+
+    /* ----- Notes ----- */
+
+    /*
+        Keeps the footnotes or endnotes of a notes part by their labels.
+        Separator notes, which have a w:type other than normal, are skipped.
+        Their contents are read later, by ReadNoteDefinitions, only if the
+        document refers to them.
+
+        Attribute: Parameter partName The notes part, such as
+        word/footnotes.xml.
+        Attribute: Parameter elementName The note element, w:footnote or
+        w:endnote.
+        Attribute: Parameter labelPrefix Put before each note's identifier
+        to make its label, so footnotes and endnotes don't share labels.
+    */
+    private action ReadNotes(text partName, text elementName, text labelPrefix)
+        MarkupNode root = ReadPart(partName)
+        if root = undefined
+            return now
+        end
+        Array<MarkupNode> notes = root:GetChildren(elementName)
+        integer i = 0
+        repeat while i < notes:GetSize()
+            MarkupNode note = notes:Get(i)
+            text noteType = note:GetAttribute(word:ATTRIBUTE_TYPE)
+            if noteType:IsEmpty() or noteType = VALUE_NORMAL_NOTE
+                noteNodes:Set(labelPrefix + note:GetAttribute(word:ATTRIBUTE_IDENTIFIER), note)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Adds a FootnoteDefinition to the document for each note referred to,
+        in the order of their first references. Each note's relationships
+        are loaded first, so its links and pictures are found.
+
+        Attribute: Parameter footnotesPart The footnotes part.
+        Attribute: Parameter endnotesPart The endnotes part.
+    */
+    private action ReadNoteDefinitions(text footnotesPart, text endnotesPart)
+        integer i = 0
+        repeat while i < noteOrder:GetSize()
+            text label = noteOrder:Get(i)
+            if noteNodes:HasKey(label)
+                if label:StartsWith(ENDNOTE_LABEL_PREFIX)
+                    LoadRelationships(endnotesPart)
+                else
+                    LoadRelationships(footnotesPart)
+                end
+                FootnoteDefinition definition
+                definition:SetLabel(label)
+                BlockGatherer gatherer
+                gatherer:SetTarget(definition)
+                ReadBlocks(noteNodes:GetValue(label), gatherer)
+                gatherer:End()
+                definition:TrimStart()
+                document:Add(definition)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Makes a reference to a note and remembers the note, the first time,
+        so its definition is added in order.
+
+        Attribute: Parameter label The note's label.
+        Attribute: Returns The FootnoteReference.
+    */
+    private action NoteReference(text label) returns DocumentNode
+        if not noteSeen:HasKey(label)
+            noteSeen:Add(label, true)
+            noteOrder:Add(label)
+        end
+        FootnoteReference reference
+        reference:SetLabel(label)
+        return reference
+    end
+
+    /* ----- Blocks ----- */
+
+    /*
+        Reads the paragraphs and tables of a body, cell, note or text box.
+        Content controls, custom XML and alternate content are read through,
+        inserted text of tracked changes is kept and deleted text is left
+        out.
+
+        Attribute: Parameter container The element whose children are read.
+        Attribute: Parameter gatherer The gatherer that collects the blocks.
+    */
+    private action ReadBlocks(MarkupNode container, BlockGatherer gatherer)
+        integer i = 0
+        repeat while i < container:GetChildCount()
+            MarkupNode child = container:GetChild(i)
+            text childName = child:GetName()
+            if childName = word:ELEMENT_PARAGRAPH
+                ReadParagraph(child, gatherer)
+            elseif childName = word:ELEMENT_TABLE
+                Table table = ReadTable(child)
+                KeepSource(child, table)
+                gatherer:AddBlock(table)
+            elseif childName = ELEMENT_STRUCTURED_TAG
+                MarkupNode content = child:GetChild(ELEMENT_STRUCTURED_TAG_CONTENT)
+                if content not= undefined
+                    ReadBlocks(content, gatherer)
+                end
+            elseif childName = ELEMENT_INSERTION or childName = ELEMENT_MOVE_DESTINATION
+                problems:AddOnce(PROBLEM_TRACKED_CHANGES, TRACKED_CHANGES_MESSAGE)
+                ReadBlocks(child, gatherer)
+            elseif childName = ELEMENT_DELETION or childName = ELEMENT_MOVE_SOURCE
+                problems:AddOnce(PROBLEM_TRACKED_CHANGES, TRACKED_CHANGES_MESSAGE)
+            elseif childName = ELEMENT_CUSTOM_MARKUP or childName = ELEMENT_SMART_TAG
+                ReadBlocks(child, gatherer)
+            elseif childName = ELEMENT_ALTERNATE_CONTENT
+                MarkupNode fallback = child:GetChild(ELEMENT_FALLBACK)
+                if fallback not= undefined
+                    ReadBlocks(fallback, gatherer)
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Keeps the XML of a top-level block of the body, so WordDocumentWriter
+        can write it again if the block is unchanged (see WordOrigin).
+
+        Attribute: Parameter xmlNode The block's XML element.
+        Attribute: Parameter block The block made from it.
+        Attribute: Returns True if the XML was kept.
+    */
+    private action KeepSource(MarkupNode xmlNode, DocumentNode block) returns boolean
+        if not keepingSources or not readingBody or not origin:CanKeep(xmlNode)
+            return false
+        end
+        block:SetSource(xmlNode:ToMarkup(), "")
+        return true
+    end
+
+    /*
+        Drawings, such as charts, that a document can't hold.
+
+        Attribute: Parameter paragraphNode The w:p element.
+        Attribute: Returns True if the paragraph has a w:drawing, w:pict or
+        w:object.
+    */
+    private action HasDrawing(MarkupNode paragraphNode) returns boolean
+        return paragraphNode:FindDescendant(word:ELEMENT_DRAWING) not= undefined or paragraphNode:FindDescendant(ELEMENT_VECTOR_PICTURE) not= undefined or paragraphNode:FindDescendant(ELEMENT_EMBEDDED_OBJECT) not= undefined
+    end
+
+    /*
+        Returns a paragraph's style identifier, or the default paragraph
+        style if it sets none.
+
+        Attribute: Parameter properties The paragraph's w:pPr, or undefined.
+        Attribute: Returns The style identifier.
+    */
+    private action ParagraphStyle(MarkupNode properties) returns text
+        if properties not= undefined
+            MarkupNode style = properties:GetChild(word:ELEMENT_PARAGRAPH_STYLE)
+            if style not= undefined
+                return style:GetAttribute(word:ATTRIBUTE_VALUE)
+            end
+        end
+        return defaultParagraphStyle
+    end
+
+    /*
+        The w:numPr of a paragraph, from the paragraph or its style.
+
+        Attribute: Parameter properties The paragraph's w:pPr, or undefined.
+        Attribute: Parameter styleIdentifier The paragraph's style.
+        Attribute: Returns The w:numPr element, or undefined if the
+        paragraph isn't in a list.
+    */
+    private action FindNumbering(MarkupNode properties, text styleIdentifier) returns MarkupNode
+        if properties not= undefined and properties:HasChild(word:ELEMENT_NUMBERING_PROPERTIES)
+            return properties:GetChild(word:ELEMENT_NUMBERING_PROPERTIES)
+        end
+        text current = styleIdentifier
+        integer guard = 0
+        repeat while not current:IsEmpty() and styles:HasKey(current) and guard < STYLE_CHAIN_LIMIT
+            MarkupNode style = styles:GetValue(current)
+            MarkupNode styleProperties = style:GetChild(word:ELEMENT_PARAGRAPH_PROPERTIES)
+            if styleProperties not= undefined and styleProperties:HasChild(word:ELEMENT_NUMBERING_PROPERTIES)
+                return styleProperties:GetChild(word:ELEMENT_NUMBERING_PROPERTIES)
+            end
+            MarkupNode basedOn = style:GetChild(word:ELEMENT_BASED_ON)
+            if basedOn = undefined
+                current = ""
+            else
+                current = basedOn:GetAttribute(word:ATTRIBUTE_VALUE)
+            end
+            guard = guard + 1
+        end
+        return undefined
+    end
+
+    /*
+        Reads a paragraph (w:p) as a heading, a code line, a list item, a
+        divider, a later paragraph of a list item, a quote or a plain
+        paragraph, from its style, numbering and borders. Text boxes in it
+        follow as blocks of their own, and page breaks before or in it
+        become PageBreak blocks.
+
+        Attribute: Parameter paragraphNode The w:p element.
+        Attribute: Parameter gatherer The gatherer that collects the blocks.
+    */
+    private action ReadParagraph(MarkupNode paragraphNode, BlockGatherer gatherer)
+        MarkupNode properties = paragraphNode:GetChild(word:ELEMENT_PARAGRAPH_PROPERTIES)
+        text styleIdentifier = ParagraphStyle(properties)
+        boolean breakBefore = properties not= undefined and IsOn(properties:GetChild(ELEMENT_PAGE_BREAK_BEFORE))
+        if breakBefore
+            gatherer:AddBlock(MakePageBreak())
+        end
+
+        Array<TextRun> runs
+        Array<DocumentNode> boxes
+        pendingBlocks = boxes
+        pageBreakPending = false
+        RunStyle base
+        ReadInlines(paragraphNode, base, runs)
+        InlineBuilder blankCheck
+        boolean empty = blankCheck:IsBlank(runs)
+        /*
+            A paragraph with a page break is read as more than one block, so
+            its XML isn't kept.
+        */
+        boolean keepable = not breakBefore and not pageBreakPending
+        boolean kept = false
+        boolean keptInBox = false
+
+        integer level = HeadingLevel(styleIdentifier)
+        MarkupNode numbering = FindNumbering(properties, styleIdentifier)
+        text numberingIdentifier = ""
+        integer numberingLevel = 0
+        if numbering not= undefined
+            MarkupNode identifierNode = numbering:GetChild(word:ELEMENT_NUMBERING_IDENTIFIER)
+            if identifierNode not= undefined
+                numberingIdentifier = identifierNode:GetAttribute(word:ATTRIBUTE_VALUE)
+            end
+            MarkupNode levelNode = numbering:GetChild(word:ELEMENT_LIST_LEVEL)
+            if levelNode not= undefined
+                numberingLevel = ParseWhole(levelNode:GetAttribute(word:ATTRIBUTE_VALUE))
+            end
+            if numberingIdentifier = NO_NUMBERING_IDENTIFIER
+                numberingIdentifier = ""
+            end
+        end
+
+        if level > 0 and not empty
+            Heading heading
+            heading:SetLevel(level)
+            Build(runs, heading)
+            AddBookmarks(paragraphNode, heading)
+            if keepable
+                kept = KeepSource(paragraphNode, heading)
+            end
+            gatherer:AddBlock(heading)
+        elseif IsCodeStyle(styleIdentifier)
+            gatherer:AddCodeLine(RunText(runs))
+        elseif not numberingIdentifier:IsEmpty() and not empty
+            MarkupNode levelDefinition = FindLevel(numberingIdentifier, numberingLevel)
+            boolean ordered = IsOrderedLevel(levelDefinition)
+            integer start = CountListItem(numberingIdentifier, numberingLevel, levelDefinition)
+            ListItem item = gatherer:AddListItem(numberingIdentifier, numberingLevel, ordered, start)
+            Paragraph inside
+            inside:SetAlignment(ParagraphAlignment(properties))
+            Build(runs, inside)
+            AddBookmarks(paragraphNode, inside)
+            MarkTask(inside, item)
+            item:Add(inside)
+        elseif empty
+            boolean divided = false
+            if properties not= undefined and properties:HasChild(word:ELEMENT_PARAGRAPH_BORDERS)
+                MarkupNode borders = properties:GetChild(word:ELEMENT_PARAGRAPH_BORDERS)
+                if borders:HasChild(word:ELEMENT_BOTTOM_BORDER) or borders:HasChild(word:ELEMENT_TOP_BORDER)
+                    Divider divider
+                    gatherer:AddBlock(divider)
+                    divided = true
+                end
+            end
+            /*
+                A paragraph that holds only drawings keeps its XML with the
+                first block of its text boxes or, if it has none (a chart, say),
+                with an empty paragraph, so it can be written back.
+            */
+            if not divided and keepable and HasDrawing(paragraphNode)
+                if boxes:IsEmpty()
+                    Paragraph holder
+                    kept = KeepSource(paragraphNode, holder)
+                    if kept
+                        gatherer:AddBlock(holder)
+                    end
+                else
+                    kept = KeepSource(paragraphNode, boxes:Get(0))
+                    keptInBox = kept
+                end
+            end
+        elseif IsListParagraphStyle(styleIdentifier) and gatherer:HasOpenList()
+            /*
+                A later paragraph of a list item.
+            */
+            Paragraph continued
+            continued:SetAlignment(ParagraphAlignment(properties))
+            Build(runs, continued)
+            AddBookmarks(paragraphNode, continued)
+            gatherer:AddToLastItem(continued)
+        elseif IsQuoteStyle(styleIdentifier)
+            Paragraph quoted
+            quoted:SetAlignment(ParagraphAlignment(properties))
+            Build(runs, quoted)
+            AddBookmarks(paragraphNode, quoted)
+            gatherer:AddQuoteParagraph(quoted)
+        else
+            Paragraph paragraph
+            paragraph:SetAlignment(ParagraphAlignment(properties))
+            Build(runs, paragraph)
+            AddBookmarks(paragraphNode, paragraph)
+            if keepable
+                kept = KeepSource(paragraphNode, paragraph)
+            end
+            gatherer:AddBlock(paragraph)
+        end
+
+        integer i = 0
+        repeat while i < boxes:GetSize()
+            DocumentNode box = boxes:Get(i)
+            if kept and not (keptInBox and i = 0)
+                box:CoverSource()
+            end
+            gatherer:AddBlock(box)
+            i = i + 1
+        end
+        if pageBreakPending
+            gatherer:AddBlock(MakePageBreak())
+        end
+    end
+
+    /*
+        Makes a page break block.
+
+        Attribute: Returns The PageBreak.
+    */
+    private action MakePageBreak returns DocumentNode
+        PageBreak pageBreak
+        return pageBreak
+    end
+
+    /*
+        Word numbers a list on from where the same numbering left off, and
+        restarts the deeper levels when a shallower item comes.
+
+        Attribute: Parameter numberingIdentifier The numbering instance's
+        w:numId.
+        Attribute: Parameter level The item's level, from 0.
+        Attribute: Parameter levelDefinition The level's w:lvl element, or
+        undefined.
+        Attribute: Returns The item's number.
+    */
+    private action CountListItem(text numberingIdentifier, integer level, MarkupNode levelDefinition) returns integer
+        text key = numberingIdentifier + COUNTER_KEY_SEPARATOR + level
+        integer count = 0
+        if listCounters:HasKey(key)
+            count = listCounters:GetValue(key)
+        end
+        listCounters:Set(key, count + 1)
+        integer deeper = level + 1
+        repeat while deeper < wordParts:LIST_LEVELS
+            listCounters:Set(numberingIdentifier + COUNTER_KEY_SEPARATOR + deeper, 0)
+            deeper = deeper + 1
+        end
+        return LevelStart(numberingIdentifier, level, levelDefinition) + count
+    end
+
+    /*
+        Makes a list item a task if its text starts with a ballot box and a
+        space, and removes those two characters. A checked or crossed box
+        means done.
+
+        Attribute: Parameter paragraph The item's paragraph.
+        Attribute: Parameter item The list item.
+    */
+    private action MarkTask(Paragraph paragraph, ListItem item)
+        if paragraph:GetChildCount() = 0 or not (paragraph:GetChild(0) is PlainText)
+            return now
+        end
+        PlainText plain = cast(PlainText, paragraph:GetChild(0))
+        text value = plain:GetValue()
+        if value:GetSize() < TASK_MARKER_SIZE or value:GetUnicodeInteger(1) not= constants:CODE_SPACE
+            return now
+        end
+        integer box = value:GetUnicodeInteger(0)
+        if box = constants:CODE_BALLOT_BOX
+            item:SetTaskState(constants:TASK_NOT_DONE)
+        elseif box = constants:CODE_BALLOT_BOX_WITH_CHECK or box = constants:CODE_BALLOT_BOX_WITH_X
+            item:SetTaskState(constants:TASK_DONE)
+        else
+            return now
+        end
+        if value:GetSize() = TASK_MARKER_SIZE
+            paragraph:RemoveAt(0)
+        else
+            plain:SetValue(value:GetSubtext(TASK_MARKER_SIZE))
+        end
+    end
+
+    /*
+        Joins the text of runs.
+
+        Attribute: Parameter runs The runs.
+        Attribute: Returns The text.
+    */
+    private action RunText(Array<TextRun> runs) returns text
+        TextBuilder builder
+        integer i = 0
+        repeat while i < runs:GetSize()
+            builder:Append(runs:Get(i):GetValue())
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Turns runs into inline nodes added to a block.
+
+        Attribute: Parameter runs The runs.
+        Attribute: Parameter container The block that gets the inline nodes.
+    */
+    private action Build(Array<TextRun> runs, DocumentNode container)
+        InlineBuilder builder
+        builder:Build(runs, container)
+    end
+
+    /* ----- Tables ----- */
+
+    /*
+        Reads a table (w:tbl): its caption or description, its rows, header
+        rows, and cells. A cell spanning columns (w:gridSpan) gets a column
+        span, and cells merged down (w:vMerge) become one cell with a row
+        span. The XML of the blocks inside the table isn't kept on its own.
+
+        Attribute: Parameter tableNode The w:tbl element.
+        Attribute: Returns The table.
+    */
+    private action ReadTable(MarkupNode tableNode) returns Table
+        boolean outerBody = readingBody
+        readingBody = false
+        Table table
+        MarkupNode properties = tableNode:GetChild(word:ELEMENT_TABLE_PROPERTIES)
+        if properties not= undefined
+            text caption = ""
+            if properties:HasChild(word:ELEMENT_TABLE_CAPTION)
+                caption = properties:GetChild(word:ELEMENT_TABLE_CAPTION):GetAttribute(word:ATTRIBUTE_VALUE)
+            end
+            if caption:IsEmpty() and properties:HasChild(ELEMENT_TABLE_DESCRIPTION)
+                caption = properties:GetChild(ELEMENT_TABLE_DESCRIPTION):GetAttribute(word:ATTRIBUTE_VALUE)
+            end
+            table:SetCaption(caption)
+        end
+        HashTable<integer, TableCell> merges
+        Array<MarkupNode> rows = tableNode:GetChildren(word:ELEMENT_TABLE_ROW)
+        integer r = 0
+        repeat while r < rows:GetSize()
+            MarkupNode rowNode = rows:Get(r)
+            TableRow row
+            MarkupNode rowProperties = rowNode:GetChild(word:ELEMENT_TABLE_ROW_PROPERTIES)
+            integer column = 0
+            if rowProperties not= undefined
+                row:SetHeader(IsOn(rowProperties:GetChild(word:ELEMENT_TABLE_HEADER)))
+                if rowProperties:HasChild(ELEMENT_GRID_BEFORE)
+                    column = ParseWhole(rowProperties:GetChild(ELEMENT_GRID_BEFORE):GetAttribute(word:ATTRIBUTE_VALUE))
+                end
+            end
+            Array<MarkupNode> cells = rowNode:GetChildren(word:ELEMENT_TABLE_CELL)
+            integer c = 0
+            repeat while c < cells:GetSize()
+                MarkupNode cellNode = cells:Get(c)
+                MarkupNode cellProperties = cellNode:GetChild(word:ELEMENT_TABLE_CELL_PROPERTIES)
+                integer span = 1
+                text merge = ""
+                boolean merged = false
+                if cellProperties not= undefined
+                    if cellProperties:HasChild(word:ELEMENT_GRID_SPAN)
+                        span = ParseWhole(cellProperties:GetChild(word:ELEMENT_GRID_SPAN):GetAttribute(word:ATTRIBUTE_VALUE))
+                        if span < 1
+                            span = 1
+                        end
+                    end
+                    if cellProperties:HasChild(word:ELEMENT_VERTICAL_MERGE)
+                        merged = true
+                        merge = cellProperties:GetChild(word:ELEMENT_VERTICAL_MERGE):GetAttribute(word:ATTRIBUTE_VALUE)
+                    end
+                end
+                if merged and merge not= word:VALUE_RESTART and merges:HasKey(column)
+                    TableCell above = merges:GetValue(column)
+                    above:SetRowSpan(above:GetRowSpan() + 1)
+                else
+                    TableCell cell
+                    cell:SetColumnSpan(span)
+                    cell:SetRowSpan(1)
+                    cell:SetHeader(row:IsHeader())
+                    BlockGatherer gatherer
+                    gatherer:SetTarget(cell)
+                    ReadBlocks(cellNode, gatherer)
+                    gatherer:End()
+                    cell:SetAlignment(CellAlignment(cellNode))
+                    ClearCellAlignment(cell)
+                    if merged
+                        merges:Set(column, cell)
+                    elseif merges:HasKey(column)
+                        merges:RemoveKey(column)
+                    end
+                    row:Add(cell)
+                end
+                column = column + span
+                c = c + 1
+            end
+            table:Add(row)
+            r = r + 1
+        end
+        readingBody = outerBody
+        return table
+    end
+
+    /*
+        Returns a cell's alignment, from its first paragraph. Justified
+        becomes no alignment.
+
+        Attribute: Parameter cellNode The w:tc element.
+        Attribute: Returns A RichTextConstants alignment.
+    */
+    private action CellAlignment(MarkupNode cellNode) returns integer
+        MarkupNode paragraphNode = cellNode:GetChild(word:ELEMENT_PARAGRAPH)
+        if paragraphNode = undefined
+            return constants:ALIGN_NONE
+        end
+        integer alignment = ParagraphAlignment(paragraphNode:GetChild(word:ELEMENT_PARAGRAPH_PROPERTIES))
+        if alignment = constants:ALIGN_JUSTIFY
+            return constants:ALIGN_NONE
+        end
+        return alignment
+    end
+
+    /*
+        Puts the bookmarks that start in a Word paragraph on the block made
+        from it. _GoBack is the bookmark Word adds for the last place edited,
+        so it is left out.
+
+        Attribute: Parameter paragraphNode The w:p element.
+        Attribute: Parameter block The block made from it.
+    */
+    private action AddBookmarks(MarkupNode paragraphNode, DocumentNode block)
+        Array<MarkupNode> starts = paragraphNode:GetChildren(word:ELEMENT_BOOKMARK_START)
+        integer i = 0
+        repeat while i < starts:GetSize()
+            text name = starts:Get(i):GetAttribute(word:ATTRIBUTE_NAME)
+            if not name:IsEmpty() and name not= HIDDEN_BOOKMARK
+                block:AddBookmark(name)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        A cell's alignment is its first paragraph's, so the cell's
+        paragraphs don't repeat it.
+
+        Attribute: Parameter cell The cell.
+    */
+    private action ClearCellAlignment(TableCell cell)
+        integer i = 0
+        repeat while i < cell:GetChildCount()
+            DocumentNode child = cell:GetChild(i)
+            if child is Paragraph
+                Paragraph paragraph = cast(Paragraph, child)
+                if paragraph:GetAlignment() = cell:GetAlignment()
+                    paragraph:SetAlignment(constants:ALIGN_NONE)
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        A paragraph's w:jc as a RichTextConstants alignment.
+
+        Attribute: Parameter properties The paragraph's w:pPr, or undefined.
+        Attribute: Returns The alignment, or ALIGN_NONE if none is set.
+    */
+    private action ParagraphAlignment(MarkupNode properties) returns integer
+        if properties = undefined or not properties:HasChild(word:ELEMENT_JUSTIFICATION)
+            return constants:ALIGN_NONE
+        end
+        text value = properties:GetChild(word:ELEMENT_JUSTIFICATION):GetAttribute(word:ATTRIBUTE_VALUE)
+        if value = word:VALUE_CENTER
+            return constants:ALIGN_CENTER
+        elseif value = word:VALUE_RIGHT or value = VALUE_END
+            return constants:ALIGN_RIGHT
+        elseif value = word:VALUE_LEFT or value = VALUE_START
+            return constants:ALIGN_LEFT
+        elseif value = word:VALUE_JUSTIFIED or value = VALUE_DISTRIBUTE
+            return constants:ALIGN_JUSTIFY
+        end
+        return constants:ALIGN_NONE
+    end
+
+    /* ----- Inlines ----- */
+
+    /*
+        Reads the runs of a paragraph or of an element inside one.
+        Hyperlinks and HYPERLINK fields give their runs a link, tracked
+        changes are accepted, and equations are kept as plain text.
+
+        Attribute: Parameter container The element whose children are read.
+        Attribute: Parameter style The style of the text around it.
+        Attribute: Parameter runs The runs, which the text is added to.
+    */
+    private action ReadInlines(MarkupNode container, RunStyle style, Array<TextRun> runs)
+        integer i = 0
+        repeat while i < container:GetChildCount()
+            MarkupNode child = container:GetChild(i)
+            text childName = child:GetName()
+            if childName = word:ELEMENT_RUN
+                ReadRun(child, style, runs)
+            elseif childName = word:ELEMENT_HYPERLINK
+                RunStyle linked = style:Copy()
+                text address = ""
+                text relation = child:GetAttribute(word:ATTRIBUTE_RELATIONSHIP)
+                if not relation:IsEmpty() and relationTargets:HasKey(relation)
+                    address = relationTargets:GetValue(relation)
+                end
+                text anchor = child:GetAttribute(word:ATTRIBUTE_ANCHOR)
+                if not anchor:IsEmpty()
+                    address = address + word:LINK_ANCHOR_START + anchor
+                end
+                linked:SetLinkAddress(address)
+                linked:SetLinkTitle(child:GetAttribute(word:ATTRIBUTE_TOOLTIP))
+                ReadInlines(child, linked, runs)
+            elseif childName = ELEMENT_SIMPLE_FIELD
+                text address = HyperlinkAddress(child:GetAttribute(ATTRIBUTE_FIELD_INSTRUCTION))
+                if address:IsEmpty()
+                    ReadInlines(child, style, runs)
+                else
+                    RunStyle linked = style:Copy()
+                    linked:SetLinkAddress(address)
+                    ReadInlines(child, linked, runs)
+                end
+            elseif childName = ELEMENT_INSERTION or childName = ELEMENT_MOVE_DESTINATION
+                problems:AddOnce(PROBLEM_TRACKED_CHANGES, TRACKED_CHANGES_MESSAGE)
+                ReadInlines(child, style, runs)
+            elseif childName = ELEMENT_DELETION or childName = ELEMENT_MOVE_SOURCE
+                problems:AddOnce(PROBLEM_TRACKED_CHANGES, TRACKED_CHANGES_MESSAGE)
+            elseif childName = ELEMENT_SMART_TAG or childName = ELEMENT_CUSTOM_MARKUP or childName = ELEMENT_TEXT_DIRECTION or childName = ELEMENT_BIDIRECTIONAL_OVERRIDE
+                ReadInlines(child, style, runs)
+            elseif childName = ELEMENT_STRUCTURED_TAG
+                MarkupNode content = child:GetChild(ELEMENT_STRUCTURED_TAG_CONTENT)
+                if content not= undefined
+                    ReadInlines(content, style, runs)
+                end
+            elseif childName = ELEMENT_ALTERNATE_CONTENT
+                MarkupNode fallback = child:GetChild(ELEMENT_FALLBACK)
+                if fallback not= undefined
+                    ReadInlines(fallback, style, runs)
+                end
+            elseif childName = ELEMENT_MATH or childName = ELEMENT_MATH_PARAGRAPH
+                problems:AddOnce(PROBLEM_MATH, "Equations were kept as plain text, since documents don't hold equations yet.")
+                AddTextRun(runs, child:GetText(), style)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Reads a run (w:r): its text, tabs, breaks, symbols, pictures, text
+        boxes, note references and field codes. Field codes are tracked, so
+        text inside a HYPERLINK field becomes a link.
+
+        Attribute: Parameter runNode The w:r element.
+        Attribute: Parameter outer The style of the text around it.
+        Attribute: Parameter runs The runs, which the text is added to.
+    */
+    private action ReadRun(MarkupNode runNode, RunStyle outer, Array<TextRun> runs)
+        RunStyle style = RunStyleOf(runNode:GetChild(word:ELEMENT_RUN_PROPERTIES), outer)
+        text fieldLink = CurrentFieldLink()
+        if not fieldLink:IsEmpty() and not style:IsLink()
+            style:SetLinkAddress(fieldLink)
+        end
+        integer i = 0
+        repeat while i < runNode:GetChildCount()
+            MarkupNode child = runNode:GetChild(i)
+            text childName = child:GetName()
+            if childName = word:ELEMENT_TEXT
+                AddTextRun(runs, child:GetText(), style)
+            elseif childName = word:ELEMENT_TAB or childName = ELEMENT_POSITIONAL_TAB
+                AddTextRun(runs, tab, style)
+            elseif childName = word:ELEMENT_BREAK
+                text breakType = child:GetAttribute(word:ATTRIBUTE_TYPE)
+                if breakType = word:VALUE_PAGE or breakType = VALUE_COLUMN
+                    pageBreakPending = (breakType = word:VALUE_PAGE) or pageBreakPending
+                else
+                    LineBreak lineBreak
+                    AddNodeRun(runs, lineBreak, style)
+                end
+            elseif childName = ELEMENT_CARRIAGE_RETURN
+                LineBreak lineBreak
+                AddNodeRun(runs, lineBreak, style)
+            elseif childName = ELEMENT_NON_BREAKING_HYPHEN
+                AddTextRun(runs, HYPHEN_TEXT, style)
+            elseif childName = ELEMENT_SYMBOL
+                integer code = ParseHexadecimal(child:GetAttribute(ATTRIBUTE_SYMBOL_CHARACTER))
+                /*
+                    Symbol fonts put their characters at F000 and above.
+                */
+                if code >= SYMBOL_FONT_START
+                    code = code - SYMBOL_FONT_START
+                end
+                if code > 0
+                    AddTextRun(runs, tab:GetUnicodeValue(code), style)
+                end
+            elseif childName = word:ELEMENT_DRAWING
+                ReadDrawing(child, style, runs)
+            elseif childName = ELEMENT_VECTOR_PICTURE or childName = ELEMENT_EMBEDDED_OBJECT
+                ReadPicture(child, style, runs)
+            elseif childName = word:ELEMENT_FOOTNOTE_REFERENCE
+                AddNodeRun(runs, NoteReference(child:GetAttribute(word:ATTRIBUTE_IDENTIFIER)), style)
+            elseif childName = word:ELEMENT_ENDNOTE_REFERENCE
+                AddNodeRun(runs, NoteReference(ENDNOTE_LABEL_PREFIX + child:GetAttribute(word:ATTRIBUTE_IDENTIFIER)), style)
+            elseif childName = ELEMENT_FIELD_CHARACTER
+                text charType = child:GetAttribute(ATTRIBUTE_FIELD_CHARACTER_TYPE)
+                if charType = FIELD_BEGIN
+                    fieldInstructions:Add("")
+                    fieldSeparated:Add(false)
+                elseif charType = FIELD_SEPARATE and not fieldSeparated:IsEmpty()
+                    fieldSeparated:Set(fieldSeparated:GetSize() - 1, true)
+                elseif charType = FIELD_END and not fieldInstructions:IsEmpty()
+                    fieldInstructions:RemoveAt(fieldInstructions:GetSize() - 1)
+                    fieldSeparated:RemoveAt(fieldSeparated:GetSize() - 1)
+                end
+                fieldLink = CurrentFieldLink()
+                style:SetLinkAddress(fieldLink)
+                if fieldLink:IsEmpty()
+                    style:SetLinkAddress(outer:GetLinkAddress())
+                end
+            elseif childName = ELEMENT_FIELD_INSTRUCTION_TEXT
+                if not fieldInstructions:IsEmpty()
+                    integer last = fieldInstructions:GetSize() - 1
+                    fieldInstructions:Set(last, fieldInstructions:Get(last) + child:GetText())
+                end
+            elseif childName = ELEMENT_ALTERNATE_CONTENT
+                MarkupNode fallback = child:GetChild(ELEMENT_FALLBACK)
+                if fallback not= undefined
+                    MarkupNode wrapper
+                    wrapper:SetName(word:ELEMENT_RUN)
+                    integer k = 0
+                    repeat while k < fallback:GetChildCount()
+                        wrapper:Add(fallback:GetChild(k))
+                        k = k + 1
+                    end
+                    ReadRun(wrapper, outer, runs)
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        The address of the innermost hyperlink field whose result is being read.
+
+        Attribute: Returns The address, or "" if no hyperlink field is being
+        read.
+    */
+    private action CurrentFieldLink returns text
+        integer i = fieldInstructions:GetSize() - 1
+        repeat while i >= 0
+            if fieldSeparated:Get(i)
+                text address = HyperlinkAddress(fieldInstructions:Get(i))
+                if not address:IsEmpty()
+                    return address
+                end
+            end
+            i = i - 1
+        end
+        return ""
+    end
+
+    /*
+        Reads HYPERLINK "address" or HYPERLINK \l "anchor".
+
+        Attribute: Parameter instruction The field's instruction.
+        Attribute: Returns The address, with # before an anchor, or "" if it
+        isn't a hyperlink field.
+    */
+    private action HyperlinkAddress(text instruction) returns text
+        text trimmed = instruction:Trim()
+        if not trimmed:StartsWith(HYPERLINK_FIELD)
+            return ""
+        end
+        boolean anchor = trimmed:Contains(ANCHOR_SWITCH)
+        integer first = trimmed:IndexOf(quote)
+        if first < 0
+            return ""
+        end
+        integer second = trimmed:IndexOf(quote, first + quote:GetSize())
+        if second < 0
+            return ""
+        end
+        text address = trimmed:GetSubtext(first + quote:GetSize(), second)
+        if anchor and trimmed:IndexOf(ANCHOR_SWITCH) < first
+            return word:LINK_ANCHOR_START + address
+        end
+        return address
+    end
+
+    /*
+        Hexadecimal digits, or 0 if there are none or one isn't a digit.
+
+        Attribute: Parameter value The hexadecimal digits.
+        Attribute: Returns The number.
+    */
+    private action ParseHexadecimal(text value) returns integer
+        integer result = characters:ParseDigits(value, binaryConstants:HEXADECIMAL_BASE)
+        if result < 0
+            return 0
+        end
+        return result
+    end
+
+    /*
+        Returns whether a toggle property, such as w:b, is on. It is on
+        unless its w:val is 0, false, off or none.
+
+        Attribute: Parameter toggle The property's element, or undefined.
+        Attribute: Returns True if it is on; false if it is missing or off.
+    */
+    private action IsOn(MarkupNode toggle) returns boolean
+        if toggle = undefined
+            return false
+        end
+        text value = toggle:GetAttribute(word:ATTRIBUTE_VALUE)
+        return not (value = FALSE_DIGIT or value = FALSE_WORD or value = FALSE_OFF or value = VALUE_NONE)
+    end
+
+    /*
+        Returns the style of a run, from the style around it, the run's
+        character style and its own properties.
+
+        Attribute: Parameter properties The run's w:rPr, or undefined.
+        Attribute: Parameter outer The style of the text around it.
+        Attribute: Returns A new style.
+    */
+    private action RunStyleOf(MarkupNode properties, RunStyle outer) returns RunStyle
+        RunStyle style = outer:Copy()
+        if properties = undefined
+            return style
+        end
+        MarkupNode characterStyle = properties:GetChild(word:ELEMENT_RUN_STYLE)
+        if characterStyle not= undefined
+            text styleIdentifier = characterStyle:GetAttribute(word:ATTRIBUTE_VALUE)
+            ApplyCharacterStyle(styleIdentifier, style)
+            if IsCodeCharacterStyle(styleIdentifier)
+                style:SetCode(true)
+            end
+        end
+        ApplyDirect(properties, style)
+        return style
+    end
+
+    /*
+        A character style's bold, italic, strikethrough and raised or lowered
+        text. Its colors and underlines, such as a link style's, are looks
+        and are left out.
+
+        Attribute: Parameter styleIdentifier The character style's
+        identifier.
+        Attribute: Parameter style The run's style, which is changed.
+    */
+    private action ApplyCharacterStyle(text styleIdentifier, RunStyle style)
+        Array<MarkupNode> chain
+        text current = styleIdentifier
+        integer guard = 0
+        repeat while not current:IsEmpty() and styles:HasKey(current) and guard < STYLE_CHAIN_LIMIT
+            MarkupNode node = styles:GetValue(current)
+            chain:Add(node)
+            MarkupNode basedOn = node:GetChild(word:ELEMENT_BASED_ON)
+            if basedOn = undefined
+                current = ""
+            else
+                current = basedOn:GetAttribute(word:ATTRIBUTE_VALUE)
+            end
+            guard = guard + 1
+        end
+        integer i = chain:GetSize() - 1
+        repeat while i >= 0
+            MarkupNode properties = chain:Get(i):GetChild(word:ELEMENT_RUN_PROPERTIES)
+            if properties not= undefined
+                ApplyToggles(properties, style)
+                ApplyVerticalAlignment(properties, style)
+                ApplyFont(properties, style, false)
+            end
+            i = i - 1
+        end
+    end
+
+    /*
+        Bold, italic and strike-through, which a style and a run's own
+        properties both turn on or off.
+
+        Attribute: Parameter properties The w:rPr element.
+        Attribute: Parameter style The run's style, which is changed.
+    */
+    private action ApplyToggles(MarkupNode properties, RunStyle style)
+        if properties:HasChild(word:ELEMENT_BOLD)
+            style:SetStrong(IsOn(properties:GetChild(word:ELEMENT_BOLD)))
+        end
+        if properties:HasChild(word:ELEMENT_ITALIC)
+            style:SetEmphasis(IsOn(properties:GetChild(word:ELEMENT_ITALIC)))
+        end
+        if properties:HasChild(word:ELEMENT_STRIKETHROUGH)
+            style:SetStrikeThrough(IsOn(properties:GetChild(word:ELEMENT_STRIKETHROUGH)))
+        end
+    end
+
+    /*
+        Applies a run's own properties: bold, italic, underline,
+        strikethrough, highlight, raised or lowered text, code fonts and a
+        language other than the document's. Font sizes and colors are kept
+        only when formatting is kept.
+
+        Attribute: Parameter properties The run's w:rPr.
+        Attribute: Parameter style The run's style, which is changed.
+    */
+    private action ApplyDirect(MarkupNode properties, RunStyle style)
+        ApplyToggles(properties, style)
+        if properties:HasChild(word:ELEMENT_UNDERLINE) and not style:IsLink()
+            style:SetUnderline(IsOn(properties:GetChild(word:ELEMENT_UNDERLINE)))
+        end
+        if properties:HasChild(ELEMENT_DOUBLE_STRIKETHROUGH) and IsOn(properties:GetChild(ELEMENT_DOUBLE_STRIKETHROUGH))
+            style:SetStrikeThrough(true)
+        end
+        if properties:HasChild(word:ELEMENT_HIGHLIGHT)
+            /*
+                Word's highlight names; yellow is the model's usual highlight.
+            */
+            text highlightName = properties:GetChild(word:ELEMENT_HIGHLIGHT):GetAttribute(word:ATTRIBUTE_VALUE)
+            style:SetHighlight(highlightName not= VALUE_NONE)
+            if highlightName = word:VALUE_YELLOW or highlightName = VALUE_NONE
+                style:SetHighlightColor("")
+            else
+                style:SetHighlightColor(highlightName)
+            end
+        end
+        ApplyVerticalAlignment(properties, style)
+        ApplyFont(properties, style, formattingKept)
+        if properties:HasChild(word:ELEMENT_LANGUAGE)
+            text language = properties:GetChild(word:ELEMENT_LANGUAGE):GetAttribute(word:ATTRIBUTE_VALUE)
+            if not language:IsEmpty() and language not= defaultLanguage and language not= document:GetLanguage()
+                style:SetLanguage(language)
+            end
+        end
+        if not formattingKept and (properties:HasChild(word:ELEMENT_FONT_SIZE) or properties:HasChild(word:ELEMENT_COLOR) or properties:HasChild(word:ELEMENT_SHADING))
+            problems:AddOnce(PROBLEM_FORMATTING, FORMATTING_MESSAGE)
+        end
+        if formattingKept and not style:IsLink()
+            if properties:HasChild(word:ELEMENT_FONT_SIZE)
+                integer halfPoints = ParseWhole(properties:GetChild(word:ELEMENT_FONT_SIZE):GetAttribute(word:ATTRIBUTE_VALUE))
+                if halfPoints > 0
+                    style:SetFontSize(cast(number, halfPoints) / word:HALF_POINTS_PER_POINT)
+                end
+            end
+            if properties:HasChild(word:ELEMENT_COLOR)
+                text color = properties:GetChild(word:ELEMENT_COLOR):GetAttribute(word:ATTRIBUTE_VALUE)
+                if not color:IsEmpty() and color not= word:VALUE_AUTOMATIC
+                    style:SetColor(COLOR_PREFIX + color)
+                end
+            end
+            if properties:HasChild(word:ELEMENT_SHADING)
+                text fill = properties:GetChild(word:ELEMENT_SHADING):GetAttribute(word:ATTRIBUTE_FILL)
+                if not fill:IsEmpty() and fill not= word:VALUE_AUTOMATIC
+                    style:SetBackgroundColor(COLOR_PREFIX + fill)
+                end
+            end
+        end
+    end
+
+    /*
+        Applies superscript or subscript from w:vertAlign.
+
+        Attribute: Parameter properties The w:rPr element.
+        Attribute: Parameter style The run's style, which is changed.
+    */
+    private action ApplyVerticalAlignment(MarkupNode properties, RunStyle style)
+        if properties:HasChild(word:ELEMENT_VERTICAL_ALIGNMENT)
+            text value = properties:GetChild(word:ELEMENT_VERTICAL_ALIGNMENT):GetAttribute(word:ATTRIBUTE_VALUE)
+            style:SetSuperscript(value = word:VALUE_SUPERSCRIPT)
+            style:SetSubscript(value = word:VALUE_SUBSCRIPT)
+        end
+    end
+
+    /*
+        A monospace font makes code. Other fonts are kept only when asked.
+
+        Attribute: Parameter properties The w:rPr element.
+        Attribute: Parameter style The run's style, which is changed.
+        Attribute: Parameter keepFamily True to keep a font family that
+        isn't monospace.
+    */
+    private action ApplyFont(MarkupNode properties, RunStyle style, boolean keepFamily)
+        MarkupNode fonts = properties:GetChild(word:ELEMENT_RUN_FONTS)
+        if fonts = undefined
+            return now
+        end
+        text family = fonts:GetAttribute(word:ATTRIBUTE_ASCII_FONT)
+        if family:IsEmpty()
+            family = fonts:GetAttribute(word:ATTRIBUTE_HIGH_ANSI_FONT)
+        end
+        if family:IsEmpty()
+            return now
+        end
+        if IsMonospaceFont(family)
+            style:SetCode(true)
+        elseif keepFamily
+            style:SetFontFamily(family)
+        else
+            problems:AddOnce(PROBLEM_FORMATTING, FORMATTING_MESSAGE)
+        end
+    end
+
+    /*
+        Adds text to the runs, joining it to the last run if that run is
+        text with the same style.
+
+        Attribute: Parameter runs The runs.
+        Attribute: Parameter value The text.
+        Attribute: Parameter style The text's style.
+    */
+    private action AddTextRun(Array<TextRun> runs, text value, RunStyle style)
+        if value:IsEmpty()
+            return now
+        end
+        if not runs:IsEmpty()
+            TextRun last = runs:Get(runs:GetSize() - 1)
+            if last:IsText() and last:GetStyle():IsSameAs(style)
+                last:SetValue(last:GetValue() + value)
+                return now
+            end
+        end
+        TextRun run
+        run:SetValue(value)
+        run:SetStyle(style:Copy())
+        runs:Add(run)
+    end
+
+    /*
+        Adds a run that holds a note reference, line break, picture or other
+        node.
+
+        Attribute: Parameter runs The runs.
+        Attribute: Parameter node The node.
+        Attribute: Parameter style The node's style.
+    */
+    private action AddNodeRun(Array<TextRun> runs, DocumentNode node, RunStyle style)
+        TextRun run
+        RunStyle copy = style:Copy()
+        /*
+            A note's mark is raised by Word's style; the reference itself
+            isn't superscript text.
+        */
+        if node is FootnoteReference
+            copy:SetSuperscript(false)
+            FootnoteReference reference = cast(FootnoteReference, node)
+            run:SetFootnoteReference(reference)
+        elseif node is LineBreak
+            LineBreak lineBreak = cast(LineBreak, node)
+            run:SetLineBreak(lineBreak)
+        elseif node is Image
+            Image picture = cast(Image, node)
+            run:SetPicture(picture)
+        else
+            run:SetNode(node)
+        end
+        run:SetStyle(copy)
+        runs:Add(run)
+    end
+
+    /* ----- Pictures and text boxes ----- */
+
+    /*
+        Reads a w:drawing: a text box, or a picture with its description,
+        title and size. Drawings with no picture, such as charts and shapes,
+        are left out.
+
+        Attribute: Parameter drawing The w:drawing element.
+        Attribute: Parameter style The style of the text around it.
+        Attribute: Parameter runs The runs, which the picture is added to.
+    */
+    private action ReadDrawing(MarkupNode drawing, RunStyle style, Array<TextRun> runs)
+        MarkupNode box = drawing:FindDescendant(ELEMENT_TEXT_BOX_CONTENT)
+        if box not= undefined
+            ReadTextBox(box)
+            return now
+        end
+        MarkupNode frame = drawing:GetChild(word:ELEMENT_INLINE)
+        if frame = undefined
+            frame = drawing:GetChild(ELEMENT_FLOATING)
+        end
+        if frame = undefined
+            return now
+        end
+        Image picture
+        MarkupNode properties = frame:GetChild(word:ELEMENT_DRAWING_PROPERTIES)
+        if properties not= undefined
+            text description = properties:GetAttribute(word:ATTRIBUTE_DESCRIPTION)
+            if description:IsEmpty()
+                description = properties:GetAttribute(word:ATTRIBUTE_TITLE)
+            else
+                picture:SetTitle(properties:GetAttribute(word:ATTRIBUTE_TITLE))
+            end
+            picture:SetDescription(description)
+        end
+        MarkupNode extent = frame:GetChild(word:ELEMENT_EXTENT)
+        if extent not= undefined
+            picture:SetWidth(cast(number, ParseWhole(extent:GetAttribute(word:ATTRIBUTE_EXTENT_WIDTH))) / word:EMUS_PER_PIXEL)
+            picture:SetHeight(cast(number, ParseWhole(extent:GetAttribute(word:ATTRIBUTE_EXTENT_HEIGHT))) / word:EMUS_PER_PIXEL)
+        end
+        MarkupNode blip = frame:FindDescendant(word:ELEMENT_BLIP)
+        if blip = undefined
+            problems:AddOnce(PROBLEM_DRAWING, "Charts, shapes and other drawings that aren't pictures were left out.")
+            return now
+        end
+        text embedded = blip:GetAttribute(word:ATTRIBUTE_EMBED)
+        text linked = blip:GetAttribute(ATTRIBUTE_LINK)
+        if not embedded:IsEmpty()
+            AttachData(picture, embedded)
+        elseif not linked:IsEmpty() and relationTargets:HasKey(linked)
+            picture:SetSource(relationTargets:GetValue(linked))
+        end
+        AddPicture(picture, style, runs)
+    end
+
+    /*
+        Reads an older VML picture (w:pict or w:object): a text box, or a
+        picture with its description.
+
+        Attribute: Parameter pict The w:pict or w:object element.
+        Attribute: Parameter style The style of the text around it.
+        Attribute: Parameter runs The runs, which the picture is added to.
+    */
+    private action ReadPicture(MarkupNode pict, RunStyle style, Array<TextRun> runs)
+        MarkupNode box = pict:FindDescendant(ELEMENT_TEXT_BOX_CONTENT)
+        if box not= undefined
+            ReadTextBox(box)
+            return now
+        end
+        MarkupNode data = pict:FindDescendant(ELEMENT_VECTOR_IMAGE_DATA)
+        if data = undefined
+            return now
+        end
+        Image picture
+        MarkupNode shape = pict:FindDescendant(ELEMENT_VECTOR_SHAPE)
+        text description = ""
+        if shape not= undefined
+            description = shape:GetAttribute(ATTRIBUTE_VECTOR_ALTERNATE_TEXT)
+        end
+        if description:IsEmpty()
+            description = data:GetAttribute(ATTRIBUTE_VECTOR_TITLE)
+        end
+        picture:SetDescription(description)
+        text relation = data:GetAttribute(word:ATTRIBUTE_RELATIONSHIP)
+        if not relation:IsEmpty()
+            AttachData(picture, relation)
+        end
+        AddPicture(picture, style, runs)
+    end
+
+    /*
+        Gives a picture its bytes from the zip archive, or its address if
+        the relationship is to an outside file. A missing picture is added
+        to the problems.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Parameter relation The relationship's identifier.
+    */
+    private action AttachData(Image picture, text relation)
+        if not relationTargets:HasKey(relation)
+            return now
+        end
+        text target = relationTargets:GetValue(relation)
+        if relationExternal:HasKey(relation) and relationExternal:GetValue(relation)
+            picture:SetSource(target)
+            return now
+        end
+        if zip:HasEntry(target)
+            picture:SetData(zip:GetBytes(target))
+            picture:SetMediaType(MediaTypeOf(target))
+        else
+            problems:Add("The picture " + target + " is missing from the file.")
+        end
+    end
+
+    /*
+        Adds a picture to the runs. A picture with no description is added
+        to the problems.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Parameter style The style of the text around it.
+        Attribute: Parameter runs The runs.
+    */
+    private action AddPicture(Image picture, RunStyle style, Array<TextRun> runs)
+        if picture:GetDescription():IsEmpty()
+            problems:Add("A picture has no description, so people who can't see it won't know what it shows.")
+        end
+        AddNodeRun(runs, picture, style)
+    end
+
+    /*
+        Returns the media type of a picture from its file extension.
+
+        Attribute: Parameter partName The picture's part.
+        Attribute: Returns The media type, such as image/png, or
+        application/octet-stream if the extension isn't known.
+    */
+    private action MediaTypeOf(text partName) returns text
+        text lower = partName:ToLowerCase()
+        if lower:EndsWith(EXTENSION_SEPARATOR + word:MEDIA_PNG_EXTENSION)
+            return word:MEDIA_PNG_TYPE
+        elseif lower:EndsWith(EXTENSION_SEPARATOR + word:MEDIA_JPG_EXTENSION) or lower:EndsWith(EXTENSION_SEPARATOR + word:MEDIA_JPEG_EXTENSION)
+            return word:MEDIA_JPEG_TYPE
+        elseif lower:EndsWith(EXTENSION_SEPARATOR + word:MEDIA_GIF_EXTENSION)
+            return word:MEDIA_GIF_TYPE
+        elseif lower:EndsWith(EXTENSION_SEPARATOR + BITMAP_EXTENSION)
+            return BITMAP_TYPE
+        elseif lower:EndsWith(EXTENSION_SEPARATOR + TIFF_EXTENSION) or lower:EndsWith(EXTENSION_SEPARATOR + TIFF_LONG_EXTENSION)
+            return TIFF_TYPE
+        elseif lower:EndsWith(EXTENSION_SEPARATOR + SVG_EXTENSION)
+            return SVG_TYPE
+        elseif lower:EndsWith(EXTENSION_SEPARATOR + ENHANCED_METAFILE_EXTENSION)
+            return ENHANCED_METAFILE_TYPE
+        elseif lower:EndsWith(EXTENSION_SEPARATOR + WINDOWS_METAFILE_EXTENSION)
+            return WINDOWS_METAFILE_TYPE
+        end
+        return UNKNOWN_BINARY_TYPE
+    end
+
+    /*
+        A text box's paragraphs come after the paragraph that holds it.
+
+        Attribute: Parameter content The w:txbxContent element.
+    */
+    private action ReadTextBox(MarkupNode content)
+        boolean outerBody = readingBody
+        readingBody = false
+        Array<DocumentNode> outerBlocks = pendingBlocks
+        boolean outerBreak = pageBreakPending
+        BlockQuote holder
+        BlockGatherer gatherer
+        gatherer:SetTarget(holder)
+        ReadBlocks(content, gatherer)
+        gatherer:End()
+        pendingBlocks = outerBlocks
+        pageBreakPending = outerBreak
+        readingBody = outerBody
+        repeat while holder:GetChildCount() > 0
+            pendingBlocks:Add(holder:RemoveAt(0))
+        end
+    end
+end

@@ -1,0 +1,99 @@
+package Libraries.Data.Compression
+
+use Libraries.Containers.Integer32BitArray
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Containers.ByteArray
+use Libraries.Compute.BitwiseOperations
+
+/*
+    CyclicRedundancyCheck computes a checksum: a 32-bit number worked out
+    from every byte of some data, which zip files and PNG pictures store
+    with the data. A reader works it out again from the bytes it read; if
+    the two numbers differ, the data was damaged or cut short. Changing even
+    one bit of the data changes the checksum.
+
+    The kind of checksum is a cyclic redundancy check, usually called a
+    CRC. It treats the data as one very long binary number and keeps the
+    remainder of dividing it by a fixed 33-bit number, called the
+    polynomial, in arithmetic where adding is exclusive or, so there are no
+    carries. The remainder is 32 bits long, which is what the 32 in CRC-32
+    means. "Cyclic" comes from the codes the method was first studied for;
+    "redundancy" means the checksum adds nothing new, only a way to check
+    what is there.
+
+    The polynomial is the one ISO 3309 and RFC 1952 (section 8) give,
+    written EDB88320 in hexadecimal with its bits reversed, since the bytes
+    are read starting with their lowest bit. Rather than dividing a bit at
+    a time, it uses a table of the remainder for each of the 256 possible
+    bytes, so it handles a whole byte at each step. The table is worked out
+    once, when the object is made.
+
+    The result is a 32-bit value. Quorum integers are signed, so half of
+    all checksums are negative; their bits are still the right ones.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Compression.CyclicRedundancyCheck
+
+    ByteArray bytes
+    bytes:SetSize(1)
+    bytes:Set(0, 97)
+    CyclicRedundancyCheck checksum
+    output checksum:Compute(bytes)
+*/
+class CyclicRedundancyCheck
+    BinaryConstants binaryConstants
+    BitwiseOperations bits
+    /*
+        The remainder for each byte value, from 0 to 255.
+    */
+    Integer32BitArray table
+
+    /*
+        EDB88320, the polynomial with its bits reversed, as a signed 32-bit
+        integer.
+    */
+    constant integer POLYNOMIAL = -306674912
+    /*
+        Every bit set. The checksum starts with every bit set and is flipped
+        at the end, as the standard asks, so leading zero bytes still count.
+    */
+    constant integer ALL_BITS = -1
+
+    on create
+        table:SetSize(binaryConstants:BYTE_VALUES)
+        integer n = 0
+        repeat while n < binaryConstants:BYTE_VALUES
+            integer value = n
+            integer k = 0
+            repeat while k < binaryConstants:BITS_PER_BYTE
+                if bits:And(value, 1) = 1
+                    value = bits:ExclusiveOr(POLYNOMIAL, bits:ShiftRightPositive(value, 1))
+                else
+                    value = bits:ShiftRightPositive(value, 1)
+                end
+                k = k + 1
+            end
+            table:Set(n, value)
+            n = n + 1
+        end
+    end
+
+    /*
+        Returns the CRC-32 of every byte in a ByteArray.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Returns The checksum.
+    */
+    action Compute(ByteArray bytes) returns integer
+        integer crc = ALL_BITS
+        integer size = bytes:GetSize()
+        integer i = 0
+        repeat while i < size
+            integer index = bits:And(bits:ExclusiveOr(crc, bytes:Get(i)), binaryConstants:BYTE_MASK)
+            crc = bits:ExclusiveOr(table:Get(index), bits:ShiftRightPositive(crc, binaryConstants:BITS_PER_BYTE))
+            i = i + 1
+        end
+        return bits:ExclusiveOr(crc, ALL_BITS)
+    end
+end

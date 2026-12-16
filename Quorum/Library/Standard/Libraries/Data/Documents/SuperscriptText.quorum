@@ -1,0 +1,58 @@
+package Libraries.Data.Documents
+
+/*
+    SuperscriptText raises its children above the line, as in an exponent.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    SuperscriptText raised
+    PlainText words
+    words:SetValue("2")
+    raised:Add(words)
+*/
+class SuperscriptText is DocumentNode
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterSuperscriptText(me)
+            WalkChildren(listener)
+        end
+        listener:ExitSuperscriptText(me)
+    end
+
+    /*
+        Returns SUPERSCRIPT_TEXT from RichTextConstants, the kind of every SuperscriptText.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:SUPERSCRIPT_TEXT
+    end
+
+    /*
+        Returns "SuperscriptText", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "SuperscriptText"
+    end
+
+    /*
+        Returns a copy of this SuperscriptText and everything inside it: a new SuperscriptText
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        SuperscriptText copy
+        CopyContentsInto(copy)
+        return copy
+    end
+end

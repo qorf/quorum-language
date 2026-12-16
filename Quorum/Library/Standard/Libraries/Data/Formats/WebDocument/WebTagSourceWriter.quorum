@@ -1,0 +1,402 @@
+package Libraries.Data.Formats.WebDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Iterator
+use Libraries.Web.Page.Attribute
+use Libraries.Web.Page.WebTag
+use Libraries.Web.Page.PlainText
+use Libraries.Web.Page.BlockQuote
+use Libraries.Web.Page.CodeBlock
+use Libraries.Web.Page.Division
+use Libraries.Web.Page.Emphasize
+use Libraries.Web.Page.Heading
+use Libraries.Web.Page.Highlight
+use Libraries.Web.Page.HorizontalRule
+use Libraries.Web.Page.Image
+use Libraries.Web.Page.Input
+use Libraries.Web.Page.LineBreak
+use Libraries.Web.Page.Link
+use Libraries.Web.Page.ListItem
+use Libraries.Web.Page.OrderedList
+use Libraries.Web.Page.Paragraph
+use Libraries.Web.Page.PreformattedText
+use Libraries.Web.Page.Section
+use Libraries.Web.Page.Span
+use Libraries.Web.Page.StrikeThrough
+use Libraries.Web.Page.StrongText
+use Libraries.Web.Page.SubscriptText
+use Libraries.Web.Page.SuperscriptText
+use Libraries.Web.Page.TableCaption
+use Libraries.Web.Page.TableData
+use Libraries.Web.Page.TableHeaderCell
+use Libraries.Web.Page.TableRow
+use Libraries.Web.Page.UnderlineText
+use Libraries.Web.Page.UnorderedList
+use Libraries.Web.Page.WebTable
+
+/*
+    WebTagSourceWriter writes the Quorum source code that builds a tree of
+    web tags: a variable for each tag, its attributes, its text and its
+    nested tags, in the order the tags hold them. Running that code makes
+    the same tags, so they write the same HTML.
+
+    It knows the tag classes WebBlockWriter and WebInlineWriter make, the
+    ones a document's blocks become. A tag of any other class is left out,
+    with a comment in the code saying so, and GetProblems lists it.
+
+    It also writes Quorum text literals (see Literal). A Quorum literal
+    can't hold a double quote or a line break, so those are joined in from
+    the fields dq, lf and cr, which the class the code goes in must have;
+    UsesDoubleQuote, UsesLineFeed and UsesCarriageReturn say which.
+    QuorumPageSourceWriter uses this class for the blocks a page includes
+    as tags.
+
+    Attribute: Example
+    use Libraries.Data.Formats.WebDocument.WebTagSourceWriter
+    use Libraries.Web.Page.Paragraph
+    use Libraries.Containers.Array
+
+    Paragraph paragraph
+    paragraph:AddText("Hello")
+    WebTagSourceWriter writer
+    Array<text> lines
+    text name = writer:WriteTag(paragraph, lines)
+    output name
+*/
+class WebTagSourceWriter
+    /*
+        The package the standard web tag classes are in, and the separator
+        between a package and a class name.
+    */
+    constant text WEB_PAGE_PACKAGE = "Libraries.Web.Page."
+
+    /*
+        The names of the fields the generated class holds the characters a
+        Quorum literal can't hold in: a double quote, a line feed and a
+        carriage return.
+    */
+    constant text DOUBLE_QUOTE_FIELD = "dq"
+    constant text LINE_FEED_FIELD = "lf"
+    constant text CARRIAGE_RETURN_FIELD = "cr"
+
+    /*
+        What joins the pieces of a literal: a plus with a space each side.
+    */
+    constant text JOIN = " + "
+
+    /*
+        The actions the generated code calls on a tag: adding text, adding
+        an attribute, adding a nested tag, and setting a heading's level
+        (Heading:SetScale).
+    */
+    constant text ADD_TEXT = "AddText"
+    constant text ADD_ATTRIBUTE = "AddAttribute"
+    constant text ADD_NESTED_TAG = "AddNestedTag"
+    constant text SET_SCALE = "SetScale"
+
+    /*
+        Characters of the code itself: the separator of an object and its
+        action, the brackets around arguments, the comma between them, the
+        double quote around a literal, the start of a use line, and the
+        marks around a comment.
+    */
+    constant text CALL = ":"
+    constant text OPEN = "("
+    constant text CLOSE = ")"
+    constant text ARGUMENT_SEPARATOR = ", "
+    constant text USE = "use "
+    constant text COMMENT_START = "/* "
+    constant text COMMENT_END = " */"
+
+    text doubleQuote = ""
+    text lineFeed = ""
+    text carriageReturn = ""
+
+    boolean usesDoubleQuote = false
+    boolean usesLineFeed = false
+    boolean usesCarriageReturn = false
+
+    /*
+        How many variables have been named, so each new one gets the next
+        number, and the full names of the classes the code uses.
+    */
+    integer variableCount = 0
+    HashTable<text, boolean> usedClasses
+    Array<text> uses
+    Array<text> problems
+
+    on create
+        doubleQuote = doubleQuote:GetDoubleQuote()
+        lineFeed = lineFeed:GetLineFeed()
+        carriageReturn = carriageReturn:GetCarriageReturn()
+    end
+
+    /*
+        Writes the code that builds a tag and everything nested in it, and
+        returns the name of the variable that holds the tag. Each line is
+        added to lines without indentation.
+
+        Attribute: Parameter tag The tag.
+        Attribute: Parameter lines The lines of code to add to.
+        Attribute: Returns The variable's name, or an empty text if the
+        tag's class isn't known.
+    */
+    action WriteTag(WebTag tag, Array<text> lines) returns text
+        text className = ClassName(tag)
+        if className:IsEmpty()
+            problems:Add("A web tag of a class this writer doesn't know was left out.")
+            lines:Add(COMMENT_START + "A web tag of an unknown class was left out here." + COMMENT_END)
+            return ""
+        end
+        Use(WEB_PAGE_PACKAGE + className)
+        variableCount = variableCount + 1
+        text name = className:GetSubtext(0, 1):ToLowerCase() + className:GetSubtext(1) + variableCount
+        lines:Add(className + " " + name)
+        if tag is Heading
+            Heading heading = cast(Heading, tag)
+            lines:Add(name + CALL + SET_SCALE + OPEN + heading:GetScale() + CLOSE)
+        end
+        Iterator<Attribute> attributes = tag:GetIterator()
+        repeat while attributes:HasNext()
+            Attribute attribute = attributes:Next()
+            lines:Add(name + CALL + ADD_ATTRIBUTE + OPEN + Literal(attribute:GetName()) + ARGUMENT_SEPARATOR + Literal(attribute:GetValue()) + CLOSE)
+        end
+        integer i = 0
+        repeat while i < tag:GetNumberOfNestedTags()
+            WebTag child = tag:GetTag(i)
+            if child is PlainText
+                lines:Add(name + CALL + ADD_TEXT + OPEN + Literal(child:Generate()) + CLOSE)
+            else
+                text childName = WriteTag(child, lines)
+                if not childName:IsEmpty()
+                    lines:Add(name + CALL + ADD_NESTED_TAG + OPEN + childName + CLOSE)
+                end
+            end
+            i = i + 1
+        end
+        return name
+    end
+
+    /*
+        Returns a value as a Quorum text literal: the value in double
+        quotes, with each double quote, line feed or carriage return in it
+        joined in from the fields dq, lf and cr, such as "Say " + dq + "hi"
+        + dq for the words Say "hi".
+
+        Attribute: Parameter value The value.
+        Attribute: Returns The literal, as Quorum code.
+    */
+    action Literal(text value) returns text
+        text result = ""
+        text piece = ""
+        integer i = 0
+        repeat while i < value:GetSize()
+            text character = value:GetCharacter(i)
+            text field = ""
+            if character = doubleQuote
+                field = DOUBLE_QUOTE_FIELD
+                usesDoubleQuote = true
+            elseif character = lineFeed
+                field = LINE_FEED_FIELD
+                usesLineFeed = true
+            elseif character = carriageReturn
+                field = CARRIAGE_RETURN_FIELD
+                usesCarriageReturn = true
+            end
+            if field:IsEmpty()
+                piece = piece + character
+            else
+                result = Joined(Joined(result, Quoted(piece)), field)
+                piece = ""
+            end
+            i = i + 1
+        end
+        result = Joined(result, Quoted(piece))
+        if result:IsEmpty()
+            return Quoted("")
+        end
+        return result
+    end
+
+    /*
+        Returns whether any literal written so far needed the dq field.
+
+        Attribute: Returns True if the code uses dq.
+    */
+    action UsesDoubleQuote returns boolean
+        return usesDoubleQuote
+    end
+
+    /*
+        Returns whether any literal written so far needed the lf field.
+
+        Attribute: Returns True if the code uses lf.
+    */
+    action UsesLineFeed returns boolean
+        return usesLineFeed
+    end
+
+    /*
+        Returns whether any literal written so far needed the cr field.
+
+        Attribute: Returns True if the code uses cr.
+    */
+    action UsesCarriageReturn returns boolean
+        return usesCarriageReturn
+    end
+
+    /*
+        Adds a class to the ones the code uses, once, so its use line is
+        written.
+
+        Attribute: Parameter fullName The class's full name, such as
+        Libraries.Web.Page.Division.
+    */
+    action Use(text fullName)
+        if not usedClasses:HasKey(fullName)
+            usedClasses:Add(fullName, true)
+            uses:Add(fullName)
+        end
+    end
+
+    /*
+        Returns the use lines for every class the code uses, in the order
+        they were first used.
+
+        Attribute: Returns The use lines, such as use
+        Libraries.Web.Page.Division.
+    */
+    action GetUseLines returns Array<text>
+        Array<text> result
+        integer i = 0
+        repeat while i < uses:GetSize()
+            result:Add(USE + uses:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns the problems found so far, such as tags of unknown classes.
+
+        Attribute: Returns The problems.
+    */
+    action GetProblems returns Array<text>
+        return problems
+    end
+
+    /*
+        Forgets the variables, classes, fields and problems of earlier code,
+        to start a new class.
+    */
+    action Empty
+        variableCount = 0
+        usedClasses:Empty()
+        uses:Empty()
+        problems:Empty()
+        usesDoubleQuote = false
+        usesLineFeed = false
+        usesCarriageReturn = false
+    end
+
+    /*
+        Returns a piece of text in double quotes, or an empty text for an
+        empty piece, so a literal doesn't hold "" between its fields.
+
+        Attribute: Parameter piece The piece, holding no double quote or
+        line break.
+        Attribute: Returns The quoted piece, or an empty text.
+    */
+    private action Quoted(text piece) returns text
+        if piece:IsEmpty()
+            return ""
+        end
+        return doubleQuote + piece + doubleQuote
+    end
+
+    /*
+        Joins two parts of a literal with a plus, leaving out either part if
+        it is empty.
+
+        Attribute: Parameter first The first part.
+        Attribute: Parameter second The second part.
+        Attribute: Returns The joined parts.
+    */
+    private action Joined(text first, text second) returns text
+        if first:IsEmpty()
+            return second
+        elseif second:IsEmpty()
+            return first
+        end
+        return first + JOIN + second
+    end
+
+    /*
+        Returns the name of a tag's class, among the classes the document
+        writers make, or an empty text for any other class.
+
+        Attribute: Parameter tag The tag.
+        Attribute: Returns The class's name, such as Division.
+    */
+    private action ClassName(WebTag tag) returns text
+        if tag is Paragraph
+            return "Paragraph"
+        elseif tag is Division
+            return "Division"
+        elseif tag is Span
+            return "Span"
+        elseif tag is Heading
+            return "Heading"
+        elseif tag is Section
+            return "Section"
+        elseif tag is BlockQuote
+            return "BlockQuote"
+        elseif tag is PreformattedText
+            return "PreformattedText"
+        elseif tag is CodeBlock
+            return "CodeBlock"
+        elseif tag is HorizontalRule
+            return "HorizontalRule"
+        elseif tag is LineBreak
+            return "LineBreak"
+        elseif tag is Link
+            return "Link"
+        elseif tag is Image
+            return "Image"
+        elseif tag is Input
+            return "Input"
+        elseif tag is UnorderedList
+            return "UnorderedList"
+        elseif tag is OrderedList
+            return "OrderedList"
+        elseif tag is ListItem
+            return "ListItem"
+        elseif tag is WebTable
+            return "WebTable"
+        elseif tag is TableCaption
+            return "TableCaption"
+        elseif tag is TableRow
+            return "TableRow"
+        elseif tag is TableHeaderCell
+            return "TableHeaderCell"
+        elseif tag is TableData
+            return "TableData"
+        elseif tag is StrongText
+            return "StrongText"
+        elseif tag is Emphasize
+            return "Emphasize"
+        elseif tag is StrikeThrough
+            return "StrikeThrough"
+        elseif tag is UnderlineText
+            return "UnderlineText"
+        elseif tag is SuperscriptText
+            return "SuperscriptText"
+        elseif tag is SubscriptText
+            return "SubscriptText"
+        elseif tag is Highlight
+            return "Highlight"
+        end
+        return ""
+    end
+end

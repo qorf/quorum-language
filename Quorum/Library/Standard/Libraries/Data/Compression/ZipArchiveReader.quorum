@@ -1,0 +1,324 @@
+package Libraries.Data.Compression
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Containers.HashTable
+use Libraries.System.File
+use Libraries.System.BinaryFileReader
+use Libraries.Data.Formats.TextEncoding
+
+/*
+    ZipArchiveReader reads a zip file and returns any file inside it as
+    bytes or as text. Unlike ZipReader, which reads only text entries, it
+    reads binary entries too, such as pictures. It is written in Quorum and
+    reads entries that are stored or compressed with deflate, the two
+    methods nearly every zip file uses.
+
+    Word (.docx) and Pages (.pages) documents are zip files.
+
+    If a file isn't a zip file or is damaged, Read returns false, and
+    GetProblem says why.
+
+    Attribute: Example
+    use Libraries.Data.Compression.ZipArchiveReader
+    use Libraries.System.File
+
+    File file
+    file:SetPath("Story.docx")
+    ZipArchiveReader reader
+    if reader:Read(file)
+        output reader:GetText("word/document.xml")
+    end
+*/
+class ZipArchiveReader
+    /*
+        The whole zip file, as read by the last Read; undefined before.
+    */
+    ByteArray data = undefined
+    /*
+        Every entry the central directory lists, in the order it lists them.
+    */
+    Array<ZipArchiveEntry> entries
+    /*
+        The same entries by name, such as "word/document.xml", for Has,
+        GetBytes and GetText to find one without searching the list.
+    */
+    HashTable<text, ZipArchiveEntry> entriesByName
+    /*
+        Turns entry names and text entries from UTF-8 bytes into text.
+    */
+    TextEncoding encoding
+    /*
+        Reads the 2- and 4-byte numbers in the file's records, least
+        significant byte first, as zip files store them.
+    */
+    /*
+        Why the last Read failed or the last entry couldn't be read, or an
+        empty text; GetProblem returns it.
+    */
+    text problem = ""
+
+    /*
+        The layout of a zip file, from PKWARE's APPNOTE.TXT, section 4.3.
+        Each record starts with a signature: P, K and two numbers.
+    */
+    constant integer END_SIGNATURE = 101010256
+    constant integer CENTRAL_SIGNATURE = 33639248
+    constant integer LOCAL_SIGNATURE = 67324752
+    constant integer SIGNATURE_FIRST_BYTE = 80
+
+    /*
+        The end of central directory record (section 4.3.16), found by
+        searching back from the end, past a comment of up to 65,535 bytes.
+    */
+    constant integer END_RECORD_SIZE = 22
+    constant integer LARGEST_COMMENT = 65535
+    constant integer END_ENTRY_COUNT = 10
+    constant integer END_DIRECTORY_OFFSET = 16
+
+    /*
+        A central directory header (section 4.3.12).
+    */
+    constant integer CENTRAL_HEADER_SIZE = 46
+    constant integer CENTRAL_METHOD = 10
+    constant integer CENTRAL_CHECK_VALUE = 16
+    constant integer CENTRAL_COMPRESSED_SIZE = 20
+    constant integer CENTRAL_SIZE = 24
+    constant integer CENTRAL_NAME_LENGTH = 28
+    constant integer CENTRAL_EXTRA_LENGTH = 30
+    constant integer CENTRAL_COMMENT_LENGTH = 32
+    constant integer CENTRAL_HEADER_OFFSET = 42
+
+    /*
+        A local file header (section 4.3.7), just before the entry's data.
+    */
+    constant integer LOCAL_HEADER_SIZE = 30
+    constant integer LOCAL_NAME_LENGTH = 26
+    constant integer LOCAL_EXTRA_LENGTH = 28
+
+    /*
+        Reads a zip file from disk.
+
+        Attribute: Parameter file The zip file.
+        Attribute: Returns True if the file was read as a zip file.
+    */
+    action Read(File file) returns boolean
+        if not file:Exists()
+            problem = "The file " + file:GetPath() + " does not exist."
+            return false
+        end
+        BinaryFileReader reader
+        reader:OpenForRead(file)
+        ByteArray bytes = reader:ReadBytes()
+        return Read(bytes)
+    end
+
+    /*
+        Reads a zip file that is already in memory.
+
+        Attribute: Parameter bytes The zip file's bytes.
+        Attribute: Returns True if the bytes were read as a zip file.
+    */
+    action Read(ByteArray bytes) returns boolean
+        data = bytes
+        entries:Empty()
+        entriesByName:Empty()
+        problem = ""
+        if bytes = undefined
+            problem = "There are no bytes to read."
+            return false
+        end
+
+        integer endRecord = FindEndRecord()
+        if endRecord < 0
+            problem = "This is not a zip file: it has no end record."
+            return false
+        end
+
+        integer count = ReadShort(endRecord + END_ENTRY_COUNT)
+        integer position = data:GetLittleEndian32(endRecord + END_DIRECTORY_OFFSET)
+        integer i = 0
+        repeat while i < count
+            if position < 0 or position + CENTRAL_HEADER_SIZE > data:GetSize() or data:GetLittleEndian32(position) not= CENTRAL_SIGNATURE
+                problem = "The zip file's list of entries is damaged."
+                return false
+            end
+            ZipArchiveEntry entry
+            entry:SetMethod(ReadShort(position + CENTRAL_METHOD))
+            entry:SetCheckValue(data:GetLittleEndian32(position + CENTRAL_CHECK_VALUE))
+            entry:SetCompressedSize(data:GetLittleEndian32(position + CENTRAL_COMPRESSED_SIZE))
+            entry:SetSize(data:GetLittleEndian32(position + CENTRAL_SIZE))
+            integer nameLength = ReadShort(position + CENTRAL_NAME_LENGTH)
+            integer extraLength = ReadShort(position + CENTRAL_EXTRA_LENGTH)
+            integer commentLength = ReadShort(position + CENTRAL_COMMENT_LENGTH)
+            entry:SetHeaderOffset(data:GetLittleEndian32(position + CENTRAL_HEADER_OFFSET))
+            integer nameStart = position + CENTRAL_HEADER_SIZE
+            entry:SetName(encoding:FromUtf8(data, nameStart, nameStart + nameLength))
+            entries:Add(entry)
+            entriesByName:Set(entry:GetName(), entry)
+            position = position + CENTRAL_HEADER_SIZE + nameLength + extraLength + commentLength
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        Returns why the last Read failed, or an empty text if it didn't.
+
+        Attribute: Returns The reason.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Returns every entry in the zip file, in the order the file lists
+        them.
+
+        Attribute: Returns The entries.
+    */
+    action GetEntries returns Array<ZipArchiveEntry>
+        return entries
+    end
+
+    /*
+        Returns the names of every entry, in the order the file lists them.
+
+        Attribute: Returns The names.
+    */
+    action GetEntryNames returns Array<text>
+        Array<text> names
+        integer i = 0
+        repeat while i < entries:GetSize()
+            ZipArchiveEntry entry = entries:Get(i)
+            names:Add(entry:GetName())
+            i = i + 1
+        end
+        return names
+    end
+
+    /*
+        Returns true if the zip file has an entry with the given name.
+
+        Attribute: Parameter name The entry's full name, such as "word/document.xml".
+        Attribute: Returns Whether the entry exists.
+    */
+    action HasEntry(text name) returns boolean
+        return entriesByName:HasKey(name)
+    end
+
+    /*
+        Returns the entry with the given name, or undefined if there is
+        none.
+
+        Attribute: Parameter name The entry's full name.
+        Attribute: Returns The entry.
+    */
+    action GetEntry(text name) returns ZipArchiveEntry
+        if not entriesByName:HasKey(name)
+            return undefined
+        end
+        return entriesByName:GetValue(name)
+    end
+
+    /*
+        Returns the bytes of the entry with the given name, or undefined if
+        there is no such entry or it can't be read. GetProblem says why.
+
+        Attribute: Parameter name The entry's full name.
+        Attribute: Returns The entry's bytes.
+    */
+    action GetBytes(text name) returns ByteArray
+        ZipArchiveEntry entry = GetEntry(name)
+        if entry = undefined
+            problem = "The zip file has no entry named " + name + "."
+            return undefined
+        end
+        return GetBytes(entry)
+    end
+
+    /*
+        Returns the bytes of an entry, or undefined if it can't be read.
+
+        Attribute: Parameter entry The entry, from GetEntries or GetEntry.
+        Attribute: Returns The entry's bytes.
+    */
+    action GetBytes(ZipArchiveEntry entry) returns ByteArray
+        integer header = entry:GetHeaderOffset()
+        if header < 0 or header + LOCAL_HEADER_SIZE > data:GetSize() or data:GetLittleEndian32(header) not= LOCAL_SIGNATURE
+            problem = "The entry " + entry:GetName() + " is damaged."
+            return undefined
+        end
+        integer start = header + LOCAL_HEADER_SIZE + ReadShort(header + LOCAL_NAME_LENGTH) + ReadShort(header + LOCAL_EXTRA_LENGTH)
+        integer length = entry:GetCompressedSize()
+        if start + length > data:GetSize()
+            problem = "The entry " + entry:GetName() + " is cut off."
+            return undefined
+        end
+
+        if entry:GetMethod() = entry:STORED
+            if length = 0
+                ByteArray empty
+                return empty
+            end
+            return data:GetSubArray(start, start + length)
+        elseif entry:GetMethod() = entry:DEFLATED
+            ZipEntryDecompressor decompressor
+            ByteArray result = decompressor:Decompress(data, start, length, entry:GetSize())
+            if result = undefined
+                problem = "The entry " + entry:GetName() + " could not be decompressed: " + decompressor:GetProblem()
+            end
+            return result
+        end
+        problem = "The entry " + entry:GetName() + " uses compression method " + entry:GetMethod() + ", which can't be read."
+        return undefined
+    end
+
+    /*
+        Returns the entry with the given name as text, reading its bytes as
+        UTF-8. Returns undefined if the entry can't be read.
+
+        Attribute: Parameter name The entry's full name.
+        Attribute: Returns The entry's text.
+    */
+    action GetText(text name) returns text
+        ByteArray bytes = GetBytes(name)
+        if bytes = undefined
+            return undefined
+        end
+        return encoding:FromUtf8(bytes, 0, bytes:GetSize())
+    end
+
+    /*
+        Finds the end of central directory record by searching back from the
+        end of the data, one byte at a time, for its signature. The search
+        stops once it has gone past the longest comment a zip file can hold.
+
+        Attribute: Returns Where the record begins, or -1 if it isn't found.
+    */
+    private action FindEndRecord returns integer
+        integer size = data:GetSize()
+        integer position = size - END_RECORD_SIZE
+        integer lowest = size - END_RECORD_SIZE - LARGEST_COMMENT
+        if lowest < 0
+            lowest = 0
+        end
+        repeat while position >= lowest
+            if data:GetUnsigned(position) = SIGNATURE_FIRST_BYTE and data:GetLittleEndian32(position) = END_SIGNATURE
+                return position
+            end
+            position = position - 1
+        end
+        return -1
+    end
+
+    /*
+        Reads 2 bytes of the zip file as a number, lowest byte first.
+
+        Attribute: Parameter position Where the 2 bytes begin.
+        Attribute: Returns The number, from 0 to 65535.
+    */
+    private action ReadShort(integer position) returns integer
+        return data:GetLittleEndian16(position)
+    end
+end

@@ -1,0 +1,56 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Game.Graphics.Fonts.FontFileReader
+
+/*
+    FontFileChooser says which font file draws text in a style, so a
+    FontFileTextMeasurer can measure it from the file's own tables. A PDF
+    writer's font set chooses the fonts it embeds; the rich text box
+    chooses the fonts it draws with.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Support.FontFileChooser
+    use Libraries.Interface.Controls.Support.TextLayoutFont
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.System.File
+
+    class OneFontChooser is FontFileChooser
+        FontFileReader reader
+
+        on create
+            File file
+            file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+            boolean ok = reader:Read(file)
+        end
+
+        action GetFontFile(TextLayoutFont style) returns FontFileReader
+            return reader
+        end
+
+        action GetFontFileFor(integer code, TextLayoutFont style) returns FontFileReader
+            return reader
+        end
+    end
+*/
+class FontFileChooser
+    /*
+        Returns the font file for a style, whose ascent and descent are the
+        style's.
+
+        Attribute: Parameter style The style, from the layout.
+        Attribute: Returns A reader that has read the font, or undefined if
+        there is none.
+    */
+    blueprint action GetFontFile(TextLayoutFont style) returns FontFileReader
+
+    /*
+        Returns the font file that draws a character in a style, which may
+        be a fallback font when the style's font has no glyph for it.
+
+        Attribute: Parameter code The character's Unicode code point.
+        Attribute: Parameter style The style, from the layout.
+        Attribute: Returns A reader that has read the font, or undefined if
+        no font draws the character.
+    */
+    blueprint action GetFontFileFor(integer code, TextLayoutFont style) returns FontFileReader
+end

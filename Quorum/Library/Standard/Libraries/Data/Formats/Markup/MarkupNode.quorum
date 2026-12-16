@@ -1,0 +1,372 @@
+package Libraries.Data.Formats.Markup
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Formats.Markup.XmlText
+
+/*
+    MarkupNode is one element, or one piece of text, of a markup tree read
+    by MarkupTreeReader. Element names carry the prefix the reader chose
+    for their namespace, such as w:p.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Markup.MarkupTreeReader
+    use Libraries.Data.Formats.Markup.MarkupNode
+
+    MarkupTreeReader reader
+    MarkupNode root = reader:Read("<list><item n='1'>One</item></list>")
+    MarkupNode item = root:GetChild("item")
+    text number = item:GetAttribute("n")
+*/
+class MarkupNode
+    text name = ""
+    text value = ""
+    boolean isText = false
+    HashTable<text, text> attributes
+    Array<text> attributeNames
+    Array<MarkupNode> children
+    MarkupNode parentNode = undefined
+    Array<text> namespacePrefixes
+    Array<text> namespaceAddresses
+    XmlText xml
+
+    /*
+        Keeps a namespace declaration of this element, so ToMarkup writes
+        it back. MarkupTreeReader keeps those whose prefix it didn't rename.
+
+        Attribute: Parameter prefix The prefix, or "" for the default namespace.
+        Attribute: Parameter address The namespace.
+    */
+    action AddNamespace(text prefix, text address)
+        namespacePrefixes:Add(prefix)
+        namespaceAddresses:Add(address)
+    end
+
+    /*
+        Returns the namespace declarations kept on this element, as
+        attributes each starting with a space, such as xmlns:c="...".
+
+        Attribute: Returns The declarations.
+    */
+    action GetNamespaceDeclarations returns text
+        TextBuilder builder
+        integer i = 0
+        repeat while i < namespacePrefixes:GetSize()
+            text prefix = namespacePrefixes:Get(i)
+            if prefix:IsEmpty()
+                builder:Append(xml:Attribute("xmlns", namespaceAddresses:Get(i)))
+            else
+                builder:Append(xml:Attribute("xmlns:" + prefix, namespaceAddresses:Get(i)))
+            end
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Returns the prefixes of the namespace declarations kept on this
+        element.
+
+        Attribute: Returns The prefixes.
+    */
+    action GetNamespacePrefixes returns Array<text>
+        return namespacePrefixes
+    end
+
+    /*
+        Writes this node and everything inside it as XML again, with the
+        names as read (renamed prefixes included) and the kept namespace
+        declarations.
+
+        Attribute: Returns The XML.
+    */
+    action ToMarkup returns text
+        TextBuilder builder
+        AppendMarkup(builder)
+        return builder:ToText()
+    end
+
+    /*
+        Adds this node and everything inside it, as XML, to a builder. ToMarkup
+        uses it; an element with no children is written as an empty element.
+
+        Attribute: Parameter builder The builder the XML is added to.
+    */
+    action AppendMarkup(TextBuilder builder)
+        if isText
+            builder:Append(xml:Escape(value))
+            return now
+        end
+        builder:Append("<" + name + GetNamespaceDeclarations())
+        integer i = 0
+        repeat while i < attributeNames:GetSize()
+            text attributeName = attributeNames:Get(i)
+            builder:Append(xml:Attribute(attributeName, GetAttribute(attributeName)))
+            i = i + 1
+        end
+        if children:IsEmpty()
+            builder:Append("/>")
+            return now
+        end
+        builder:Append(">")
+        i = 0
+        repeat while i < children:GetSize()
+            MarkupNode child = children:Get(i)
+            child:AppendMarkup(builder)
+            i = i + 1
+        end
+        builder:Append("</" + name + ">")
+    end
+
+    /*
+        Returns the element's name, with its namespace prefix, or "" for
+        text.
+
+        Attribute: Returns The name.
+    */
+    action GetName returns text
+        return name
+    end
+
+    /*
+        Sets the element's name, with its namespace prefix.
+
+        Attribute: Parameter newValue The name.
+    */
+    action SetName(text newValue)
+        name = newValue
+    end
+
+    /*
+        Returns true if this node is a piece of text, not an element.
+
+        Attribute: Returns True for text.
+    */
+    action IsText returns boolean
+        return isText
+    end
+
+    /*
+        Makes this node a piece of text and sets its text.
+
+        Attribute: Parameter newValue The text.
+    */
+    action SetText(text newValue)
+        isText = true
+        value = newValue
+    end
+
+    /*
+        Returns a text node's text.
+
+        Attribute: Returns The text.
+    */
+    action GetValue returns text
+        return value
+    end
+
+    /*
+        Returns an attribute's value, or "" if the element doesn't have it.
+
+        Attribute: Parameter attributeName The attribute's name, with its prefix.
+        Attribute: Returns The value.
+    */
+    action GetAttribute(text attributeName) returns text
+        if attributes:HasKey(attributeName)
+            return attributes:GetValue(attributeName)
+        end
+        return ""
+    end
+
+    /*
+        Returns true if the element has the attribute.
+
+        Attribute: Parameter attributeName The attribute's name, with its prefix.
+        Attribute: Returns Whether the attribute is there.
+    */
+    action HasAttribute(text attributeName) returns boolean
+        return attributes:HasKey(attributeName)
+    end
+
+    /*
+        Sets an attribute's value. A new attribute goes after the ones already
+        set; an existing one keeps its place.
+
+        Attribute: Parameter attributeName The attribute's name, with its prefix.
+        Attribute: Parameter attributeValue The value.
+    */
+    action SetAttribute(text attributeName, text attributeValue)
+        if not attributes:HasKey(attributeName)
+            attributeNames:Add(attributeName)
+        end
+        attributes:Set(attributeName, attributeValue)
+    end
+
+    /*
+        Returns the attribute names in the order they were written.
+
+        Attribute: Returns The names.
+    */
+    action GetAttributeNames returns Array<text>
+        return attributeNames
+    end
+
+    /*
+        Adds a child node after the others and makes this node its parent.
+
+        Attribute: Parameter child The child to add.
+    */
+    action Add(MarkupNode child)
+        child:SetParentNode(me)
+        children:Add(child)
+    end
+
+    /*
+        Returns the node this one is inside.
+
+        Attribute: Returns The parent, or undefined for the root.
+    */
+    action GetParentNode returns MarkupNode
+        return parentNode
+    end
+
+    /*
+        Sets the node this one is inside. Add calls it.
+
+        Attribute: Parameter node The parent.
+    */
+    action SetParentNode(MarkupNode node)
+        parentNode = node
+    end
+
+    /*
+        Returns all the child nodes, elements and text, in order.
+
+        Attribute: Returns The children.
+    */
+    action GetChildren returns Array<MarkupNode>
+        return children
+    end
+
+    /*
+        Returns how many child nodes there are, elements and text.
+
+        Attribute: Returns The number of children.
+    */
+    action GetChildCount returns integer
+        return children:GetSize()
+    end
+
+    /*
+        Returns the child node at a position.
+
+        Attribute: Parameter index The position, starting at 0.
+        Attribute: Returns The child.
+    */
+    action GetChild(integer index) returns MarkupNode
+        return children:Get(index)
+    end
+
+    /*
+        Returns the first child element with the name, or undefined.
+
+        Attribute: Parameter childName The name.
+        Attribute: Returns The child, or undefined.
+    */
+    action GetChild(text childName) returns MarkupNode
+        integer i = 0
+        repeat while i < children:GetSize()
+            MarkupNode child = children:Get(i)
+            if child:GetName() = childName
+                return child
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Returns true if there is a child element with the name.
+
+        Attribute: Parameter childName The name.
+        Attribute: Returns True if there is one.
+    */
+    action HasChild(text childName) returns boolean
+        return GetChild(childName) not= undefined
+    end
+
+    /*
+        Returns every child element with the name.
+
+        Attribute: Parameter childName The name.
+        Attribute: Returns The children, in order.
+    */
+    action GetChildren(text childName) returns Array<MarkupNode>
+        Array<MarkupNode> found
+        integer i = 0
+        repeat while i < children:GetSize()
+            MarkupNode child = children:Get(i)
+            if child:GetName() = childName
+                found:Add(child)
+            end
+            i = i + 1
+        end
+        return found
+    end
+
+    /*
+        Returns the first element with the name anywhere below this one,
+        searching depth first, or undefined.
+
+        Attribute: Parameter descendantName The name.
+        Attribute: Returns The element, or undefined.
+    */
+    action FindDescendant(text descendantName) returns MarkupNode
+        integer i = 0
+        repeat while i < children:GetSize()
+            MarkupNode child = children:Get(i)
+            if child:GetName() = descendantName
+                return child
+            end
+            MarkupNode deeper = child:FindDescendant(descendantName)
+            if deeper not= undefined
+                return deeper
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Returns all the text inside this node, joined.
+
+        Attribute: Returns The text.
+    */
+    action GetText returns text
+        if isText
+            return value
+        end
+        TextBuilder builder
+        AppendText(builder)
+        return builder:ToText()
+    end
+
+    /*
+        Adds all the text inside this node to a builder. GetText uses it.
+
+        Attribute: Parameter builder The builder the text is added to.
+    */
+    action AppendText(TextBuilder builder)
+        if isText
+            builder:Append(value)
+            return now
+        end
+        integer i = 0
+        repeat while i < children:GetSize()
+            MarkupNode child = children:Get(i)
+            child:AppendText(builder)
+            i = i + 1
+        end
+    end
+end

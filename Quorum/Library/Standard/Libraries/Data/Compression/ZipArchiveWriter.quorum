@@ -1,0 +1,255 @@
+package Libraries.Data.Compression
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.ByteArrayBuilder
+use Libraries.Data.Formats.TextEncoding
+use Libraries.System.File
+use Libraries.System.BinaryFileWriter
+use Libraries.Language.Errors.InputOutputError
+
+/*
+    ZipArchiveWriter builds a zip file (PKWARE APPNOTE 6.3.10) in memory,
+    written entirely in Quorum, so it works wherever Quorum runs. Entries
+    are added as text or bytes. GetBytes returns the whole zip file, and
+    Write saves it to a file.
+
+    AddText and AddBytes compress entries with ZipEntryCompressor, unless
+    that wouldn't make them smaller. AddStored keeps bytes as they are, for
+    data that is already compressed, such as JPEG and PNG pictures.
+
+    Every entry gets the same date, January 1 1980, the earliest a zip file
+    can hold, so the same entries always make the same file. Entry names
+    are stored as UTF-8.
+
+    Attribute: Example
+    use Libraries.Data.Compression.ZipArchiveWriter
+    use Libraries.System.File
+
+    ZipArchiveWriter zip
+    zip:AddText("hello.txt", "Hello, World!")
+    File file
+    file:SetPath("hello.zip")
+    zip:Write(file)
+*/
+class ZipArchiveWriter
+    /*
+        Turns entry names and text entries into UTF-8 bytes.
+    */
+    TextEncoding encoding
+    /*
+        Compresses each entry's bytes with deflate.
+    */
+    ZipEntryCompressor compressor
+    /*
+        Works out each entry's checksum, which a reader uses to find damage.
+    */
+    CyclicRedundancyCheck checksum
+
+    /*
+        For each entry added, in order: its name, as text and as UTF-8
+        bytes; the bytes stored, compressed or not; how they are stored
+        (STORED or DEFLATED); the checksum of the original bytes; and the
+        original size. A zip file has few entries, so plain arrays do.
+    */
+    Array<text> names
+    Array<ByteArray> nameBytes
+    Array<ByteArray> contents
+    Array<integer> methods
+    Array<integer> checksums
+    Array<integer> originalSizes
+
+    /*
+        APPNOTE 4.3.7, 4.3.12 and 4.3.16: the record signatures.
+    */
+    constant integer LOCAL_HEADER_SIGNATURE = 67324752
+    constant integer CENTRAL_HEADER_SIGNATURE = 33639248
+    constant integer END_RECORD_SIGNATURE = 101010256
+
+    /*
+        APPNOTE 4.4.3: version 2.0, the first with deflate.
+    */
+    constant integer VERSION = 20
+    /*
+        APPNOTE 4.4.4, bit 11: the name is UTF-8.
+    */
+    constant integer UTF8_FLAG = 2048
+    /*
+        APPNOTE 4.4.5.
+    */
+    constant integer STORED = 0
+    constant integer DEFLATED = 8
+    /*
+        APPNOTE 4.4.6: MS-DOS time 0:00, and date 1980-01-01 (day 1, month 1).
+    */
+    constant integer DOS_TIME = 0
+    constant integer DOS_DATE = 33
+
+    /*
+        Adds an entry holding text, stored as UTF-8 and compressed.
+
+        Attribute: Parameter name The entry's path inside the zip file, such as word/document.xml.
+        Attribute: Parameter value The text.
+    */
+    action AddText(text name, text value)
+        AddBytes(name, encoding:ToUtf8(value))
+    end
+
+    /*
+        Adds an entry holding bytes, compressed unless that wouldn't make
+        them smaller.
+
+        Attribute: Parameter name The entry's path inside the zip file.
+        Attribute: Parameter bytes The bytes.
+    */
+    action AddBytes(text name, ByteArray bytes)
+        ByteArray compressed = compressor:Compress(bytes)
+        if compressed:GetSize() < bytes:GetSize()
+            AddEntry(name, compressed, DEFLATED, checksum:Compute(bytes), bytes:GetSize())
+        else
+            AddStored(name, bytes)
+        end
+    end
+
+    /*
+        Adds an entry holding bytes as they are, without compressing them,
+        for data that is already compressed. The ByteArray isn't copied, so
+        it shouldn't change until the zip file is written.
+
+        Attribute: Parameter name The entry's path inside the zip file.
+        Attribute: Parameter bytes The bytes.
+    */
+    action AddStored(text name, ByteArray bytes)
+        AddEntry(name, bytes, STORED, checksum:Compute(bytes), bytes:GetSize())
+    end
+
+    /*
+        Returns whether an entry with this name was added.
+
+        Attribute: Parameter name The entry's path.
+        Attribute: Returns true if it was added.
+    */
+    action HasEntry(text name) returns boolean
+        return names:Has(name)
+    end
+
+    /*
+        Returns how many entries were added.
+
+        Attribute: Returns The number of entries.
+    */
+    action GetSize returns integer
+        return names:GetSize()
+    end
+
+    /*
+        Returns the whole zip file: each entry, then the central directory
+        that lists them.
+
+        Attribute: Returns The bytes of the zip file.
+    */
+    action GetBytes returns ByteArray
+        ByteArrayBuilder builder
+        Array<integer> offsets
+        integer i = 0
+        repeat while i < names:GetSize()
+            offsets:Add(builder:GetSize())
+            ByteArray name = nameBytes:Get(i)
+            ByteArray data = contents:Get(i)
+            builder:AddLittleEndian32(LOCAL_HEADER_SIGNATURE)
+            builder:AddLittleEndian16(VERSION)
+            AddCommonFields(builder, i)
+            builder:AddLittleEndian16(0)
+            builder:AddBytes(name)
+            builder:AddBytes(data)
+            i = i + 1
+        end
+
+        integer directoryStart = builder:GetSize()
+        i = 0
+        repeat while i < names:GetSize()
+            builder:AddLittleEndian32(CENTRAL_HEADER_SIGNATURE)
+            builder:AddLittleEndian16(VERSION)
+            builder:AddLittleEndian16(VERSION)
+            AddCommonFields(builder, i)
+            builder:AddLittleEndian16(0)
+            builder:AddLittleEndian16(0)
+            builder:AddLittleEndian16(0)
+            builder:AddLittleEndian16(0)
+            builder:AddLittleEndian32(0)
+            builder:AddLittleEndian32(offsets:Get(i))
+            builder:AddBytes(nameBytes:Get(i))
+            i = i + 1
+        end
+        integer directorySize = builder:GetSize() - directoryStart
+
+        builder:AddLittleEndian32(END_RECORD_SIGNATURE)
+        builder:AddLittleEndian16(0)
+        builder:AddLittleEndian16(0)
+        builder:AddLittleEndian16(names:GetSize())
+        builder:AddLittleEndian16(names:GetSize())
+        builder:AddLittleEndian32(directorySize)
+        builder:AddLittleEndian32(directoryStart)
+        builder:AddLittleEndian16(0)
+        return builder:ToByteArray()
+    end
+
+    /*
+        Writes the zip file, replacing the file if it exists.
+
+        Attribute: Parameter file The file to write.
+    */
+    action Write(File file)
+        ByteArray bytes = GetBytes()
+        BinaryFileWriter writer
+        writer:OpenForWrite(file)
+        writer:WriteBytes(bytes)
+        writer:Close()
+    end
+
+    /*
+        The fields from "general purpose bit flag" through "file name length",
+        which the local header and the central directory share.
+
+        Attribute: Parameter builder The bytes being written.
+        Attribute: Parameter index Which entry's fields to write.
+    */
+    private action AddCommonFields(ByteArrayBuilder builder, integer index)
+        builder:AddLittleEndian16(UTF8_FLAG)
+        builder:AddLittleEndian16(methods:Get(index))
+        builder:AddLittleEndian16(DOS_TIME)
+        builder:AddLittleEndian16(DOS_DATE)
+        builder:AddLittleEndian32(checksums:Get(index))
+        builder:AddLittleEndian32(contents:Get(index):GetSize())
+        builder:AddLittleEndian32(originalSizes:Get(index))
+        builder:AddLittleEndian16(nameBytes:Get(index):GetSize())
+    end
+
+    /*
+        Remembers an entry to write, with its name as UTF-8 bytes. It alerts
+        an InputOutputError if the zip file already has an entry with the
+        name.
+
+        Attribute: Parameter name The entry's full name.
+        Attribute: Parameter data The bytes to store, compressed or not.
+        Attribute: Parameter method How the bytes are stored: stored as they
+        are or deflated.
+        Attribute: Parameter checksum The checksum of the original bytes,
+        which a reader uses to find damage.
+        Attribute: Parameter originalSize How many bytes the entry held
+        before compressing.
+    */
+    private action AddEntry(text name, ByteArray data, integer method, integer checksum, integer originalSize)
+        if names:Has(name)
+            InputOutputError error
+            error:SetErrorMessage("The zip file already has an entry named " + name + ".")
+            alert(error)
+        end
+        names:Add(name)
+        nameBytes:Add(encoding:ToUtf8(name))
+        contents:Add(data)
+        methods:Add(method)
+        checksums:Add(checksum)
+        originalSizes:Add(originalSize)
+    end
+end

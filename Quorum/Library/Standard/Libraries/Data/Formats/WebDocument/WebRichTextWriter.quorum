@@ -1,0 +1,262 @@
+package Libraries.Data.Formats.WebDocument
+
+use Libraries.Web.Page.RichText
+use Libraries.Data.Documents.all
+
+/*
+    WebRichTextWriter writes the text of a heading, paragraph or list item
+    with a web page's RichText writer, such as the one page:Paragraph()
+    returns, so the text takes the site's look. A RichText writer can only
+    write flat text: plain text, code, line breaks, and styles or links
+    holding only plain text. CanWrite says whether a block's text is flat;
+    if it isn't, WebPageWriter writes plain tags instead.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+    use Libraries.Data.Formats.WebDocument.WebRichTextWriter
+
+    Paragraph paragraph
+    PlainText words
+    words:SetValue("Hello")
+    paragraph:Add(words)
+    WebRichTextWriter writer
+    output writer:CanWrite(paragraph)
+*/
+class WebRichTextWriter is DocumentListener
+    RichTextConstants constants
+    RichText writer = undefined
+    boolean flat = true
+
+    /*
+        Returns whether every inline node in a block is flat enough for a
+        RichText writer.
+
+        Attribute: Parameter container The block.
+        Attribute: Returns Whether it can be written.
+    */
+    action CanWrite(DocumentNode container) returns boolean
+        writer = undefined
+        flat = true
+        container:WalkChildren(me)
+        return flat
+    end
+
+    /*
+        Writes a block's text with a RichText writer. Check CanWrite first;
+        anything that isn't flat is left out.
+
+        Attribute: Parameter container The block.
+        Attribute: Parameter richText The writer.
+    */
+    action Write(DocumentNode container, RichText richText)
+        writer = richText
+        flat = true
+        container:WalkChildren(me)
+        writer = undefined
+    end
+
+    /*
+        Writes plain text with the RichText writer's Text action.
+
+        Attribute: Parameter plainText The text.
+        Attribute: Returns False, since plain text has no children.
+    */
+    action EnterPlainText(PlainText plainText) returns boolean
+        if writer not= undefined
+            writer:Text(plainText:GetValue())
+        end
+        return false
+    end
+
+    /*
+        Writes code with the RichText writer's Code action.
+
+        Attribute: Parameter code The code.
+        Attribute: Returns False, since code has no children.
+    */
+    action EnterCode(Code code) returns boolean
+        if writer not= undefined
+            writer:Code(code:GetValue())
+        end
+        return false
+    end
+
+    /*
+        Writes a line break with the RichText writer's NewLine action.
+
+        Attribute: Parameter lineBreak The line break.
+        Attribute: Returns False, since line breaks have no children.
+    */
+    action EnterLineBreak(LineBreak lineBreak) returns boolean
+        if writer not= undefined
+            writer:NewLine()
+        end
+        return false
+    end
+
+    /*
+        Writes strong text with the RichText writer's Strong action. It is
+        flat only if it holds one plain text.
+
+        Attribute: Parameter strongText The strong text.
+        Attribute: Returns False, since its text is already written.
+    */
+    action EnterStrongText(StrongText strongText) returns boolean
+        if IsWriting(strongText)
+            writer:Strong(strongText:GetText())
+        end
+        return false
+    end
+
+    /*
+        Writes emphasized text with the RichText writer's Emphasis action.
+        It is flat only if it holds one plain text.
+
+        Attribute: Parameter emphasizedText The emphasized text.
+        Attribute: Returns False, since its text is already written.
+    */
+    action EnterEmphasizedText(EmphasizedText emphasizedText) returns boolean
+        if IsWriting(emphasizedText)
+            writer:Emphasis(emphasizedText:GetText())
+        end
+        return false
+    end
+
+    /*
+        Writes struck-through text with the RichText writer's Deleted
+        action. It is flat only if it holds one plain text.
+
+        Attribute: Parameter strikeThrough The struck-through text.
+        Attribute: Returns False, since its text is already written.
+    */
+    action EnterStrikeThrough(StrikeThrough strikeThrough) returns boolean
+        if IsWriting(strikeThrough)
+            writer:Deleted(strikeThrough:GetText())
+        end
+        return false
+    end
+
+    /*
+        Writes superscript text with the RichText writer's Superscript
+        action. It is flat only if it holds one plain text.
+
+        Attribute: Parameter superscriptText The superscript text.
+        Attribute: Returns False, since its text is already written.
+    */
+    action EnterSuperscriptText(SuperscriptText superscriptText) returns boolean
+        if IsWriting(superscriptText)
+            writer:Superscript(superscriptText:GetText())
+        end
+        return false
+    end
+
+    /*
+        Writes subscript text with the RichText writer's Subscript action.
+        It is flat only if it holds one plain text.
+
+        Attribute: Parameter subscriptText The subscript text.
+        Attribute: Returns False, since its text is already written.
+    */
+    action EnterSubscriptText(SubscriptText subscriptText) returns boolean
+        if IsWriting(subscriptText)
+            writer:Subscript(subscriptText:GetText())
+        end
+        return false
+    end
+
+    /*
+        Writes highlighted text with the RichText writer's Highlight action.
+        It is flat only if it holds one plain text.
+
+        Attribute: Parameter highlight The highlighted text.
+        Attribute: Returns False, since its text is already written.
+    */
+    action EnterHighlight(Highlight highlight) returns boolean
+        if IsWriting(highlight)
+            writer:Highlight(highlight:GetText())
+        end
+        return false
+    end
+
+    /*
+        Writes a link with the RichText writer's Link action. A link with a
+        title, or with anything but one plain text inside, is not flat,
+        since RichText links have no titles.
+
+        Attribute: Parameter link The link.
+        Attribute: Returns False, since the link's text is already written.
+    */
+    action EnterLink(Link link) returns boolean
+        if not link:GetTitle():IsEmpty()
+            /*
+                RichText links have no titles.
+            */
+            flat = false
+        elseif IsWriting(link)
+            writer:Link(link:GetText(), link:GetAddress())
+        end
+        return false
+    end
+
+    /*
+        Marks the block as not flat, since RichText writers have no underline.
+
+        Attribute: Parameter underlineText The underlined text.
+        Attribute: Returns False, so nothing inside is visited.
+    */
+    action EnterUnderlineText(UnderlineText underlineText) returns boolean
+        flat = false
+        return false
+    end
+
+    /*
+        Marks the block as not flat, since RichText writers have no pictures.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Returns False, so nothing inside is visited.
+    */
+    action EnterImage(Image picture) returns boolean
+        flat = false
+        return false
+    end
+
+    /*
+        Marks the block as not flat, since RichText writers have no footnote
+        references.
+
+        Attribute: Parameter footnoteReference The footnote reference.
+        Attribute: Returns False, so nothing inside is visited.
+    */
+    action EnterFootnoteReference(FootnoteReference footnoteReference) returns boolean
+        flat = false
+        return false
+    end
+
+    /*
+        Marks the block as not flat, since RichText writers have no fonts,
+        colors or languages.
+
+        Attribute: Parameter styledSpan The styled span.
+        Attribute: Returns False, so nothing inside is visited.
+    */
+    action EnterStyledSpan(StyledSpan styledSpan) returns boolean
+        flat = false
+        return false
+    end
+
+    /*
+        A style is flat if it holds one plain text. Returns whether to write
+        it now.
+
+        Attribute: Parameter style The style node.
+        Attribute: Returns True if it is flat and there is a writer to write
+        it to.
+    */
+    private action IsWriting(DocumentNode style) returns boolean
+        if style:GetChildCount() not= 1 or style:GetChild(0):GetKind() not= constants:PLAIN_TEXT
+            flat = false
+            return false
+        end
+        return writer not= undefined
+    end
+end
