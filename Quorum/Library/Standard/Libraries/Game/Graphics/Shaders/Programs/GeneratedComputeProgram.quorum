@@ -1,0 +1,403 @@
+package Libraries.Game.Graphics.Shaders.Programs
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Integer32BitArray
+use Libraries.Containers.Number32BitArray
+use Libraries.Compute.Vector2
+use Libraries.Compute.Vector3
+use Libraries.Compute.Vector4
+use Libraries.Compute.Hardware.HardwareCompute
+use Libraries.Compute.Hardware.HardwareComputeLimits
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderInputs
+use Libraries.Game.Graphics.Shaders.ShaderValue
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Generation.GeneratedShaderSource
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Generation.Support.ComputeBufferSlot
+use Libraries.Game.Graphics.Shaders.Generation.Support.RunValueSlot
+
+/*
+The GeneratedComputeProgram class runs a compute shader made from a
+ShaderDefinition: ShaderDefinition's CompileCompute makes it. It isn't
+drawn. Instead, the program is given its buffers and values, runs once for
+each item of work, and gives the buffers back:
+
+    1. SetBuffer: fill each buffer input, by name.
+    2. SetInput: set the value inputs that shouldn't keep their defaults.
+    3. Run: run once for each work item, given as a count in each
+       direction, and wait. The program works out how many work groups
+       that is, and the shader skips the work items past the counts.
+    4. GetValues: read a buffer back.
+
+It runs on HardwareCompute, the engine's compute on the graphics card, so
+compute shaders run wherever HardwareCompute does: Vulkan today.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Programs.GeneratedComputeProgram
+use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+use Libraries.Containers.Number32BitArray
+
+ShaderDefinition doubler
+ShaderKind kinds
+ShaderValueType types
+doubler:SetName("Doubler")
+doubler:SetKind(kinds:COMPUTE)
+doubler:AddWritableBufferInput("numbers", types:NUMBER)
+doubler:AddNumberInput("factor", 2)
+doubler:Compute()
+ShaderExpression item = doubler:BufferElement("numbers", doubler:GlobalIndex())
+doubler:Set(item, doubler:Multiply(item, doubler:Input("factor")))
+
+// in a running game that draws with Vulkan:
+GeneratedComputeProgram program = doubler:CompileCompute()
+Number32BitArray values
+values:SetSize(1000)
+values:Fill(1)
+program:SetBuffer("numbers", values)
+program:SetInput("factor", 3.0)
+program:Run(1000)
+program:GetValues("numbers", values)
+output values:Get(999)       // 3
+*/
+class GeneratedComputeProgram
+    ShaderValueType valueTypes
+    ShaderDefinition definition = undefined
+    GeneratedShaderSource source = undefined
+    InputLayout layout = undefined
+    HardwareCompute compute = undefined
+    HardwareComputeLimits limits = undefined
+    ShaderInputs inputs = undefined
+    // How many elements each buffer was given, by name.
+    HashTable<text, integer> bufferSizes
+
+    /*
+    This action sets the program up: ShaderDefinition's CompileCompute
+    calls it.
+    Attribute: Parameter shaderDefinition The definition.
+    Attribute: Parameter shaderSource Its generated code and layout.
+    Attribute: Parameter hardware The computation to run it on, from a compute device's CreateCompute.
+    Attribute: Parameter deviceLimits The device's limits, for the number of work groups a run can have.
+    */
+    action Setup(ShaderDefinition shaderDefinition, GeneratedShaderSource shaderSource, HardwareCompute hardware, HardwareComputeLimits deviceLimits)
+        definition = shaderDefinition
+        source = shaderSource
+        layout = source:GetLayout()
+        compute = hardware
+        limits = deviceLimits
+        inputs = definition:CreateInputs()
+        Array<integer> sourceStages = source:GetStages()
+        compute:SetProgram(definition:GetName() + " compute " + source:GetHash(), source:GetCode(sourceStages:Get(0)))
+        compute:SetRunIntegerCount(layout:GetRunIntegerCount())
+        compute:SetRunNumberCount(layout:GetRunNumberCount())
+    end
+
+    /*
+    This action returns the definition the program was made from.
+    Attribute: Returns The definition.
+    */
+    action GetDefinition returns ShaderDefinition
+        return definition
+    end
+
+    /*
+    This action returns where the program puts each buffer and value.
+    Attribute: Returns The layout.
+    */
+    action GetLayout returns InputLayout
+        return layout
+    end
+
+    /*
+    This action fills a buffer of Number, Vector2 or Vector4 elements. A
+    vector buffer is given its components in order, so a Vector2 buffer of
+    100 elements takes 200 numbers.
+    Attribute: Parameter name The buffer input's name.
+    Attribute: Parameter values The numbers.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.Programs.GeneratedComputeProgram
+    use Libraries.Containers.Number32BitArray
+
+    action Fill(GeneratedComputeProgram program)
+        Number32BitArray values
+        values:SetSize(1000)
+        program:SetBuffer("numbers", values)
+    end
+    */
+    action SetBuffer(text name, Number32BitArray values)
+        ComputeBufferSlot slot = GetBufferSlot(name)
+        if slot:HoldsIntegers()
+            alert("The buffer " + name + " holds Integers, so it needs an Integer32BitArray.")
+        end
+        compute:SetData(slot:GetBinding(), values)
+        bufferSizes:Set(name, values:GetSize())
+    end
+
+    /*
+    This action fills a buffer of Integer elements.
+    Attribute: Parameter name The buffer input's name.
+    Attribute: Parameter values The integers.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.Programs.GeneratedComputeProgram
+    use Libraries.Containers.Integer32BitArray
+
+    action Fill(GeneratedComputeProgram program)
+        Integer32BitArray counts
+        counts:SetSize(100)
+        program:SetBuffer("counts", counts)
+    end
+    */
+    action SetBuffer(text name, Integer32BitArray values)
+        ComputeBufferSlot slot = GetBufferSlot(name)
+        if not slot:HoldsIntegers()
+            alert("The buffer " + name + " holds " + valueTypes:GetName(slot:GetElementType()) + " elements, so it needs a Number32BitArray.")
+        end
+        compute:SetData(slot:GetBinding(), values)
+        bufferSizes:Set(name, values:GetSize())
+    end
+
+    /*
+    This action reads a buffer of Number, Vector2 or Vector4 elements back
+    after a run.
+    Attribute: Parameter name The buffer input's name.
+    Attribute: Parameter into Where the numbers go; its size says how many, and must be no more than the buffer was given.
+    */
+    action GetValues(text name, Number32BitArray into)
+        ComputeBufferSlot slot = GetFilledBufferSlot(name, into:GetSize())
+        if slot:HoldsIntegers()
+            alert("The buffer " + name + " holds Integers, so it is read into an Integer32BitArray.")
+        end
+        compute:GetValues(slot:GetBinding(), 0, into)
+    end
+
+    /*
+    This action reads a buffer of Integer elements back after a run.
+    Attribute: Parameter name The buffer input's name.
+    Attribute: Parameter into Where the integers go; its size says how many, and must be no more than the buffer was given.
+    */
+    action GetValues(text name, Integer32BitArray into)
+        ComputeBufferSlot slot = GetFilledBufferSlot(name, into:GetSize())
+        if not slot:HoldsIntegers()
+            alert("The buffer " + name + " holds " + valueTypes:GetName(slot:GetElementType()) + " elements, so it is read into a Number32BitArray.")
+        end
+        compute:GetValues(slot:GetBinding(), 0, into)
+    end
+
+    /*
+    This action sets a Number input for the next runs.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action SetInput(text name, number value)
+        inputs:Set(name, value)
+    end
+
+    /*
+    This action sets an Integer input for the next runs.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action SetInput(text name, integer value)
+        inputs:Set(name, value)
+    end
+
+    /*
+    This action sets a Boolean input for the next runs.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action SetInput(text name, boolean value)
+        inputs:Set(name, value)
+    end
+
+    /*
+    This action sets a Vector2 input for the next runs.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action SetInput(text name, Vector2 value)
+        inputs:Set(name, value)
+    end
+
+    /*
+    This action sets a Vector3 input for the next runs.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action SetInput(text name, Vector3 value)
+        inputs:Set(name, value)
+    end
+
+    /*
+    This action sets a Vector4 input for the next runs.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action SetInput(text name, Vector4 value)
+        inputs:Set(name, value)
+    end
+
+    /*
+    This action sets a Color input for the next runs.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter value The value.
+    */
+    action SetInput(text name, Color value)
+        inputs:Set(name, value)
+    end
+
+    /*
+    This action runs the shader once for each of count work items, and
+    waits for it to finish.
+    Attribute: Parameter count How many work items, 1 or more.
+    */
+    action Run(integer count)
+        Run(count, 1, 1)
+    end
+
+    /*
+    This action runs the shader once for each work item of a grid, and
+    waits for it to finish.
+    Attribute: Parameter countX The work items across.
+    Attribute: Parameter countY The work items down.
+    */
+    action Run(integer countX, integer countY)
+        Run(countX, countY, 1)
+    end
+
+    /*
+    This action runs the shader once for each work item of a grid, and
+    waits for it to finish. Each work item reads its own indices with
+    GlobalIndices, from (0, 0, 0) up to the counts.
+    Attribute: Parameter countX The work items across.
+    Attribute: Parameter countY The work items down.
+    Attribute: Parameter countZ The work items deep.
+    */
+    action Run(integer countX, integer countY, integer countZ)
+        if countX < 1 or countY < 1 or countZ < 1
+            alert("The compute shader " + definition:GetName() + " runs at least 1 work item in each direction, but it was given " + countX + " by " + countY + " by " + countZ + ".")
+        end
+        Array<ComputeBufferSlot> buffers = layout:GetBuffers()
+        integer i = 0
+        repeat while i < buffers:GetSize()
+            if not bufferSizes:HasKey(buffers:Get(i):GetName())
+                alert("The compute shader " + definition:GetName() + " needs its buffer " + buffers:Get(i):GetName() + ": fill it with SetBuffer before Run.")
+            end
+            i = i + 1
+        end
+        Array<integer> counts
+        counts:Add(countX)
+        counts:Add(countY)
+        counts:Add(countZ)
+        Array<integer> groupSizes
+        groupSizes:Add(definition:GetWorkGroupSizeX())
+        groupSizes:Add(definition:GetWorkGroupSizeY())
+        groupSizes:Add(definition:GetWorkGroupSizeZ())
+        Array<integer> groups
+        integer direction = 0
+        repeat while direction < counts:GetSize()
+            integer size = groupSizes:Get(direction)
+            integer needed = (counts:Get(direction) + size - 1) / size
+            if limits not= undefined and needed > limits:GetMaxWorkGroupCount(direction)
+                alert("The compute shader " + definition:GetName() + " needs " + needed + " work groups in one direction for " + counts:Get(direction) + " work items, but this graphics card allows at most " + limits:GetMaxWorkGroupCount(direction) + ". Use larger work groups or more directions.")
+            end
+            groups:Add(needed)
+            direction = direction + 1
+        end
+
+        Array<integer> runIntegers
+        Array<number> runNumbers
+        MakeRunValues(counts, runIntegers, runNumbers)
+        compute:BeginRuns()
+        compute:AddRun(groups:Get(0), groups:Get(1), groups:Get(2), runIntegers, runNumbers)
+        compute:FinishRuns()
+    end
+
+    /*
+    This action releases what the program made on the graphics card.
+    */
+    action Dispose
+        if compute not= undefined
+            compute:Dispose()
+            compute = undefined
+        end
+    end
+
+    // The run's integers (its counts, then Integer and Boolean inputs) and
+    // numbers, each at the word the layout gives it, with zeros between.
+    private action MakeRunValues(Array<integer> counts, Array<integer> runIntegers, Array<number> runNumbers)
+        integer integerCount = layout:GetRunIntegerCount()
+        integer i = 0
+        repeat while i < integerCount
+            runIntegers:Add(0)
+            i = i + 1
+        end
+        i = 0
+        repeat while i < counts:GetSize()
+            runIntegers:Set(i, counts:Get(i))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < layout:GetRunNumberCount()
+            runNumbers:Add(0)
+            i = i + 1
+        end
+
+        Array<RunValueSlot> values = layout:GetRunValues()
+        i = 0
+        repeat while i < values:GetSize()
+            RunValueSlot slot = values:Get(i)
+            ShaderValue value = GetValue(slot:GetName())
+            integer component = 0
+            repeat while component < slot:GetWordCount()
+                number part = 0
+                if value not= undefined
+                    part = value:GetComponent(component)
+                end
+                integer word = slot:GetWordOffset() + component
+                if slot:IsInteger()
+                    runIntegers:Set(word, cast(integer, part))
+                else
+                    runNumbers:Set(word - integerCount, part)
+                end
+                component = component + 1
+            end
+            i = i + 1
+        end
+    end
+
+    // An input's value: what SetInput gave it, or its default, or undefined for zero.
+    private action GetValue(text name) returns ShaderValue
+        if inputs:Has(name)
+            return inputs:Get(name)
+        end
+        return definition:GetInput(name):GetDefaultValue()
+    end
+
+    private action GetBufferSlot(text name) returns ComputeBufferSlot
+        ComputeBufferSlot slot = layout:GetBuffer(name)
+        if slot = undefined
+            alert("The compute shader " + definition:GetName() + " has no buffer named " + name + ".")
+        end
+        return slot
+    end
+
+    private action GetFilledBufferSlot(text name, integer count) returns ComputeBufferSlot
+        ComputeBufferSlot slot = GetBufferSlot(name)
+        if not bufferSizes:HasKey(name)
+            alert("The buffer " + name + " has nothing to read back: fill it with SetBuffer and Run first.")
+        end
+        if count > bufferSizes:GetValue(name)
+            alert("The buffer " + name + " was given " + bufferSizes:GetValue(name) + " values, so " + count + " can't be read back.")
+        end
+        return slot
+    end
+end

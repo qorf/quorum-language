@@ -4,6 +4,9 @@ use Libraries.Containers.Array
 use Libraries.Containers.HashTable
 use Libraries.Game.Graphics.Color
 use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
+use Libraries.Game.Graphics.Shaders.Programs.GeneratedComputeProgram
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplates
+use Libraries.Compute.Hardware.HardwareComputeLimits
 use Libraries.Game.Graphics.Shaders.Generation.ShaderDefinitionCompiler
 use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
 use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
@@ -42,7 +45,15 @@ shader:OutputColor(shader:Multiply(base, shader:Input("tint")))
 ShaderProgram program = shader:Compile()
 */
 class ShaderDefinition is ShaderCompositeBuilder
+    // A compute shader's work group: 64 work items across unless set.
+    public constant integer DEFAULT_WORK_GROUP_SIZE = 64
+
     ShaderKind kinds
+    ShaderValueType elementTypes
+    integer workGroupSizeX = DEFAULT_WORK_GROUP_SIZE
+    integer workGroupSizeY = 1
+    integer workGroupSizeZ = 1
+    GeneratedComputeProgram computeProgram = undefined
     text name = ""
     integer kind = kinds:DRAWABLE_2D
     Array<InputDeclaration> inputs
@@ -71,16 +82,187 @@ class ShaderDefinition is ShaderCompositeBuilder
     end
 
     /*
-    This action sets the kind of shader, a ShaderKind constant. Only DRAWABLE_2D is supported so far.
-    Attribute: Parameter value The kind of shader, a ShaderKind constant. Only DRAWABLE_2D is supported so far.
+    This action sets the kind of shader, a ShaderKind constant: DRAWABLE_2D,
+    the default, or COMPUTE. Set it before adding inputs or statements.
+    Attribute: Parameter value The kind of shader, a ShaderKind constant.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+
+    ShaderDefinition doubler
+    ShaderKind kinds
+    doubler:SetName("Doubler")
+    doubler:SetKind(kinds:COMPUTE)
     */
     action SetKind(integer value)
         ShaderKind kinds
-        if value not= kinds:DRAWABLE_2D
-            alert("The shader " + name + " can't be a " + kinds:GetName(value) + " shader yet: only Drawable2D shaders are supported so far.")
+        ShaderKindTemplates templates
+        if not templates:HasTemplate(value)
+            alert("The shader " + name + " can't be a " + kinds:GetName(value) + " shader yet: only Drawable2D and Compute shaders are supported so far.")
         end
         kind = value
         Changed()
+    end
+
+    /*
+    This action declares a buffer a compute shader reads: a list of
+    elements in the graphics card's memory, which the program fills with
+    SetBuffer before running. The shader reads an element with
+    BufferElement.
+    Attribute: Parameter inputName The buffer's name. It must start with a letter and use only letters, digits and underscores.
+    Attribute: Parameter elementType What each element is, from ShaderValueType: NUMBER, INTEGER, VECTOR2 or VECTOR4.
+    Attribute: Returns The declaration.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+
+    ShaderDefinition summer
+    ShaderKind kinds
+    ShaderValueType types
+    summer:SetName("Summer")
+    summer:SetKind(kinds:COMPUTE)
+    summer:AddBufferInput("values", types:NUMBER)
+    */
+    action AddBufferInput(text inputName, integer elementType) returns InputDeclaration
+        InputKind inputKinds
+        return AddBuffer(inputName, elementType, inputKinds:DATA_BUFFER)
+    end
+
+    /*
+    This action declares a buffer a compute shader reads and writes. The
+    shader changes an element with Set on a BufferElement, and the program
+    reads the results back with GetValues.
+    Attribute: Parameter inputName The buffer's name.
+    Attribute: Parameter elementType What each element is, from ShaderValueType: NUMBER, INTEGER, VECTOR2 or VECTOR4.
+    Attribute: Returns The declaration.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+
+    ShaderDefinition doubler
+    ShaderKind kinds
+    ShaderValueType types
+    doubler:SetName("Doubler")
+    doubler:SetKind(kinds:COMPUTE)
+    doubler:AddWritableBufferInput("numbers", types:NUMBER)
+    */
+    action AddWritableBufferInput(text inputName, integer elementType) returns InputDeclaration
+        InputKind inputKinds
+        return AddBuffer(inputName, elementType, inputKinds:WRITABLE_BUFFER)
+    end
+
+    private action AddBuffer(text inputName, integer elementType, integer bufferKind) returns InputDeclaration
+        if kind not= kinds:COMPUTE
+            alert("The shader " + name + " can't have the buffer " + inputName + ": buffers are for compute shaders. Call SetKind with ShaderKind's COMPUTE first.")
+        end
+        if elementType = elementTypes:VECTOR3
+            alert("The buffer " + inputName + " can't hold Vector3 elements: the graphics card pads each to the size of a Vector4. Use VECTOR4 instead.")
+        end
+        if elementType not= elementTypes:NUMBER and elementType not= elementTypes:INTEGER and elementType not= elementTypes:VECTOR2 and elementType not= elementTypes:VECTOR4
+            alert("The buffer " + inputName + " can hold Number, Integer, Vector2 or Vector4 elements, but not " + elementTypes:GetName(elementType) + ".")
+        end
+        InputDeclaration declaration = AddInput(inputName, elementType)
+        InputFrequency frequencies
+        declaration:SetKind(bufferKind)
+        declaration:SetFrequency(frequencies:PASS)
+        return declaration
+    end
+
+    /*
+    This action sets how many work items a compute shader's work group
+    has in each direction. The default is 64 by 1 by 1. A run is split
+    into work groups of this size; most graphics cards allow up to 1024
+    work items in a group, and CompileCompute checks the card's limits.
+    Attribute: Parameter x The work items across.
+    Attribute: Parameter y The work items down.
+    Attribute: Parameter z The work items deep.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+
+    ShaderDefinition blur
+    ShaderKind kinds
+    blur:SetName("Blur")
+    blur:SetKind(kinds:COMPUTE)
+    blur:SetWorkGroupSize(8, 8, 1)
+    */
+    action SetWorkGroupSize(integer x, integer y, integer z)
+        if x < 1 or y < 1 or z < 1
+            alert("A work group has at least 1 work item in each direction, but the shader " + name + " was given " + x + " by " + y + " by " + z + ".")
+        end
+        workGroupSizeX = x
+        workGroupSizeY = y
+        workGroupSizeZ = z
+        Changed()
+    end
+
+    /*
+    This action returns how many work items a work group has across.
+    Attribute: Returns The size.
+    */
+    action GetWorkGroupSizeX returns integer
+        return workGroupSizeX
+    end
+
+    /*
+    This action returns how many work items a work group has down.
+    Attribute: Returns The size.
+    */
+    action GetWorkGroupSizeY returns integer
+        return workGroupSizeY
+    end
+
+    /*
+    This action returns how many work items a work group has deep.
+    Attribute: Returns The size.
+    */
+    action GetWorkGroupSizeZ returns integer
+        return workGroupSizeZ
+    end
+
+    /*
+    This action checks the work group size against a device's limits.
+    Attribute: Parameter limits The device's limits, from HardwareComputeDevice's GetLimits.
+    Attribute: Returns "" if the size fits, or a sentence saying the limit it passes.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Compute.Hardware.HardwareComputeLimits
+
+    ShaderDefinition blur
+    HardwareComputeLimits limits
+    limits:SetMaxWorkGroupThreads(256)
+    limits:SetMaxWorkGroupSize(256, 256, 64)
+    blur:SetWorkGroupSize(32, 32, 1)
+    output blur:CheckWorkGroupSize(limits)
+    */
+    action CheckWorkGroupSize(HardwareComputeLimits limits) returns text
+        integer items = workGroupSizeX * workGroupSizeY * workGroupSizeZ
+        if items > limits:GetMaxWorkGroupThreads()
+            return "the shader " + name + "'s work group has " + items + " work items, but this graphics card allows at most " + limits:GetMaxWorkGroupThreads() + "."
+        end
+        Array<integer> sizes
+        sizes:Add(workGroupSizeX)
+        sizes:Add(workGroupSizeY)
+        sizes:Add(workGroupSizeZ)
+        Array<text> directions
+        directions:Add("across")
+        directions:Add("down")
+        directions:Add("deep")
+        integer direction = 0
+        repeat while direction < sizes:GetSize()
+            if sizes:Get(direction) > limits:GetMaxWorkGroupSize(direction)
+                return "the shader " + name + "'s work group is " + sizes:Get(direction) + " work items " + directions:Get(direction) + ", but this graphics card allows at most " + limits:GetMaxWorkGroupSize(direction) + "."
+            end
+            direction = direction + 1
+        end
+        return ""
     end
 
     /*
@@ -202,11 +384,57 @@ class ShaderDefinition is ShaderCompositeBuilder
     program is made once and reused until the definition changes.
     */
     action Compile returns ShaderProgram
+        if kind = kinds:COMPUTE
+            alert("The shader " + name + " is a compute shader, which isn't drawn: use CompileCompute to make a program that runs it.")
+        end
         if program = undefined
             ShaderDefinitionCompiler compiler
             program = compiler:Compile(me)
         end
         return program
+    end
+
+    /*
+    This action generates a compute shader for the running game's graphics
+    card and returns a program that runs it. The program is made once and
+    reused until the definition changes. Compute shaders run on Vulkan.
+    Attribute: Returns The program, ready for SetBuffer and Run.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+    use Libraries.Game.Graphics.Shaders.Programs.GeneratedComputeProgram
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+    use Libraries.Containers.Number32BitArray
+
+    ShaderDefinition doubler
+    ShaderKind kinds
+    ShaderValueType types
+    doubler:SetName("Doubler")
+    doubler:SetKind(kinds:COMPUTE)
+    doubler:AddWritableBufferInput("numbers", types:NUMBER)
+    doubler:Compute()
+    ShaderExpression item = doubler:BufferElement("numbers", doubler:GlobalIndex())
+    doubler:Set(item, doubler:Multiply(item, 2))
+
+    // in a running game:
+    GeneratedComputeProgram program = doubler:CompileCompute()
+    Number32BitArray values
+    values:SetSize(1000)
+    program:SetBuffer("numbers", values)
+    program:Run(1000)
+    program:GetValues("numbers", values)
+    */
+    action CompileCompute returns GeneratedComputeProgram
+        if kind not= kinds:COMPUTE
+            alert("The shader " + name + " is a " + kinds:GetName(kind) + " shader, which is drawn: use Compile to make its program. CompileCompute is for compute shaders.")
+        end
+        if computeProgram = undefined
+            ShaderDefinitionCompiler compiler
+            computeProgram = compiler:CompileCompute(me)
+        end
+        return computeProgram
     end
 
     /*
@@ -219,6 +447,10 @@ class ShaderDefinition is ShaderCompositeBuilder
 
     private action Changed
         program = undefined
+        if computeProgram not= undefined
+            computeProgram:Dispose()
+            computeProgram = undefined
+        end
     end
 
     private action CheckNewName(text inputName)

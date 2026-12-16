@@ -307,6 +307,23 @@ class ShaderTypeChecker is ShaderListener
         end
     end
 
+    action ExitBufferElement(BufferElementNode node)
+        Exit(node)
+        CheckBufferStage(node)
+    end
+
+    action ExitBufferLength(BufferLengthNode node)
+        Exit(node)
+        CheckBufferStage(node)
+    end
+
+    // Buffers belong to compute stages.
+    private action CheckBufferStage(ShaderNode node)
+        if stages:IsStage(stage) and stage not= stages:COMPUTE
+            Problem(node, "Buffers can only be read in the compute stage.")
+        end
+    end
+
     action ExitProvidedValue(ProvidedValueNode node)
         if stages:IsStage(stage) and not providedValues:IsAvailableIn(node:GetProvidedValue(), stage)
             Problem(node, "The " + providedValues:GetLabel(node:GetProvidedValue()) + " can't be read in the " + stages:GetName(stage) + " stage.")

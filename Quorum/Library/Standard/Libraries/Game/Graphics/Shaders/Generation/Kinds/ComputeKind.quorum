@@ -1,0 +1,189 @@
+package Libraries.Game.Graphics.Shaders.Generation.Kinds
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplate
+use Libraries.Game.Graphics.Shaders.Generation.Support.ComputeBufferSlot
+use Libraries.Game.Graphics.Shaders.Generation.Support.ComputeLayoutPlanner
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+use Libraries.Game.Graphics.Shaders.Tree.ShaderProvidedValue
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTreeFactory
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
+use Libraries.Game.Graphics.Shaders.Tree.Structure.all
+use Libraries.Game.Graphics.Shaders.Tree.Statements.IfNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.ComponentsNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.GreaterOrEqualNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.OrNode
+
+/*
+The ComputeKind class is the template for compute shaders: shaders that
+aren't drawn, but run once for each item of work, reading and writing
+buffers. It has one stage, compute, which a definition must give
+statements to.
+
+The compute stage declares its work group size, its buffers and the
+values each run is given, then starts with a guard: a work item past the
+counts the run was given returns at once. A run of 1000 items in groups
+of 64 runs 1024 work items, and the last 24 do nothing, so the
+definition's statements never see an index outside the run.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Generation.ShaderGenerator
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Shaders.Generation.GeneratedShaderSource
+
+ShaderDefinition doubler
+ShaderKind kinds
+ShaderValueType types
+BackendKind backends
+doubler:SetName("Doubler")
+doubler:SetKind(kinds:COMPUTE)
+doubler:AddWritableBufferInput("numbers", types:NUMBER)
+doubler:Compute()
+doubler:Set(doubler:BufferElement("numbers", doubler:GlobalIndex()), doubler:Multiply(doubler:BufferElement("numbers", doubler:GlobalIndex()), 2))
+ShaderGenerator generator
+GeneratedShaderSource source = generator:Generate(doubler, backends:VULKAN_GLSL_450)
+output source:GetCode(source:GetStages():Get(0))
+*/
+class ComputeKind is ShaderKindTemplate
+    ShaderKind kinds
+    ShaderStage stages
+    ShaderTypes types
+    ShaderValueType valueTypes
+    ShaderTreeFactory factory
+    ShaderProvidedValue providedValues
+    Array<integer> stageList
+
+    on create
+        stageList:Add(stages:COMPUTE)
+    end
+
+    action GetKind returns integer
+        return kinds:COMPUTE
+    end
+
+    action GetStages returns Array<integer>
+        return stageList
+    end
+
+    /*
+    This action says whether a stage must have statements: the compute
+    stage must.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns True for the compute stage.
+    */
+    action IsStageRequired(integer stage) returns boolean
+        return stage = stages:COMPUTE
+    end
+
+    /*
+    This action returns the compute stage's statements.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns The statements.
+    */
+    action GetStatements(ShaderDefinition definition, integer stage) returns BlockNode
+        return definition:GetBlock(stage)
+    end
+
+    /*
+    This action stops with a message if the compute stage has no
+    statements.
+    Attribute: Parameter definition The shader.
+    */
+    action Check(ShaderDefinition definition)
+        if definition:GetBlock(stages:COMPUTE):IsEmpty()
+            alert("I can't generate the compute shader " + definition:GetName() + ": Compute() has no statements.")
+        end
+    end
+
+    /*
+    This action plans the buffers' bindings and the run values' places.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter backend A BackendKind constant.
+    Attribute: Parameter features What the shader uses.
+    Attribute: Returns The layout.
+    */
+    action PlanLayout(ShaderDefinition definition, integer backend, ShaderFeatureCollector features) returns InputLayout
+        ComputeLayoutPlanner planner
+        return planner:Plan(definition, backend)
+    end
+
+    /*
+    This action builds the shader's tree.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter layout Its buffers and run values.
+    Attribute: Returns The tree, with a compute stage.
+    */
+    action Build(ShaderDefinition definition, InputLayout layout) returns ShaderProgramNode
+        ShaderProgramNode program
+        program:SetShaderName(definition:GetName())
+        StageNode stage = factory:Stage(stages:COMPUTE, definition:GetName() + " compute")
+
+        ShaderNode interface = stage:GetInterface()
+        interface:Add(factory:WorkGroupSize(definition:GetWorkGroupSizeX(), definition:GetWorkGroupSizeY(), definition:GetWorkGroupSizeZ()))
+        Array<ComputeBufferSlot> buffers = layout:GetBuffers()
+        integer i = 0
+        repeat while i < buffers:GetSize()
+            ComputeBufferSlot buffer = buffers:Get(i)
+            interface:Add(factory:Buffer(buffer:GetName(), valueTypes:ToShaderType(buffer:GetElementType()), buffer:IsWritable(), buffer:GetBinding()))
+            i = i + 1
+        end
+        interface:Add(factory:RunValues())
+
+        BlockNode statements = GetStatements(definition, stages:COMPUTE)
+        AddCalledFunctions(definition, statements, stage:GetFunctions())
+
+        ShaderNode block = stage:GetEntry():GetShaderChild(0)
+        block:Add(MakeGuard())
+        AddCopies(statements, block)
+        program:Add(stage)
+        return program
+    end
+
+    // if (indices.x >= runSize.x || indices.y >= runSize.y || indices.z >= runSize.z) return;
+    private action MakeGuard returns ShaderNode
+        ShaderNode outside = PastRun("x")
+        outside = Either(outside, PastRun("y"))
+        outside = Either(outside, PastRun("z"))
+        IfNode guard
+        guard:Add(outside)
+        BlockNode leave
+        leave:Add(factory:Return(undefined))
+        guard:Add(leave)
+        return guard
+    end
+
+    private action PastRun(text component) returns ShaderNode
+        GreaterOrEqualNode past
+        past:Add(Component(providedValues:GLOBAL_INDICES, component))
+        past:Add(Component(providedValues:RUN_SIZE, component))
+        past:SetShaderType(types:Boolean())
+        return past
+    end
+
+    private action Component(integer providedValue, text component) returns ShaderNode
+        ComponentsNode node
+        node:SetComponents(component)
+        node:Add(factory:ProvidedValue(providedValue))
+        node:SetShaderType(types:Integer())
+        return node
+    end
+
+    private action Either(ShaderNode left, ShaderNode right) returns ShaderNode
+        OrNode either
+        either:Add(left)
+        either:Add(right)
+        either:SetShaderType(types:Boolean())
+        return either
+    end
+end

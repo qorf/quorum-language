@@ -1,0 +1,120 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputKind
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+/*
+The ComputeBufferSlot class is the plan for one buffer input of a compute
+shader: the binding where the program puts it, and whether the shader can
+write it. ComputeLayoutPlanner makes one for each buffer input, in the
+order they were declared, so the generated code and the program agree.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Generation.ShaderGenerator
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Shaders.Generation.GeneratedShaderSource
+use Libraries.Game.Graphics.Shaders.Generation.Support.ComputeBufferSlot
+
+ShaderDefinition doubler
+ShaderKind kinds
+ShaderValueType types
+BackendKind backends
+doubler:SetName("Doubler")
+doubler:SetKind(kinds:COMPUTE)
+doubler:AddWritableBufferInput("numbers", types:NUMBER)
+doubler:Compute()
+doubler:Set(doubler:BufferElement("numbers", doubler:GlobalIndex()), doubler:Number(0))
+ShaderGenerator generator
+GeneratedShaderSource source = generator:Generate(doubler, backends:VULKAN_GLSL_450)
+ComputeBufferSlot slot = source:GetLayout():GetBuffer("numbers")
+output slot:GetBinding()       // 0
+*/
+class ComputeBufferSlot
+    InputDeclaration declaration = undefined
+    integer binding = 0
+
+    /*
+    This action returns the buffer input this slot delivers.
+    Attribute: Returns The declaration.
+    */
+    action GetDeclaration returns InputDeclaration
+        return declaration
+    end
+
+    /*
+    This action sets the buffer input this slot delivers.
+    Attribute: Parameter value The declaration.
+    */
+    action SetDeclaration(InputDeclaration value)
+        declaration = value
+    end
+
+    /*
+    This action returns the buffer's name, its input's name.
+    Attribute: Returns The name.
+    */
+    action GetName returns text
+        return declaration:GetName()
+    end
+
+    /*
+    This action returns the type of each element, a ShaderValueType constant.
+    Attribute: Returns The element type.
+    */
+    action GetElementType returns integer
+        return declaration:GetValueType()
+    end
+
+    /*
+    This action says whether the shader can change the buffer's elements.
+    Attribute: Returns True for a writable buffer.
+    */
+    action IsWritable returns boolean
+        InputKind kinds
+        return declaration:GetKind() = kinds:WRITABLE_BUFFER
+    end
+
+    /*
+    This action says whether each element is an integer, so the program
+    copies integers rather than numbers.
+    Attribute: Returns True for an Integer buffer.
+    */
+    action HoldsIntegers returns boolean
+        ShaderValueType types
+        return declaration:GetValueType() = types:INTEGER
+    end
+
+    /*
+    This action returns where the program binds the buffer, from 0.
+    Attribute: Returns The binding.
+    */
+    action GetBinding returns integer
+        return binding
+    end
+
+    /*
+    This action sets where the program binds the buffer.
+    Attribute: Parameter value The binding, from 0.
+    */
+    action SetBinding(integer value)
+        binding = value
+    end
+
+    /*
+    This action describes the slot in a line, for a layout's description.
+    Attribute: Returns The description.
+    */
+    action Describe returns text
+        ShaderValueType types
+        text access = "read only"
+        if IsWritable()
+            access = "writable"
+        end
+        return GetName() + ": a " + access + " buffer of " + types:GetName(GetElementType()) + " at binding " + binding
+    end
+end

@@ -1,0 +1,133 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+/*
+The RunValueSlot class is the plan for one value input of a compute
+shader: where it sits in the block of values each run is given. The block
+has the run's integers first (its size, then Integer and Boolean inputs)
+and then its numbers, each at an offset its type allows, as the generated
+code declares them. ComputeLayoutPlanner makes these.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Generation.ShaderGenerator
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Shaders.Generation.GeneratedShaderSource
+use Libraries.Game.Graphics.Shaders.Generation.Support.RunValueSlot
+
+ShaderDefinition scaler
+ShaderKind kinds
+ShaderValueType types
+BackendKind backends
+scaler:SetName("Scaler")
+scaler:SetKind(kinds:COMPUTE)
+scaler:AddWritableBufferInput("numbers", types:NUMBER)
+scaler:AddNumberInput("factor", 2)
+scaler:Compute()
+scaler:Set(scaler:BufferElement("numbers", scaler:GlobalIndex()), scaler:Input("factor"))
+ShaderGenerator generator
+GeneratedShaderSource source = generator:Generate(scaler, backends:VULKAN_GLSL_450)
+RunValueSlot slot = source:GetLayout():GetRunValue("factor")
+output slot:GetWordOffset()       // 4: after the run size and its padding
+*/
+class RunValueSlot
+    InputDeclaration declaration = undefined
+    integer wordOffset = 0
+    integer wordCount = 1
+    boolean integerValue = false
+
+    /*
+    This action returns the input this slot delivers.
+    Attribute: Returns The declaration.
+    */
+    action GetDeclaration returns InputDeclaration
+        return declaration
+    end
+
+    /*
+    This action sets the input this slot delivers.
+    Attribute: Parameter value The declaration.
+    */
+    action SetDeclaration(InputDeclaration value)
+        declaration = value
+    end
+
+    /*
+    This action returns the input's name.
+    Attribute: Returns The name.
+    */
+    action GetName returns text
+        return declaration:GetName()
+    end
+
+    /*
+    This action returns the input's type, a ShaderValueType constant.
+    Attribute: Returns The type.
+    */
+    action GetValueType returns integer
+        return declaration:GetValueType()
+    end
+
+    /*
+    This action returns where the value starts in the block, in 32-bit words.
+    Attribute: Returns The offset.
+    */
+    action GetWordOffset returns integer
+        return wordOffset
+    end
+
+    /*
+    This action sets where the value starts in the block.
+    Attribute: Parameter value The offset, in 32-bit words.
+    */
+    action SetWordOffset(integer value)
+        wordOffset = value
+    end
+
+    /*
+    This action returns how many 32-bit words the value takes.
+    Attribute: Returns The word count.
+    */
+    action GetWordCount returns integer
+        return wordCount
+    end
+
+    /*
+    This action sets how many 32-bit words the value takes.
+    Attribute: Parameter value The word count.
+    */
+    action SetWordCount(integer value)
+        wordCount = value
+    end
+
+    /*
+    This action says whether the value is sent as an integer: Integer and
+    Boolean inputs are, in the block's integers; the others are numbers.
+    Attribute: Returns True for an integer.
+    */
+    action IsInteger returns boolean
+        return integerValue
+    end
+
+    /*
+    This action sets whether the value is sent as an integer.
+    Attribute: Parameter value True for an Integer or Boolean input.
+    */
+    action SetInteger(boolean value)
+        integerValue = value
+    end
+
+    /*
+    This action describes the slot in a line, for a layout's description.
+    Attribute: Returns The description.
+    */
+    action Describe returns text
+        ShaderValueType types
+        return GetName() + ": " + types:GetName(GetValueType()) + " at word " + wordOffset + ", " + wordCount + " words"
+    end
+end

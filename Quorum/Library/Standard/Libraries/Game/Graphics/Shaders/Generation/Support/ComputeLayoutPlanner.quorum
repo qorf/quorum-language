@@ -1,0 +1,147 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputKind
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Generation.Support.ComputeBufferSlot
+use Libraries.Game.Graphics.Shaders.Generation.Support.RunValueSlot
+
+/*
+The ComputeLayoutPlanner class plans how a compute shader's inputs reach
+it. Each buffer input gets a binding, from 0, in the order it was
+declared. Each value input gets a place in the block each run is given, as
+Vulkan push constants:
+
+    - first the integers: the run's size (3 words), then each Integer and
+      Boolean input, then padding up to a 4-word boundary;
+    - then the numbers: each Number, vector and Color input, at an offset
+      its type allows (a Vector2 on 2 words, a Vector3, Vector4 or Color on
+      4), with padding between them as needed.
+
+The generated code declares each value at its offset, and the program
+sends the integers and numbers in this order, so they can't disagree. The
+whole block must fit in the 128 bytes every Vulkan device allows.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Generation.Support.ComputeLayoutPlanner
+
+ShaderDefinition scaler
+ShaderKind kinds
+ShaderValueType types
+BackendKind backends
+scaler:SetName("Scaler")
+scaler:SetKind(kinds:COMPUTE)
+scaler:AddWritableBufferInput("numbers", types:NUMBER)
+scaler:AddNumberInput("factor", 2)
+ComputeLayoutPlanner planner
+InputLayout layout = planner:Plan(scaler, backends:VULKAN_GLSL_450)
+output layout:Describe()
+*/
+class ComputeLayoutPlanner
+    ShaderValueType valueTypes
+    InputKind inputKinds
+
+    /*
+    This action plans a compute shader's layout.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter backend A BackendKind constant.
+    Attribute: Returns The layout, with its buffers and run values.
+    */
+    action Plan(ShaderDefinition definition, integer backend) returns InputLayout
+        InputLayout layout
+        layout:SetBackend(backend)
+        layout:SetBaseVertexSize(0)
+        Array<InputDeclaration> inputs = definition:GetInputs()
+
+        integer binding = 0
+        integer words = layout:RUN_SIZE_WORDS
+        integer i = 0
+        repeat while i < inputs:GetSize()
+            InputDeclaration declared = inputs:Get(i)
+            integer kind = declared:GetKind()
+            if kind = inputKinds:DATA_BUFFER or kind = inputKinds:WRITABLE_BUFFER
+                ComputeBufferSlot buffer
+                buffer:SetDeclaration(declared)
+                buffer:SetBinding(binding)
+                layout:AddBuffer(buffer)
+                binding = binding + 1
+            elseif kind = inputKinds:VALUE
+                if IsIntegerValue(declared:GetValueType())
+                    layout:AddRunValue(MakeRunValue(declared, words, 1, true))
+                    words = words + 1
+                end
+            else
+                alert("The compute shader " + definition:GetName() + " has the input " + declared:GetName() + ", a " + inputKinds:GetName(kind) + ", but compute shaders only read buffers and values so far.")
+            end
+            i = i + 1
+        end
+        words = RoundUp(words, layout:VECTOR_ALIGNMENT_WORDS)
+        layout:SetRunIntegerCount(words)
+
+        i = 0
+        repeat while i < inputs:GetSize()
+            InputDeclaration declared = inputs:Get(i)
+            if declared:GetKind() = inputKinds:VALUE and not IsIntegerValue(declared:GetValueType())
+                integer size = GetWordCount(declared:GetValueType())
+                words = RoundUp(words, GetAlignment(size, layout))
+                layout:AddRunValue(MakeRunValue(declared, words, size, false))
+                words = words + size
+            end
+            i = i + 1
+        end
+        layout:SetRunNumberCount(words - layout:GetRunIntegerCount())
+
+        integer bytes = words * layout:WORD_BYTES
+        if bytes > layout:MAXIMUM_RUN_BYTES
+            alert("The compute shader " + definition:GetName() + "'s values take " + bytes + " bytes, but a run can be given at most " + layout:MAXIMUM_RUN_BYTES + ". Put some of them in a buffer instead.")
+        end
+        return layout
+    end
+
+    private action MakeRunValue(InputDeclaration declared, integer offset, integer size, boolean integerValue) returns RunValueSlot
+        RunValueSlot slot
+        slot:SetDeclaration(declared)
+        slot:SetWordOffset(offset)
+        slot:SetWordCount(size)
+        slot:SetInteger(integerValue)
+        return slot
+    end
+
+    // Integers and Booleans are sent as integers.
+    private action IsIntegerValue(integer valueType) returns boolean
+        return valueType = valueTypes:INTEGER or valueType = valueTypes:BOOLEAN
+    end
+
+    // The words a number value takes: a component each.
+    private action GetWordCount(integer valueType) returns integer
+        // a Color reads as a Vector4
+        return valueTypes:ToShaderType(valueType):GetSize()
+    end
+
+    // A single number sits on any word and a Vector2 on 2; larger vectors
+    // sit on 4, as push constants lay them out. The values that fit twice
+    // in 4 words are the ones that sit on their own size.
+    private action GetAlignment(integer size, InputLayout layout) returns integer
+        if size + size <= layout:VECTOR_ALIGNMENT_WORDS
+            return size
+        end
+        return layout:VECTOR_ALIGNMENT_WORDS
+    end
+
+    private action RoundUp(integer value, integer step) returns integer
+        integer remainder = value mod step
+        if remainder = 0
+            return value
+        end
+        return value + step - remainder
+    end
+end

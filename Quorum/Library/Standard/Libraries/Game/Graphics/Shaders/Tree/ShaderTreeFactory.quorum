@@ -226,6 +226,77 @@ class ShaderTreeFactory
     end
 
     /*
+    This action declares a buffer of a compute stage.
+    Attribute: Parameter name The buffer's name.
+    Attribute: Parameter elementType The type of each element.
+    Attribute: Parameter writable True if the stage can change its elements.
+    Attribute: Parameter binding Where the program binds it, from 0.
+    Attribute: Returns The node.
+    */
+    action Buffer(text name, ShaderType elementType, boolean writable, integer binding) returns ShaderNode
+        BufferNode node
+        node:SetBufferName(name)
+        node:SetElementType(elementType)
+        node:SetWritable(writable)
+        node:SetBinding(binding)
+        return node
+    end
+
+    /*
+    This action declares the values each compute run is given. The layout
+    gives their places.
+    Attribute: Returns The node.
+    */
+    action RunValues returns ShaderNode
+        RunValuesNode node
+        return node
+    end
+
+    /*
+    This action declares the size of a compute stage's work group.
+    Attribute: Parameter x The work items across.
+    Attribute: Parameter y The work items down.
+    Attribute: Parameter z The work items deep.
+    Attribute: Returns The node.
+    */
+    action WorkGroupSize(integer x, integer y, integer z) returns ShaderNode
+        WorkGroupSizeNode node
+        node:SetSizeX(x)
+        node:SetSizeY(y)
+        node:SetSizeZ(z)
+        return node
+    end
+
+    /*
+    This action reads one element of a buffer.
+    Attribute: Parameter name The buffer's name.
+    Attribute: Parameter index The element's index, an Integer.
+    Attribute: Parameter elementType The type of each element.
+    Attribute: Parameter writable True if the buffer can be written, so a Set can change the element.
+    Attribute: Returns The node.
+    */
+    action BufferElement(text name, ShaderNode index, ShaderType elementType, boolean writable) returns ShaderNode
+        BufferElementNode node
+        node:SetBufferName(name)
+        node:SetWritable(writable)
+        node:Add(index)
+        node:SetShaderType(elementType)
+        return node
+    end
+
+    /*
+    This action reads how many elements a buffer holds, an Integer.
+    Attribute: Parameter name The buffer's name.
+    Attribute: Returns The node.
+    */
+    action BufferLength(text name) returns ShaderNode
+        BufferLengthNode node
+        node:SetBufferName(name)
+        node:SetShaderType(types:Integer())
+        return node
+    end
+
+    /*
     This action declares a variable with its first value. The variable has
     the value's type.
     Attribute: Parameter name The variable's name.

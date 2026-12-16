@@ -222,6 +222,31 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     end
 
     /*
+    This action makes the statements that follow part of the compute
+    stage, which runs once for each work item of a compute shader. Only a
+    definition whose kind is ShaderKind's COMPUTE has it. Calling it again
+    adds to the statements already there.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderKind kinds
+    ShaderValueType types
+    shader:SetName("Example")
+    shader:SetKind(kinds:COMPUTE)
+    shader:AddWritableBufferInput("numbers", types:NUMBER)
+    shader:Compute()
+    shader:Set(shader:BufferElement("numbers", shader:GlobalIndex()), shader:Number(0))
+    */
+    action Compute
+        StartStage(stages:COMPUTE)
+    end
+
+    /*
     This action adds statements made elsewhere, such as from a graph, to
     the vertex or fragment stage. Each goes through the same checks as the
     action that makes it: a variable's name must be free, as for Variable,
@@ -728,6 +753,10 @@ class ShaderTreeBuilder is ShaderOperationBuilder
             Fail("Set was given nothing to set.")
         end
         ShaderNode targetNode = target:GetNode()
+        if targetNode is BufferElementNode and not targetNode:IsAssignable()
+            BufferElementNode element = cast(BufferElementNode, targetNode)
+            Fail("the buffer " + element:GetBufferName() + " is read only, so Set can't change its elements. Declare it with AddWritableBufferInput to change it.")
+        end
         if not targetNode:IsAssignable()
             if targetNode is ComponentsNode
                 ComponentsNode picked = cast(ComponentsNode, targetNode)
@@ -1001,6 +1030,9 @@ class ShaderTreeBuilder is ShaderOperationBuilder
             Fail("there's no input named " + inputName + ". Declare it with AddInput first.")
         end
         InputKind kinds
+        if declaration:GetKind() = kinds:DATA_BUFFER or declaration:GetKind() = kinds:WRITABLE_BUFFER
+            Fail("the input " + inputName + " is a buffer: read its elements with BufferElement.")
+        end
         if declaration:GetKind() not= kinds:VALUE
             Fail("the input " + inputName + " is a texture. Shaders read the item's own texture with ItemColor() or ItemTexture() so far.")
         end
@@ -1012,7 +1044,7 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     (0, 0) to (1, 1) across the item.
     */
     action TextureCoordinates returns ShaderExpression
-        return Reference(factory:ProvidedValue(providedValues:TEXTURE_COORDINATES))
+        return Provided(providedValues:TEXTURE_COORDINATES, "TextureCoordinates")
     end
 
     /*
@@ -1020,7 +1052,7 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     tint.
     */
     action VertexColor returns ShaderExpression
-        return Reference(factory:ProvidedValue(providedValues:VERTEX_COLOR))
+        return Provided(providedValues:VERTEX_COLOR, "VertexColor")
     end
 
     /*
@@ -1028,7 +1060,263 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     units, as a Vector2.
     */
     action ItemSize returns ShaderExpression
-        return Reference(factory:ProvidedValue(providedValues:ITEM_SIZE))
+        return Provided(providedValues:ITEM_SIZE, "ItemSize")
+    end
+
+    // A provided value, if the stage being built can read it.
+    private action Provided(integer providedValue, text actionName) returns ShaderExpression
+        if stages:IsStage(stage) and not providedValues:IsAvailableIn(providedValue, stage)
+            Fail(actionName + " can't be read in the " + stages:GetName(stage) + " stage.")
+        end
+        return Reference(factory:ProvidedValue(providedValue))
+    end
+
+    /*
+    This action reads the work item's indices in the whole compute run, an
+    IntegerVector3: from (0, 0, 0) up to, but not including, the counts
+    given to Run. It is used in the compute stage.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderKind kinds
+    ShaderValueType types
+    shader:SetName("Example")
+    shader:SetKind(kinds:COMPUTE)
+    shader:AddWritableBufferInput("numbers", types:NUMBER)
+    shader:Compute()
+    ShaderExpression indices = shader:GlobalIndices()
+    */
+    action GlobalIndices returns ShaderExpression
+        return Provided(providedValues:GLOBAL_INDICES, "GlobalIndices")
+    end
+
+    /*
+    This action reads the work item's index across the compute run, an
+    Integer: the first of GlobalIndices, all that a run of one count needs.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderKind kinds
+    ShaderValueType types
+    shader:SetName("Example")
+    shader:SetKind(kinds:COMPUTE)
+    shader:AddWritableBufferInput("numbers", types:NUMBER)
+    shader:Compute()
+    shader:Set(shader:BufferElement("numbers", shader:GlobalIndex()), shader:Number(1))
+    */
+    action GlobalIndex returns ShaderExpression
+        ShaderExpression indices = GlobalIndices()
+        ComponentsNode node
+        node:SetComponents("x")
+        node:Add(TakeValue(indices, "GlobalIndex"))
+        Resolve(node, "GlobalIndex")
+        return Reference(node)
+    end
+
+    /*
+    This action reads the work item's indices within its work group, an
+    IntegerVector3. It is used in the compute stage.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderKind kinds
+    ShaderValueType types
+    shader:SetName("Example")
+    shader:SetKind(kinds:COMPUTE)
+    shader:AddWritableBufferInput("numbers", types:NUMBER)
+    shader:Compute()
+    ShaderExpression local = shader:LocalIndex()
+    */
+    action LocalIndex returns ShaderExpression
+        return Provided(providedValues:LOCAL_INDEX, "LocalIndex")
+    end
+
+    /*
+    This action reads the work group's indices in the compute run, an
+    IntegerVector3. It is used in the compute stage.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderKind kinds
+    ShaderValueType types
+    shader:SetName("Example")
+    shader:SetKind(kinds:COMPUTE)
+    shader:AddWritableBufferInput("numbers", types:NUMBER)
+    shader:Compute()
+    ShaderExpression group = shader:WorkGroup()
+    */
+    action WorkGroup returns ShaderExpression
+        return Provided(providedValues:WORK_GROUP, "WorkGroup")
+    end
+
+    /*
+    This action reads how many work groups the compute run has in each
+    direction, an IntegerVector3. It is used in the compute stage.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderKind kinds
+    ShaderValueType types
+    shader:SetName("Example")
+    shader:SetKind(kinds:COMPUTE)
+    shader:AddWritableBufferInput("numbers", types:NUMBER)
+    shader:Compute()
+    ShaderExpression groups = shader:WorkGroupCount()
+    */
+    action WorkGroupCount returns ShaderExpression
+        return Provided(providedValues:WORK_GROUP_COUNT, "WorkGroupCount")
+    end
+
+    /*
+    This action reads the counts given to Run, an IntegerVector3. It is
+    used in the compute stage.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderKind kinds
+    ShaderValueType types
+    shader:SetName("Example")
+    shader:SetKind(kinds:COMPUTE)
+    shader:AddWritableBufferInput("numbers", types:NUMBER)
+    shader:Compute()
+    ShaderExpression size = shader:RunSize()
+    */
+    action RunSize returns ShaderExpression
+        return Provided(providedValues:RUN_SIZE, "RunSize")
+    end
+
+    /*
+    This action reads one element of a buffer, in the compute stage. The
+    element of a writable buffer can also be changed with Set.
+    Attribute: Parameter bufferName The buffer input's name.
+    Attribute: Parameter index The element's index, an Integer from 0.
+    Attribute: Returns The element, of the buffer's element type.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderKind kinds
+    ShaderValueType types
+    shader:SetName("Example")
+    shader:SetKind(kinds:COMPUTE)
+    shader:AddWritableBufferInput("numbers", types:NUMBER)
+    shader:Compute()
+    ShaderExpression item = shader:BufferElement("numbers", shader:GlobalIndex())
+    shader:Set(item, shader:Multiply(item, 2))
+    */
+    action BufferElement(text bufferName, ShaderExpression index) returns ShaderExpression
+        InputDeclaration declaration = GetBuffer(bufferName, "BufferElement")
+        ShaderNode indexNode = TakeOfType(index, types:Integer(), "BufferElement")
+        InputKind kinds
+        return Reference(factory:BufferElement(bufferName, indexNode, valueTypes:ToShaderType(declaration:GetValueType()), declaration:GetKind() = kinds:WRITABLE_BUFFER))
+    end
+
+    /*
+    This action reads one element of a buffer at a fixed index.
+    Attribute: Parameter bufferName The buffer input's name.
+    Attribute: Parameter index The element's index, from 0.
+    Attribute: Returns The element.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderKind kinds
+    ShaderValueType types
+    shader:SetName("Example")
+    shader:SetKind(kinds:COMPUTE)
+    shader:AddWritableBufferInput("numbers", types:NUMBER)
+    shader:Compute()
+    ShaderExpression first = shader:BufferElement("numbers", 0)
+    */
+    action BufferElement(text bufferName, integer index) returns ShaderExpression
+        return BufferElement(bufferName, Integer(index))
+    end
+
+    /*
+    This action reads how many elements a buffer holds, an Integer, in the
+    compute stage.
+    Attribute: Parameter bufferName The buffer input's name.
+    Attribute: Returns The count.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderDefinition shader
+    ShaderKind kinds
+    ShaderValueType types
+    shader:SetName("Example")
+    shader:SetKind(kinds:COMPUTE)
+    shader:AddWritableBufferInput("numbers", types:NUMBER)
+    shader:Compute()
+    ShaderExpression count = shader:BufferLength("numbers")
+    */
+    action BufferLength(text bufferName) returns ShaderExpression
+        GetBuffer(bufferName, "BufferLength")
+        return Reference(factory:BufferLength(bufferName))
+    end
+
+    // A buffer input, which the compute stage being built can read.
+    private action GetBuffer(text bufferName, text actionName) returns InputDeclaration
+        InputDeclaration declaration = GetInput(bufferName)
+        if declaration = undefined
+            Fail("there's no buffer named " + bufferName + ". Declare it with AddBufferInput or AddWritableBufferInput first.")
+        end
+        InputKind kinds
+        if declaration:GetKind() not= kinds:DATA_BUFFER and declaration:GetKind() not= kinds:WRITABLE_BUFFER
+            Fail("the input " + bufferName + " isn't a buffer, so " + actionName + " can't read it. Read it with Input.")
+        end
+        if stage not= stages:COMPUTE
+            Fail(actionName + " reads a buffer, so it is used in the compute stage, after Compute().")
+        end
+        return declaration
+    end
+
+    // The item's texture and its color exist only for a drawn item.
+    private action CheckDrawn(text actionName)
+        if stage = stages:COMPUTE
+            Fail(actionName + " reads the drawn item's texture, but a compute shader draws no item.")
+        end
     end
 
     /*
@@ -1058,6 +1346,7 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     This action reads the item's own texture, to Sample.
     */
     action ItemTexture returns ShaderExpression
+        CheckDrawn("ItemTexture")
         return Reference(factory:ResourceRead(resources:ITEM_TEXTURE))
     end
 
@@ -1066,6 +1355,7 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     item's texture sampled at TextureCoordinates().
     */
     action ItemColor returns ShaderExpression
+        CheckDrawn("ItemColor")
         return Computed(factory:SampleItemTexture())
     end
 
@@ -1073,6 +1363,7 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     This action reads a texture's color at some coordinates, as a Vector4.
     */
     action Sample(ShaderExpression texture, ShaderExpression coordinates) returns ShaderExpression
+        CheckDrawn("Sample")
         SampleNode node
         return Make(node, texture, coordinates, "Sample")
     end

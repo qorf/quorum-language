@@ -9,6 +9,7 @@ use Libraries.Game.Graphics.Shaders.ShaderValueType
 use Libraries.Game.Graphics.Shaders.Generation.BackendKind
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
 use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
+use Libraries.Game.Graphics.Shaders.Generation.Support.RunValueSlot
 use Libraries.Game.Graphics.Shaders.Tree.ShaderListener
 use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
 use Libraries.Game.Graphics.Shaders.Tree.ShaderOperation
@@ -420,6 +421,38 @@ class GLSLWriter is ShaderListener
         Push(Location(node:GetLocation()) + flat + direction + GetTypeName(node:GetShaderType()) + " " + node:GetBindingName() + ";", STATEMENT)
     end
 
+    action ExitWorkGroupSize(WorkGroupSizeNode node)
+        Push("layout(local_size_x = " + node:GetSizeX() + ", local_size_y = " + node:GetSizeY() + ", local_size_z = " + node:GetSizeZ() + ") in;", STATEMENT)
+    end
+
+    // layout(std430, set = 0, binding = 0) buffer Buffer_numbers { float data[]; } buffer_numbers;
+    action ExitBuffer(BufferNode node)
+        text access = ""
+        if not node:IsWritable()
+            access = "readonly "
+        end
+        Push("layout(std430, set = 0, binding = " + node:GetBinding() + ") " + access + "buffer " + layout:BUFFER_BLOCK_PREFIX + node:GetBufferName()
+            + " { " + GetTypeName(node:GetElementType()) + " " + layout:BUFFER_DATA_MEMBER + "[]; } " + layout:BUFFER_INSTANCE_PREFIX + node:GetBufferName() + ";", STATEMENT)
+    end
+
+    // The run's values as push constants, each at the offset the layout
+    // gives it: the run size, then the inputs.
+    action ExitRunValues(RunValuesNode node)
+        text body = "layout(offset = 0) ivec3 " + layout:RUN_SIZE_MEMBER + ";"
+        Array<RunValueSlot> values = layout:GetRunValues()
+        integer i = 0
+        repeat while i < values:GetSize()
+            RunValueSlot slot = values:Get(i)
+            text typeName = "int"
+            if not slot:IsInteger()
+                typeName = GetTypeName(valueTypes:ToShaderType(slot:GetValueType()))
+            end
+            body = body + lf + "layout(offset = " + (slot:GetWordOffset() * layout:WORD_BYTES) + ") " + typeName + " " + layout:INPUT_ACCESSOR_PREFIX + slot:GetName() + ";"
+            i = i + 1
+        end
+        Push("layout(push_constant) uniform " + layout:RUN_BLOCK_TYPE + lf + Braced(body) + " " + layout:RUN_BLOCK + ";", STATEMENT)
+    end
+
     action ExitStageOutput(StageOutputNode node)
         stageOutputs:Add(node:GetOutputName(), node)
         if node:GetBindingName() = ""
@@ -620,6 +653,10 @@ class GLSLWriter is ShaderListener
     end
 
     action ExitParameterRead(ParameterReadNode node)
+        if stage = stages:COMPUTE
+            WriteRunValueRead(node:GetParameterName())
+            return now
+        end
         InputSlot slot = GetSlot(node:GetParameterName())
         text stored = GetStoredName(slot)
         integer type = slot:GetDeclaration():GetValueType()
@@ -630,6 +667,30 @@ class GLSLWriter is ShaderListener
         else
             Push(stored, PRIMARY)
         end
+    end
+
+    // A compute shader's input is a member of the run's values. Integers
+    // and Booleans are sent as integers.
+    private action WriteRunValueRead(text name)
+        RunValueSlot slot = layout:GetRunValue(name)
+        if slot = undefined
+            alert("The input " + name + " isn't one of this compute shader's run values, so I can't read it.")
+        end
+        text member = layout:RUN_BLOCK + "." + layout:INPUT_ACCESSOR_PREFIX + name
+        if slot:GetValueType() = valueTypes:BOOLEAN
+            Push(member + " != 0", EQUALITY)
+        else
+            Push(member, PRIMARY)
+        end
+    end
+
+    action ExitBufferElement(BufferElementNode node)
+        text index = PopText()
+        Push(layout:BUFFER_INSTANCE_PREFIX + node:GetBufferName() + "." + layout:BUFFER_DATA_MEMBER + "[" + index + "]", PRIMARY)
+    end
+
+    action ExitBufferLength(BufferLengthNode node)
+        Push(layout:BUFFER_INSTANCE_PREFIX + node:GetBufferName() + "." + layout:BUFFER_DATA_MEMBER + ".length()", PRIMARY)
     end
 
     private action GetSlot(text name) returns InputSlot
@@ -723,6 +784,16 @@ class GLSLWriter is ShaderListener
             Push(GetStoredName(GetSlot(layout:ITEM_SIZE)), PRIMARY)
         elseif providedValue = providedValues:FRAGMENT_POSITION
             Push("gl_FragCoord", PRIMARY)
+        elseif providedValue = providedValues:GLOBAL_INDICES
+            Push("ivec3(gl_GlobalInvocationID)", PRIMARY)
+        elseif providedValue = providedValues:LOCAL_INDEX
+            Push("ivec3(gl_LocalInvocationID)", PRIMARY)
+        elseif providedValue = providedValues:WORK_GROUP
+            Push("ivec3(gl_WorkGroupID)", PRIMARY)
+        elseif providedValue = providedValues:WORK_GROUP_COUNT
+            Push("ivec3(gl_NumWorkGroups)", PRIMARY)
+        elseif providedValue = providedValues:RUN_SIZE
+            Push(layout:RUN_BLOCK + "." + layout:RUN_SIZE_MEMBER, PRIMARY)
         else
             alert("GLSLWriter doesn't know the provided value " + providedValue + ".")
         end

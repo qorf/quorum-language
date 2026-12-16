@@ -1,6 +1,8 @@
 package Libraries.Game.Graphics.Shaders.Generation
 
 use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
+use Libraries.Game.Graphics.Shaders.Generation.Support.ComputeBufferSlot
+use Libraries.Game.Graphics.Shaders.Generation.Support.RunValueSlot
 use Libraries.Containers.Array
 
 /*
@@ -9,6 +11,10 @@ one backend: where each value sits in the vertex data, and the names and
 locations the generated code uses. The same layout drives the generated
 declarations, the Vulkan pipeline's vertex inputs and the OpenGL vertex
 attributes, so they can't disagree.
+
+A compute shader has no vertices. Its layout holds its buffers, each at a
+binding, and the block of values each run is given: the run's size and
+Integer and Boolean inputs as integers, then the other inputs as numbers.
 */
 class InputLayout
     // The names, locations and sizes the generated code shares with the
@@ -50,9 +56,28 @@ class InputLayout
     // The provided item size: the item's width and height, scale included, in world units.
     public constant text ITEM_SIZE = "itemSize"
 
+    // Compute: the names the generated code uses for the run's values and
+    // for buffers, and the block's sizes. The run size takes the first 3
+    // words; the numbers start on a 4-word boundary, as a vector needs; and
+    // Vulkan guarantees 128 bytes of push constants.
+    public constant text RUN_BLOCK = "run"
+    public constant text RUN_BLOCK_TYPE = "RunValues"
+    public constant text RUN_SIZE_MEMBER = "runSize"
+    public constant text BUFFER_BLOCK_PREFIX = "Buffer_"
+    public constant text BUFFER_INSTANCE_PREFIX = "buffer_"
+    public constant text BUFFER_DATA_MEMBER = "data"
+    public constant integer RUN_SIZE_WORDS = 3
+    public constant integer VECTOR_ALIGNMENT_WORDS = 4
+    public constant integer WORD_BYTES = 4
+    public constant integer MAXIMUM_RUN_BYTES = 128
+
     integer backend = 0
     integer baseVertexSize = BASE_VERTEX_SIZE
     Array<InputSlot> slots
+    Array<ComputeBufferSlot> buffers
+    Array<RunValueSlot> runValues
+    integer runIntegerCount = 0
+    integer runNumberCount = 0
 
     /*
     This action returns the backend this layout is for, a BackendKind constant.
@@ -121,6 +146,105 @@ class InputLayout
     end
 
     /*
+    This action adds a compute shader's buffer.
+    Attribute: Parameter slot The buffer's slot.
+    */
+    action AddBuffer(ComputeBufferSlot slot)
+        buffers:Add(slot)
+    end
+
+    /*
+    This action returns a compute shader's buffers, in the order of their bindings.
+    Attribute: Returns The buffers' slots.
+    */
+    action GetBuffers returns Array<ComputeBufferSlot>
+        return buffers
+    end
+
+    /*
+    This action finds a compute shader's buffer by name.
+    Attribute: Parameter name The buffer input's name.
+    Attribute: Returns The slot, or undefined.
+    */
+    action GetBuffer(text name) returns ComputeBufferSlot
+        integer i = 0
+        repeat while i < buffers:GetSize()
+            if buffers:Get(i):GetName() = name
+                return buffers:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action adds a value a compute run is given.
+    Attribute: Parameter slot The value's slot.
+    */
+    action AddRunValue(RunValueSlot slot)
+        runValues:Add(slot)
+    end
+
+    /*
+    This action returns the values a compute run is given, in the order of their offsets.
+    Attribute: Returns The values' slots.
+    */
+    action GetRunValues returns Array<RunValueSlot>
+        return runValues
+    end
+
+    /*
+    This action finds a value a compute run is given, by its input's name.
+    Attribute: Parameter name The input's name.
+    Attribute: Returns The slot, or undefined.
+    */
+    action GetRunValue(text name) returns RunValueSlot
+        integer i = 0
+        repeat while i < runValues:GetSize()
+            if runValues:Get(i):GetName() = name
+                return runValues:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action returns how many integers start each compute run's block,
+    the run size and its padding included.
+    Attribute: Returns The count.
+    */
+    action GetRunIntegerCount returns integer
+        return runIntegerCount
+    end
+
+    /*
+    This action sets how many integers start each compute run's block.
+    Attribute: Parameter value The count.
+    */
+    action SetRunIntegerCount(integer value)
+        runIntegerCount = value
+    end
+
+    /*
+    This action returns how many numbers follow the integers in each
+    compute run's block, padding included.
+    Attribute: Returns The count.
+    */
+    action GetRunNumberCount returns integer
+        return runNumberCount
+    end
+
+    /*
+    This action sets how many numbers follow the integers in each compute
+    run's block.
+    Attribute: Parameter value The count.
+    */
+    action SetRunNumberCount(integer value)
+        runNumberCount = value
+    end
+
+    /*
     This action returns the size of each vertex in 32-bit words, with the
     shader's own values included.
     */
@@ -145,6 +269,16 @@ class InputLayout
         integer i = 0
         repeat while i < slots:GetSize()
             result = result + lf + "  " + slots:Get(i):Describe()
+            i = i + 1
+        end
+        i = 0
+        repeat while i < buffers:GetSize()
+            result = result + lf + "  " + buffers:Get(i):Describe()
+            i = i + 1
+        end
+        i = 0
+        repeat while i < runValues:GetSize()
+            result = result + lf + "  " + runValues:Get(i):Describe()
             i = i + 1
         end
         return result

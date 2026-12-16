@@ -15,6 +15,9 @@ use Libraries.Game.Graphics.Shaders.Tree.Declarations.StageInputNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.PassNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.StageOutputNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.ResourceNode
+use Libraries.Game.Graphics.Shaders.Tree.Declarations.BufferNode
+use Libraries.Game.Graphics.Shaders.Tree.Declarations.RunValuesNode
+use Libraries.Game.Graphics.Shaders.Tree.Declarations.WorkGroupSizeNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.VariableNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.AssignNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.OutputNode
@@ -26,6 +29,8 @@ use Libraries.Game.Graphics.Shaders.Tree.Statements.ReturnNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.DiscardNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.CallStatementNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.RawCodeNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.BufferElementNode
+use Libraries.Game.Graphics.Shaders.Tree.Expressions.BufferLengthNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.NumberLiteralNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.IntegerLiteralNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.BooleanLiteralNode
@@ -160,6 +165,27 @@ class ShaderVisitor is ConceptVisitor
     blueprint action VisitResource(ResourceNode node)
 
     /*
+    This action is called by the AcceptShader action of a BufferNode.
+    The node: a list of elements in the graphics card's memory that a compute stage reads, and writes if it is writable.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitBuffer(BufferNode node)
+
+    /*
+    This action is called by the AcceptShader action of a RunValuesNode.
+    The node: the values each compute run is given: its size, then the shader's inputs. The layout gives each its place.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitRunValues(RunValuesNode node)
+
+    /*
+    This action is called by the AcceptShader action of a WorkGroupSizeNode.
+    The node: how many work items a compute stage's work group has in each direction.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitWorkGroupSize(WorkGroupSizeNode node)
+
+    /*
     This action is called by the AcceptShader action of a VariableNode.
     The node: declares a variable and gives it its first value, child 0. Its type is the value's type.
     Attribute: Parameter node The node.
@@ -235,6 +261,20 @@ class ShaderVisitor is ConceptVisitor
     Attribute: Parameter node The node.
     */
     blueprint action VisitRawCode(RawCodeNode node)
+
+    /*
+    This action is called by the AcceptShader action of a BufferElementNode.
+    The node: reads one element of a buffer, at the index child 0, or names it as the target of a Set when the buffer is writable.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitBufferElement(BufferElementNode node)
+
+    /*
+    This action is called by the AcceptShader action of a BufferLengthNode.
+    The node: reads how many elements a buffer holds.
+    Attribute: Parameter node The node.
+    */
+    blueprint action VisitBufferLength(BufferLengthNode node)
 
     /*
     This action is called by the AcceptShader action of a NumberLiteralNode.

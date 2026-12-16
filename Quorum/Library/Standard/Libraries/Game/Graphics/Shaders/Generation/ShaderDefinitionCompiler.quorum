@@ -6,6 +6,10 @@ use Libraries.Game.Graphics.Shaders.ShaderDefinition
 use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
 use Libraries.Game.Graphics.Shaders.Features.GraphicsFeatures
 use Libraries.Game.Graphics.Shaders.Programs.GeneratedShaderProgram
+use Libraries.Game.Graphics.Shaders.Programs.GeneratedComputeProgram
+use Libraries.Game.GameStateManager
+use Libraries.Compute.Hardware.HardwareComputeDevice
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
 
 /*
 The ShaderDefinitionCompiler class makes a ready program from a ShaderDefinition for
@@ -37,6 +41,37 @@ class ShaderDefinitionCompiler
         GeneratedShaderProgram program
         program:Setup(definition, source)
         program:Compile()
+        return program
+    end
+
+    /*
+    This action makes a program that runs a compute shader, on the running
+    game's graphics card. Compute shaders run on Vulkan, so a game drawing
+    with OpenGL can't run them.
+    Attribute: Parameter definition The compute shader's definition.
+    Attribute: Returns The program.
+    */
+    action CompileCompute(ShaderDefinition definition) returns GeneratedComputeProgram
+        GraphicsFeatures features
+        features:Detect()
+        ShaderStage stages
+        BackendKind backends
+        if not features:SupportsStage(stages:COMPUTE)
+            alert("I can't compile the compute shader " + definition:GetName() + ": compute shaders run on Vulkan, but this game draws with " + backends:GetName(features:GetBackend()) + ".")
+        end
+        ShaderGenerator generator
+        GeneratedShaderSource source = generator:Generate(definition, features:GetBackend())
+        GameStateManager manager
+        HardwareComputeDevice device = manager:GetComputeDevice()
+        if device = undefined
+            alert("I can't compile the compute shader " + definition:GetName() + ": there's no graphics card to run it on.")
+        end
+        text problem = definition:CheckWorkGroupSize(device:GetLimits())
+        if problem not= ""
+            alert("I can't compile the compute shader " + definition:GetName() + ": " + problem)
+        end
+        GeneratedComputeProgram program
+        program:Setup(definition, source, device:CreateCompute(), device:GetLimits())
         return program
     end
 end

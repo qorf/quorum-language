@@ -1,6 +1,7 @@
 package Libraries.Compute.Hardware
 
 use Libraries.Containers.Array
+use Libraries.Containers.Integer32BitArray
 use Libraries.Containers.Number32BitArray
 use Libraries.Containers.Number64BitArray
 
@@ -92,6 +93,8 @@ class HardwareCompute
     public constant integer DOUBLE_NUMBER_32 = 0
     /* Each 64-bit number as it is, 64 bits: every graphics card (see Number64ShaderCode for computing with it). */
     public constant integer NUMBER_64 = 1
+    /* The bytes each run integer or run number takes. */
+    public constant integer RUN_VALUE_BYTES = 4
 
     integer numberFormat = DOUBLE_NUMBER_32
 
@@ -283,6 +286,74 @@ void main() { numbers.data[gl_GlobalInvocationID.x] *= 2.0; }
     blueprint action Run(integer x, integer y, integer z)
 
     /*
+    This action copies 32-bit numbers to the buffer at a binding, for a
+    program that reads several buffers. Bindings are counted from 0, and
+    the one-buffer actions, such as SetData with only numbers, use binding
+    0. Every binding up to the highest one given must have data before a
+    run. The space on the card is kept between calls while the numbers fit.
+
+    Attribute: Parameter binding the buffer's binding, from 0, as the program declares it.
+
+    Attribute: Parameter data the numbers.
+
+    Attribute: Example
+
+    use Libraries.Game.GameStateManager
+    use Libraries.Compute.Hardware.HardwareCompute
+    use Libraries.Containers.Number32BitArray
+
+    GameStateManager manager
+    HardwareCompute compute = manager:GetComputeDevice():CreateCompute()
+    Number32BitArray positions
+    positions:SetSize(8)
+    compute:SetData(1, positions)
+    */
+    blueprint action SetData(integer binding, Number32BitArray data)
+
+    /*
+    This action copies 32-bit integers to the buffer at a binding. See
+    SetData with a binding and numbers.
+
+    Attribute: Parameter binding the buffer's binding, from 0, as the program declares it.
+
+    Attribute: Parameter data the integers.
+
+    Attribute: Example
+
+    use Libraries.Game.GameStateManager
+    use Libraries.Compute.Hardware.HardwareCompute
+    use Libraries.Containers.Integer32BitArray
+
+    GameStateManager manager
+    HardwareCompute compute = manager:GetComputeDevice():CreateCompute()
+    Integer32BitArray counts
+    counts:SetSize(8)
+    compute:SetData(0, counts)
+    */
+    blueprint action SetData(integer binding, Integer32BitArray data)
+
+    /*
+    This action returns how many buffers the program is given: one more
+    than the highest binding given data.
+
+    Attribute: Returns the number of buffers.
+
+    Attribute: Example
+
+    use Libraries.Game.GameStateManager
+    use Libraries.Compute.Hardware.HardwareCompute
+    use Libraries.Containers.Number32BitArray
+
+    GameStateManager manager
+    HardwareCompute compute = manager:GetComputeDevice():CreateCompute()
+    Number32BitArray values
+    values:SetSize(4)
+    compute:SetData(2, values)
+    output compute:GetBufferCount()      // 3: bindings 0 and 1 must be given data too
+    */
+    blueprint action GetBufferCount returns integer
+
+    /*
     This action sets how many integers each run is given, for the program
     to read as a block of uints (in Vulkan, a push_constant block). They
     let one program work on a different part of the data each run. 0, the
@@ -302,6 +373,25 @@ void main() { numbers.data[gl_GlobalInvocationID.x] *= 2.0; }
     compute:SetRunIntegerCount(2)
     */
     blueprint action SetRunIntegerCount(integer count)
+
+    /*
+    This action sets how many 32-bit numbers each run is given, after its
+    integers in the same block. 0, the default, gives none. Set it before
+    the program first runs; changing it later builds the program's
+    pipeline again.
+
+    Attribute: Parameter count how many numbers each run is given.
+
+    Attribute: Example
+
+    use Libraries.Game.GameStateManager
+    use Libraries.Compute.Hardware.HardwareCompute
+
+    GameStateManager manager
+    HardwareCompute compute = manager:GetComputeDevice():CreateCompute()
+    compute:SetRunNumberCount(1)
+    */
+    blueprint action SetRunNumberCount(integer count)
 
     /*
     This action starts a group of runs. Add each with AddRun, then send
@@ -384,6 +474,42 @@ void main() { numbers.data[gl_GlobalInvocationID.x] *= 2.0; }
     end
     */
     blueprint action AddRun(integer x, integer y, integer z, Array<integer> runIntegers)
+
+    /*
+    This action adds a run with integers and numbers of its own to the
+    group started by BeginRuns. The program reads the integers first, then
+    the numbers, in one block.
+
+    Attribute: Parameter x the number of work groups across.
+
+    Attribute: Parameter y the number of work groups down.
+
+    Attribute: Parameter z the number of work groups deep.
+
+    Attribute: Parameter runIntegers the run's integers, as many as SetRunIntegerCount says, or undefined for none.
+
+    Attribute: Parameter runNumbers the run's numbers, as many as SetRunNumberCount says, or undefined for none.
+
+    Attribute: Example
+
+    use Libraries.Game.GameStateManager
+    use Libraries.Compute.Hardware.HardwareCompute
+    use Libraries.Containers.Array
+
+    GameStateManager manager
+    HardwareCompute compute = manager:GetComputeDevice():CreateCompute()
+    compute:SetRunIntegerCount(1)
+    compute:SetRunNumberCount(1)
+    Array<integer> integers
+    integers:Add(100)
+    Array<number> numbers
+    numbers:Add(0.5)
+    // after SetProgram and SetData:
+    // compute:BeginRuns()
+    // compute:AddRun(2, 1, 1, integers, numbers)
+    // compute:FinishRuns()
+    */
+    blueprint action AddRun(integer x, integer y, integer z, Array<integer> runIntegers, Array<number> runNumbers)
 
     /*
     This action sends the runs added since BeginRuns to the graphics card,
@@ -529,6 +655,56 @@ void main() { numbers.data[gl_GlobalInvocationID.x] *= 2.0; }
     end
     */
     blueprint action GetValues(integer start, Number32BitArray into)
+
+    /*
+    This action copies 32-bit numbers back from the buffer at a binding,
+    after a run.
+
+    Attribute: Parameter binding the buffer's binding, from 0.
+
+    Attribute: Parameter start the first number to copy, from 0.
+
+    Attribute: Parameter into where the numbers go; its size says how many.
+
+    Attribute: Example
+
+    use Libraries.Game.GameStateManager
+    use Libraries.Compute.Hardware.HardwareCompute
+    use Libraries.Containers.Number32BitArray
+
+    GameStateManager manager
+    HardwareCompute compute = manager:GetComputeDevice():CreateCompute()
+    Number32BitArray results
+    results:SetSize(8)
+    // after a run:
+    // compute:GetValues(1, 0, results)
+    */
+    blueprint action GetValues(integer binding, integer start, Number32BitArray into)
+
+    /*
+    This action copies 32-bit integers back from the buffer at a binding,
+    after a run.
+
+    Attribute: Parameter binding the buffer's binding, from 0.
+
+    Attribute: Parameter start the first integer to copy, from 0.
+
+    Attribute: Parameter into where the integers go; its size says how many.
+
+    Attribute: Example
+
+    use Libraries.Game.GameStateManager
+    use Libraries.Compute.Hardware.HardwareCompute
+    use Libraries.Containers.Integer32BitArray
+
+    GameStateManager manager
+    HardwareCompute compute = manager:GetComputeDevice():CreateCompute()
+    Integer32BitArray results
+    results:SetSize(8)
+    // after a run:
+    // compute:GetValues(0, 0, results)
+    */
+    blueprint action GetValues(integer binding, integer start, Integer32BitArray into)
 
     /*
     This action copies Quorum's 64-bit numbers back from the graphics card,

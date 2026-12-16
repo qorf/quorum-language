@@ -4,6 +4,7 @@ use Libraries.Compute.Hardware.HardwareCompute
 use Libraries.Compute.Hardware.HardwareComputeDevice
 use Libraries.Game.Graphics.Vulkan.VulkanDescriptorSetManager
 use Libraries.Containers.Array
+use Libraries.Containers.Integer32BitArray
 use Libraries.Containers.Number32BitArray
 use Libraries.Containers.Number64BitArray
 use Libraries.System.File
@@ -27,6 +28,7 @@ use Libraries.Game.Graphics.Vulkan.VulkanPipelineCache
 use Libraries.Game.Graphics.Vulkan.VulkanComputePipelineInfo
 use Libraries.Game.Graphics.Vulkan.VulkanComputePipeline
 use Libraries.Game.Graphics.Vulkan.VulkanFence
+use Libraries.Compute.Hardware.Vulkan.VulkanComputeBuffer
 use Libraries.Game.Graphics.Vulkan.VulkanSubmitInfo
 use Libraries.Game.Graphics.Vulkan.VulkanSemaphore
 use Libraries.Game.Graphics.Vulkan.VulkanMemoryBarrier
@@ -54,12 +56,14 @@ before the game records its next frame.
 Runs added between BeginRuns and FinishRuns go into one command buffer,
 with a memory barrier between each and the next, so each run sees what the
 one before wrote; FinishRuns submits them once and waits once. A run's
-integers (SetRunIntegerCount) are Vulkan push constants: the program reads
-them as a push_constant block of uints.
+integers (SetRunIntegerCount), then its numbers (SetRunNumberCount), are
+Vulkan push constants: the program reads them as one push_constant block.
 
-The buffer is mapped as 32-bit numbers (Number32BitArray data, and
-DOUBLE_NUMBER_32) or as 64-bit numbers (NUMBER_64), and is made again when
-the kind changes.
+Each binding has its own storage buffer, a VulkanComputeBuffer, in
+descriptor set 0. The one-buffer actions use binding 0. A buffer is mapped
+as 32-bit numbers (Number32BitArray data, and DOUBLE_NUMBER_32), as 64-bit
+numbers (NUMBER_64) or as 32-bit integers, and is made again when the kind
+changes.
 
 Attribute: Example
 
@@ -103,16 +107,10 @@ class VulkanCompute is HardwareCompute
     VulkanPipelineCache cache = undefined
     VulkanComputePipeline pipeline = undefined
 
-    // the data
-    VulkanBuffer buffer = undefined
-    VulkanNumber32BitMappedMemory mapping = undefined
-    // the same buffer mapped as 64-bit numbers, for NUMBER_64; one or the other
-    VulkanNumber64BitMappedMemory mapping64 = undefined
-    boolean mappedAs64 = false
+    // the data: one storage buffer for each binding, from 0. The one-buffer
+    // actions (SetData, GetValues) use binding 0.
+    Array<VulkanComputeBuffer> buffers
     VulkanDescriptorSet descriptorSet = undefined
-    integer dataSize = 0
-    // how many bytes the buffer holds; it is kept while data fits
-    integer capacity = 0
 
     // the program last compiled, so the same one isn't compiled again
     text programName = ""
@@ -124,8 +122,9 @@ class VulkanCompute is HardwareCompute
     // where the pipeline cache is kept between runs; "" for nowhere
     text cacheFile = ""
 
-    // integers given to each run (push constants); 0 for none
+    // integers, then numbers, given to each run (push constants); 0 for none
     integer runIntegerCount = 0
+    integer runNumberCount = 0
     VulkanPushConstantRange pushRange = undefined
     VulkanPushConstantBuffer pushBuffer = undefined
 
@@ -258,11 +257,7 @@ class VulkanCompute is HardwareCompute
     See the same action in HardwareCompute.
     */
     action SetData(Number32BitArray data)
-        RequireReady()
-        MakeRoom(data:GetSize() * 4, false)
-        // one native copy for the whole block, rather than a native call per number
-        mapping:Set(data)
-        dataSize = data:GetSize()
+        SetData(0, data)
     end
 
     /*
@@ -284,9 +279,9 @@ class VulkanCompute is HardwareCompute
         RequireReady()
         if GetNumberFormat() = parent:HardwareCompute:NUMBER_64
             // as they are: one native copy, no split
-            MakeRoom(data:GetSize() * 8, true)
-            mapping64:Set(data)
-            dataSize = data:GetSize()
+            if GetBuffer(0):SetNumbers(device, data)
+                descriptorSet = undefined
+            end
             return now
         end
         integer count = data:GetSize()
@@ -304,38 +299,82 @@ class VulkanCompute is HardwareCompute
         SetData(pairs)
     end
 
-    // Keeps the buffer, and the descriptor set pointing at it, while the
-    // data fits and is the same kind (32-bit or 64-bit numbers); otherwise
-    // makes it again, at least twice as large when it grows.
-    private action MakeRoom(integer byteCount, boolean as64)
-        if buffer not= undefined and byteCount <= capacity and mappedAs64 = as64
-            return now
+    /*
+    This action copies 32-bit numbers to the storage buffer at a binding,
+    in one copy. The buffer is kept between calls while the numbers fit.
+    Bindings are counted from 0, and every binding up to the highest one
+    given must have data before a run.
+
+    Attribute: Parameter binding The buffer's binding, from 0.
+    Attribute: Parameter data The numbers.
+
+    Attribute: Example
+
+    See the same action in HardwareCompute.
+    */
+    action SetData(integer binding, Number32BitArray data)
+        RequireReady()
+        // one native copy for the whole block, rather than a native call per number
+        if GetBuffer(binding):SetNumbers(device, data)
+            descriptorSet = undefined
         end
-        if buffer not= undefined
-            buffer:Dispose()
+    end
+
+    /*
+    This action copies 32-bit integers to the storage buffer at a binding,
+    in one copy.
+
+    Attribute: Parameter binding The buffer's binding, from 0.
+    Attribute: Parameter data The integers.
+
+    Attribute: Example
+
+    See the same action in HardwareCompute.
+    */
+    action SetData(integer binding, Integer32BitArray data)
+        RequireReady()
+        if GetBuffer(binding):SetIntegers(device, data)
+            descriptorSet = undefined
         end
-        integer count = byteCount
-        if mappedAs64 = as64 and count < capacity * 2
-            count = capacity * 2
+    end
+
+    /*
+    This action returns how many storage buffers the program is given: one
+    more than the highest binding given data.
+
+    Attribute: Example
+
+    See the same action in HardwareCompute.
+    */
+    action GetBufferCount returns integer
+        return buffers:GetSize()
+    end
+
+    // The buffer at a binding, made if it is new. A new binding changes the
+    // descriptor set layout, so the pipeline is made again.
+    private action GetBuffer(integer binding) returns VulkanComputeBuffer
+        if binding < 0
+            alert("A compute buffer's binding is counted from 0, so it can't be " + binding + ".")
         end
-        VulkanBuffer made
-        made:Create(device, count, constants:BUFFER_USAGE_STORAGE_BUFFER_BIT + constants:BUFFER_USAGE_TRANSFER_DESTINATION_BIT + constants:BUFFER_USAGE_TRANSFER_SOURCE_BIT,
-            constants:MEMORY_USAGE_AUTO,
-            constants:ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
-            constants:MEMORY_PROPERTY_HOST_COHERENT_BIT + constants:MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-            0,
-            false)
-        buffer = made
-        mapping = undefined
-        mapping64 = undefined
-        if as64
-            mapping64 = buffer:MapToNumber64BitMemory()
-        else
-            mapping = buffer:MapToNumber32BitMemory()
+        if binding >= buffers:GetSize()
+            if recording
+                alert("VulkanCompute can't add a buffer between BeginRuns and FinishRuns.")
+            end
+            repeat while binding >= buffers:GetSize()
+                VulkanComputeBuffer made
+                buffers:Add(made)
+            end
+            ReleasePipeline()
         end
-        mappedAs64 = as64
-        capacity = count
-        descriptorSet = undefined
+        return buffers:Get(binding)
+    end
+
+    // The buffer at a binding that must already have data, for reading back.
+    private action GetFilledBuffer(integer binding) returns VulkanComputeBuffer
+        if binding < 0 or binding >= buffers:GetSize() or not buffers:Get(binding):HasData()
+            alert("VulkanCompute has no data at binding " + binding + ": call SetData and Run first.")
+        end
+        return buffers:Get(binding)
     end
 
     /*
@@ -385,6 +424,30 @@ class VulkanCompute is HardwareCompute
     end
 
     /*
+    This action sets how many 32-bit numbers each run is given, after its
+    integers, in the same Vulkan push constants.
+
+    Attribute: Parameter count How many numbers each run is given.
+
+    Attribute: Example
+
+    See the same action in HardwareCompute.
+    */
+    action SetRunNumberCount(integer count)
+        if count < 0
+            alert("A run's number count needs to be 0 or more, not " + count + ".")
+        end
+        if recording
+            alert("VulkanCompute can't change the run number count between BeginRuns and FinishRuns.")
+        end
+        if count = runNumberCount
+            return now
+        end
+        runNumberCount = count
+        ReleasePipeline()
+    end
+
+    /*
     This action starts recording a group of runs into the command buffer:
     it makes the pipeline and descriptor set if they are needed, then binds
     them.
@@ -401,8 +464,15 @@ class VulkanCompute is HardwareCompute
         if shader = undefined
             alert("VulkanCompute needs a program: call SetProgram before running.")
         end
-        if buffer = undefined
+        if buffers:IsEmpty()
             alert("VulkanCompute needs data: call SetData before running.")
+        end
+        integer binding = 0
+        repeat while binding < buffers:GetSize()
+            if not buffers:Get(binding):HasData()
+                alert("VulkanCompute needs data at binding " + binding + ": call SetData for it before running.")
+            end
+            binding = binding + 1
         end
         if pipeline = undefined
             MakePipeline()
@@ -444,6 +514,24 @@ class VulkanCompute is HardwareCompute
     See the same action in HardwareCompute.
     */
     action AddRun(integer x, integer y, integer z, Array<integer> runIntegers)
+        AddRun(x, y, z, runIntegers, undefined)
+    end
+
+    /*
+    This action records one run with integers and numbers of its own. See
+    AddRun with integers alone.
+
+    Attribute: Parameter x The number of work groups across.
+    Attribute: Parameter y The number of work groups down.
+    Attribute: Parameter z The number of work groups deep.
+    Attribute: Parameter runIntegers The run's integers, as many as SetRunIntegerCount says.
+    Attribute: Parameter runNumbers The run's numbers, as many as SetRunNumberCount says.
+
+    Attribute: Example
+
+    See the same action in HardwareCompute.
+    */
+    action AddRun(integer x, integer y, integer z, Array<integer> runIntegers, Array<number> runNumbers)
         if not recording
             alert("VulkanCompute needs BeginRuns before AddRun.")
         end
@@ -454,6 +542,13 @@ class VulkanCompute is HardwareCompute
         if given not= runIntegerCount
             alert("Each run needs " + runIntegerCount + " integers (SetRunIntegerCount), but this one has " + given + ".")
         end
+        integer givenNumbers = 0
+        if runNumbers not= undefined
+            givenNumbers = runNumbers:GetSize()
+        end
+        if givenNumbers not= runNumberCount
+            alert("Each run needs " + runNumberCount + " numbers (SetRunNumberCount), but this one has " + givenNumbers + ".")
+        end
 
         // the run before must finish writing before this one reads, and
         // finish reading before this one writes over what it read
@@ -461,12 +556,17 @@ class VulkanCompute is HardwareCompute
             RecordBarrier(constants:PIPELINE_STAGE_COMPUTE_SHADER_BIT, constants:ACCESS_SHADER_READ_BIT + constants:ACCESS_SHADER_WRITE_BIT)
         end
 
-        if runIntegerCount > 0
+        if runIntegerCount + runNumberCount > 0
             // copied into the command buffer as it is recorded, so one buffer serves every run
             pushBuffer:ResetWritePosition()
             integer i = 0
             repeat while i < runIntegerCount
                 pushBuffer:AddInteger32Bit(runIntegers:Get(i))
+                i = i + 1
+            end
+            i = 0
+            repeat while i < runNumberCount
+                pushBuffer:AddNumber32Bit(runNumbers:Get(i))
                 i = i + 1
             end
             SetPushConstantsCommand push
@@ -618,13 +718,17 @@ class VulkanCompute is HardwareCompute
     // One storage buffer at binding 0, read and written by the program.
     private action MakePipeline
         ReleasePipeline()
-        VulkanDescriptorSetLayoutBinding binding
-        binding:SetBinding(0)
-        binding:SetDescriptorCount(1)
-        binding:SetDescriptorType(constants:DESCRIPTOR_TYPE_STORAGE_BUFFER)
-        binding:SetStageFlags(constants:SHADER_STAGE_COMPUTE_BIT)
         Array<VulkanDescriptorSetLayoutBinding> bindings
-        bindings:Add(binding)
+        integer index = 0
+        repeat while index < buffers:GetSize()
+            VulkanDescriptorSetLayoutBinding binding
+            binding:SetBinding(index)
+            binding:SetDescriptorCount(1)
+            binding:SetDescriptorType(constants:DESCRIPTOR_TYPE_STORAGE_BUFFER)
+            binding:SetStageFlags(constants:SHADER_STAGE_COMPUTE_BIT)
+            bindings:Add(binding)
+            index = index + 1
+        end
         VulkanDescriptorSetLayout madeLayout
         madeLayout:Create(device, bindings)
         layout = madeLayout
@@ -632,11 +736,12 @@ class VulkanCompute is HardwareCompute
         layouts:Add(layout)
 
         VulkanPipelineLayout madePipelineLayout
-        if runIntegerCount > 0
+        integer pushBytes = (runIntegerCount + runNumberCount) * parent:HardwareCompute:RUN_VALUE_BYTES
+        if pushBytes > 0
             VulkanPushConstantRange range
             range:SetStage(constants:SHADER_STAGE_COMPUTE_BIT)
             range:SetOffset(0)
-            range:SetSize(runIntegerCount * 4)
+            range:SetSize(pushBytes)
             range:Create()
             pushRange = range
             madePipelineLayout:SetPushConstants(range)
@@ -644,7 +749,7 @@ class VulkanCompute is HardwareCompute
                 pushBuffer:Dispose()
             end
             VulkanPushConstantBuffer madePushBuffer
-            madePushBuffer:Create(runIntegerCount * 4)
+            madePushBuffer:Create(pushBytes)
             pushBuffer = madePushBuffer
         end
         madePipelineLayout:Create(device, layouts)
@@ -664,7 +769,7 @@ class VulkanCompute is HardwareCompute
         info:SetDescriptorSetLayouts(layouts)
         info:SetPipelineLayout(pipelineLayout)
         info:SetPipelineCache(cache)
-        if runIntegerCount > 0
+        if pushBytes > 0
             info:SetPushConstants(pushRange)
         end
         VulkanComputePipeline madePipeline
@@ -680,11 +785,18 @@ class VulkanCompute is HardwareCompute
     end
 
     private action MakeDescriptorSet
-        VulkanDescriptorResourcesInfo resources
-        resources:SetDestinationBinding(0)
-        resources:SetDescriptorType(constants:DESCRIPTOR_TYPE_STORAGE_BUFFER)
-        resources:AddBufferInfo(buffer, 0, capacity)
-        descriptorSet = descriptorSetManager:CreateDescriptorSet(layout, resources)
+        Array<VulkanDescriptorResourcesInfo> allResources
+        integer binding = 0
+        repeat while binding < buffers:GetSize()
+            VulkanComputeBuffer data = buffers:Get(binding)
+            VulkanDescriptorResourcesInfo resources
+            resources:SetDestinationBinding(binding)
+            resources:SetDescriptorType(constants:DESCRIPTOR_TYPE_STORAGE_BUFFER)
+            resources:AddBufferInfo(data:GetBuffer(), 0, data:GetCapacity())
+            allResources:Add(resources)
+            binding = binding + 1
+        end
+        descriptorSet = descriptorSetManager:CreateDescriptorSet(layout, allResources)
     end
 
     /*
@@ -700,13 +812,7 @@ class VulkanCompute is HardwareCompute
     See the same action in HardwareCompute.
     */
     action GetValue(integer index) returns number
-        if mapping64 not= undefined
-            return mapping64:Get(index)
-        end
-        if mapping = undefined
-            alert("VulkanCompute has no data: call SetData and Run first.")
-        end
-        return mapping:Get(index)
+        return GetFilledBuffer(0):GetValue(index)
     end
 
     /*
@@ -722,11 +828,39 @@ class VulkanCompute is HardwareCompute
     See the same action in HardwareCompute.
     */
     action GetValues(integer start, Number32BitArray into)
-        if mapping = undefined
-            alert("VulkanCompute has no 32-bit data: call SetData with 32-bit numbers, or with DOUBLE_NUMBER_32, and Run first.")
-        end
+        GetValues(0, start, into)
+    end
+
+    /*
+    This action copies 32-bit numbers back from the buffer at a binding,
+    in one copy.
+
+    Attribute: Parameter binding The buffer's binding, from 0.
+    Attribute: Parameter start The first number to copy, from 0.
+    Attribute: Parameter into Where the numbers go; its size says how many.
+
+    Attribute: Example
+
+    See the same action in HardwareCompute.
+    */
+    action GetValues(integer binding, integer start, Number32BitArray into)
         // one native copy (VulkanNumber32BitMappedMemory's bulk Get)
-        mapping:Get(start, into, 0, into:GetSize())
+        GetFilledBuffer(binding):GetNumbers(start, into)
+    end
+
+    /*
+    This action copies 32-bit integers back from the buffer at a binding.
+
+    Attribute: Parameter binding The buffer's binding, from 0.
+    Attribute: Parameter start The first integer to copy, from 0.
+    Attribute: Parameter into Where the integers go; its size says how many.
+
+    Attribute: Example
+
+    See the same action in HardwareCompute.
+    */
+    action GetValues(integer binding, integer start, Integer32BitArray into)
+        GetFilledBuffer(binding):GetIntegers(start, into)
     end
 
     /*
@@ -747,11 +881,8 @@ class VulkanCompute is HardwareCompute
     */
     action GetValues(integer start, Number64BitArray into)
         if GetNumberFormat() = parent:HardwareCompute:NUMBER_64
-            if mapping64 = undefined
-                alert("VulkanCompute has no 64-bit data: call SetData with NUMBER_64 and Run first.")
-            end
             // one native copy (VulkanNumber64BitMappedMemory's bulk Get)
-            mapping64:Get(start, into, 0, into:GetSize())
+            GetFilledBuffer(0):GetNumbers(start, into)
             return now
         end
         integer count = into:GetSize()
@@ -799,10 +930,12 @@ class VulkanCompute is HardwareCompute
         device:WaitUntilIdle()
         ReleasePipeline()
         ReleaseShader()
-        if buffer not= undefined
-            buffer:Dispose()
-            buffer = undefined
+        integer binding = 0
+        repeat while binding < buffers:GetSize()
+            buffers:Get(binding):Dispose()
+            binding = binding + 1
         end
+        buffers:Empty()
         if fence not= undefined
             fence:Dispose()
             fence = undefined
@@ -813,10 +946,6 @@ class VulkanCompute is HardwareCompute
         end
         pushRange = undefined
         recording = false
-        capacity = 0
-        mapping = undefined
-        mapping64 = undefined
-        mappedAs64 = false
         programName = ""
         programCode = ""
         // the command buffer goes back to its pool, then the pool goes

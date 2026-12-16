@@ -1,0 +1,246 @@
+package Libraries.Compute.Hardware.Vulkan
+
+use Libraries.Containers.Integer32BitArray
+use Libraries.Containers.Number32BitArray
+use Libraries.Containers.Number64BitArray
+use Libraries.Game.Graphics.Vulkan.VulkanBuffer
+use Libraries.Game.Graphics.Vulkan.VulkanConstants
+use Libraries.Game.Graphics.Vulkan.VulkanDevice
+use Libraries.Game.Graphics.Vulkan.VulkanInteger32BitMappedMemory
+use Libraries.Game.Graphics.Vulkan.VulkanNumber32BitMappedMemory
+use Libraries.Game.Graphics.Vulkan.VulkanNumber64BitMappedMemory
+
+/*
+The VulkanComputeBuffer class is one storage buffer of a VulkanCompute: the
+data at one binding, mapped so the CPU can write and read it. It holds
+32-bit numbers, Quorum's 64-bit numbers or 32-bit integers, one kind at a
+time. Its space is kept while new data fits, and grows to at least twice
+its size when it doesn't.
+
+VulkanCompute makes these itself; programs give it data with SetData.
+
+Attribute: Example
+
+use Libraries.Game.GameStateManager
+use Libraries.Compute.Hardware.HardwareCompute
+use Libraries.Containers.Integer32BitArray
+
+GameStateManager manager
+HardwareCompute compute = manager:GetComputeDevice():CreateCompute()
+Integer32BitArray counts
+counts:SetSize(4)
+compute:SetData(1, counts)     // binding 1 gets a VulkanComputeBuffer
+*/
+class VulkanComputeBuffer
+    // What the buffer holds.
+    public constant integer EMPTY = 0
+    public constant integer NUMBER_32 = 1
+    public constant integer NUMBER_64 = 2
+    public constant integer INTEGER_32 = 3
+
+    // The bytes in one 32-bit value and in one 64-bit value.
+    public constant integer BYTES_32 = 4
+    public constant integer BYTES_64 = 8
+
+    VulkanConstants constants
+    VulkanBuffer buffer = undefined
+    VulkanNumber32BitMappedMemory numbers = undefined
+    VulkanNumber64BitMappedMemory numbers64 = undefined
+    VulkanInteger32BitMappedMemory integers = undefined
+    integer kind = EMPTY
+    // how many bytes the buffer holds; it is kept while data fits
+    integer capacity = 0
+    // how many values were last set
+    integer dataSize = 0
+
+    /*
+    This action copies 32-bit numbers into the buffer, in one copy.
+    Attribute: Parameter device The device to make the buffer on, if it needs making.
+    Attribute: Parameter data The numbers.
+    Attribute: Returns True if the buffer was made again, so a descriptor set pointing at it must be made again too.
+    */
+    action SetNumbers(VulkanDevice device, Number32BitArray data) returns boolean
+        boolean made = MakeRoom(device, data:GetSize() * BYTES_32, NUMBER_32)
+        numbers:Set(data)
+        dataSize = data:GetSize()
+        return made
+    end
+
+    /*
+    This action copies Quorum's 64-bit numbers into the buffer as they are,
+    in one copy.
+    Attribute: Parameter device The device to make the buffer on, if it needs making.
+    Attribute: Parameter data The numbers.
+    Attribute: Returns True if the buffer was made again.
+    */
+    action SetNumbers(VulkanDevice device, Number64BitArray data) returns boolean
+        boolean made = MakeRoom(device, data:GetSize() * BYTES_64, NUMBER_64)
+        numbers64:Set(data)
+        dataSize = data:GetSize()
+        return made
+    end
+
+    /*
+    This action copies 32-bit integers into the buffer, in one copy.
+    Attribute: Parameter device The device to make the buffer on, if it needs making.
+    Attribute: Parameter data The integers.
+    Attribute: Returns True if the buffer was made again.
+    */
+    action SetIntegers(VulkanDevice device, Integer32BitArray data) returns boolean
+        boolean made = MakeRoom(device, data:GetSize() * BYTES_32, INTEGER_32)
+        integers:Set(data)
+        dataSize = data:GetSize()
+        return made
+    end
+
+    /*
+    This action copies 32-bit numbers back from the buffer, in one copy.
+    Attribute: Parameter start The first number to copy, from 0.
+    Attribute: Parameter into Where the numbers go; its size says how many.
+    */
+    action GetNumbers(integer start, Number32BitArray into)
+        if numbers = undefined
+            alert("This compute buffer holds no 32-bit numbers: set it with 32-bit numbers and run first.")
+        end
+        numbers:Get(start, into, 0, into:GetSize())
+    end
+
+    /*
+    This action copies Quorum's 64-bit numbers back from the buffer, in one
+    copy.
+    Attribute: Parameter start The first number to copy, from 0.
+    Attribute: Parameter into Where the numbers go; its size says how many.
+    */
+    action GetNumbers(integer start, Number64BitArray into)
+        if numbers64 = undefined
+            alert("This compute buffer holds no 64-bit numbers: set it with 64-bit numbers and run first.")
+        end
+        numbers64:Get(start, into, 0, into:GetSize())
+    end
+
+    /*
+    This action copies 32-bit integers back from the buffer. The mapped
+    memory has no bulk read for integers, so they are copied one at a time.
+    Attribute: Parameter start The first integer to copy, from 0.
+    Attribute: Parameter into Where the integers go; its size says how many.
+    */
+    action GetIntegers(integer start, Integer32BitArray into)
+        if integers = undefined
+            alert("This compute buffer holds no integers: set it with integers and run first.")
+        end
+        integer i = 0
+        repeat while i < into:GetSize()
+            into:Set(i, integers:Get(start + i))
+            i = i + 1
+        end
+    end
+
+    /*
+    This action returns one value from the buffer, as a number.
+    Attribute: Parameter index Which value, from 0.
+    Attribute: Returns The value.
+    */
+    action GetValue(integer index) returns number
+        if kind = NUMBER_64
+            return numbers64:Get(index)
+        elseif kind = INTEGER_32
+            return integers:Get(index)
+        elseif kind = NUMBER_32
+            return numbers:Get(index)
+        end
+        alert("This compute buffer has no data: set it and run first.")
+        return 0
+    end
+
+    /*
+    This action returns what the buffer holds: EMPTY, NUMBER_32, NUMBER_64
+    or INTEGER_32.
+    */
+    action GetKind returns integer
+        return kind
+    end
+
+    /*
+    This action says whether the buffer has been given data.
+    */
+    action HasData returns boolean
+        return buffer not= undefined
+    end
+
+    /*
+    This action returns the Vulkan buffer, for a descriptor set.
+    */
+    action GetBuffer returns VulkanBuffer
+        return buffer
+    end
+
+    /*
+    This action returns how many bytes the buffer holds.
+    */
+    action GetCapacity returns integer
+        return capacity
+    end
+
+    /*
+    This action returns how many values were last set.
+    */
+    action GetDataSize returns integer
+        return dataSize
+    end
+
+    /*
+    This action releases the buffer. The device must be idle.
+    */
+    action Dispose
+        if buffer not= undefined
+            buffer:Dispose()
+            buffer = undefined
+        end
+        numbers = undefined
+        numbers64 = undefined
+        integers = undefined
+        kind = EMPTY
+        capacity = 0
+        dataSize = 0
+    end
+
+    // Keeps the buffer while the data fits and is the same kind; otherwise
+    // makes it again, at least twice as large when it grows.
+    private action MakeRoom(VulkanDevice device, integer byteCount, integer newKind) returns boolean
+        if buffer not= undefined and byteCount <= capacity and kind = newKind
+            return false
+        end
+        integer count = byteCount
+        if kind = newKind and count < capacity * 2
+            count = capacity * 2
+        end
+        if count < BYTES_64
+            // Vulkan doesn't allow an empty buffer
+            count = BYTES_64
+        end
+        if buffer not= undefined
+            buffer:Dispose()
+        end
+        VulkanBuffer made
+        made:Create(device, count, constants:BUFFER_USAGE_STORAGE_BUFFER_BIT + constants:BUFFER_USAGE_TRANSFER_DESTINATION_BIT + constants:BUFFER_USAGE_TRANSFER_SOURCE_BIT,
+            constants:MEMORY_USAGE_AUTO,
+            constants:ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+            constants:MEMORY_PROPERTY_HOST_COHERENT_BIT + constants:MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+            0,
+            false)
+        buffer = made
+        numbers = undefined
+        numbers64 = undefined
+        integers = undefined
+        if newKind = NUMBER_64
+            numbers64 = buffer:MapToNumber64BitMemory()
+        elseif newKind = INTEGER_32
+            integers = buffer:MapToInteger32BitMemory()
+        else
+            numbers = buffer:MapToNumber32BitMemory()
+        end
+        kind = newKind
+        capacity = count
+        return true
+    end
+end

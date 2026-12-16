@@ -4,7 +4,10 @@ use Libraries.Containers.Array
 use Libraries.Containers.HashTable
 use Libraries.Game.Graphics.Shaders.ShaderDefinition
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
 use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+use Libraries.Game.Graphics.Shaders.Tree.ShaderTypeRules
+use Libraries.Game.Graphics.Shaders.Tree.Structure.FunctionNode
 use Libraries.Game.Graphics.Shaders.Tree.Structure.BlockNode
 use Libraries.Game.Graphics.Shaders.Tree.Structure.ShaderProgramNode
 use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
@@ -127,4 +130,83 @@ class ShaderKindTemplate
     Attribute: Returns The tree.
     */
     blueprint action Build(ShaderDefinition definition, InputLayout layout) returns ShaderProgramNode
+
+    /*
+    This action stops with a message if a definition can't be generated as
+    this kind, such as a compute shader with no statements. By default,
+    every finished definition can.
+    Attribute: Parameter definition The shader.
+    */
+    action Check(ShaderDefinition definition)
+    end
+
+    /*
+    This action adds a copy of each statement of a block to another node,
+    such as a stage's main block.
+    Attribute: Parameter from The statements.
+    Attribute: Parameter into Where the copies go.
+    */
+    action AddCopies(ShaderNode from, ShaderNode into)
+        integer i = 0
+        repeat while i < from:GetSize()
+            into:Add(from:Get(i):CopyTree())
+            i = i + 1
+        end
+    end
+
+    /*
+    This action adds copies of the helper functions some statements call,
+    and those they call in turn, in the order they were made.
+    Attribute: Parameter definition The shader, which holds the functions.
+    Attribute: Parameter statements The statements.
+    Attribute: Parameter functions Where the copies go: a stage's functions.
+    */
+    action AddCalledFunctions(ShaderDefinition definition, ShaderNode statements, ShaderNode functions)
+        Array<FunctionNode> made = definition:GetFunctionNodes()
+        if made:IsEmpty()
+            return now
+        end
+        ShaderTypeRules rules = definition:GetTypeRules()
+        HashTable<text, FunctionNode> byKey
+        integer i = 0
+        repeat while i < made:GetSize()
+            byKey:Add(rules:GetFunctionKey(made:Get(i)), made:Get(i))
+            i = i + 1
+        end
+
+        HashTable<text, boolean> needed
+        Array<text> waiting
+        ShaderFeatureCollector collector
+        collector:Collect(statements)
+        AddKeys(collector:GetCalls(), needed, waiting)
+        repeat while not waiting:IsEmpty()
+            text key = waiting:RemoveFromEnd()
+            if byKey:HasKey(key)
+                ShaderFeatureCollector inner
+                inner:Collect(byKey:GetValue(key))
+                AddKeys(inner:GetCalls(), needed, waiting)
+            end
+        end
+
+        i = 0
+        repeat while i < made:GetSize()
+            FunctionNode function = made:Get(i)
+            if needed:HasKey(rules:GetFunctionKey(function))
+                functions:Add(function:CopyTree())
+            end
+            i = i + 1
+        end
+    end
+
+    private action AddKeys(Array<text> keys, HashTable<text, boolean> needed, Array<text> waiting)
+        integer i = 0
+        repeat while i < keys:GetSize()
+            text key = keys:Get(i)
+            if not needed:HasKey(key)
+                needed:Add(key, true)
+                waiting:Add(key)
+            end
+            i = i + 1
+        end
+    end
 end

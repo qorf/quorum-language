@@ -313,6 +313,23 @@ class ShaderTypeRules is ShaderVisitorDefault
         Fail("I can't convert " + Name(value) + " to " + Name(target) + ". Numbers, integers and booleans convert to each other; a number or integer fills a vector; a vector converts to a smaller one, of numbers or of integers.")
     end
 
+    // A buffer element keeps the element type the builder gave it; its
+    // index must be an Integer.
+    action VisitBufferElement(BufferElementNode node)
+        ShaderType index = Child(node, 0)
+        if index = undefined or not index:IsInteger()
+            Fail("A buffer element's index needs to be an Integer, but it was given " + Name(index) + ".")
+            return now
+        end
+        if node:GetShaderType() = undefined
+            Fail("The buffer element of " + node:GetBufferName() + " needs to know its element type.")
+        end
+    end
+
+    action VisitBufferLength(BufferLengthNode node)
+        node:SetShaderType(types:Integer())
+    end
+
     action VisitVector(VectorNode node)
         ShaderType target = node:GetShaderType()
         if target = undefined or not target:IsVector()
