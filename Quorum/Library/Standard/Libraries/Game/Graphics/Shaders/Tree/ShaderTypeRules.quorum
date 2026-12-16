@@ -87,7 +87,7 @@ class ShaderTypeRules is ShaderVisitorDefault
         ShaderType left = Child(node, 0)
         ShaderType right = Child(node, 1)
         if left = undefined or right = undefined or not left:IsArithmetic() or not right:IsArithmetic()
-            Fail("I can't " + verb + " " + Name(left) + " and " + Name(right) + ": " + verb + " works on numbers, integers, vectors and matrices.")
+            Fail("I can't " + verb + " " + Name(left) + " and " + Name(right) + ": " + verb + " works on numbers, integers, vectors, integer vectors and matrices.")
             return now
         end
         if left:IsSameAs(right)
@@ -102,6 +102,14 @@ class ShaderTypeRules is ShaderVisitorDefault
             node:SetShaderType(left)
             return now
         end
+        if left:IsInteger() and right:IsIntegerVector()
+            node:SetShaderType(right)
+            return now
+        end
+        if right:IsInteger() and left:IsIntegerVector()
+            node:SetShaderType(left)
+            return now
+        end
         if matrixProduct
             if left:IsMatrix() and right:IsVector() and left:GetSize() = right:GetSize()
                 node:SetShaderType(right)
@@ -112,7 +120,9 @@ class ShaderTypeRules is ShaderVisitorDefault
                 return now
             end
         end
-        if left:IsInteger() or right:IsInteger()
+        boolean leftIntegers = left:IsInteger() or left:IsIntegerVector()
+        boolean rightIntegers = right:IsInteger() or right:IsIntegerVector()
+        if leftIntegers not= rightIntegers
             Fail("I can't " + verb + " " + Name(left) + " and " + Name(right) + ": integers and numbers don't mix. Convert one with ToNumber or ToInteger.")
             return now
         end
@@ -150,7 +160,9 @@ class ShaderTypeRules is ShaderVisitorDefault
     action VisitRemainder(RemainderNode node)
         ShaderType left = Child(node, 0)
         ShaderType right = Child(node, 1)
-        if left = undefined or right = undefined or not left:IsInteger() or not right:IsInteger()
+        boolean bothIntegers = left not= undefined and right not= undefined and left:IsInteger() and right:IsInteger()
+        boolean vectorRemainder = left not= undefined and right not= undefined and left:IsIntegerVector() and (right:IsInteger() or right:IsSameAs(left))
+        if not bothIntegers and not vectorRemainder
             Fail("Remainder works on two integers, but it was given " + Name(left) + " and " + Name(right) + ". For numbers, use Modulo.")
             return now
         end
@@ -179,7 +191,7 @@ class ShaderTypeRules is ShaderVisitorDefault
     private action Equality(ShaderNode node, text verb)
         ShaderType left = Child(node, 0)
         ShaderType right = Child(node, 1)
-        if left = undefined or right = undefined or not left:IsSameAs(right) or left:IsTexture() or left:IsNone()
+        if left = undefined or right = undefined or not left:IsSameAs(right) or not left:IsStorable()
             Fail("I can't check whether " + Name(left) + " " + verb + " " + Name(right) + ": they need to be the same type.")
             return now
         end
@@ -245,7 +257,7 @@ class ShaderTypeRules is ShaderVisitorDefault
             Fail("Choose needs a Boolean condition, but it was given " + Name(condition) + ".")
             return now
         end
-        if yes = undefined or not yes:IsSameAs(no) or yes:IsTexture()
+        if yes = undefined or not yes:IsSameAs(no) or not yes:IsStorable()
             Fail("Choose needs two values of the same type to choose between, but it was given " + Name(yes) + " and " + Name(no) + ".")
             return now
         end
@@ -255,7 +267,7 @@ class ShaderTypeRules is ShaderVisitorDefault
     action VisitComponents(ComponentsNode node)
         ShaderType value = Child(node, 0)
         text components = node:GetComponents()
-        if value = undefined or not value:IsVector()
+        if value = undefined or not value:IsAnyVector()
             Fail("I can only take components of a vector, but this is " + Name(value) + ".")
             return now
         end
@@ -273,7 +285,11 @@ class ShaderTypeRules is ShaderVisitorDefault
             end
             i = i + 1
         end
-        node:SetShaderType(types:Components(components:GetSize()))
+        if value:IsIntegerVector()
+            node:SetShaderType(types:IntegerComponents(components:GetSize()))
+        else
+            node:SetShaderType(types:Components(components:GetSize()))
+        end
     end
 
     action VisitConvert(ConvertNode node)
@@ -288,13 +304,13 @@ class ShaderTypeRules is ShaderVisitorDefault
         if scalarValue and scalarTarget
             return now
         end
-        if value:IsNumber() and target:IsVector()
+        if (value:IsNumber() or value:IsInteger()) and target:IsAnyVector()
             return now
         end
-        if value:IsVector() and target:IsVector() and target:GetSize() <= value:GetSize()
+        if value:IsAnyVector() and target:IsAnyVector() and target:GetSize() <= value:GetSize()
             return now
         end
-        Fail("I can't convert " + Name(value) + " to " + Name(target) + ". Numbers, integers and booleans convert to each other; a number fills a vector; a vector converts to a smaller one.")
+        Fail("I can't convert " + Name(value) + " to " + Name(target) + ". Numbers, integers and booleans convert to each other; a number or integer fills a vector; a vector converts to a smaller one, of numbers or of integers.")
     end
 
     action VisitVector(VectorNode node)

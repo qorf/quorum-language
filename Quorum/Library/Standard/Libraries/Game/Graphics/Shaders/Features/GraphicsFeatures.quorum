@@ -1,8 +1,11 @@
 package Libraries.Game.Graphics.Shaders.Features
 
 use Libraries.Game.GameStateManager
+use Libraries.Game.Graphics.GraphicsManager
 use Libraries.Game.Graphics.Shaders.ShaderManager
 use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+use Libraries.Game.Graphics.Vulkan.VulkanGraphics
 
 /*
 The GraphicsFeatures class finds which backend the running game draws with,
@@ -11,7 +14,22 @@ NATIVE (supported directly), EMULATED (provided by a fallback) or
 UNAVAILABLE. ShaderOperations uses the levels to say how each library
 function is supported in WGSL.
 
+It also says which shader stages can run. GetStageSupport gives what a
+backend usually has, which is what shaders are generated for when there is
+no running game. SupportsStage gives what the running game's graphics card
+actually has: a Vulkan card may lack geometry shaders, for example.
+
 Detect must be called after the game has started.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.Features.GraphicsFeatures
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+
+GraphicsFeatures features
+ShaderStage stages
+features:Detect()
+output features:SupportsStage(stages:GEOMETRY)
 */
 class GraphicsFeatures
     public constant integer NATIVE = 1
@@ -19,11 +37,15 @@ class GraphicsFeatures
     public constant integer UNAVAILABLE = 3
 
     BackendKind backends
+    ShaderStage stages
     integer backend = 0
+    // Whether the running game's graphics card has a geometry stage, found by Detect.
+    boolean deviceHasGeometry = false
 
     /*
-    This action finds the backend of the running game. It must be called
-    after the game has started.
+    This action finds the backend of the running game, and the shader
+    stages its graphics card has. It must be called after the game has
+    started.
     */
     action Detect
         GameStateManager gameState
@@ -35,6 +57,13 @@ class GraphicsFeatures
         else
             backend = backends:GLSL_410
         end
+
+        deviceHasGeometry = GetStageSupport(backend, stages:GEOMETRY) not= UNAVAILABLE
+        GraphicsManager graphics = gameState:GetGameGraphics()
+        if graphics is VulkanGraphics
+            VulkanGraphics vulkan = cast(VulkanGraphics, graphics)
+            deviceHasGeometry = vulkan:GetPhysicalDevice():GetFeatures():HasGeometryShader()
+        end
     end
 
     /*
@@ -43,5 +72,43 @@ class GraphicsFeatures
     */
     action GetBackend returns integer
         return backend
+    end
+
+    /*
+    This action says how a backend usually supports a shader stage: NATIVE
+    or UNAVAILABLE. Desktop OpenGL has a geometry stage but no compute;
+    OpenGL ES 3.0 and WebGL have neither; Vulkan has both, though some
+    graphics cards lack geometry; WebGPU has compute but no geometry. The
+    vertex and fragment stages are everywhere.
+    Attribute: Parameter backendValue A BackendKind constant.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns NATIVE or UNAVAILABLE.
+    */
+    action GetStageSupport(integer backendValue, integer stage) returns integer
+        if stage = stages:VERTEX or stage = stages:FRAGMENT
+            return NATIVE
+        elseif stage = stages:GEOMETRY
+            if backendValue = backends:GLSL_410 or backendValue = backends:VULKAN_GLSL_450
+                return NATIVE
+            end
+        elseif stage = stages:COMPUTE
+            if backendValue = backends:VULKAN_GLSL_450 or backendValue = backends:WGSL
+                return NATIVE
+            end
+        end
+        return UNAVAILABLE
+    end
+
+    /*
+    This action says whether the running game's graphics card can run a
+    shader stage. Detect must be called first.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns True if the stage can run.
+    */
+    action SupportsStage(integer stage) returns boolean
+        if stage = stages:GEOMETRY
+            return deviceHasGeometry
+        end
+        return GetStageSupport(backend, stage) = NATIVE
     end
 end

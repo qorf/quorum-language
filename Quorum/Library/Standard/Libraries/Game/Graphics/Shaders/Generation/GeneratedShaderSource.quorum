@@ -1,5 +1,9 @@
 package Libraries.Game.Graphics.Shaders.Generation
 
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+
 /*
 The GeneratedShaderSource class holds what the generator made for one
 definition on one backend: the text of each stage and the InputLayout the
@@ -8,8 +12,11 @@ drawing code uses to put values where the shader reads them.
 class GeneratedShaderSource
     integer backend = 0
     InputLayout layout = undefined
-    text vertexCode = ""
-    text fragmentCode = ""
+    ShaderStage stages
+    // Each stage's code, keyed by ShaderStage constant, and the stages in
+    // the order a program runs them.
+    HashTable<integer, text> codes
+    Array<integer> stageOrder
 
     /*
     This action returns the backend the code was generated for, a BackendKind constant.
@@ -44,35 +51,58 @@ class GeneratedShaderSource
     end
 
     /*
-    This action returns the vertex stage's code.
-    Attribute: Returns The vertex stage's code.
+    This action returns a stage's code.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns The code, or "" if the shader has no such stage.
+    */
+    action GetCode(integer stage) returns text
+        if not codes:HasKey(stage)
+            return ""
+        end
+        return codes:GetValue(stage)
+    end
+
+    /*
+    This action sets a stage's code, adding the stage if it is new.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Parameter value The stage's code.
+    */
+    action SetCode(integer stage, text value)
+        if not codes:HasKey(stage)
+            integer place = 0
+            repeat while place < stageOrder:GetSize() and stages:GetOrder(stageOrder:Get(place)) <= stages:GetOrder(stage)
+                place = place + 1
+            end
+            stageOrder:Add(place, stage)
+        end
+        codes:Set(stage, value)
+    end
+
+    /*
+    This action returns the stages that have code, in the order a program
+    runs them: vertex, geometry, then fragment.
+    Attribute: Returns ShaderStage constants.
+    */
+    action GetStages returns Array<integer>
+        return stageOrder
+    end
+
+    /*
+    This action returns the vertex stage's code: GetCode for the vertex
+    stage.
+    Attribute: Returns The vertex stage's code, or "".
     */
     action GetVertexCode returns text
-        return vertexCode
+        return GetCode(stages:VERTEX)
     end
 
     /*
-    This action sets the vertex stage's code.
-    Attribute: Parameter value The vertex stage's code.
-    */
-    action SetVertexCode(text value)
-        vertexCode = value
-    end
-
-    /*
-    This action returns the fragment stage's code.
-    Attribute: Returns The fragment stage's code.
+    This action returns the fragment stage's code: GetCode for the
+    fragment stage.
+    Attribute: Returns The fragment stage's code, or "".
     */
     action GetFragmentCode returns text
-        return fragmentCode
-    end
-
-    /*
-    This action sets the fragment stage's code.
-    Attribute: Parameter value The fragment stage's code.
-    */
-    action SetFragmentCode(text value)
-        fragmentCode = value
+        return GetCode(stages:FRAGMENT)
     end
 
     /*
@@ -80,8 +110,13 @@ class GeneratedShaderSource
     text changes, used to give generated shaders unique names.
     */
     action GetHash returns text
-        text both = vertexCode + fragmentCode
-        integer hash = both:GetHashCode()
+        text all = ""
+        integer i = 0
+        repeat while i < stageOrder:GetSize()
+            all = all + codes:GetValue(stageOrder:Get(i))
+            i = i + 1
+        end
+        integer hash = all:GetHashCode()
         if hash < 0
             hash = -hash
         end

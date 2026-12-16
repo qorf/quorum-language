@@ -80,8 +80,8 @@ class GLSLWriter is ShaderListener
     HashTable<text, StageOutputNode> stageOutputs
     HashTable<text, boolean> reserved
     boolean usesItemTexture = false
-    text vertexText = ""
-    text fragmentText = ""
+    // The text written for each stage, keyed by ShaderStage constant.
+    HashTable<integer, text> stageTexts
 
     on create
         lf = lf:GetLineFeed()
@@ -108,22 +108,21 @@ class GLSLWriter is ShaderListener
         layout = layoutValue
         texts:Empty()
         precedences:Empty()
-        vertexText = ""
-        fragmentText = ""
+        stageTexts:Empty()
         ConceptTreeWalker walker
         walker:Walk(program, me)
     end
 
     /*
     This action returns the text written for a stage.
-    Attribute: Parameter stageValue ShaderStage VERTEX or FRAGMENT.
+    Attribute: Parameter stageValue A ShaderStage constant.
     Attribute: Returns The GLSL text, or "" if the shader has no such stage.
     */
     action GetStageText(integer stageValue) returns text
-        if stageValue = stages:VERTEX
-            return vertexText
+        if not stageTexts:HasKey(stageValue)
+            return ""
         end
-        return fragmentText
+        return stageTexts:GetValue(stageValue)
     end
 
     /*
@@ -152,6 +151,8 @@ class GLSLWriter is ShaderListener
             return "mat" + type:GetSize()
         elseif kind = type:TEXTURE2D
             return "sampler2D"
+        elseif kind = type:INTEGER_VECTOR
+            return "ivec" + type:GetSize()
         end
         return "void"
     end
@@ -323,11 +324,7 @@ class GLSLWriter is ShaderListener
         end
         result = result + functions
         result = result + main + lf
-        if stage = stages:VERTEX
-            vertexText = result
-        else
-            fragmentText = result
-        end
+        stageTexts:Set(stage, result)
         Push("", STATEMENT)
     end
 
@@ -417,7 +414,7 @@ class GLSLWriter is ShaderListener
             flat = "flat "
         end
         text direction = "in "
-        if stage = stages:VERTEX
+        if WritesPasses()
             direction = "out "
         end
         Push(Location(node:GetLocation()) + flat + direction + GetTypeName(node:GetShaderType()) + " " + node:GetBindingName() + ";", STATEMENT)
@@ -647,10 +644,22 @@ class GLSLWriter is ShaderListener
     end
 
     private action GetStoredName(InputSlot slot) returns text
-        if stage = stages:VERTEX
+        if ReadsVertexInputs()
             return slot:GetAttributeName()
         end
         return slot:GetVaryingName()
+    end
+
+    // The stage being written reads the engine's vertex data directly: the
+    // vertex stage. The other drawing stages read passed values instead.
+    private action ReadsVertexInputs returns boolean
+        return stage = stages:VERTEX
+    end
+
+    // The stage being written sets its passes for the next stage, rather
+    // than reading them: the vertex stage.
+    private action WritesPasses returns boolean
+        return stage = stages:VERTEX
     end
 
     action ExitStageInputRead(StageInputReadNode node)
@@ -692,7 +701,7 @@ class GLSLWriter is ShaderListener
     // The name of a standard value: the stage's input in the vertex stage, or
     // the passed value in the fragment stage.
     private action GetPassOrInput(text name) returns text
-        if stage = stages:VERTEX
+        if ReadsVertexInputs()
             if not stageInputs:HasKey(name)
                 alert("The vertex stage has no input named " + name + ".")
             end

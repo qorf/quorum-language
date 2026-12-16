@@ -1,11 +1,10 @@
 package Libraries.Game.Graphics.Shaders.Generation
 
-use Libraries.Game.Graphics.Shaders.Generation.Support.LayoutPlanner
-use Libraries.Game.Graphics.Shaders.Tree.ShaderProvidedValue
 use Libraries.Containers.Array
 use Libraries.Game.Graphics.Shaders.ShaderDefinition
 use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
-use Libraries.Game.Graphics.Shaders.Generation.Kinds.Drawable2DKind
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplate
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplates
 use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
 use Libraries.Game.Graphics.Shaders.Tree.ShaderTypeChecker
 use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
@@ -50,21 +49,20 @@ class ShaderGenerator
     */
     action Generate(ShaderDefinition definition, integer backend) returns GeneratedShaderSource
         ShaderKind kinds
-        if definition:GetKind() not= kinds:DRAWABLE_2D
-            alert("I can't generate the shader " + definition:GetName() + ": only Drawable2D shaders can be generated so far.")
+        ShaderKindTemplates templates
+        ShaderKindTemplate kind = templates:GetTemplate(definition:GetKind())
+        if kind = undefined
+            alert("I can't generate the shader " + definition:GetName() + ": " + kinds:GetName(definition:GetKind()) + " shaders can't be generated yet.")
         end
         definition:CheckFinished()
 
-        Drawable2DKind kind
         ShaderFeatureCollector collector = Collect(definition, kind)
         Array<text> unavailable = collector:GetUnavailable(backend)
         if not unavailable:IsEmpty()
             alert("I can't generate the shader " + definition:GetName() + " for " + backends:GetName(backend) + ": " + Join(unavailable) + ".")
         end
 
-        ShaderProvidedValue providedValues
-        LayoutPlanner planner
-        InputLayout layout = planner:Plan(definition, backend, collector:UsesProvidedValue(providedValues:ITEM_SIZE))
+        InputLayout layout = kind:PlanLayout(definition, backend, collector)
         ShaderProgramNode program = kind:Build(definition, layout)
 
         ShaderTypeChecker checker
@@ -79,8 +77,13 @@ class ShaderGenerator
         if backend = backends:GLSL_410 or backend = backends:GLSL_ES_300 or backend = backends:VULKAN_GLSL_450
             GLSLWriter writer
             writer:Write(program, backend, layout)
-            source:SetVertexCode(writer:GetStageText(stages:VERTEX))
-            source:SetFragmentCode(writer:GetStageText(stages:FRAGMENT))
+            Array<integer> kindStages = kind:GetStagesFor(definition)
+            integer i = 0
+            repeat while i < kindStages:GetSize()
+                integer stage = kindStages:Get(i)
+                source:SetCode(stage, writer:GetStageText(stage))
+                i = i + 1
+            end
         else
             alert("I can't generate shaders for " + backends:GetName(backend) + " yet.")
         end
@@ -94,10 +97,15 @@ class ShaderGenerator
     Attribute: Parameter kind Its kind, which gives the default statements.
     Attribute: Returns What was found.
     */
-    private action Collect(ShaderDefinition definition, Drawable2DKind kind) returns ShaderFeatureCollector
+    private action Collect(ShaderDefinition definition, ShaderKindTemplate kind) returns ShaderFeatureCollector
         ShaderFeatureCollector collector
-        collector:Collect(definition:GetVertexBlock())
-        collector:Collect(kind:GetFragmentStatements(definition))
+        Array<integer> kindStages = kind:GetStagesFor(definition)
+        integer stage = 0
+        repeat while stage < kindStages:GetSize()
+            collector:AddStage(kindStages:Get(stage))
+            collector:Collect(kind:GetStatements(definition, kindStages:Get(stage)))
+            stage = stage + 1
+        end
         Array<FunctionNode> functions = definition:GetFunctionNodes()
         integer i = 0
         repeat while i < functions:GetSize()

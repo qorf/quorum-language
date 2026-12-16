@@ -1,0 +1,56 @@
+package Libraries.Game.Graphics.Shaders.Generation.Kinds
+
+use Libraries.Containers.HashTable
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.Drawable2DKind
+
+/*
+The ShaderKindTemplates class finds the template for a kind of shader:
+the ShaderKindTemplate subclass that knows the kind's stages and builds
+its trees. A kind with no template yet can't be built or generated.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplate
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplates
+
+ShaderKind kinds
+ShaderKindTemplates templates
+ShaderKindTemplate template = templates:GetTemplate(kinds:DRAWABLE_2D)
+output template:GetStages():GetSize()
+*/
+shared class ShaderKindTemplates
+    HashTable<integer, ShaderKindTemplate> templates
+
+    on create
+        Drawable2DKind drawable2D
+        Add(drawable2D)
+    end
+
+    private action Add(ShaderKindTemplate template)
+        templates:Add(template:GetKind(), template)
+    end
+
+    /*
+    This action returns the template for a kind.
+    Attribute: Parameter kind A ShaderKind constant.
+    Attribute: Returns The template, or undefined if the kind has none yet.
+    */
+    action GetTemplate(integer kind) returns ShaderKindTemplate
+        if not templates:HasKey(kind)
+            return undefined
+        end
+        return templates:GetValue(kind)
+    end
+
+    /*
+    This action says whether a kind has a template, so it can be built and
+    generated.
+    Attribute: Parameter kind A ShaderKind constant.
+    Attribute: Returns True if the kind has a template.
+    */
+    action HasTemplate(integer kind) returns boolean
+        return templates:HasKey(kind)
+    end
+end

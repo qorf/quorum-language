@@ -85,6 +85,52 @@ class ShaderTypes
     end
 
     /*
+    This action returns a vector of integers, as compute shaders use for
+    the indexes of a work item.
+    Attribute: Parameter size The number of components, from 2 to 4.
+    Attribute: Returns The type.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
+
+    ShaderTypes types
+    output types:IntegerVector(3):GetName()     // IntegerVector3
+    */
+    action IntegerVector(integer size) returns ShaderType
+        CheckSize(size, "An integer vector")
+        ShaderType type
+        type:Set(type:INTEGER_VECTOR, size)
+        return type
+    end
+
+    /*
+    This action returns the type of a buffer: a list of elements in the
+    graphics card's memory. A buffer is never a value: it is read and
+    written one element at a time.
+    Attribute: Parameter elementType What each element is: a Number, an Integer, a vector or an integer vector.
+    Attribute: Returns The type.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
+
+    ShaderTypes types
+    output types:Buffer(types:Number()):GetName()     // Buffer of Number
+    */
+    action Buffer(ShaderType elementType) returns ShaderType
+        if elementType = undefined or not (elementType:IsNumber() or elementType:IsInteger() or elementType:IsAnyVector())
+            text given = "nothing"
+            if elementType not= undefined
+                given = elementType:GetName()
+            end
+            alert("A buffer holds numbers, integers, vectors or integer vectors, but " + given + " was asked for.")
+        end
+        ShaderType type
+        type:Set(type:BUFFER, 1)
+        type:SetElementType(elementType)
+        return type
+    end
+
+    /*
     This action returns a square matrix of numbers.
     Attribute: Parameter size The number of columns and rows, from 2 to 4.
     Attribute: Returns The type.
@@ -116,6 +162,19 @@ class ShaderTypes
             return Number()
         end
         return Vector(size)
+    end
+
+    /*
+    This action returns an Integer for a size of 1, and an integer vector
+    otherwise: the type with that many integer components.
+    Attribute: Parameter size From 1 to 4.
+    Attribute: Returns The type.
+    */
+    action IntegerComponents(integer size) returns ShaderType
+        if size = 1
+            return Integer()
+        end
+        return IntegerVector(size)
     end
 
     private action CheckSize(integer size, text what)

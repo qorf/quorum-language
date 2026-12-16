@@ -1,7 +1,9 @@
 package Libraries.Game.Graphics.Shaders.Generation
 
 use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
+use Libraries.Containers.Array
 use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
 use Libraries.Game.Graphics.Shaders.Features.GraphicsFeatures
 use Libraries.Game.Graphics.Shaders.Programs.GeneratedShaderProgram
 
@@ -23,6 +25,15 @@ class ShaderDefinitionCompiler
         features:Detect()
         ShaderGenerator generator
         GeneratedShaderSource source = generator:Generate(definition, features:GetBackend())
+        ShaderStage stages
+        Array<integer> sourceStages = source:GetStages()
+        integer i = 0
+        repeat while i < sourceStages:GetSize()
+            if not features:SupportsStage(sourceStages:Get(i))
+                alert("I can't compile the shader " + definition:GetName() + ": it has a " + stages:GetName(sourceStages:Get(i)) + " stage, which this graphics card doesn't have.")
+            end
+            i = i + 1
+        end
         GeneratedShaderProgram program
         program:Setup(definition, source)
         program:Compile()

@@ -17,6 +17,8 @@ use Libraries.Game.Graphics.Shaders.Tree.ShaderTreeFactory
 use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
 use Libraries.Game.Graphics.Shaders.Tree.Structure.all
 use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Generation.Support.LayoutPlanner
 
 /*
 The Drawable2DKind class is the template for 2D shaders for Drawables. It
@@ -43,7 +45,7 @@ stage has such code.
 A writer for a graphics system, such as GLSLWriter, turns the tree into
 text.
 */
-class Drawable2DKind
+class Drawable2DKind is ShaderKindTemplate
     ShaderTypes types
     ShaderValueType valueTypes
     ShaderStage stages
@@ -51,6 +53,76 @@ class Drawable2DKind
     ShaderResource resources
     ShaderProvidedValue providedValues
     DefaultAttributeNames attributeNames
+    ShaderKind kinds
+    Array<integer> stageList
+
+    on create
+        stageList:Add(stages:VERTEX)
+        stageList:Add(stages:FRAGMENT)
+    end
+
+    action GetKind returns integer
+        return kinds:DRAWABLE_2D
+    end
+
+    action GetStages returns Array<integer>
+        return stageList
+    end
+
+    /*
+    This action returns the type of a stage's output: a Vector4 for both
+    the vertex stage (the corner's position, before the camera) and the
+    fragment stage (the pixel's color).
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns A Vector4, or undefined for a stage the kind lacks.
+    */
+    action GetOutputType(integer stage) returns ShaderType
+        if HasStage(stage)
+            return types:Vector(4)
+        end
+        return undefined
+    end
+
+    /*
+    This action returns the locals a stage can use without declaring them:
+    the vertex stage has the corner's position, a Vector4.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns The locals' names and types.
+    */
+    action GetStageLocals(integer stage) returns HashTable<text, ShaderType>
+        HashTable<text, ShaderType> locals
+        if stage = stages:VERTEX
+            locals:Add(stages:POSITION_NAME, types:Vector(4))
+        end
+        return locals
+    end
+
+    /*
+    This action returns a stage's statements: the definition's vertex
+    statements, or its fragment statements or the default 2D shader's.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns The statements.
+    */
+    action GetStatements(ShaderDefinition definition, integer stage) returns BlockNode
+        if stage = stages:FRAGMENT
+            return GetFragmentStatements(definition)
+        end
+        return definition:GetBlock(stage)
+    end
+
+    /*
+    This action plans where each input is stored: in the vertices, or as a
+    uniform. The item's size is stored only when the shader reads it.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter backend A BackendKind constant.
+    Attribute: Parameter features What the shader uses.
+    Attribute: Returns The layout.
+    */
+    action PlanLayout(ShaderDefinition definition, integer backend, ShaderFeatureCollector features) returns InputLayout
+        LayoutPlanner planner
+        return planner:Plan(definition, backend, features:UsesProvidedValue(providedValues:ITEM_SIZE))
+    end
 
     /*
     This action builds the shader's tree.
@@ -64,7 +136,7 @@ class Drawable2DKind
 
         BlockNode fragmentStatements = GetFragmentStatements(definition)
         ShaderFeatureCollector raw
-        raw:Collect(definition:GetVertexBlock())
+        raw:Collect(GetStatements(definition, stages:VERTEX))
         raw:Collect(fragmentStatements)
         boolean accessors = raw:HasRawCode()
 

@@ -11,6 +11,7 @@ use Libraries.Containers.HashTable
 use Libraries.Containers.AbstractConceptTree.ConceptTreeWalker
 use Libraries.Game.Graphics.Shaders.Features.GraphicsFeatures
 use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
 use Libraries.Game.Graphics.Shaders.Tree.Statements.RawCodeNode
 use Libraries.Game.Graphics.Shaders.Tree.Expressions.all
 
@@ -37,6 +38,8 @@ output collector:UsesProvidedValue(providedValues:ITEM_SIZE)
 */
 class ShaderFeatureCollector is ShaderListener
     HashTable<integer, boolean> providedValues
+    // The stages the shader is generated with, in order.
+    Array<integer> stagesUsed
     HashTable<integer, boolean> operationsUsed
     Array<integer> operationOrder
     HashTable<text, boolean> calls
@@ -58,6 +61,17 @@ class ShaderFeatureCollector is ShaderListener
         end
         ConceptTreeWalker walker
         walker:Walk(root, me)
+    end
+
+    /*
+    This action records that the shader is generated with a stage, so
+    GetUnavailable can report a stage the backend doesn't have.
+    Attribute: Parameter stage A ShaderStage constant.
+    */
+    action AddStage(integer stage)
+        if not stagesUsed:Has(stage)
+            stagesUsed:Add(stage)
+        end
     end
 
     /*
@@ -110,7 +124,16 @@ class ShaderFeatureCollector is ShaderListener
         BackendKind backends
         GraphicsFeatures features
         ShaderOperations operations
+        ShaderStage stages
         integer i = 0
+        repeat while i < stagesUsed:GetSize()
+            integer stage = stagesUsed:Get(i)
+            if features:GetStageSupport(backend, stage) = features:UNAVAILABLE
+                result:Add("it has a " + stages:GetName(stage) + " stage, which " + backends:GetName(backend) + " doesn't have")
+            end
+            i = i + 1
+        end
+        i = 0
         repeat while i < operationOrder:GetSize()
             ShaderOperation operation = operations:Get(operationOrder:Get(i))
             if operation:GetSupport(backend) = features:UNAVAILABLE

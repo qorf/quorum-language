@@ -1,14 +1,26 @@
 package Libraries.Game.Graphics.Shaders.Tree
 
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Shaders.ShaderConstants
+
 /*
 The ShaderStage class lists the stages of a shader: the vertex stage,
-which places each corner of an item, and the fragment stage, which colors
-each pixel.
+which places each corner of an item; the geometry stage, which can see
+whole triangles and make new ones; the fragment stage, which colors each
+pixel; and the compute stage, which runs over data outside drawing.
+
+Each stage has a few facts, read with actions: its name for messages, its
+key in shader graph files, the engine's type for its shader, and its place
+in a program's list of shaders.
 */
 shared class ShaderStage
     public constant integer NONE = 0
     public constant integer VERTEX = 1
     public constant integer FRAGMENT = 2
+    public constant integer GEOMETRY = 3
+    public constant integer COMPUTE = 4
+    // The largest stage constant, for walking every stage.
+    public constant integer LAST = 4
 
     // The names the standard values of a 2D shader have in its tree. The
     // vertex color is an input and a passed value with the same name. The
@@ -21,18 +33,136 @@ shared class ShaderStage
     public constant text CLIP_POSITION_NAME = "clipPosition"
     public constant text COLOR_OUTPUT_NAME = "color"
 
+    // Each stage's facts, at the position of its constant. Position 0 is NONE.
+    Array<text> names
+    Array<text> keys
+    Array<integer> engineTypes
+    // Each stage's letter in compact tables, such as the stages column of
+    // Scripts/generate_shader_operations.py: V, F, G or C.
+    Array<text> letters
+    // The drawing stages in the order a program runs them.
+    Array<integer> drawingOrder
+
+    on create
+        ShaderConstants engine
+        Add("no", "", "", -1)
+        Add("vertex", "vertex", "V", engine:VERTEX_SHADER)
+        Add("fragment", "fragment", "F", engine:FRAGMENT_SHADER)
+        Add("geometry", "geometry", "G", engine:GEOMETRY_SHADER)
+        Add("compute", "compute", "C", engine:COMPUTE_SHADER)
+        drawingOrder:Add(VERTEX)
+        drawingOrder:Add(GEOMETRY)
+        drawingOrder:Add(FRAGMENT)
+    end
+
+    private action Add(text name, text key, text letter, integer engineType)
+        names:Add(name)
+        keys:Add(key)
+        letters:Add(letter)
+        engineTypes:Add(engineType)
+    end
+
+    /*
+    This action says whether a number is one of the stage constants, other
+    than NONE.
+    Attribute: Parameter stage The number.
+    Attribute: Returns True for VERTEX, FRAGMENT, GEOMETRY or COMPUTE.
+    */
+    action IsStage(integer stage) returns boolean
+        return stage > NONE and stage <= LAST
+    end
+
     /*
     This action returns a stage's name in lowercase, for messages, such as
     "fragment".
-    Attribute: Parameter stage VERTEX or FRAGMENT.
-    Attribute: Returns The name.
+    Attribute: Parameter stage A stage constant.
+    Attribute: Returns The name, or "no" for NONE or an unknown number.
     */
     action GetName(integer stage) returns text
-        if stage = VERTEX
-            return "vertex"
-        elseif stage = FRAGMENT
-            return "fragment"
+        if not IsStage(stage)
+            return names:Get(NONE)
         end
-        return "no"
+        return names:Get(stage)
+    end
+
+    /*
+    This action returns a stage's key in shader graph files and in the
+    places their problems are reported at, such as "fragment" in
+    "stages.fragment".
+    Attribute: Parameter stage A stage constant.
+    Attribute: Returns The key, or "" for NONE or an unknown number.
+    */
+    action GetKey(integer stage) returns text
+        if not IsStage(stage)
+            return keys:Get(NONE)
+        end
+        return keys:Get(stage)
+    end
+
+    /*
+    This action returns the stage with a key, the opposite of GetKey.
+    Attribute: Parameter key A key, such as "vertex".
+    Attribute: Returns The stage constant, or NONE if no stage has the key.
+    */
+    action GetStageForKey(text key) returns integer
+        integer stage = VERTEX
+        repeat while stage <= LAST
+            if keys:Get(stage) = key
+                return stage
+            end
+            stage = stage + 1
+        end
+        return NONE
+    end
+
+    /*
+    This action returns the stages named by letters, as compact tables
+    write them: V for vertex, F for fragment, G for geometry and C for
+    compute. "VGF" names the three drawing stages.
+    Attribute: Parameter stageLetters The letters, in any order.
+    Attribute: Returns The stage constants, in the order of the letters.
+    */
+    action GetStagesForLetters(text stageLetters) returns Array<integer>
+        Array<integer> result
+        integer i = 0
+        repeat while i < stageLetters:GetSize()
+            integer stage = letters:GetFirstLocation(stageLetters:GetCharacter(i))
+            if stage <= NONE
+                alert("There's no shader stage with the letter " + stageLetters:GetCharacter(i) + ".")
+            end
+            result:Add(stage)
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action returns the type the engine's Shader class gives a stage's
+    shader, such as ShaderConstants' FRAGMENT_SHADER.
+    Attribute: Parameter stage A stage constant.
+    Attribute: Returns The type, or -1 for NONE or an unknown number.
+    */
+    action GetEngineType(integer stage) returns integer
+        if not IsStage(stage)
+            return engineTypes:Get(NONE)
+        end
+        return engineTypes:Get(stage)
+    end
+
+    /*
+    This action returns where a stage's shader goes in a program: vertex
+    first, then geometry, then fragment. Compute is alone in its program.
+    Attribute: Parameter stage A stage constant.
+    Attribute: Returns The place, counting from 1, or 0 for NONE or an unknown number.
+    */
+    action GetOrder(integer stage) returns integer
+        if stage = COMPUTE
+            return 1
+        end
+        integer place = drawingOrder:GetFirstLocation(stage)
+        if place < 0
+            return 0
+        end
+        return place + 1
     end
 end

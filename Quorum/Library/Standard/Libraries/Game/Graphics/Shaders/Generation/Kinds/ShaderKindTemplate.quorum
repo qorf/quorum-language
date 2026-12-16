@@ -1,0 +1,130 @@
+package Libraries.Game.Graphics.Shaders.Generation.Kinds
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Tree.ShaderType
+use Libraries.Game.Graphics.Shaders.Tree.Structure.BlockNode
+use Libraries.Game.Graphics.Shaders.Tree.Structure.ShaderProgramNode
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
+
+/*
+The ShaderKindTemplate class holds what differs between kinds of shader,
+such as Drawable2D and Compute: which stages a kind has, which of them a
+definition must fill, what each stage outputs, and how the definition's
+statements become a whole shader tree. Each kind has a subclass, such as
+Drawable2DKind, and ShaderKindTemplates finds the one for a ShaderKind
+constant.
+
+The builder, the type checker, the generator and shader graphs ask a
+kind's template instead of assuming a vertex and a fragment stage.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplate
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplates
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+
+ShaderKind kinds
+ShaderStage stages
+ShaderKindTemplates templates
+ShaderKindTemplate template = templates:GetTemplate(kinds:DRAWABLE_2D)
+output template:HasStage(stages:FRAGMENT)
+*/
+class ShaderKindTemplate
+    /*
+    This action returns the kind the template is for.
+    Attribute: Returns A ShaderKind constant.
+    */
+    blueprint action GetKind returns integer
+
+    /*
+    This action returns the stages the kind can have, in the order a
+    program runs them.
+    Attribute: Returns ShaderStage constants.
+    */
+    blueprint action GetStages returns Array<integer>
+
+    /*
+    This action returns the stages a definition's shader is generated with,
+    in the order a program runs them. By default, every stage the kind
+    has; a kind with optional stages, such as a geometry stage, leaves out
+    the ones the definition doesn't use.
+    Attribute: Parameter definition The shader.
+    Attribute: Returns ShaderStage constants.
+    */
+    action GetStagesFor(ShaderDefinition definition) returns Array<integer>
+        return GetStages()
+    end
+
+    /*
+    This action says whether the kind can have a stage.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns True if the kind has the stage.
+    */
+    action HasStage(integer stage) returns boolean
+        return GetStages():Has(stage)
+    end
+
+    /*
+    This action says whether a definition of this kind must have statements
+    in a stage. By default, no stage is required.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns True if the stage can't be left empty.
+    */
+    action IsStageRequired(integer stage) returns boolean
+        return false
+    end
+
+    /*
+    This action returns the type of what a stage's Output statement sets,
+    or undefined if the stage has no output. By default, no stage has one.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns The output's type, or undefined.
+    */
+    action GetOutputType(integer stage) returns ShaderType
+        return undefined
+    end
+
+    /*
+    This action returns the locals a stage's statements can read and set
+    without declaring them, such as the corner's position in a 2D shader's
+    vertex stage. By default, there are none.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns The locals' names and types.
+    */
+    action GetStageLocals(integer stage) returns HashTable<text, ShaderType>
+        HashTable<text, ShaderType> none
+        return none
+    end
+
+    /*
+    This action returns the statements a stage runs: the definition's, or
+    the kind's default for a stage the definition left empty.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns The statements.
+    */
+    blueprint action GetStatements(ShaderDefinition definition, integer stage) returns BlockNode
+
+    /*
+    This action plans how the definition's inputs reach the shader on a
+    backend.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter backend A BackendKind constant.
+    Attribute: Parameter features What the shader uses, from its statements and functions.
+    Attribute: Returns The layout.
+    */
+    blueprint action PlanLayout(ShaderDefinition definition, integer backend, ShaderFeatureCollector features) returns InputLayout
+
+    /*
+    This action builds the whole shader tree: the definition's statements
+    in every stage, with what the kind adds around them.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter layout How its inputs reach it on the backend.
+    Attribute: Returns The tree.
+    */
+    blueprint action Build(ShaderDefinition definition, InputLayout layout) returns ShaderProgramNode
+end

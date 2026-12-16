@@ -6,6 +6,10 @@ use Libraries.Game.Graphics.Shaders.Tree.ShaderResource
 use Libraries.Game.Graphics.Shaders.ShaderValueType
 use Libraries.Containers.Array
 use Libraries.Containers.HashTable
+use Libraries.Containers.Iterator
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplate
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplates
 use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
 use Libraries.Game.Graphics.Shaders.Definitions.InputKind
 use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
@@ -62,8 +66,10 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     ShaderProvidedValue providedValues
     ShaderResource resources
 
-    BlockNode vertexBlock
-    BlockNode fragmentBlock
+    ShaderKind shaderKinds
+    ShaderKindTemplates templates
+    // Each stage's statements, made when the stage is first started or read.
+    HashTable<integer, BlockNode> stageBlocks
     Array<FunctionNode> functions
     HashTable<text, ShaderFunction> functionsByKey
 
@@ -104,18 +110,49 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     end
 
     /*
+    This action returns the kind of shader being built, a ShaderKind
+    constant, which decides the stages it can have. ShaderDefinition gives
+    its own; the builder alone builds a Drawable2D shader.
+    */
+    action GetKind returns integer
+        return shaderKinds:DRAWABLE_2D
+    end
+
+    /*
+    This action returns the template of the kind of shader being built, or
+    undefined if the kind has none yet.
+    */
+    action GetKindTemplate returns ShaderKindTemplate
+        return templates:GetTemplate(GetKind())
+    end
+
+    /*
+    This action returns a stage's statements, as built so far. A stage with
+    none has an empty block.
+    Attribute: Parameter stageValue A ShaderStage constant.
+    Attribute: Returns The stage's block.
+    */
+    action GetBlock(integer stageValue) returns BlockNode
+        if not stageBlocks:HasKey(stageValue)
+            BlockNode block
+            stageBlocks:Add(stageValue, block)
+        end
+        return stageBlocks:GetValue(stageValue)
+    end
+
+    /*
     This action returns the vertex stage's statements, which run before the
     position is transformed by the camera.
     */
     action GetVertexBlock returns BlockNode
-        return vertexBlock
+        return GetBlock(stages:VERTEX)
     end
 
     /*
     This action returns the fragment stage's statements.
     */
     action GetFragmentBlock returns BlockNode
-        return fragmentBlock
+        return GetBlock(stages:FRAGMENT)
     end
 
     /*
@@ -171,8 +208,7 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     to the statements already there.
     */
     action Vertex
-        StartStage(stages:VERTEX, vertexBlock)
-        Declare(stages:POSITION_NAME, types:Vector(4))
+        StartStage(stages:VERTEX)
     end
 
     /*
@@ -182,7 +218,7 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     statements draws like Quorum's default 2D shader.
     */
     action Fragment
-        StartStage(stages:FRAGMENT, fragmentBlock)
+        StartStage(stages:FRAGMENT)
     end
 
     /*
@@ -197,13 +233,11 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     Attribute: Parameter block A block whose statements are copied in, in order.
     */
     action AddStatements(integer stageValue, ShaderNode block)
-        if stageValue = stages:VERTEX
-            Vertex()
-        elseif stageValue = stages:FRAGMENT
-            Fragment()
-        else
-            Fail("statements can only be added to the vertex or fragment stage.")
+        ShaderKindTemplate template = GetKindTemplate()
+        if template = undefined or not template:HasStage(stageValue)
+            Fail("statements can't be added to the " + stages:GetName(stageValue) + " stage of a " + shaderKinds:GetName(GetKind()) + " shader.")
         end
+        StartStage(stageValue)
         if block = undefined
             Fail("AddStatements was given no block.")
         end
@@ -220,8 +254,12 @@ class ShaderTreeBuilder is ShaderOperationBuilder
                 Declare(variable:GetVariableName(), variable:GetShaderType())
             elseif outputNode not= undefined
                 ShaderNode value = cast(ShaderNode, outputNode:Get(0))
-                if value:GetShaderType() = undefined or not value:GetShaderType():IsSameAs(types:Vector(4))
-                    Fail("an output needs a Vector4.")
+                ShaderType outputType = template:GetOutputType(stageValue)
+                if outputType = undefined
+                    Fail("the " + stages:GetName(stageValue) + " stage has no output.")
+                end
+                if value:GetShaderType() = undefined or not value:GetShaderType():IsSameAs(outputType)
+                    Fail("an output needs a " + outputType:GetName() + ".")
                 end
                 AddStatement(cast(ShaderNode, outputNode:CopyTree()))
             else
@@ -231,7 +269,17 @@ class ShaderTreeBuilder is ShaderOperationBuilder
         end
     end
 
-    private action StartStage(integer value, BlockNode block)
+    /*
+    This action makes the statements that follow part of a stage, after
+    checking that the kind of shader has it. The stage's own locals, such
+    as the vertex stage's position, are declared.
+    */
+    private action StartStage(integer value)
+        ShaderKindTemplate template = GetKindTemplate()
+        if template not= undefined and not template:HasStage(value)
+            Fail("a " + shaderKinds:GetName(GetKind()) + " shader has no " + stages:GetName(value) + " stage.")
+        end
+        BlockNode block = GetBlock(value)
         CheckFinished()
         stage = value
         blocks:Empty()
@@ -243,6 +291,14 @@ class ShaderTreeBuilder is ShaderOperationBuilder
         chained:Add(false)
         HashTable<text, ShaderType> scope
         scopes:Add(scope)
+        if template not= undefined
+            HashTable<text, ShaderType> locals = template:GetStageLocals(value)
+            Iterator<text> names = locals:GetKeyIterator()
+            repeat while names:HasNext()
+                text localName = names:Next()
+                Declare(localName, locals:GetValue(localName))
+            end
+        end
         // Locals made earlier in this stage's main can still be read.
         AddExistingLocals(block)
     end
@@ -657,7 +713,7 @@ class ShaderTreeBuilder is ShaderOperationBuilder
 
     // A variable holds a value that can be stored, not a texture or nothing.
     private action CheckStorable(text variableName, ShaderType type)
-        if type = undefined or type:IsNone() or type:IsTexture()
+        if type = undefined or not type:IsStorable()
             Fail("Variable can name a number, integer, boolean, vector or matrix, but " + variableName + " was given something else.")
         end
     end
@@ -905,8 +961,8 @@ class ShaderTreeBuilder is ShaderOperationBuilder
 
     action ApplyOperation(integer key, Array<ShaderExpression> arguments) returns ShaderExpression
         ShaderOperation operation = parent:ShaderOperationBuilder:operations:Get(key)
-        if operation:IsFragmentOnly() and stage = stages:VERTEX
-            Fail(operation:GetName() + " is only allowed in the fragment stage.")
+        if stages:IsStage(stage) and not operation:IsAllowedIn(stage)
+            Fail(operation:GetName() + " is only allowed in " + operation:GetAllowedStageNames() + ".")
         end
         LibraryCallNode node
         node:SetOperation(key)
@@ -980,7 +1036,7 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     used in the fragment stage.
     */
     action FragmentPosition returns ShaderExpression
-        if stage = stages:VERTEX
+        if stages:IsStage(stage) and not providedValues:IsAvailableIn(providedValues:FRAGMENT_POSITION, stage)
             Fail("FragmentPosition is only known in the fragment stage.")
         end
         return Reference(factory:ProvidedValue(providedValues:FRAGMENT_POSITION))

@@ -28,9 +28,13 @@ class ShaderType
     public constant integer BOOLEAN_VECTOR = 6
     public constant integer MATRIX = 7
     public constant integer TEXTURE2D = 8
+    public constant integer INTEGER_VECTOR = 9
+    public constant integer BUFFER = 10
 
     integer kind = 0
     integer size = 1
+    // What a buffer holds; undefined for every other kind.
+    ShaderType elementType = undefined
 
     /*
     This action sets the kind and size. Use ShaderTypes to make types
@@ -41,6 +45,23 @@ class ShaderType
     action Set(integer kindValue, integer sizeValue)
         kind = kindValue
         size = sizeValue
+    end
+
+    /*
+    This action sets what a buffer holds. Use ShaderTypes:Buffer to make
+    buffer types instead, which checks the element type.
+    Attribute: Parameter value The type of each element.
+    */
+    action SetElementType(ShaderType value)
+        elementType = value
+    end
+
+    /*
+    This action returns what a buffer holds.
+    Attribute: Returns The type of each element, or undefined if this isn't a buffer.
+    */
+    action GetElementType returns ShaderType
+        return elementType
     end
 
     /*
@@ -69,7 +90,13 @@ class ShaderType
         if other = undefined
             return false
         end
-        return kind = other:GetKind() and size = other:GetSize()
+        if kind not= other:GetKind() or size not= other:GetSize()
+            return false
+        end
+        if kind = BUFFER
+            return elementType not= undefined and elementType:IsSameAs(other:GetElementType())
+        end
+        return true
     end
 
     /*
@@ -99,6 +126,38 @@ class ShaderType
     */
     action IsInteger returns boolean
         return kind = INTEGER
+    end
+
+    /*
+    This action says whether the type is a vector of integers.
+    */
+    action IsIntegerVector returns boolean
+        return kind = INTEGER_VECTOR
+    end
+
+    /*
+    This action says whether the type is a vector of either numbers or
+    integers.
+    */
+    action IsAnyVector returns boolean
+        return kind = VECTOR or kind = INTEGER_VECTOR
+    end
+
+    /*
+    This action says whether the type is a buffer: a list of elements in
+    the graphics card's memory, which compute shaders read and write.
+    */
+    action IsBuffer returns boolean
+        return kind = BUFFER
+    end
+
+    /*
+    This action says whether a value of the type can be stored: in a
+    variable, a pass or an argument. Textures and buffers can't, and
+    neither can no value.
+    */
+    action IsStorable returns boolean
+        return kind not= NONE and kind not= TEXTURE2D and kind not= BUFFER
     end
 
     /*
@@ -139,10 +198,10 @@ class ShaderType
 
     /*
     This action says whether arithmetic works on the type: numbers,
-    integers, vectors and matrices.
+    integers, vectors, integer vectors and matrices.
     */
     action IsArithmetic returns boolean
-        return kind = NUMBER or kind = INTEGER or kind = VECTOR or kind = MATRIX
+        return kind = NUMBER or kind = INTEGER or kind = VECTOR or kind = INTEGER_VECTOR or kind = MATRIX
     end
 
     /*
@@ -167,6 +226,13 @@ class ShaderType
             return "Matrix" + size
         elseif kind = TEXTURE2D
             return "Texture2D"
+        elseif kind = INTEGER_VECTOR
+            return "IntegerVector" + size
+        elseif kind = BUFFER
+            if elementType = undefined
+                return "Buffer"
+            end
+            return "Buffer of " + elementType:GetName()
         end
         return "None"
     end

@@ -1,28 +1,23 @@
 package Libraries.Game.Graphics.Shaders.Generation
 
 use Libraries.Game.Graphics.Shaders.Shader
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
 
 /*
 The GeneratedShader class is one stage of a generated shader, as the
 engine's Shader class expects it: a type, a unique name and the code.
 */
 class GeneratedShader is Shader
-    /*
-    This action makes this the vertex stage.
-    */
-    action SetupVertex(text stageName, text code)
-        Setup(parent:Shader:VERTEX_SHADER, stageName, code)
-    end
+    ShaderStage stages
 
     /*
-    This action makes this the fragment stage.
+    This action makes this shader a stage of a generated program.
+    Attribute: Parameter stage A ShaderStage constant, which gives the shader's type.
+    Attribute: Parameter stageName The shader's name.
+    Attribute: Parameter code The stage's generated code.
     */
-    action SetupFragment(text stageName, text code)
-        Setup(parent:Shader:FRAGMENT_SHADER, stageName, code)
-    end
-
-    private action Setup(integer stageType, text stageName, text code)
-        SetType(stageType)
+    action Setup(integer stage, text stageName, text code)
+        SetType(stages:GetEngineType(stage))
         SetName(stageName)
         SetCode(code)
     end

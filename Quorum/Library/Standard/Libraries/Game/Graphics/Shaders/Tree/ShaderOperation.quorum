@@ -68,7 +68,9 @@ class ShaderOperation
     Array<integer> argumentKinds
     integer mainArgument = -1
     integer result = 0
-    boolean fragmentOnly = false
+    ShaderStage stages
+    // The stages the operation can be used in, as ShaderStage constants.
+    Array<integer> allowedStages
     text glslName = ""
     text wgslName = ""
     integer wgslSupport = 1
@@ -77,7 +79,7 @@ class ShaderOperation
     This action sets up the operation. ShaderOperations calls it for each
     entry of its table.
     */
-    action Setup(integer keyValue, text graphKeyValue, text nameValue, text categoryValue, text glsl, text wgsl, integer wgslSupportValue, integer ruleValue, text arguments, text kinds, integer resultValue, boolean fragmentOnlyValue, text descriptionValue)
+    action Setup(integer keyValue, text graphKeyValue, text nameValue, text categoryValue, text glsl, text wgsl, integer wgslSupportValue, integer ruleValue, text arguments, text kinds, integer resultValue, text stageLetters, text descriptionValue)
         graphKey = graphKeyValue
         key = keyValue
         name = nameValue
@@ -88,7 +90,7 @@ class ShaderOperation
         rule = ruleValue
         argumentNames = arguments:Split(",")
         result = resultValue
-        fragmentOnly = fragmentOnlyValue
+        allowedStages = stages:GetStagesForLetters(stageLetters)
         description = descriptionValue
         SetArgumentKinds(kinds)
     end
@@ -216,11 +218,37 @@ class ShaderOperation
     end
 
     /*
-    This action says whether the operation can only be used in the
-    fragment stage, as the derivatives can.
+    This action says whether the operation can be used in a stage. The
+    derivatives, for example, only work in the fragment stage.
+    Attribute: Parameter stage A ShaderStage constant.
+    Attribute: Returns True if the operation is allowed there.
     */
-    action IsFragmentOnly returns boolean
-        return fragmentOnly
+    action IsAllowedIn(integer stage) returns boolean
+        return allowedStages:Has(stage)
+    end
+
+    /*
+    This action names the stages the operation can be used in, for
+    messages, such as "the fragment stage" or "the vertex, geometry,
+    fragment and compute stages".
+    Attribute: Returns The names.
+    */
+    action GetAllowedStageNames returns text
+        if allowedStages:GetSize() = 1
+            return "the " + stages:GetName(allowedStages:Get(0)) + " stage"
+        end
+        text result = "the "
+        integer i = 0
+        repeat while i < allowedStages:GetSize()
+            if i > 0 and i = allowedStages:GetSize() - 1
+                result = result + " and "
+            elseif i > 0
+                result = result + ", "
+            end
+            result = result + stages:GetName(allowedStages:Get(i))
+            i = i + 1
+        end
+        return result + " stages"
     end
 
     /*

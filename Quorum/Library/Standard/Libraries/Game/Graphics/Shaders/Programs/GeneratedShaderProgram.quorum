@@ -1,6 +1,8 @@
 package Libraries.Game.Graphics.Shaders.Programs
 
+use Libraries.Containers.Array
 use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
 use Libraries.Game.Graphics.Shaders.Generation.GeneratedShaderSource
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
 use Libraries.Game.Graphics.Shaders.Generation.BackendKind
@@ -32,12 +34,16 @@ class GeneratedShaderProgram is ShaderProgram
         text suffix = " [" + backends:GetName(source:GetBackend()) + " " + source:GetHash() + "]"
         SetName(definition:GetName() + " program" + suffix)
 
-        GeneratedShader vertex
-        vertex:SetupVertex(definition:GetName() + " vertex" + suffix, source:GetVertexCode())
-        Add(vertex)
-        GeneratedShader fragment
-        fragment:SetupFragment(definition:GetName() + " fragment" + suffix, source:GetFragmentCode())
-        Add(fragment)
+        ShaderStage stages
+        Array<integer> programStages = source:GetStages()
+        integer i = 0
+        repeat while i < programStages:GetSize()
+            integer stage = programStages:Get(i)
+            GeneratedShader shader
+            shader:Setup(stage, definition:GetName() + " " + stages:GetName(stage) + suffix, source:GetCode(stage))
+            Add(shader)
+            i = i + 1
+        end
 
         if IsVulkanProgram()
             DataDrivenMapping2DVulkan mapping
