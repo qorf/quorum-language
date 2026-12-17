@@ -1,6 +1,7 @@
 package Libraries.Game.Graphics.Shaders.OpenGL.Mapping
 
 use Libraries.Game.Graphics.Mesh
+use Libraries.Game.Graphics.BatchBuilder2D
 use Libraries.Game.Graphics.Drawable
 use Libraries.Game.Graphics.DrawableShape
 use Libraries.Game.Graphics.VertexData
@@ -20,10 +21,21 @@ class BatchingShaderMapping2DOpenGL is ShaderMapping
 
     ShaderProgram program = undefined
     GameStateManager manager
+    /*
+    The number of quads a batching mesh has room for by default. A batch
+    holds as many shapes of any kind as fit in that room.
+    */
+    public constant integer DEFAULT_BATCH_ITEMS = 200
+
+    // The number of bytes in one vertex value.
+    constant integer BYTES_PER_VALUE = 4
+
     Mesh mesh
 
-    integer vertexOffset = 0
-    integer indexCount = 0
+    // The batch's vertices and indices, gathered as items are added and
+    // sent to the mesh when the batch is drawn. The Vulkan painter's
+    // batches gather theirs with the same builder.
+    BatchBuilder2D builder
 
     Array<integer> vertexLocations = undefined
 
@@ -53,7 +65,23 @@ class BatchingShaderMapping2DOpenGL is ShaderMapping
         if not meshInitialized
             meshInitialized = true
             InitializeMesh(mesh)
+            // The mesh counts its room in vertices; the builder counts numbers.
+            integer valuesPerVertex = mesh:GetVertexAttributes():vertexSize / BYTES_PER_VALUE
+            builder:SetCapacity(mesh:GetVertexData():GetMaxSize() * valuesPerVertex, mesh:GetIndexData():GetMaxSize())
         end
+    end
+
+    /*
+    This action loads a batching mesh with room for a number of quads, using
+    the given vertex attributes. A subclass calls it from InitializeMesh.
+    The mesh's indices are written each time a batch is drawn, so a batch
+    can hold shapes of any kind, not only quads.
+    Attribute: Parameter batchMesh The mesh to load.
+    Attribute: Parameter attributes The attributes of each vertex.
+    Attribute: Parameter items How many quads the mesh has room for.
+    */
+    action LoadBatchingMesh(Mesh batchMesh, VertexAttributes attributes, integer items)
+        batchMesh:Load(false, builder:QUAD_VERTICES * items, builder:QUAD_INDICES * items, attributes)
     end
 
     /*
@@ -63,7 +91,7 @@ class BatchingShaderMapping2DOpenGL is ShaderMapping
     private blueprint action InitializeMesh(Mesh mesh)
 
     action GetVertexSize returns integer
-        return GetBatchingMesh():GetVertexAttributes():vertexSize / 4
+        return GetBatchingMesh():GetVertexAttributes():vertexSize / BYTES_PER_VALUE
     end
 
     action Begin(ShaderProgram program, Camera camera)
@@ -140,8 +168,7 @@ openGL:SetDepthMask(true)
     This action is called just before the first item in a Batch is passed to the MapInputs call.
     */
     action BeginBatch(ShaderProgram program)
-        vertexOffset = 0
-        indexCount = 0
+        builder:Reset()
     end
 
     /*
@@ -149,26 +176,21 @@ openGL:SetDepthMask(true)
     */
     action RenderBatch(ShaderProgram program, Camera camera)
         Mesh batchMesh = GetBatchingMesh()
+        integer indexCount = builder:GetIndexWritePosition()
+        batchMesh:UpdateVertices(0, builder:GetVertexData(), 0, builder:GetVertexWritePosition())
+        batchMesh:SetIndices(builder:GetIndexData(), 0, indexCount)
         Array<integer> locations = GetCachedVertexLocations(program, batchMesh:GetVertexAttributes())
         if locations not= undefined
             program:Draw(batchMesh, camera, 0, indexCount, locations)
         else
             program:Draw(batchMesh, camera, 0, indexCount)
         end
-
-        vertexOffset = 0
-        indexCount = 0
+        builder:Reset()
     end
 
     action MapInputs(ShaderProgram program, Drawable drawable)
-        DrawableShape shape = drawable:GetDrawableShape()
-
-        Mesh mesh = GetBatchingMesh()
-        VertexData data = mesh:GetVertexData()
-        data:UpdateVertices(vertexOffset, shape:GetVertexData(), 0, shape:GetDataCount())
-
-        vertexOffset = vertexOffset + shape:GetDataCount()
-        indexCount = indexCount + shape:GetIndexCount()
+        PrepareMesh()
+        builder:Add(drawable:GetDrawableShape())
     end
 
 
@@ -181,7 +203,20 @@ openGL:SetDepthMask(true)
     that doesn't support batching will return false from this action.
     */
     action CanIncludeInBatch(ShaderProgram program, Drawable drawable) returns boolean
-        return vertexOffset + drawable:GetDrawableShape():GetDataCount() < GetBatchingMesh():GetVertexData():GetMaxSize()
+        PrepareMesh()
+        return builder:CanFit(drawable:GetDrawableShape())
+    end
+
+    /*
+    This action returns true if an item could be drawn in a batch at all:
+    it fits in an empty one. An item too large for that is drawn on its own.
+    Attribute: Parameter program The program the item is drawn with.
+    Attribute: Parameter drawable The item.
+    Attribute: Returns True if the item fits in an empty batch.
+    */
+    action CanEverIncludeInBatch(ShaderProgram program, Drawable drawable) returns boolean
+        PrepareMesh()
+        return builder:CanEverFit(drawable:GetDrawableShape())
     end
 
     /*
@@ -192,7 +227,7 @@ openGL:SetDepthMask(true)
     that doesn't support batching will return false from this action.
     */
     action IsBatching returns boolean
-        return vertexOffset not= 0
+        return not builder:IsEmpty()
     end
 
     /*
@@ -200,7 +235,7 @@ openGL:SetDepthMask(true)
     Attribute: Returns The number of indices in the current batch.
     */
     action GetBatchIndexCount returns integer
-        return indexCount
+        return builder:GetIndexWritePosition()
     end
 
 end

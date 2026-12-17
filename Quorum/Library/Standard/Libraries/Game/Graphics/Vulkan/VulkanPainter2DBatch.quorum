@@ -9,6 +9,7 @@ use Libraries.Game.Graphics.Shaders.Vulkan.VulkanShaderProgram
 use Libraries.Game.Graphics.Texture
 use Libraries.Containers.Array
 use Libraries.Game.GameStateManager
+use Libraries.Game.Graphics.BatchBuilder2D
 
 /*
 This class encapsulates a series of buffers and arrays used to batch a large number of drawn elements all at once.
@@ -22,9 +23,10 @@ class VulkanPainter2DBatch
     public constant integer DEFAULT_VERTEX_BUFFER_BYTE_SIZE = DEFAULT_VERTEX_BUFFER_SIZE * 4
     public constant integer DEFAULT_INDEX_BUFFER_BYTE_SIZE = DEFAULT_INDEX_BUFFER_SIZE * 4
 
-    // Arrays of information that will be bulk-copied into the staging buffers later.
-    Number32BitArray vertexData = undefined
-    Integer32BitArray indexData = undefined
+    // The batch's vertices and indices, gathered on the CPU, to be
+    // bulk-copied into the staging buffers later. The OpenGL 2D batching
+    // mappings gather theirs with the same builder.
+    BatchBuilder2D builder
 
     // Staging buffers are visible from the host (i.e. they're mapped to memory we can access from this code).
     // We use these to put our vertex and index data into, then copy them to the output buffers before drawing.
@@ -41,18 +43,6 @@ class VulkanPainter2DBatch
     // Output buffers that are allocated onto GPU-exclusive memory. Used for final drawing.
     VulkanBuffer vertexOutputBuffer = undefined
     VulkanBuffer indexOutputBuffer = undefined
-
-    // The position that the next chunk of data will be written to the vertex/input data arrays.
-    // Set to 0 at the beginning of a frame of animation, and incremented as data is written.
-    // Also indicates the size of the content that's already been written (i.e., if the position is 6, then index
-    // 6 is the next to be written, and it also means 6 pieces of data have already been written into slots 0 - 5)
-    integer vertexWritePosition = 0
-    integer indexWritePosition = 0
-
-    // The count of how many vertices have been inserted, and also an index representing the next vertex to be inserted.
-    integer verticesCount = 0
-
-    boolean isFull = false
 
     // The ShaderProgram associated with this batch.
     ShaderProgram program = undefined
@@ -78,18 +68,13 @@ class VulkanPainter2DBatch
         pipeline = strategy:GetPipeline()
         VulkanDevice device = pipeline:GetDevice()
 
-        Number32BitArray vertexData
-        Integer32BitArray indexData
         VulkanBuffer vertexOutputBuffer
         VulkanBuffer indexOutputBuffer
-        me:vertexData = vertexData
-        me:indexData = indexData
         me:vertexOutputBuffer = vertexOutputBuffer
         me:indexOutputBuffer = indexOutputBuffer
 
         VulkanConstants constants
-        vertexData:SetSize(vertexBufferSize)
-        indexData:SetSize(indexBufferSize)
+        builder:SetCapacity(vertexBufferSize, indexBufferSize)
 
         GameStateManager gameState
         VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
@@ -111,10 +96,7 @@ class VulkanPainter2DBatch
     end
 
     action PrepareForNextFrame
-        vertexWritePosition = 0
-        indexWritePosition = 0
-        verticesCount = 0
-        isFull = false
+        builder:Reset()
         textureGroupSet = false
 
         age = age + 1
@@ -129,15 +111,15 @@ class VulkanPainter2DBatch
     end
 
     action IsFull returns boolean
-        return isFull
+        return builder:IsFull()
     end
 
     action GetVertexBufferSize returns integer
-        return vertexData:GetSize()
+        return builder:GetVertexCapacity()
     end
 
     action GetIndexBufferSize returns integer
-        return indexData:GetSize()
+        return builder:GetIndexCapacity()
     end
     
     // Returns true if this Batch is using the same group ID as the texture.
@@ -160,47 +142,7 @@ class VulkanPainter2DBatch
     end
 
     action Add(DrawableShape shape) returns boolean
-        Number32BitArray vertices = shape:GetVertexData()
-        Integer32BitArray indices = shape:GetIndices()
-
-        if not CanFit(shape)
-            return false
-        end
-
-        integer i = 0
-        repeat while i < vertices:GetSize()
-            vertexData:Set(vertexWritePosition + i, vertices:Get(i))
-            i = i + 1
-        end
-        vertexWritePosition = vertexWritePosition + vertices:GetSize()
-
-
-        // Most commonly, no custom indices are provided. In this case, set the default indices for a quad.
-        if indices = undefined
-            indexData:Set(indexWritePosition, verticesCount)
-            indexData:Set(indexWritePosition + 1, verticesCount + 1)
-            indexData:Set(indexWritePosition + 2, verticesCount + 2)
-            indexData:Set(indexWritePosition + 3, verticesCount + 2)
-            indexData:Set(indexWritePosition + 4, verticesCount + 3)
-            indexData:Set(indexWritePosition + 5, verticesCount)
-
-            indexWritePosition = indexWritePosition + 6
-        else
-            i = 0
-            repeat while i < indices:GetSize()
-                // A shape's indices count from its own first vertex; in the
-                // batch they follow the vertices already in it, as the quad
-                // indices above do.
-                indexData:Set(indexWritePosition + i, indices:Get(i) + verticesCount)
-                i = i + 1
-            end
-
-            indexWritePosition = indexWritePosition + indices:GetSize()
-        end
-
-        verticesCount = verticesCount + shape:GetVertexCount()
-
-        return true
+        return builder:Add(shape)
     end
 
     action TransferBuffers(VulkanCommandBuffer buffer)
@@ -208,8 +150,10 @@ class VulkanPainter2DBatch
         VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
         integer slot = graphics:GetCurrentResourceIndex()
 
-        vertexMappedMemories:Get(slot):Set(0, vertexData, 0, vertexWritePosition)
-        indexMappedMemories:Get(slot):Set(0, indexData, 0, indexWritePosition)
+        integer vertexWritePosition = builder:GetVertexWritePosition()
+        integer indexWritePosition = builder:GetIndexWritePosition()
+        vertexMappedMemories:Get(slot):Set(0, builder:GetVertexData(), 0, vertexWritePosition)
+        indexMappedMemories:Get(slot):Set(0, builder:GetIndexData(), 0, indexWritePosition)
 
         CopyBufferCommand vertexCopyCommand
         vertexCopyCommand:SetSourceBuffer(vertexStagingBuffers:Get(slot))
@@ -226,23 +170,11 @@ class VulkanPainter2DBatch
     end
     
     action CanFit(DrawableShape shape) returns boolean
-        if shape:GetIndices() = undefined
-            return CanFit(shape:GetVertexData():GetSize(), 6)
-        else
-            return CanFit(shape:GetVertexData():GetSize(), shape:GetIndices():GetSize())
-        end
+        return builder:CanFit(shape)
     end
 
     action CanFit(integer newVertices, integer newIndices) returns boolean
-        if IsFull()
-            return false
-        end
-        if newVertices + vertexWritePosition > GetVertexBufferSize() or newIndices + indexWritePosition > GetIndexBufferSize()
-            isFull = true
-            return false
-        end
-
-        return true
+        return builder:CanFit(newVertices, newIndices)
     end
 
     /*
@@ -279,11 +211,11 @@ class VulkanPainter2DBatch
     end
 
     action GetVertexWritePosition returns integer
-        return vertexWritePosition
+        return builder:GetVertexWritePosition()
     end
 
     action GetIndexWritePosition returns integer
-        return indexWritePosition
+        return builder:GetIndexWritePosition()
     end
 
     action GetVertexOutputBuffer returns VulkanBuffer

@@ -82,8 +82,10 @@ class DrawableShape
     // A specialized mesh used to render this shape. If this shape is just a rectangle, this is left undefined, and the Painter2D uses its default mesh instead.
     Mesh mesh = undefined
     boolean meshSupported = true
-    // An array of indices. Only used if this shape has custom indices and the mesh isn't supported (e.g. Vulkan rendering).
-Integer32BitArray indices = undefined
+    // The shape's indices, if it isn't a rectangle. Both painters batch a
+    // shape with them; on OpenGL its mesh holds them as well, for drawing it
+    // on its own.
+    Integer32BitArray indices = undefined
 
     /*
     A constant value added before integer truncating position values.
@@ -154,6 +156,7 @@ Integer32BitArray indices = undefined
         SetVertexData(V_OFFSET + vertexSize * 3, textureBottom)
 
         mesh = undefined
+        indices = undefined
         baseWidth = width
         baseHeight = height
         needsUpdate = true
@@ -217,11 +220,10 @@ Integer32BitArray indices
         indices:Set(1, 1)
         indices:Set(2, 2)
         
+        me:indices = indices
         if IsMeshSupported()
-mesh = GenerateMesh(3 * vertexSize, 3)
-        mesh:SetIndices(indices)
-        else
-            me:indices = indices
+            mesh = GenerateMesh(3 * vertexSize, 3)
+            mesh:SetIndices(indices)
         end
 
         needsUpdate = true
@@ -269,11 +271,10 @@ mesh = GenerateMesh(3 * vertexSize, 3)
             i = i + 1
         end
 
+        me:indices = indices
         if IsMeshSupported()
-mesh = GenerateMesh(vertices:GetSize(), indices:GetSize())
-        mesh:SetIndices(indices)
-        else
-            me:indices = indices
+            mesh = GenerateMesh(vertices:GetSize(), indices:GetSize())
+            mesh:SetIndices(indices)
         end
 
         needsUpdate = true

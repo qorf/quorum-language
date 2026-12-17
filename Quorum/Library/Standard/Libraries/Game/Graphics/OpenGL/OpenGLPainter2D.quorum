@@ -623,56 +623,45 @@ class OpenGLPainter2D is Painter2D
             SwitchTexture(drawable:GetTexture())
         end
         
-    if currentMapping:SupportsBatching()
-            // check this
-            // assumes that even if the mapping supports batching it must be a quad if not render immediately
-            if not(shape not= undefined and shape:GetVertexCount() > 4)
-            batchDrawables = true
-
-            if currentMapping:CanIncludeInBatch(currentProgram, drawable) = false
-                Flush()
-            end
-
-            currentMapping:MapInputs(currentProgram, drawable)
-            else
-                // default batching seems to ignore drawing immediately if the batch has something
-                // in it so flush immediately
-Flush()
-            batchDrawables = false
-            currentDrawable = drawable
-
-                // default batch mapping does not map polygons so ignore for now
-            //currentMapping:MapInputs(currentProgram, drawable)
-
-            // Set the vertices of the default mesh before flushing.
-            if shape:GetMesh() = undefined
-                integer counter = 0
-                repeat while counter < shape:GetDataCount()
-                    SetVertex(counter, shape:GetVertexData(counter))
-                    counter = counter + 1
+        if currentMapping:SupportsBatching()
+            if currentMapping:CanEverIncludeInBatch(currentProgram, drawable)
+                // A shape of any kind joins the batch: the batch takes its
+                // own indices, or a quad's.
+                batchDrawables = true
+                if currentMapping:CanIncludeInBatch(currentProgram, drawable) = false
+                    Flush()
                 end
+                currentMapping:MapInputs(currentProgram, drawable)
+            else
+                // A shape too large for even an empty batch is drawn on its
+                // own, from its own mesh.
+                Flush()
+                batchDrawables = false
+                currentDrawable = drawable
+                DrawCurrentAlone(shape)
             end
-
-            Flush()
-                    end
-else
+        else
             // If we can't batch this drawable, map its inputs then render it immediately.
             batchDrawables = false
             currentDrawable = drawable
-
             currentMapping:MapInputs(currentProgram, drawable)
-
-            // Set the vertices of the default mesh before flushing.
-            if shape:GetMesh() = undefined
-                integer counter = 0
-                repeat while counter < shape:GetDataCount()
-                    SetVertex(counter, shape:GetVertexData(counter))
-                    counter = counter + 1
-                end
-            end
-
-            Flush()
+            DrawCurrentAlone(shape)
         end
+    end
+
+    /*
+    This action draws the current item on its own: from its shape's mesh if
+    it has one, or from the painter's mesh, filled with its vertices.
+    */
+    private action DrawCurrentAlone(DrawableShape shape)
+        if shape:GetMesh() = undefined
+            integer counter = 0
+            repeat while counter < shape:GetDataCount()
+                SetVertex(counter, shape:GetVertexData(counter))
+                counter = counter + 1
+            end
+        end
+        Flush()
     end
 
     private action SwitchTexture(Texture texture)

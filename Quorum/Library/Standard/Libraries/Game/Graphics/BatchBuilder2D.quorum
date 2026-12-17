@@ -1,0 +1,263 @@
+package Libraries.Game.Graphics
+
+use Libraries.Containers.Number32BitArray
+use Libraries.Containers.Integer32BitArray
+
+/*
+The BatchBuilder2D class gathers the vertices and indices of many 2D shapes
+into one pair of arrays, so they can be drawn together in one draw. Both
+the OpenGL and the Vulkan 2D painters use it; each then sends the arrays to
+the graphics card in its own way.
+
+A shape's vertices are copied as they are. Its indices count from its own
+first vertex, so the builder moves them past the vertices already in the
+batch. A shape without indices of its own is a quad, drawn as two triangles.
+
+Attribute: Example
+    use Libraries.Game.Graphics.BatchBuilder2D
+    use Libraries.Game.Graphics.Drawable
+
+    BatchBuilder2D builder
+    builder:SetCapacity(4800, 1200)
+    Drawable square
+    square:LoadFilledRectangle(40, 40)
+    square:GetDrawableShape():UpdateVertices()
+    if builder:Add(square:GetDrawableShape())
+        output "The batch holds " + builder:GetIndexWritePosition() + " indices."
+    end
+*/
+class BatchBuilder2D
+    /*
+    The number of vertices in a quad: a shape without indices of its own.
+    */
+    public constant integer QUAD_VERTICES = 4
+
+    /*
+    The number of indices that draw a quad: two triangles.
+    */
+    public constant integer QUAD_INDICES = 6
+
+    // The corners of a quad, in the order DrawableShape stores them.
+    constant integer BOTTOM_LEFT = 0
+    constant integer TOP_LEFT = 1
+    constant integer TOP_RIGHT = 2
+    constant integer BOTTOM_RIGHT = 3
+
+    Number32BitArray vertexData
+    Integer32BitArray indexData
+
+    // Where the next value is written; also how many have been written.
+    integer vertexWritePosition = 0
+    integer indexWritePosition = 0
+
+    // How many vertices the batch holds: the index of the next one added.
+    integer vertexCount = 0
+
+    // Set when a shape didn't fit, until the builder is reset.
+    boolean full = false
+
+    // The corners of a quad's two triangles, which share the diagonal from
+    // its top right corner to its bottom left.
+    Integer32BitArray quadPattern
+
+    on create
+        quadPattern:SetSize(QUAD_INDICES)
+        integer place = 0
+        place = AddCorner(place, BOTTOM_LEFT)
+        place = AddCorner(place, TOP_LEFT)
+        place = AddCorner(place, TOP_RIGHT)
+        place = AddCorner(place, TOP_RIGHT)
+        place = AddCorner(place, BOTTOM_RIGHT)
+        place = AddCorner(place, BOTTOM_LEFT)
+    end
+
+    private action AddCorner(integer place, integer corner) returns integer
+        quadPattern:Set(place, corner)
+        return place + 1
+    end
+
+    /*
+    This action sets how much the batch can hold and empties it.
+    Attribute: Parameter maximumValues The most vertex values (numbers, not vertices) the batch holds.
+    Attribute: Parameter maximumIndices The most indices the batch holds.
+    */
+    action SetCapacity(integer maximumValues, integer maximumIndices)
+        vertexData:SetSize(maximumValues)
+        indexData:SetSize(maximumIndices)
+        Reset()
+    end
+
+    /*
+    This action returns the most vertex values the batch holds.
+    Attribute: Returns The vertex capacity, in numbers.
+    */
+    action GetVertexCapacity returns integer
+        return vertexData:GetSize()
+    end
+
+    /*
+    This action returns the most indices the batch holds.
+    Attribute: Returns The index capacity.
+    */
+    action GetIndexCapacity returns integer
+        return indexData:GetSize()
+    end
+
+    /*
+    This action empties the batch so it can be filled again.
+    */
+    action Reset
+        vertexWritePosition = 0
+        indexWritePosition = 0
+        vertexCount = 0
+        full = false
+    end
+
+    /*
+    This action returns true if the batch holds no shapes.
+    Attribute: Returns True if the batch is empty.
+    */
+    action IsEmpty returns boolean
+        return vertexWritePosition = 0
+    end
+
+    /*
+    This action returns true if a shape didn't fit since the batch was last
+    emptied.
+    Attribute: Returns True if the batch is full.
+    */
+    action IsFull returns boolean
+        return full
+    end
+
+    /*
+    This action returns how many indices a shape adds to a batch: its own,
+    or a quad's if it has none.
+    Attribute: Parameter shape The shape.
+    Attribute: Returns The number of indices the shape adds.
+    */
+    action GetIndexCount(DrawableShape shape) returns integer
+        Integer32BitArray indices = shape:GetIndices()
+        if indices = undefined
+            return QUAD_INDICES
+        end
+        return indices:GetSize()
+    end
+
+    /*
+    This action returns true if a shape fits in the batch. If it doesn't,
+    the batch is full until it is emptied.
+    Attribute: Parameter shape The shape.
+    Attribute: Returns True if the shape fits.
+    */
+    action CanFit(DrawableShape shape) returns boolean
+        return CanFit(shape:GetDataCount(), GetIndexCount(shape))
+    end
+
+    /*
+    This action returns true if the given numbers of vertex values and
+    indices fit in the batch. If they don't, the batch is full until it is
+    emptied.
+    Attribute: Parameter newValues The number of vertex values to add.
+    Attribute: Parameter newIndices The number of indices to add.
+    Attribute: Returns True if they fit.
+    */
+    action CanFit(integer newValues, integer newIndices) returns boolean
+        if full
+            return false
+        end
+        if newValues + vertexWritePosition > vertexData:GetSize() or newIndices + indexWritePosition > indexData:GetSize()
+            full = true
+            return false
+        end
+        return true
+    end
+
+    /*
+    This action returns true if a shape could fit in an empty batch. A
+    shape too large for that must be drawn on its own.
+    Attribute: Parameter shape The shape.
+    Attribute: Returns True if the shape fits in an empty batch.
+    */
+    action CanEverFit(DrawableShape shape) returns boolean
+        return shape:GetDataCount() <= vertexData:GetSize() and GetIndexCount(shape) <= indexData:GetSize()
+    end
+
+    /*
+    This action adds a shape's vertices and indices to the batch.
+    Attribute: Parameter shape The shape to add.
+    Attribute: Returns True if it was added; false if it didn't fit.
+    */
+    action Add(DrawableShape shape) returns boolean
+        if not CanFit(shape)
+            return false
+        end
+
+        Number32BitArray vertices = shape:GetVertexData()
+        integer count = shape:GetDataCount()
+        integer i = 0
+        repeat while i < count
+            vertexData:Set(vertexWritePosition + i, vertices:Get(i))
+            i = i + 1
+        end
+        vertexWritePosition = vertexWritePosition + count
+
+        Integer32BitArray indices = shape:GetIndices()
+        if indices = undefined
+            indices = quadPattern
+        end
+        // A shape's indices count from its own first vertex; in the batch
+        // they follow the vertices already in it.
+        i = 0
+        repeat while i < indices:GetSize()
+            indexData:Set(indexWritePosition + i, indices:Get(i) + vertexCount)
+            i = i + 1
+        end
+        indexWritePosition = indexWritePosition + indices:GetSize()
+
+        vertexCount = vertexCount + shape:GetVertexCount()
+        return true
+    end
+
+    /*
+    This action returns the batch's vertex values. Only the first
+    GetVertexWritePosition values are in use.
+    Attribute: Returns The vertex values.
+    */
+    action GetVertexData returns Number32BitArray
+        return vertexData
+    end
+
+    /*
+    This action returns the batch's indices. Only the first
+    GetIndexWritePosition indices are in use.
+    Attribute: Returns The indices.
+    */
+    action GetIndexData returns Integer32BitArray
+        return indexData
+    end
+
+    /*
+    This action returns how many vertex values the batch holds.
+    Attribute: Returns The number of vertex values in use.
+    */
+    action GetVertexWritePosition returns integer
+        return vertexWritePosition
+    end
+
+    /*
+    This action returns how many indices the batch holds.
+    Attribute: Returns The number of indices in use.
+    */
+    action GetIndexWritePosition returns integer
+        return indexWritePosition
+    end
+
+    /*
+    This action returns how many vertices the batch holds.
+    Attribute: Returns The number of vertices.
+    */
+    action GetVertexCount returns integer
+        return vertexCount
+    end
+end
