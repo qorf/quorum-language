@@ -1,0 +1,38 @@
+package Libraries.Game.Graphics.Vulkan
+
+use Libraries.Game.Graphics.DrawRecord2D
+
+/*
+The VulkanDrawRecord2D class is a draw record that also knows which of the
+Vulkan painter's batches holds its vertices and indices. The Vulkan 2D
+painter keeps its records until the layer ends, then binds each record's
+batch buffers and records its draw.
+*/
+class VulkanDrawRecord2D is DrawRecord2D
+    VulkanPainter2DBatch batch = undefined
+
+    /*
+    This action empties the record so it can be used for another draw.
+    */
+    action Reset
+        parent:DrawRecord2D:Reset()
+        batch = undefined
+    end
+
+    /*
+    This action returns the batch that holds the record's vertices and
+    indices.
+    Attribute: Returns The record's batch.
+    */
+    action GetBatch returns VulkanPainter2DBatch
+        return batch
+    end
+
+    /*
+    This action sets the batch that holds the record's vertices and indices.
+    Attribute: Parameter painterBatch The record's batch.
+    */
+    action SetBatch(VulkanPainter2DBatch painterBatch)
+        batch = painterBatch
+    end
+end

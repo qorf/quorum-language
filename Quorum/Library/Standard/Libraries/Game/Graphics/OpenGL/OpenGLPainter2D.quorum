@@ -19,6 +19,8 @@ use Libraries.Game.Graphics.Shaders.Shader
 use Libraries.Game.Graphics.Shaders.ShaderMapping
 use Libraries.Game.Graphics.OpenGL.OpenGLConstants
 use Libraries.Game.Graphics.all
+use Libraries.Game.Graphics.DrawRecord2D
+use Libraries.Game.Graphics.DrawRecordList2D
 
 /*
 The Painter2D class is used to draw Drawable objects on the screen. The Game class
@@ -128,6 +130,13 @@ class OpenGLPainter2D is Painter2D
 
     // The reusable mesh, used to render quads in bulk.
     Mesh mesh
+
+    /*
+    The draws of the layer being drawn, one record for each, in order. A
+    record is made and drawn at each Flush. The list is emptied when the
+    next layer begins, so after End it describes this layer's draws.
+    */
+    DrawRecordList2D records
 
     // The camera viewing the scene
     Camera camera = undefined
@@ -423,6 +432,7 @@ class OpenGLPainter2D is Painter2D
         
         projectionMatrix:Set(camera:GetCombinedMatrix())
         drawing = true
+        records:Empty()
 
         OpenGLManager graphics = GetGraphics()
         if isClipping
@@ -720,9 +730,32 @@ else
             return now
         end
 
-OpenGLManager graphics = GetGraphics()
+        DrawRecord2D record = records:Add()
+        record:SetProgram(currentProgram)
+        record:SetMapping(currentMapping)
+        record:SetTexture(lastTexture)
+        if currentMapping:IsBatching()
+            record:SetIndexCount(currentMapping:GetBatchIndexCount())
+        else
+            record:SetIndexCount(currentDrawable:GetDrawableShape():GetIndexCount())
+        end
+        if isClipping
+            record:SetClip(clipX, clipY, clipWidth, clipHeight)
+        end
+        DrawRecord(record)
+    end
 
-        lastTexture:Bind() 
+    /*
+    This action draws one record: the current batch, or the current item if
+    the mapping doesn't batch. OpenGL draws each record as soon as it is
+    made.
+    */
+    private action DrawRecord(DrawRecord2D record)
+        OpenGLManager graphics = GetGraphics()
+        ShaderProgram program = record:GetProgram()
+        ShaderMapping mapping = record:GetMapping()
+
+        record:GetTexture():Bind()
 
         if blendingDisabled
             graphics:DisableProperty(constants:GL_BLEND)
@@ -731,21 +764,32 @@ OpenGLManager graphics = GetGraphics()
             graphics:SetBlendFunction(constants:GL_SRC_ALPHA, constants:GL_ONE_MINUS_SRC_ALPHA)
         end
 
-        if currentMapping:IsBatching()
-            currentMapping:RenderBatch(currentProgram, camera)
+        if mapping:IsBatching()
+            mapping:RenderBatch(program, camera)
         else
+            // A mapping that doesn't batch draws the one item the painter holds.
             DrawableShape shape = currentDrawable:GetDrawableShape()
             if shape:GetMesh() not= undefined
                 currentDrawable:SetMesh(shape:GetMesh())
-                currentProgram:Draw(currentDrawable)
+                program:Draw(currentDrawable)
             else
                 mesh:SetVertices(GetVertices())
-                currentDrawable:SetMesh(mesh)       
-                currentProgram:Draw(currentDrawable, 0, shape:GetIndexCount())
+                currentDrawable:SetMesh(mesh)
+                program:Draw(currentDrawable, 0, record:GetIndexCount())
             end
         end
 
         currentDrawable = undefined
+    end
+
+    /*
+    This action returns the draw records of the most recent layer this
+    painter drew, one for each draw, in order. Read it after End: the list
+    is emptied when the next layer begins.
+    Attribute: Returns The draw records of the last layer drawn.
+    */
+    action GetDrawRecords returns DrawRecordList2D
+        return records
     end
 
     /*

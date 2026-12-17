@@ -1,0 +1,261 @@
+package Libraries.Game.Graphics
+
+use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
+use Libraries.Game.Graphics.Shaders.ShaderMapping
+
+/*
+The DrawRecord2D class describes one draw a 2D painter makes: the batch of
+items that share a program, a mapping, a texture and a clip rectangle, and
+which indices of the batch to draw. Both the OpenGL and the Vulkan painter
+build one for each draw, so the rules for what a draw holds are the same on
+both. OpenGL draws a record as soon as it is made; Vulkan keeps its records
+until the layer ends and then records them into its command buffer.
+
+The records of the most recent layer a painter drew can be read with the
+painter's GetDrawRecords action, for example to count draws.
+
+Attribute: Example
+    use Libraries.Game.Game
+    use Libraries.Game.Layer2D
+    use Libraries.Game.Graphics.DrawRecordList2D
+
+    class Main is Game
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+        end
+
+        action Update(number seconds)
+            Layer2D layer = GetCurrentLayer2D()
+            DrawRecordList2D records = layer:GetPainter():GetDrawRecords()
+            output "The last frame drew this layer in " + records:GetSize() + " draws."
+        end
+    end
+*/
+class DrawRecord2D
+    /*
+    The texture group of a record whose painter doesn't group textures.
+    */
+    public constant integer NO_TEXTURE_GROUP = -1
+
+    ShaderProgram program = undefined
+    ShaderMapping mapping = undefined
+    Texture texture = undefined
+    integer textureGroup = NO_TEXTURE_GROUP
+    boolean clipping = false
+    number clipX = 0
+    number clipY = 0
+    number clipWidth = 0
+    number clipHeight = 0
+    integer firstIndex = 0
+    integer indexCount = 0
+
+    /*
+    This action empties the record so it can be used for another draw.
+    */
+    action Reset
+        program = undefined
+        mapping = undefined
+        texture = undefined
+        textureGroup = NO_TEXTURE_GROUP
+        clipping = false
+        clipX = 0
+        clipY = 0
+        clipWidth = 0
+        clipHeight = 0
+        firstIndex = 0
+        indexCount = 0
+    end
+
+    /*
+    This action returns the program the record's items are drawn with.
+    Attribute: Returns The record's program.
+    */
+    action GetProgram returns ShaderProgram
+        return program
+    end
+
+    /*
+    This action sets the program the record's items are drawn with.
+    Attribute: Parameter shaderProgram The record's program.
+    */
+    action SetProgram(ShaderProgram shaderProgram)
+        program = shaderProgram
+    end
+
+    /*
+    This action returns the mapping that connects the record's items to the
+    program.
+    Attribute: Returns The record's mapping.
+    */
+    action GetMapping returns ShaderMapping
+        return mapping
+    end
+
+    /*
+    This action sets the mapping that connects the record's items to the
+    program.
+    Attribute: Parameter shaderMapping The record's mapping.
+    */
+    action SetMapping(ShaderMapping shaderMapping)
+        mapping = shaderMapping
+    end
+
+    /*
+    This action returns the texture of the record's items. On Vulkan, the
+    items may have different textures from one texture group; this is the
+    texture of the last item added.
+    Attribute: Returns The record's texture.
+    */
+    action GetTexture returns Texture
+        return texture
+    end
+
+    /*
+    This action sets the texture of the record's items.
+    Attribute: Parameter itemTexture The record's texture.
+    */
+    action SetTexture(Texture itemTexture)
+        texture = itemTexture
+    end
+
+    /*
+    This action returns the texture group the record's items share, on a
+    painter that groups textures (Vulkan). It returns NO_TEXTURE_GROUP on a
+    painter that doesn't.
+    Attribute: Returns The record's texture group, or NO_TEXTURE_GROUP.
+    */
+    action GetTextureGroup returns integer
+        return textureGroup
+    end
+
+    /*
+    This action sets the texture group the record's items share.
+    Attribute: Parameter group The texture group.
+    */
+    action SetTextureGroup(integer group)
+        textureGroup = group
+    end
+
+    /*
+    This action sets the rectangle the record's items are clipped to, in
+    world coordinates, and makes the record clip.
+    Attribute: Parameter x The left edge of the rectangle.
+    Attribute: Parameter y The bottom edge of the rectangle.
+    Attribute: Parameter width The width of the rectangle.
+    Attribute: Parameter height The height of the rectangle.
+    */
+    action SetClip(number x, number y, number width, number height)
+        clipping = true
+        clipX = x
+        clipY = y
+        clipWidth = width
+        clipHeight = height
+    end
+
+    /*
+    This action makes the record draw without clipping.
+    */
+    action ClearClip
+        clipping = false
+        clipX = 0
+        clipY = 0
+        clipWidth = 0
+        clipHeight = 0
+    end
+
+    /*
+    This action returns true if the record's items are clipped to a
+    rectangle.
+    Attribute: Returns True if the record clips.
+    */
+    action IsClipping returns boolean
+        return clipping
+    end
+
+    /*
+    This action returns the left edge of the clip rectangle, in world
+    coordinates.
+    Attribute: Returns The rectangle's left edge.
+    */
+    action GetClipX returns number
+        return clipX
+    end
+
+    /*
+    This action returns the bottom edge of the clip rectangle, in world
+    coordinates.
+    Attribute: Returns The rectangle's bottom edge.
+    */
+    action GetClipY returns number
+        return clipY
+    end
+
+    /*
+    This action returns the width of the clip rectangle, in world
+    coordinates.
+    Attribute: Returns The rectangle's width.
+    */
+    action GetClipWidth returns number
+        return clipWidth
+    end
+
+    /*
+    This action returns the height of the clip rectangle, in world
+    coordinates.
+    Attribute: Returns The rectangle's height.
+    */
+    action GetClipHeight returns number
+        return clipHeight
+    end
+
+    /*
+    This action returns true if this record and another clip the same way:
+    both without clipping, or both to the same rectangle.
+    Attribute: Parameter other The other record.
+    Attribute: Returns True if the two records clip the same way.
+    */
+    action HasSameClip(DrawRecord2D other) returns boolean
+        if clipping not= other:IsClipping()
+            return false
+        end
+        if not clipping
+            return true
+        end
+        return clipX = other:GetClipX() and clipY = other:GetClipY() and clipWidth = other:GetClipWidth() and clipHeight = other:GetClipHeight()
+    end
+
+    /*
+    This action returns the first index of the batch the record draws.
+    Attribute: Returns The first index.
+    */
+    action GetFirstIndex returns integer
+        return firstIndex
+    end
+
+    /*
+    This action sets the first index of the batch the record draws.
+    Attribute: Parameter index The first index.
+    */
+    action SetFirstIndex(integer index)
+        firstIndex = index
+    end
+
+    /*
+    This action returns how many indices of the batch the record draws.
+    Attribute: Returns The number of indices.
+    */
+    action GetIndexCount returns integer
+        return indexCount
+    end
+
+    /*
+    This action sets how many indices of the batch the record draws.
+    Attribute: Parameter count The number of indices.
+    */
+    action SetIndexCount(integer count)
+        indexCount = count
+    end
+end

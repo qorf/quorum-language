@@ -1,0 +1,100 @@
+package Libraries.Game.Graphics
+
+use Libraries.Containers.Array
+
+/*
+The DrawRecordList2D class holds the draw records a 2D painter made for one
+layer, in the order they are drawn. Records are kept and reused from one
+frame to the next, so a painter makes no new objects once its scenes have
+been drawn once. A painter empties its list when a layer begins, so after
+the layer ends the list describes that layer's draws until the next one
+begins.
+
+Attribute: Example
+    use Libraries.Game.Graphics.DrawRecordList2D
+    use Libraries.Game.Graphics.DrawRecord2D
+
+    DrawRecordList2D records
+    DrawRecord2D record = records:Add()
+    record:SetIndexCount(6)
+    output "Draws: " + records:GetSize()
+*/
+class DrawRecordList2D
+    Array<DrawRecord2D> records
+    integer size = 0
+
+    /*
+    This action adds an empty record at the end of the list and returns it.
+    It reuses a record from an earlier frame when there is one.
+    Attribute: Returns The new, empty record.
+    */
+    action Add returns DrawRecord2D
+        DrawRecord2D record = undefined
+        if size < records:GetSize()
+            record = records:Get(size)
+            record:Reset()
+        else
+            record = MakeRecord()
+            records:Add(record)
+        end
+        size = size + 1
+        return record
+    end
+
+    /*
+    This action makes a new record for the list. A painter that keeps more
+    with each record overrides it to make its own kind of record.
+    Attribute: Returns A new record.
+    */
+    action MakeRecord returns DrawRecord2D
+        DrawRecord2D record
+        return record
+    end
+
+    /*
+    This action returns the record at a place in the list.
+    Attribute: Parameter index The place, counted from 0.
+    Attribute: Returns The record.
+    */
+    action Get(integer index) returns DrawRecord2D
+        if index < 0 or index >= size
+            alert("There is no draw record at " + index + ": the list holds " + size + ".")
+        end
+        return records:Get(index)
+    end
+
+    /*
+    This action returns the record at the end of the list, or undefined if
+    the list is empty.
+    Attribute: Returns The last record, or undefined.
+    */
+    action GetLast returns DrawRecord2D
+        if size = 0
+            return undefined
+        end
+        return records:Get(size - 1)
+    end
+
+    /*
+    This action returns how many records the list holds.
+    Attribute: Returns The number of records.
+    */
+    action GetSize returns integer
+        return size
+    end
+
+    /*
+    This action returns true if the list holds no records.
+    Attribute: Returns True if the list is empty.
+    */
+    action IsEmpty returns boolean
+        return size = 0
+    end
+
+    /*
+    This action empties the list. Its records are kept to be reused.
+    */
+    action Empty
+        size = 0
+    end
+end

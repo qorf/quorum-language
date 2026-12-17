@@ -22,7 +22,7 @@ use Libraries.Compute.Matrix4
 use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
 use Libraries.Game.Graphics.Shaders.Vulkan.VulkanShaderProgram
 use Libraries.Game.Graphics.Shaders.Vulkan.Mapping.VulkanShaderMapping
-use Libraries.Compute.Vector4
+use Libraries.Game.Graphics.DrawRecordList2D
 use Libraries.Compute.Vector3
 use Libraries.Game.Graphics.Texture
 use Libraries.Game.Graphics.Timing.GraphicsTimer
@@ -49,14 +49,18 @@ class VulkanPainter2D is Painter2D
     // The maximum number of frames to allow a batch to remain without being used before it should be disposed to free up memory.
     integer maximumAge = 180
 
-    // Draw commands that will be queued into a buffer.
-    // These are stored to be used later because buffer transfer commands need to be processed before these, but we won't know
-    // how much data needs to be transferred until we're done looking at all the data. 
-    Array<DrawIndexedCommand> pendingDrawCommands
-    // A parallel array of batches. The n-th draw command uses the vertex and index buffers from the n-th pending batch.
-    Array<VulkanPainter2DBatch> pendingBatches
-    // A parallel array of clip coordinate values. Batches that don't perform any clipping will insert "undefined" into the array.
-    Array<Vector4> pendingClipCoordinates
+    /*
+    The draws this layer will make, one record for each, in order. They are
+    kept until End, because buffer transfer commands must be recorded before
+    them, and we won't know how much data needs to be transferred until
+    we're done looking at all the data. Each record holds its batch, its
+    index range and its clip rectangle. The list is emptied when the next
+    layer begins, so after End it describes this layer's draws.
+    */
+    VulkanDrawRecordList2D records
+
+    // The texture of the last item added to the current batch.
+    Texture currentTexture = undefined
     
     number clipX1 = -1
     number clipY1 = -1
@@ -247,6 +251,7 @@ VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
     end
     
     action Begin
+        records:Empty()
         VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
         // Abort if rendering is paused due to window minimization.
         if graphics:IsRenderingPaused()
@@ -383,7 +388,7 @@ VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
         */
         EndBatches(commandBuffer)
 
-        if not pendingDrawCommands:IsEmpty()
+        if not records:IsEmpty()
             // After ending the batches, we need to wait for data transfers to complete before any drawing can occur.
             // Create a memory barrier that ensures that all commands after this must wait for the transfer stage of
             // the pipeline to complete before operations in the vertex input stage can begin.
@@ -420,14 +425,16 @@ Number32BitArray projectionViewMatrix = MatrixToArray(camera:GetCombinedMatrix()
         ShaderProgram currentProgram = undefined
         VulkanPipeline currentPipeline = undefined
         
-        Vector4 lastClipValues = undefined
+        VulkanDrawRecord2D lastRecord = undefined
     
         // Set the pipelines and send the corresponding draw calls.
         integer i = 0
-        repeat while i < pendingBatches:GetSize()
-            VulkanPainter2DBatch batch = pendingBatches:Get(i)
-            DrawIndexedCommand drawCommand = pendingDrawCommands:Get(i)
-            Vector4 clipValues = pendingClipCoordinates:Get(i)
+        repeat while i < records:GetSize()
+            VulkanDrawRecord2D record = cast(VulkanDrawRecord2D, records:Get(i))
+            VulkanPainter2DBatch batch = record:GetBatch()
+            DrawIndexedCommand drawCommand
+            drawCommand:SetFirstIndex(record:GetFirstIndex())
+            drawCommand:SetIndexCount(record:GetIndexCount())
             
             if currentProgram not= batch:GetProgram()
                 if currentProgram not= undefined
@@ -456,28 +463,14 @@ BindPipelineCommand bindPipeline
             setViewport:SetSize(viewportWidth, -viewportHeight)
             commandBuffer:Record(setViewport)
             
-            boolean clippingChanged = false
-            if i = 0
-                // Always send a scissor command before the first draw.
-                clippingChanged = true
-            elseif clipValues not= undefined
-                if lastClipValues = undefined
-                    // In this case, the current clipping values are defined, and the last set wasn't.
-                    clippingChanged = true
-                elseif clipValues:GetX() not= lastClipValues:GetX() or clipValues:GetY() not= lastClipValues:GetY() or
-clipValues:GetZ() not= lastClipValues:GetZ() or clipValues:GetW() not= lastClipValues:GetW()
-                    // In this case, both vectors are defined, but their values don't match.
-                    clippingChanged = true
-                end
-            elseif lastClipValues not= undefined
-                // In this case, the current clip values isn't defined, and the last set was.
-                clippingChanged = true
-            end
+            // Always send a scissor command before the first draw, and again
+            // whenever the clip rectangle changes.
+            boolean clippingChanged = lastRecord = undefined or not record:HasSameClip(lastRecord)
             
             if clippingChanged
 // Set scissor command
             SetScissorCommand setScissor
-                if clipValues = undefined
+                if not record:IsClipping()
 setScissor:SetPosition(0, 0)
             setScissor:SetSize(swapchain:GetImageWidth(), swapchain:GetImageHeight())
                 else
@@ -488,7 +481,7 @@ setScissor:SetPosition(0, 0)
                     region) would otherwise clip the wrong part of the screen.
                     */
                     Matrix4 combined = camera:GetCombinedMatrix()
-                    clipPoint:Set(clipValues:GetX(), clipValues:GetY(), 0)
+                    clipPoint:Set(record:GetClipX(), record:GetClipY(), 0)
                     clipPoint:Multiply(combined)
                     /*
                     Rounded to the nearest pixel boundary, as the GPU decides
@@ -500,7 +493,7 @@ setScissor:SetPosition(0, 0)
                     */
                     integer x1 = cast(integer, viewportX + (clipPoint:GetX() + 1) / 2.0 * viewportWidth + 0.5)
                     integer y1 = cast(integer, viewportY + (clipPoint:GetY() + 1) / 2.0 * viewportHeight + 0.5)
-                    clipPoint:Set(clipValues:GetX() + clipValues:GetZ(), clipValues:GetY() + clipValues:GetW(), 0)
+                    clipPoint:Set(record:GetClipX() + record:GetClipWidth(), record:GetClipY() + record:GetClipHeight(), 0)
                     clipPoint:Multiply(combined)
                     integer x2 = cast(integer, viewportX + (clipPoint:GetX() + 1) / 2.0 * viewportWidth + 0.5)
                     integer y2 = cast(integer, viewportY + (clipPoint:GetY() + 1) / 2.0 * viewportHeight + 0.5)
@@ -536,7 +529,7 @@ commandBuffer:Record(setScissor)
             commandBuffer:Record(indexBind)
 
             // Once the batches have loaded their vertex and index buffers, allow the shader mapping to submit commands to bind descriptors.
-            VulkanShaderMapping mapping = cast(VulkanShaderMapping, currentProgram:GetShaderMapping())
+            VulkanShaderMapping mapping = cast(VulkanShaderMapping, record:GetMapping())
             
             // If the mapping uses default 2D resouces, automatically bind those resources.
             if mapping:UsesDefaultResources2D()
@@ -559,7 +552,7 @@ BindDescriptorSetCommand descriptorBind
 
             commandBuffer:Record(drawCommand)
 
-            lastClipValues = clipValues
+            lastRecord = record
             i = i + 1
         end
 
@@ -570,11 +563,17 @@ BindDescriptorSetCommand descriptorBind
 
         // Set the current batch to undefined, to ensure we're starting with a clean slate again next time.
         currentBatch = undefined
+        currentTexture = undefined
+    end
 
-        // Empty the pending arrays.
-        pendingDrawCommands:Empty(false)
-        pendingBatches:Empty(false)
-        pendingClipCoordinates:Empty(false)
+    /*
+    This action returns the draw records of the most recent layer this
+    painter drew, one for each draw, in order. Read it after End: the list
+    is emptied when the next layer begins.
+    Attribute: Returns The draw records of the last layer drawn.
+    */
+    action GetDrawRecords returns DrawRecordList2D
+        return records
     end
     
     action SetClipping(boolean clippingEnabled)
@@ -667,6 +666,7 @@ or (currentBatch:IsTextureCompatible(texture) = false)
         end
 
         boolean result = currentBatch:Add(drawable:GetDrawableShape())
+        currentTexture = texture
         needsFlush = true
     end
 
@@ -681,21 +681,20 @@ VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
             return now
         end
 
-        DrawIndexedCommand drawCommand
-        drawCommand:SetFirstIndex(currentStartIndex)
-        drawCommand:SetIndexCount(currentBatch:GetIndexWritePosition() - currentStartIndex)
-        pendingDrawCommands:Add(drawCommand)
-        pendingBatches:Add(currentBatch)
+        ShaderProgram program = currentBatch:GetProgram()
+        VulkanDrawRecord2D record = cast(VulkanDrawRecord2D, records:Add())
+        record:SetBatch(currentBatch)
+        record:SetProgram(program)
+        record:SetMapping(program:GetShaderMapping())
+        record:SetTexture(currentTexture)
+        record:SetTextureGroup(currentBatch:GetTextureGroupID())
+        record:SetFirstIndex(currentStartIndex)
+        record:SetIndexCount(currentBatch:GetIndexWritePosition() - currentStartIndex)
+        if isClipping
+            record:SetClip(clipX1, clipY1, clipWidth, clipHeight)
+        end
         
         currentStartIndex = currentBatch:GetIndexWritePosition()
-        
-        if isClipping
-            Vector4 clipValues
-            clipValues:Set(clipX1, clipY1, clipWidth, clipHeight)
-            pendingClipCoordinates:Add(clipValues)
-        else
-            pendingClipCoordinates:Add(undefined)
-        end
         
         needsFlush = false
     end
