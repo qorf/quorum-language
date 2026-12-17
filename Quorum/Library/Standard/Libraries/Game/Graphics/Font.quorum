@@ -3,6 +3,7 @@ package Libraries.Game.Graphics
 use Libraries.System.File
 use Libraries.Containers.HashTable
 use Libraries.Containers.Array
+use Libraries.Containers.Number64BitArray
 use Libraries.Game.GameStateManager
 use Libraries.Game.Graphics.Glyph
 use Libraries.Game.Graphics.ShapedText
@@ -658,6 +659,91 @@ Attribute: Example
         Glyph glyph = manager:GetGlyphByNumber(me, glyphNumber)
         glyph:color = color
         return glyph
+    end
+
+    /*
+    This action returns where each character of a text starts, in pixels
+    from the start of the text, as this font draws it on one line. The
+    array has one more number than the text has characters: the last one
+    is where the text ends, which is its width. A caret before character i
+    goes at the number at i, and the characters from i up to j take the
+    number at j minus the number at i. Each character is measured by the
+    advance of the glyph GetGlyph gives for it.
+
+    Attribute: Parameter value The text to measure.
+    Attribute: Returns Where each character starts, then where the text ends.
+    Attribute: Example
+
+        use Libraries.Game.Graphics.Font
+        use Libraries.Containers.Number64BitArray
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Font font
+                font:LoadFont("Arial")
+                Number64BitArray positions = font:GetCharacterPositions("Hello")
+                output "The second l starts at " + positions:Get(3) + " pixels"
+            end
+        end
+    */
+    action GetCharacterPositions(text value) returns Number64BitArray
+        /*
+            A Number64BitArray keeps plain numbers, so measuring a line makes
+            one array instead of an object for every character.
+        */
+        Number64BitArray positions
+        if value = undefined
+            positions:SetSize(1)
+            positions:Set(0, 0)
+            return positions
+        end
+        positions:SetSize(value:GetSize() + 1)
+        number x = 0
+        positions:Set(0, x)
+        FontManager manager = gameStateManager:GetFontManager()
+        integer index = 0
+        repeat while index < value:GetSize()
+            Glyph glyph = manager:GetGlyph(me, value:GetCharacter(index))
+            if glyph not= undefined
+                x = x + glyph:horizontalAdvance
+            end
+            positions:Set(index + 1, x)
+            index = index + 1
+        end
+        return positions
+    end
+
+    /*
+    This action returns how wide a text is, in pixels, as this font draws
+    it on one line. It is the last number GetCharacterPositions returns.
+
+    Attribute: Parameter value The text to measure.
+    Attribute: Returns The text's width, in pixels.
+    Attribute: Example
+
+        use Libraries.Game.Graphics.Font
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Font font
+                font:LoadFont("Arial")
+                output "Hello is " + font:GetTextWidth("Hello") + " pixels wide"
+            end
+        end
+    */
+    action GetTextWidth(text value) returns number
+        Number64BitArray positions = GetCharacterPositions(value)
+        return positions:Get(positions:GetSize() - 1)
     end
 
     /*

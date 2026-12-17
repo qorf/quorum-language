@@ -107,6 +107,14 @@ class FontManager
     constant integer LINUX_FOLDER_DEPTH = 3
 
     /*
+        The folder of the fonts macOS itself uses, such as Helvetica,
+        Courier, Menlo and Geneva. Since Catalina the font folder is the
+        Supplemental folder inside it, which holds only the other fonts that
+        come with the system.
+    */
+    constant text MAC_CORE_FONTS = "/System/Library/Fonts"
+
+    /*
         The folders for fonts installed outside the system's font folder:
         on Mac, for all users and in the user's home folder; on Windows, for
         one user in the local application data folder; on Linux, in the
@@ -363,7 +371,8 @@ availableWebFonts:Add("FiraSans-BoldItalic")
     and on Linux also in the folders inside it, where fonts such as
     /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf are kept. Unless the
     font folder was overridden, it then looks in the folders where users
-    install fonts: /Library/Fonts and Library/Fonts in the home folder on
+    install fonts: /System/Library/Fonts, where macOS keeps the fonts it
+    uses itself, then /Library/Fonts and Library/Fonts in the home folder on
     Mac, Microsoft\Windows\Fonts in the local application data folder on
     Windows, and .local/share/fonts and .fonts in the home folder on Linux.
     A font in the system's folder is used before one of the same name in
@@ -426,6 +435,7 @@ availableWebFonts:Add("FiraSans-BoldItalic")
         text home = properties:GetProperty(HOME_PROPERTY)
         text systemName = properties:GetOperatingSystemName()
         if systemName:Contains("Mac OS X")
+            IndexUserFolder(MAC_CORE_FONTS, depth)
             IndexUserFolder(MAC_SHARED_FONTS, depth)
             if home not= undefined
                 IndexUserFolder(home + MAC_USER_FONTS, depth)

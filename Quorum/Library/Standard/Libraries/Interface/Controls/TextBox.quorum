@@ -25,6 +25,7 @@ use Libraries.Interface.Layouts.LayoutProperties
 use Libraries.Interface.Selections.TextBoxSelection
 use Libraries.Interface.Views.DrawableView
 use Libraries.Containers.Array
+use Libraries.Containers.Number64BitArray
 use Libraries.Containers.MultipleLineText
 use Libraries.Containers.HashTable
 use Libraries.Containers.Support.Pair
@@ -262,16 +263,12 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     */
     action GetCharacterWidths(integer line) returns Number32BitArray
         Number32BitArray array
-        Font font = GetFont()
-        MultipleLineText lineValue = textValue:GetLine(line)
-        text value = lineValue:GetText()
-        array:SetSize(value:GetSize())
-        i = 0
-        repeat while value not= undefined and i < value:GetSize()
-            Glyph glyph = font:GetGlyph(value)
-            number advance = glyph:horizontalAdvance
-            array:Set(i, advance)
-            i = i + 1
+        Number64BitArray positions = GetFont():GetCharacterPositions(textValue:GetLine(line):GetText())
+        array:SetSize(positions:GetSize() - 1)
+        integer index = 0
+        repeat while index < array:GetSize()
+            array:Set(index, positions:Get(index + 1) - positions:Get(index))
+            index = index + 1
         end
         return array
     end
@@ -282,18 +279,12 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     */
     action GetCharacterXPositions(integer line) returns Number32BitArray
         Number32BitArray array
-        Font font = GetFont()
-        MultipleLineText lineValue = textValue:GetLine(line)
-        text value = lineValue:GetText()
-        array:SetSize(value:GetSize())
-        i = 0
-        number sum = 0.0
-        repeat while value not= undefined and i < value:GetSize()
-            Glyph glyph = font:GetGlyph(value)
-            number advance = glyph:horizontalAdvance
-            array:Set(i, sum)
-            sum = sum + advance
-            i = i + 1
+        Number64BitArray positions = GetFont():GetCharacterPositions(textValue:GetLine(line):GetText())
+        array:SetSize(positions:GetSize() - 1)
+        integer index = 0
+        repeat while index < array:GetSize()
+            array:Set(index, positions:Get(index))
+            index = index + 1
         end
         return array
     end
@@ -504,6 +495,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
 
             integer characterCounter = 0
             integer styleCounter = 0
+            Number64BitArray linePositions = undefined
 
             lineBeginningX = startX
             number x = startX
@@ -529,37 +521,14 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
                             draw = highlight:GetDrawable(GetTotalContentWidth(), lineHeight)
                             draw:SetPosition(leftCharacterPadding, drawableY)
                         else
-                            characterCounter = 0
-                            number width = 0
-                            x = startX
-                            repeat while characterCounter < size
-                                Glyph glyph = font:GetGlyph(line:GetCharacter(characterCounter))
-
-                                /*
-                                If we haven't reached the styled portion of the
-                                text, advance the x position that we'll place
-                                the highlight at.
-                                */
-                                if (textIndex + characterCounter < styleStart)
-                                    x = x + glyph:horizontalAdvance
-
-                                /*
-                                If we've reached the styled portion and we
-                                aren't past the end, increase the width of the
-                                eventual highlight.
-                                */
-                                elseif (textIndex + characterCounter < styleEnd)
-                                    width = width + glyph:horizontalAdvance
-                                
-                                /*
-                                If we're past the style's end point, then we're
-                                done. Exit the loop and generate the highlight.
-                                */
-                                else
-                                    characterCounter = size
-                                end
-                                characterCounter = characterCounter + 1
+                            // The highlight covers the styled characters on
+                            // this line, not counting its line separator.
+                            if linePositions = undefined
+                                linePositions = font:GetCharacterPositions(line)
                             end
+                            number styledStart = PositionAt(linePositions, styleStart - textIndex, size)
+                            number width = PositionAt(linePositions, styleEnd - textIndex, size) - styledStart
+                            x = startX + styledStart
 
                             draw = highlight:GetDrawable(width, lineHeight)
                             draw:SetPosition(x, drawableY)
@@ -922,21 +891,30 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     private action PositionCaret returns number
         number lineOffset = GetCharacterY(textValue:CharacterIndexFromLineIndex(caretLine) + caretCharacter)
         
-        number x = 0
         number horizontalOffset = -GetScrollPercentageX() * GetTotalContentWidth()
-        MultipleLineText line = textValue:GetLine(caretLine)
-        text lineCharacters = line:GetText()
-
-        integer counter = 0
-        repeat while counter < caretCharacter
-            Glyph glyph = font:GetGlyph(lineCharacters:GetCharacter(counter))
-            x = x + glyph:horizontalAdvance
-            counter = counter + 1
-        end
+        text lineCharacters = textValue:GetLine(caretLine):GetText()
+        Number64BitArray positions = font:GetCharacterPositions(lineCharacters)
+        number x = PositionAt(positions, caretCharacter, lineCharacters:GetSize())
 
         Drawable caret = background:GetCaret()
         caret:SetPosition(x + horizontalOffset + leftCharacterPadding, lineOffset - GetSelectionYOffset())
         return x + leftCharacterPadding
+    end
+
+    /*
+    Returns where a character starts on a line, from
+    Font:GetCharacterPositions. An index before the start gives the start,
+    and one past the limit gives where the character at the limit starts,
+    so a range can be measured on the part of a line it covers.
+    */
+    private action PositionAt(Number64BitArray positions, integer index, integer limit) returns number
+        if index < 0
+            index = 0
+        end
+        if index > limit
+            index = limit
+        end
+        return positions:Get(index)
     end
 
     /*
@@ -1555,22 +1533,15 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
 
         text lineCharacters = textValue:GetLines():Get(line):GetText()
 
-        integer counter = 0
-        number x = 0
-        
-        repeat while counter < character
-            Glyph glyph = font:GetGlyph(lineCharacters:GetCharacter(counter))
-            x = x + glyph:horizontalAdvance
-            counter = counter + 1
-        end
+        Number64BitArray positions = font:GetCharacterPositions(lineCharacters)
+        number x = PositionAt(positions, character, lineCharacters:GetSize())
 
         if x < left
             number newHorizontal = x / (GetTotalContentWidth() - background:GetWidth())
             RefreshPaneView(newHorizontal, GetScrollPercentageY())
         else
-            if lineCharacters:GetSize() > counter
-                x = x + font:GetGlyph(lineCharacters:GetCharacter(counter)):horizontalAdvance
-            end
+            // Fit the character's right edge too.
+            x = PositionAt(positions, character + 1, lineCharacters:GetSize())
             if x > right
                 number newHorizontal = (x - background:GetWidth()) / (GetTotalContentWidth() - background:GetWidth())
                 RefreshPaneView(newHorizontal, GetScrollPercentageY())
@@ -1689,23 +1660,20 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
             return 0
         end
       
-        number x2 = x1
-        counter = 0
-        number distance1 = math:AbsoluteValue(position - x2)
-        repeat while counter < size
-            Glyph glyph = font:GetGlyph(lineText:GetCharacter(counter)) 
-            x2 = x1 + glyph:horizontalAdvance
-            number distance2 = math:AbsoluteValue(position - x2)
+        // The caret goes before the character whose start is nearest.
+        Number64BitArray positions = font:GetCharacterPositions(lineText)
+        integer index = 0
+        number distance1 = math:AbsoluteValue(position - x1)
+        repeat while index < size
+            number distance2 = math:AbsoluteValue(position - (x1 + positions:Get(index + 1)))
             if distance1 < distance2
-                return counter
+                return index
             end
-            
             distance1 = distance2
-            x1 = x2
-            counter = counter + 1
+            index = index + 1
         end
 
-        return counter
+        return index
     end
 
     /*
@@ -3446,15 +3414,16 @@ Resize()
     */
     private action AddWrappedLines(text paragraph, text ending, number available, Array<text> lines)
         integer size = paragraph:GetSize()
+        Number64BitArray positions = font:GetCharacterPositions(paragraph)
         integer lineStart = 0
         integer breakAfter = -1
-        number width = 0
         integer index = 0
         repeat while index < size
             text character = paragraph:GetCharacter(index)
-            number advance = font:GetGlyph(character):horizontalAdvance
             boolean space = IsWhiteSpace(character)
-            if width + advance > available and index > lineStart and not space
+            // The width of this line, from its start through this character.
+            number width = positions:Get(index + 1) - positions:Get(lineStart)
+            if width > available and index > lineStart and not space
                 integer cut = index
                 if breakAfter > lineStart
                     cut = breakAfter
@@ -3462,14 +3431,7 @@ Resize()
                 lines:Add(paragraph:GetSubtext(lineStart, cut))
                 lineStart = cut
                 breakAfter = -1
-                width = 0
-                integer counted = cut
-                repeat while counted < index
-                    width = width + font:GetGlyph(paragraph:GetCharacter(counted)):horizontalAdvance
-                    counted = counted + 1
-                end
             end
-            width = width + advance
             if space
                 breakAfter = index + 1
             end
@@ -4114,41 +4076,15 @@ Resize()
                 draw = highlight:GetDrawable(GetTotalContentWidth(), highlightHeight)
                 draw:SetPosition(leftCharacterPadding, targetY)
             else
-                integer characterCounter = 0
-                number width = 0
-                number x = leftCharacterPadding
                 text line = textValue:GetLine(styleStartLine):GetText()
                 integer size = line:GetSize()
                 integer lineStart = GetIndexOfLine(styleStartLine)
 
-                repeat while characterCounter < size
-                    Glyph glyph = font:GetGlyph(line:GetCharacter(characterCounter))
-
-                    /*
-                    If we haven't reached the styled portion of the
-                    text, advance the x position that we'll place
-                    the highlight at.
-                    */
-                    if (lineStart + characterCounter < styleStart)
-                        x = x + glyph:horizontalAdvance
-
-                    /*
-                    If we've reached the styled portion and we
-                    aren't past the end, increase the width of the
-                    eventual highlight.
-                    */
-                    elseif (lineStart + characterCounter < styleEnd)
-                        width = width + glyph:horizontalAdvance
-                    
-                    /*
-                    If we're past the style's end point, then we're
-                    done. Exit the loop and generate the highlight.
-                    */
-                    else
-                        characterCounter = size
-                    end
-                    characterCounter = characterCounter + 1
-                end
+                // The highlight covers the styled characters on its first line.
+                Number64BitArray positions = font:GetCharacterPositions(line)
+                number styledStart = PositionAt(positions, styleStart - lineStart, size)
+                number width = PositionAt(positions, styleEnd - lineStart, size) - styledStart
+                number x = leftCharacterPadding + styledStart
 
                 draw = highlight:GetDrawable(width, highlightHeight)
                 draw:SetPosition(x, targetY)

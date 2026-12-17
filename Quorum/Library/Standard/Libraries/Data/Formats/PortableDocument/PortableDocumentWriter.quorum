@@ -215,6 +215,15 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     TextLayoutRun linkRun = undefined
     integer linkBlock = -1
 
+    /*
+        The element of the marked content left open across the pieces of a
+        line, or undefined if none is open. Pieces of one line that belong
+        to one element share one marked content sequence, so a reader joins
+        them as the line's text says, with no space between them that the
+        text doesn't have, as between small capitals drawn in two sizes.
+    */
+    PortableDocumentElement lineTarget = undefined
+
     Array<text> parentTreeEntries
     integer nextParentKey = 0
     integer imageCount = 0
@@ -1495,6 +1504,7 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         linkElement = undefined
         linkRun = undefined
         linkBlock = -1
+        lineTarget = undefined
     end
 
     /*
@@ -1568,6 +1578,7 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         element's type.
     */
     private action BeginMarked(PortableDocumentElement element, text tag)
+        EndLineContent()
         element:AddMarkedContent(pageObject, markedCount)
         pageParents:Add(element:GetObjectNumber())
         Emit(objects:Name(tag) + " << " + objects:Entry(pdf:KEY_MARKED_CONTENT_IDENTIFIER, "" + markedCount) + " >> " + pdf:OPERATOR_BEGIN_MARKED_CONTENT_PROPERTIES)
@@ -1579,6 +1590,33 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     */
     private action EndMarked
         Emit(pdf:OPERATOR_END_MARKED_CONTENT)
+    end
+
+    /*
+        Continues the line's open marked content if it belongs to an
+        element, or ends it and begins new marked content for the element.
+
+        Attribute: Parameter element The element the next piece belongs to.
+    */
+    private action ContinueLineContent(PortableDocumentElement element)
+        if lineTarget = element
+            return now
+        end
+        BeginMarked(element, element:GetType())
+        lineTarget = element
+    end
+
+    /*
+        Ends the line's open marked content, if any is open. Other marked
+        content and artifacts end it first, since an artifact can't be
+        inside tagged content (ISO 14289-1, 7.1).
+    */
+    private action EndLineContent
+        if lineTarget = undefined
+            return now
+        end
+        lineTarget = undefined
+        EndMarked()
     end
 
     /*
@@ -1643,6 +1681,7 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         Begins content that screen readers skip, such as decoration.
     */
     private action BeginArtifact
+        EndLineContent()
         Emit(objects:Name(ARTIFACT) + " " + pdf:OPERATOR_BEGIN_MARKED_CONTENT)
     end
 
@@ -1762,6 +1801,7 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
             end
             i = i + 1
         end
+        EndLineContent()
     end
 
     /*
@@ -1780,7 +1820,8 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         Draws a piece of text with its background, underline and strike through.
         Text in an external link goes in a Link element, and a link annotation
         (the clickable area of the link) is added over the piece and tied to
-        that element.
+        that element. The text goes in the line's open marked content when
+        that belongs to the same element (ContinueLineContent).
 
         Attribute: Parameter piece The piece of a line.
         Attribute: Parameter baseline The line's baseline, in layout
@@ -1811,7 +1852,7 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
             target = linkElement
         end
 
-        BeginMarked(target, target:GetType())
+        ContinueLineContent(target)
         text actual = run:GetActualText()
         if actual:IsEmpty()
             DrawText(piece:GetText(), font, run:GetColor(), piece:GetX(), y)
@@ -1826,7 +1867,6 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
             DrawText(piece:GetText(), font, run:GetColor(), piece:GetX(), y)
             EndMarked()
         end
-        EndMarked()
 
         text lineColor = run:GetColor()
         if lineColor:IsEmpty()

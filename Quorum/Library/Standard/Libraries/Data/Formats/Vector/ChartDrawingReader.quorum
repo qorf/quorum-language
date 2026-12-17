@@ -19,8 +19,6 @@ use Libraries.Interface.Controls.Charts.Legend
 use Libraries.Interface.Controls.Charts.Series
 use Libraries.Interface.Controls.Icon
 use Libraries.Interface.Controls.Charts.PieChart
-use Libraries.Interface.Controls.Charts.ViolinPlot
-use Libraries.Interface.Controls.Charts.ScatterPlot
 use Libraries.Interface.Controls.Charts.LineChart
 use Libraries.Interface.Controls.Charts.Graphics.ChartDrawable
 use Libraries.Interface.Controls.Charts.Graphics.ChartPoint
@@ -29,7 +27,6 @@ use Libraries.Interface.Controls.Charts.Graphics.LineSegment
 use Libraries.Interface.Controls.Charts.Graphics.PieBox
 use Libraries.Interface.Controls.Charts.Graphics.PieSlice
 use Libraries.Interface.Controls.Charts.Graphics.Plot
-use Libraries.Interface.Controls.Charts.Graphics.PlotGroup
 use Libraries.Interface.Controls.Charts.Graphics.RegressionLine
 use Libraries.Compute.Vector2
 use Libraries.Containers.Support.Pair
@@ -50,13 +47,22 @@ use Libraries.Data.Formats.PortableDocument.PortableDocumentConstants
     - Each axis, a P, such as "x axis shows Month and ranges from April to
       May".
     - The legend, a P, such as "Legend has values Rainfall".
-    - The bars, in levels like the chart's own: sub charts if the chart is
-      split into panels, each holding bar groups if the bars are grouped,
-      each holding bars. Each level has the chart's name for it, such as
-      "Hillsdale bar", and its description, such as "27, 1 of 2 bars
-      inside February group in Gauge." Bars are list items, with the name
-      as a label, Lbl, and the description and the bar itself as a body,
-      LBody; SetNesting chooses how the upper levels nest.
+    - The chart's items, as its keyboard tree holds them: the tree a
+      keyboard or screen reader user moves through with Enter and the
+      arrow keys (see AddItems). Levels are as the chart's own: sub charts
+      if the chart is split into panels, holding bar groups, series, lines
+      or plots, holding bars, points, slices or a plot's statistics. Each
+      has the chart's name for it, such as "Hillsdale bar", and its
+      description, such as "27, 1 of 2 bars inside February group in
+      Gauge." Items read at the deepest level are list items, with the
+      name as a label, Lbl, and the description and the item itself as a
+      body, LBody; SetNesting chooses how the upper levels nest. An item
+      several others lead to, such as a regression line, comes once, after
+      them.
+
+    Each item is drawn by its own kind, whatever chart it is in: a bar's
+    rounded outline, a slice's wedge, a point's circle, a regression line,
+    or else the rectangle the part covers.
 
     The words are the chart's own, without its sentences about keys, which
     belong to the interactive chart. Words that aren't drawn, such as a
@@ -66,15 +72,18 @@ use Libraries.Data.Formats.PortableDocument.PortableDocumentConstants
     description in its lower half; a group's name covers the strip under
     its bars, where its name is drawn, and its description covers its
     bars; a sub chart's name covers its title strip and its description
-    the whole sub chart; an axis's words lie over its title. Everything else drawn, such as grid lines, tick labels
-    and the legend's boxes, is decoration, which screen readers skip.
+    the whole sub chart; an axis's words lie over its title. Everything
+    else drawn, such as grid lines, tick labels, the legend's boxes, a
+    line's segments, a violin's outline and a box plot's whiskers, is
+    decoration, which screen readers skip.
 
     A program can change the structure before writing, through
     VectorDrawing:GetStructure, or an item's element.
 
     The chart must be laid out first: shown in a running game for at least
-    one frame, as for the chart's own Save. Only bar charts have their bars
-    read for now; other charts give their title, axes and legend.
+    one frame, as for the chart's own Save. If the chart hasn't made its
+    keyboard tree yet, Read has it make it (Chart:Update). Flowcharts and
+    maps aren't read yet: they give their title, axes and legend.
 
     In the example, chart is a Chart that a game has already drawn.
 
@@ -146,6 +155,19 @@ class ChartDrawingReader
     public constant integer FIT_WIDTH = 1
     public constant integer FIT_BOX = 2
     integer hiddenTextFit = FIT_BOX
+
+    /*
+        The chart's items the walk has reached, and the lines whose segments
+        are drawn, so each is added once (see AddItems).
+    */
+    Array<ChartItem> visited
+    Array<ChartLine> drawnLines
+
+    /*
+        At most this many items the chart passes through are followed from
+        one item, in case they lead around in a circle.
+    */
+    constant integer MOST_PASS_THROUGH_STEPS = 100
     integer nesting = NESTING_LABELED_GROUPS
     number chartX = 0
     number chartY = 0
@@ -267,6 +289,14 @@ class ChartDrawingReader
         Attribute: Returns The drawing, in the chart's own units (pixels), y down from its top.
     */
     action Read(Chart chart) returns VectorDrawing
+        if chart:NeedsTreeUpdate()
+            /*
+                The chart makes its keyboard tree, which the items are read
+                from, when it is first updated, which a chart written as
+                soon as it is laid out hasn't been.
+            */
+            chart:Update(0)
+        end
         VectorDrawing fresh
         drawing = fresh
         chartX = chart:GetGlobalX()
@@ -404,55 +434,13 @@ class ChartDrawingReader
             AddLegend(legend)
         end
 
-        if chart is SharedBarChartParent
-            SharedBarChartParent bars = cast(SharedBarChartParent, chart)
-            AddBars(bars, root)
-        elseif chart is PieChart
-            PieChart pie = cast(PieChart, chart)
-            AddPies(pie, root)
-        elseif chart is ViolinPlot
-            ViolinPlot violins = cast(ViolinPlot, chart)
-            AddViolins(violins, root)
-        elseif chart is LineChart
-            LineChart lines = cast(LineChart, chart)
-            AddLines(lines, root)
-        elseif chart is ScatterPlot
-            ScatterPlot scatter = cast(ScatterPlot, chart)
-            AddScatter(scatter, root)
+        if area not= undefined
+            AddItems(chart, area, root)
         end
         return drawing
     end
 
-    /*
-        Adds the bars in levels, the way the chart lists them: sub charts,
-        if the chart is split into panels, then bar groups, if the chart
-        describes its groups, then bars. How the levels nest depends on the
-        nesting style (see SetNesting).
-
-        Attribute: Parameter chart The bar chart.
-        Attribute: Parameter root The drawing's structure root.
-    */
-    private action AddBars(SharedBarChartParent chart, VectorStructureElement root)
-        Array<BarGroup> groups = chart:GetBarGroups()
-        Array<ChartAreaPanel> subAreas = chart:GetSubChartAreas()
-        ChartAreaPanel area = chart:GetChartArea()
-        if subAreas:IsEmpty()
-            VectorStructureElement list = root
-            if nesting = NESTING_LIST_BODY and area not= undefined
-                list = TopList(root, area)
-            end
-            AddGroups(groups, undefined, list, chart)
-            return now
-        end
-        VectorStructureElement container = TopContainer(root, area)
-        integer i = 0
-        repeat while i < subAreas:GetSize()
-            ChartAreaPanel subArea = subAreas:Get(i)
-            VectorStructureElement level = AddSubChartLevel(container, subArea)
-            AddGroups(groups, subArea, ChildrenOf(level, false, subArea), chart)
-            i = i + 1
-        end
-    end
+    /* ----- Levels and list items ----- */
 
     /*
         The element the chart's top levels go in: a list covering the chart
@@ -540,128 +528,18 @@ class ChartDrawingReader
         Attribute: Parameter name The chart's name for the level.
         Attribute: Parameter description The chart's description of the
         level.
+        Attribute: Parameter holdsLeaves True if the level's items hold no
+        others, so they go in a list.
         Attribute: Returns The element the level's items go in.
     */
-    private action AddItemLevel(VectorStructureElement container, text name, text description) returns VectorStructureElement
+    private action AddItemLevel(VectorStructureElement container, text name, text description, boolean holdsLeaves) returns VectorStructureElement
         number left = boundsLeft
         number top = boundsTop
         number width = boundsRight - boundsLeft
         number height = boundsBottom - boundsTop
         VectorStructureElement level = AddLevel(LevelContainer(container), left, top, width, height)
         LabelLevel(level, Spoken(name), left, top, width, math:MinimumOf(height, GROUP_STRIP_HEIGHT), Spoken(description), left, top, width, height)
-        return ChildrenOf(level, true, left, top, width, height)
-    end
-
-    /*
-        Adds the groups of one panel, or of every panel, to a container.
-
-        Attribute: Parameter groups The chart's bar groups.
-        Attribute: Parameter subArea The sub chart, or undefined for every
-        panel.
-        Attribute: Parameter container The element the groups go in.
-        Attribute: Parameter chart The bar chart.
-    */
-    private action AddGroups(Array<BarGroup> groups, ChartAreaPanel subArea, VectorStructureElement container, SharedBarChartParent chart)
-        VectorStructureElement looseBars = undefined
-        integer i = 0
-        repeat while i < groups:GetSize()
-            BarGroup group = groups:Get(i)
-            Array<Bar> bars = BarsIn(group, subArea)
-            if bars:IsEmpty()
-                /*
-                    Not in this panel.
-                */
-            elseif Spoken(group:GetDescription()):IsEmpty()
-                /*
-                    A chart that doesn't describe its groups lists its bars
-                    alone.
-                */
-                if looseBars = undefined
-                    looseBars = ListIn(container)
-                end
-                integer j = 0
-                repeat while j < bars:GetSize()
-                    AddBar(bars:Get(j), looseBars, chart)
-                    j = j + 1
-                end
-            else
-                /*
-                    The group's name covers the strip under its bars, where
-                    its name is drawn; its description covers its bars, from
-                    the tallest to the axis.
-                */
-                StartBounds()
-                integer k = 0
-                repeat while k < bars:GetSize()
-                    IncludeBounds(bars:Get(k))
-                    k = k + 1
-                end
-                number left = boundsLeft
-                number right = boundsRight
-                number highest = boundsTop
-                number axis = boundsBottom
-                VectorStructureElement groupContainer = container
-                if nesting = NESTING_LIST_BODY
-                    groupContainer = ListIn(container)
-                end
-                VectorStructureElement level = AddLevel(groupContainer, left, highest, right - left, axis - highest + GROUP_STRIP_HEIGHT)
-                LabelLevel(level, Spoken(group:GetName()), left, axis, right - left, GROUP_STRIP_HEIGHT, Spoken(group:GetDescription()), left, highest, right - left, axis - highest)
-                VectorStructureElement list = ChildrenOf(level, true, left, highest, right - left, axis - highest)
-                integer j = 0
-                repeat while j < bars:GetSize()
-                    AddBar(bars:Get(j), list, chart)
-                    j = j + 1
-                end
-            end
-            i = i + 1
-        end
-    end
-
-    /*
-        A group's bars in a sub chart, or all of them for no sub chart. A
-        chart split by factor names each group's panel; one split by series
-        doesn't, and each sub chart holds its own bars instead.
-
-        Attribute: Parameter group The bar group.
-        Attribute: Parameter subArea The sub chart, or undefined.
-        Attribute: Returns The bars.
-    */
-    private action BarsIn(BarGroup group, ChartAreaPanel subArea) returns Array<Bar>
-        Array<Bar> result
-        boolean all = subArea = undefined
-        if not all
-            all = not group:GetPanel():IsEmpty() and group:GetPanel() = subArea:GetName()
-        end
-        integer j = 0
-        repeat while j < group:GetSize()
-            Bar bar = group:Get(j)
-            if all
-                result:Add(bar)
-            elseif group:GetPanel():IsEmpty() and Holds(subArea, bar)
-                result:Add(bar)
-            end
-            j = j + 1
-        end
-        return result
-    end
-
-    /*
-        Whether a sub chart holds an item.
-
-        Attribute: Parameter subArea The sub chart.
-        Attribute: Parameter item The item.
-        Attribute: Returns True if the item is one of the sub chart's items.
-    */
-    private action Holds(ChartAreaPanel subArea, ChartItem item) returns boolean
-        Array<ChartItem> items = subArea:GetChartAreaItems()
-        integer i = 0
-        repeat while i < items:GetSize()
-            if items:Get(i) = item
-                return true
-            end
-            i = i + 1
-        end
-        return false
+        return ChildrenOf(level, holdsLeaves, left, top, width, height)
     end
 
     /*
@@ -838,25 +716,6 @@ class ChartDrawingReader
     end
 
     /*
-        A bar is a list item: its name as the label, and its description,
-        with the bar itself, as the body.
-
-        Attribute: Parameter bar The bar, which is left out if it isn't
-        showing.
-        Attribute: Parameter list The list the bar goes in.
-        Attribute: Parameter chart The bar chart.
-    */
-    private action AddBar(Bar bar, VectorStructureElement list, SharedBarChartParent chart)
-        if not bar:IsShowing()
-            return now
-        end
-        VectorPath shape = BarShape(bar, chart)
-        Paint(shape, bar)
-        AddLeaf(list, bar:GetName(), bar:GetDescription(), shape, X(bar), Top(bar), bar:GetWidth(), bar:GetHeight())
-        AddAnnotation(bar, chart)
-    end
-
-    /*
         Adds an item read at the deepest level, such as a bar, a slice or a
         point: a list item with the chart's name for it as the label, over
         the upper half of its region, and its description as the body, over
@@ -951,99 +810,6 @@ class ChartDrawingReader
         end
     end
 
-    /* ----- Pie charts ----- */
-
-    /*
-        Adds a pie chart's slices, as the chart lists them: largest first,
-        clockwise from the top, in a sub chart for each pie if the chart is
-        split.
-
-        Attribute: Parameter chart The pie chart.
-        Attribute: Parameter root The drawing's structure root.
-    */
-    private action AddPies(PieChart chart, VectorStructureElement root)
-        Array<PieBox> boxes = chart:GetPieBoxes()
-        if boxes:IsEmpty()
-            return now
-        end
-        ChartAreaPanel area = chart:GetChartArea()
-        if chart:GetSubChartAreas():IsEmpty()
-            AddSlices(boxes:Get(0), TopList(root, area), chart)
-            return now
-        end
-        VectorStructureElement container = TopContainer(root, area)
-        integer i = 0
-        repeat while i < boxes:GetSize()
-            PieBox box = boxes:Get(i)
-            ChartAreaPanel subArea = box:GetChartArea()
-            if subArea not= undefined
-                VectorStructureElement level = AddSubChartLevel(container, subArea)
-                AddSlices(box, ChildrenOf(level, true, subArea), chart)
-            end
-            i = i + 1
-        end
-    end
-
-    /*
-        A pie's slices. Each is a wedge from its start to its end, as shares
-        of a turn clockwise from the top, between its inner radius (a donut's
-        hole) and its outer radius, pushed out from the center along its
-        middle by its offset. Its words sit in a box inside it.
-
-        Attribute: Parameter box The pie.
-        Attribute: Parameter list The list the slices go in.
-        Attribute: Parameter chart The pie chart.
-    */
-    private action AddSlices(PieBox box, VectorStructureElement list, PieChart chart)
-        number centerX = X(box) + box:GetWidth() / 2
-        number centerY = Top(box) + box:GetHeight() / 2
-        integer i = 0
-        repeat while i < box:GetSize()
-            PieSlice slice = box:Get(i)
-            number start = slice:GetStartPercentage() * FULL_TURN
-            number finish = slice:GetEndPercentage() * FULL_TURN
-            if finish <= start and box:GetSize() = 1
-                finish = start + FULL_TURN
-            end
-            if finish > start and slice:IsShowing()
-                number middle = (start + finish) / 2
-                number offset = chart:GetDefaultRadialOffset() + slice:GetRadialOffset()
-                number x = PolarX(centerX, offset, middle)
-                number y = PolarY(centerY, offset, middle)
-                number outer = slice:GetOuterRadius()
-                number inner = slice:GetInnerRadius()
-                VectorPath shape
-                AddArc(shape, x, y, outer, start, finish, true)
-                if inner > 0
-                    shape:LineTo(PolarX(x, inner, finish), PolarY(y, inner, finish))
-                    AddArc(shape, x, y, inner, finish, start, false)
-                else
-                    shape:LineTo(x, y)
-                end
-                shape:Close()
-                Paint(shape, slice)
-                number distance = outer * SLICE_WORDS_DISTANCE
-                if inner > 0
-                    distance = (inner + outer) / 2
-                end
-                number width = outer * SLICE_WORDS_WIDTH
-                number height = outer * SLICE_WORDS_HEIGHT
-                number wordsX = PolarX(x, distance, middle)
-                number wordsY = PolarY(y, distance, middle)
-                AddLeaf(list, slice:GetName(), slice:GetDescription(), shape, wordsX - width / 2, wordsY - height, width, 2 * height)
-            end
-            i = i + 1
-        end
-        /*
-            Annotations go on top of every slice.
-        */
-        i = 0
-        repeat while i < box:GetSize()
-            AddAnnotation(box:Get(i), chart)
-            i = i + 1
-        end
-    end
-
     /*
         A point at a distance from a center, at an angle in degrees
         clockwise from the top, y down.
@@ -1122,82 +888,6 @@ class ChartDrawingReader
         return path
     end
 
-    /* ----- Violin plots ----- */
-
-    /*
-        Adds a violin plot's plots, as the chart lists them: in groups, if
-        the chart describes its groups, each plot holding its summary items
-        (minimum, interquartile range, quartiles, median and maximum).
-
-        Attribute: Parameter chart The violin plot.
-        Attribute: Parameter root The drawing's structure root.
-    */
-    private action AddViolins(ViolinPlot chart, VectorStructureElement root)
-        Array<PlotGroup> groups = chart:GetPlotGroups()
-        ChartAreaPanel area = chart:GetChartArea()
-        Array<ChartAreaPanel> subAreas = chart:GetSubChartAreas()
-        VectorStructureElement container = TopContainer(root, area)
-        if subAreas:IsEmpty()
-            AddPlotGroups(groups, undefined, container, chart)
-            return now
-        end
-        integer i = 0
-        repeat while i < subAreas:GetSize()
-            ChartAreaPanel subArea = subAreas:Get(i)
-            VectorStructureElement level = AddSubChartLevel(container, subArea)
-            AddPlotGroups(groups, subArea, ChildrenOf(level, false, subArea), chart)
-            i = i + 1
-        end
-    end
-
-    /*
-        Adds the plot groups of one panel, or of every panel, to a
-        container. A group the chart describes becomes a level over its
-        plots, with its name over a strip at the bottom; the plots of a
-        group with no description go in the container directly.
-
-        Attribute: Parameter groups The chart's plot groups.
-        Attribute: Parameter subArea The sub chart, or undefined for every
-        panel.
-        Attribute: Parameter container The element the groups go in.
-        Attribute: Parameter chart The violin plot.
-    */
-    private action AddPlotGroups(Array<PlotGroup> groups, ChartAreaPanel subArea, VectorStructureElement container, ViolinPlot chart)
-        integer i = 0
-        repeat while i < groups:GetSize()
-            PlotGroup group = groups:Get(i)
-            Array<Plot> plots
-            integer j = 0
-            repeat while j < group:GetSize()
-                Plot plot = group:Get(j)
-                if subArea = undefined or group:GetPanel() = subArea:GetName() or Holds(subArea, plot)
-                    plots:Add(plot)
-                end
-                j = j + 1
-            end
-            if not plots:IsEmpty()
-                VectorStructureElement target = container
-                if not Spoken(group:GetDescription()):IsEmpty()
-                    StartBounds()
-                    j = 0
-                    repeat while j < plots:GetSize()
-                        IncludeBounds(PlotRegion(plots:Get(j)))
-                        j = j + 1
-                    end
-                    VectorStructureElement level = AddLevel(LevelContainer(container), boundsLeft, boundsTop, boundsRight - boundsLeft, boundsBottom - boundsTop)
-                    LabelLevel(level, Spoken(group:GetName()), boundsLeft, boundsBottom - GROUP_STRIP_HEIGHT, boundsRight - boundsLeft, GROUP_STRIP_HEIGHT, Spoken(group:GetDescription()), boundsLeft, boundsTop, boundsRight - boundsLeft, boundsBottom - boundsTop)
-                    target = ChildrenOf(level, false, boundsLeft, boundsTop, boundsRight - boundsLeft, boundsBottom - boundsTop)
-                end
-                j = 0
-                repeat while j < plots:GetSize()
-                    AddPlot(plots:Get(j), target, chart)
-                    j = j + 1
-                end
-            end
-            i = i + 1
-        end
-    end
-
     /*
         The region a plot covers: its plot area, or else the plot itself.
 
@@ -1212,182 +902,456 @@ class ChartDrawingReader
         return plot
     end
 
-    /*
-        A violin: its outline, from the plot's points, which are local to
-        the plot, y up from the bottom of the area it is in when the chart
-        is vertical (as the chart's layout makes its shape), then its
-        summary items, in the chart's order. Items with no words, such as
-        the whiskers, are decoration.
-
-        Attribute: Parameter plot The plot.
-        Attribute: Parameter container The element the plot's level goes in.
-        Attribute: Parameter chart The violin plot.
-    */
-    private action AddPlot(Plot plot, VectorStructureElement container, ViolinPlot chart)
-        Array<Pair<integer>> points = plot:GetPoints()
-        if points not= undefined and points:GetSize() >= MINIMUM_OUTLINE_POINTS
-            number areaHeight = 0
-            Item2D holder = plot:GetParent()
-            if holder not= undefined
-                areaHeight = holder:GetHeight()
-            end
-            boolean horizontal = chart:GetHorizontalFlag()
-            VectorPath outline
-            integer k = 0
-            repeat while k < points:GetSize()
-                Pair<integer> point = points:Get(k)
-                number x = plot:GetGlobalX() - chartX + point:GetFirstValue()
-                number up = point:GetSecondValue()
-                if not horizontal
-                    up = areaHeight - point:GetSecondValue()
-                end
-                number y = FromGlobalY(plot:GetGlobalY() + up)
-                if k = 0
-                    outline:MoveTo(x, y)
-                else
-                    outline:LineTo(x, y)
-                end
-                k = k + 1
-            end
-            outline:Close()
-            Paint(outline, plot)
-            drawing:Add(outline)
-        end
-
-        StartBounds()
-        IncludeBounds(PlotRegion(plot))
-        VectorStructureElement list = AddItemLevel(container, plot:GetName(), plot:GetDescription())
-        Array<ChartDrawable> items = plot:GetPlotItems()
-        integer i = 1
-        repeat while i < items:GetSize()
-            ChartDrawable item = items:Get(i)
-            if item not= undefined and item:IsShowing() and item:GetWidth() > 0 and item:GetHeight() > 0
-                VectorPath shape = undefined
-                if item is ChartPoint
-                    shape = Circle(X(item), Top(item), item:GetHeight())
-                else
-                    VectorPath box
-                    Rectangle(box, X(item), Top(item), item:GetWidth(), item:GetHeight())
-                    shape = box
-                end
-                Paint(shape, item)
-                if Spoken(item:GetDescription()):IsEmpty()
-                    drawing:Add(shape)
-                else
-                    AddLeaf(list, item:GetName(), item:GetDescription(), shape, X(item), Top(item), item:GetWidth(), item:GetHeight())
-                end
-                AddAnnotation(item, chart)
-            end
-            i = i + 1
-        end
-    end
-
-    /* ----- Scatter plots and line charts ----- */
+    /* ----- The chart's items ----- */
 
     /*
-        Adds a scatter plot's points, as the chart lists them: directly
-        under the chart for one series, in a level for each series for
-        several, or in a level for each sub chart for a split chart. A
-        series' regression line comes after its points.
+        Adds the chart's items as its keyboard tree holds them: the tree a
+        keyboard or screen reader user moves through. Enter goes into the
+        chart area, then into each level, such as a sub chart, a bar group,
+        a series, a line or a plot, and Right goes to the next item at the
+        same level, coming around to the first again. The tree says which
+        items the chart shows, in what order and with which words, for
+        every kind of chart, so this reader doesn't decide them itself.
+        Each item is drawn by its own kind (see AddLeafItem and DrawOwned),
+        not by the kind of chart it is in.
 
-        Attribute: Parameter chart The scatter plot.
+        Attribute: Parameter chart The chart.
+        Attribute: Parameter area The chart area, whose items these are.
         Attribute: Parameter root The drawing's structure root.
     */
-    private action AddScatter(ScatterPlot chart, VectorStructureElement root)
-        Array<Series> seriesList = chart:GetSeriesList()
-        ChartAreaPanel area = chart:GetChartArea()
-        Array<ChartAreaPanel> subAreas = chart:GetSubChartAreas()
-        if not subAreas:IsEmpty()
-            VectorStructureElement container = TopContainer(root, area)
+    private action AddItems(Chart chart, ChartAreaPanel area, VectorStructureElement root)
+        visited:Empty()
+        drawnLines:Empty()
+        visited:Add(area)
+        if chart is LineChart
+            /*
+                A line's segments aren't in the keyboard tree, and a point
+                doesn't say which line it is on, so every line's segments
+                are drawn first, as decoration under the points.
+            */
+            LineChart lines = cast(LineChart, chart)
+            Array<ChartLine> allLines = lines:GetAllLines()
             integer i = 0
-            repeat while i < subAreas:GetSize()
-                ChartAreaPanel subArea = subAreas:Get(i)
-                VectorStructureElement level = AddSubChartLevel(container, subArea)
-                VectorStructureElement list = ChildrenOf(level, true, subArea)
-                Array<ChartItem> items = subArea:GetChartAreaItems()
-                integer j = 0
-                repeat while j < items:GetSize()
-                    if items:Get(j) is ChartPoint
-                        ChartPoint point = cast(ChartPoint, items:Get(j))
-                        AddPoint(point, list, chart, true)
-                    end
-                    j = j + 1
-                end
+            repeat while i < allLines:GetSize()
+                DrawSegments(allLines:Get(i))
                 i = i + 1
             end
+        end
+        Array<ChartItem> items = Children(area)
+        if items:IsEmpty()
             return now
         end
-        integer count = 0
-        integer i = 0
-        repeat while i < seriesList:GetSize()
-            if seriesList:Get(i):GetSize() > 0
-                count = count + 1
-            end
-            i = i + 1
-        end
-        VectorStructureElement container = root
-        if count <= 1
+        VectorStructureElement container = undefined
+        if AllLeaves(items)
             container = TopList(root, area)
         else
             container = TopContainer(root, area)
         end
+        AddChildren(items, container, chart)
+    end
+
+    /*
+        The items one level inside an item: the one Enter goes to, then
+        each one Right goes to from there, until one comes around again.
+        Each is marked as visited, so the walk reaches every item once,
+        whatever links the chart has between levels.
+
+        Attribute: Parameter item The item.
+        Attribute: Returns The items inside it, in the chart's order.
+    */
+    private action Children(ChartItem item) returns Array<ChartItem>
+        Array<ChartItem> result
+        ChartItem child = Entered(item)
+        repeat while child not= undefined and not WasVisited(child)
+            visited:Add(child)
+            result:Add(child)
+            child = child:GetRightItem()
+        end
+        return result
+    end
+
+    /*
+        The item Enter goes to from an item, going on through items the
+        chart passes through, as Chart:SelectionEnter does.
+
+        Attribute: Parameter item The item.
+        Attribute: Returns The item entered, or undefined if there is none.
+    */
+    private action Entered(ChartItem item) returns ChartItem
+        ChartItem next = item:GetEnterItem()
+        integer steps = 0
+        repeat while next not= undefined and next:IsPassingThroughSelection() and next:GetEnterItem() not= undefined and steps < MOST_PASS_THROUGH_STEPS
+            next = next:GetEnterItem()
+            steps = steps + 1
+        end
+        return next
+    end
+
+    /*
+        The item that several items lead to, such as a series' regression
+        line, which each of its points enters: the chart marks it to go
+        back to whichever item it was entered from (ChartItem:
+        IsEscapingToLastItem).
+
+        Attribute: Parameter item The item.
+        Attribute: Returns The shared item it enters, or undefined.
+    */
+    private action SharedItem(ChartItem item) returns ChartItem
+        ChartItem next = Entered(item)
+        if next not= undefined and next:IsEscapingToLastItem()
+            return next
+        end
+        return undefined
+    end
+
+    /*
+        Whether an item holds no items of its own: it enters nothing, or
+        only an item it shares with others, or one already reached.
+
+        Attribute: Parameter item The item.
+        Attribute: Returns True if it is read at the deepest level.
+    */
+    private action IsLeaf(ChartItem item) returns boolean
+        ChartItem next = Entered(item)
+        if next = undefined
+            return true
+        end
+        return next:IsEscapingToLastItem() or WasVisited(next)
+    end
+
+    /*
+        Whether every item of a level holds no items of its own.
+
+        Attribute: Parameter items The items.
+        Attribute: Returns True if they are all read at the deepest level.
+    */
+    private action AllLeaves(Array<ChartItem> items) returns boolean
+        integer i = 0
+        repeat while i < items:GetSize()
+            if not IsLeaf(items:Get(i))
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        Whether the walk has reached an item already.
+
+        Attribute: Parameter item The item.
+        Attribute: Returns True if it has.
+    */
+    private action WasVisited(ChartItem item) returns boolean
+        integer i = 0
+        repeat while i < visited:GetSize()
+            if visited:Get(i) = item
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        Adds the items of one level to a container: each item read at the
+        deepest level as a list item, and each that holds others as a level
+        of its own. Items several of them share, such as a regression line,
+        come once, after the rest. The annotations the chart shows go on
+        top of the level's items.
+
+        Attribute: Parameter items The items, in the chart's order.
+        Attribute: Parameter container The element they go in.
+        Attribute: Parameter chart The chart.
+    */
+    private action AddChildren(Array<ChartItem> items, VectorStructureElement container, Chart chart)
+        Array<ChartItem> sharedItems
+        Array<ChartDrawable> annotated
+        integer i = 0
+        repeat while i < items:GetSize()
+            ChartItem item = items:Get(i)
+            if IsLeaf(item)
+                AddLeafItem(item, ListIn(container), chart, annotated)
+                ChartItem leadsTo = SharedItem(item)
+                if leadsTo not= undefined and not WasVisited(leadsTo)
+                    visited:Add(leadsTo)
+                    sharedItems:Add(leadsTo)
+                end
+            else
+                AddLevelItem(item, container, chart)
+            end
+            i = i + 1
+        end
         i = 0
-        repeat while i < seriesList:GetSize()
-            Series series = seriesList:Get(i)
-            if series:GetSize() > 0
-                VectorStructureElement list = container
-                if count > 1
-                    StartBounds()
-                    integer j = 0
-                    repeat while j < series:GetSize()
-                        IncludeBounds(series:GetItemAt(j))
-                        j = j + 1
-                    end
-                    list = AddItemLevel(container, series:GetName(), series:GetDescription())
-                end
-                integer j = 0
-                repeat while j < series:GetSize()
-                    if series:GetItemAt(j) is ChartPoint
-                        ChartPoint point = cast(ChartPoint, series:GetItemAt(j))
-                        AddPoint(point, list, chart, true)
-                    end
-                    j = j + 1
-                end
-                AddRegressionLine(series, list)
+        repeat while i < sharedItems:GetSize()
+            AddLeafItem(sharedItems:Get(i), ListIn(container), chart, annotated)
+            i = i + 1
+        end
+        i = 0
+        repeat while i < annotated:GetSize()
+            AddAnnotation(annotated:Get(i), chart)
+            i = i + 1
+        end
+    end
+
+    /*
+        Adds an item that holds others, such as a sub chart, a bar group, a
+        series, a line or a plot, as a level named and described as the
+        chart says, over the region its items cover, then its items. What it
+        draws that the keyboard tree doesn't reach, such as a line's
+        segments or a violin's outline, is drawn first, as decoration (see
+        DrawOwned). An item with no words of its own adds its items to the
+        container directly, as a chart that doesn't describe its groups
+        lists their bars alone.
+
+        Attribute: Parameter item The item.
+        Attribute: Parameter container The element the level goes in.
+        Attribute: Parameter chart The chart.
+    */
+    private action AddLevelItem(ChartItem item, VectorStructureElement container, Chart chart)
+        Array<ChartItem> children = Children(item)
+        DrawOwned(item, chart)
+        text name = Spoken(item:GetName())
+        text description = Spoken(item:GetDescription())
+        if name:IsEmpty() and description:IsEmpty()
+            AddChildren(children, container, chart)
+            return now
+        end
+        boolean holdsLeaves = AllLeaves(children)
+        VectorStructureElement inner = undefined
+        if item is ChartAreaPanel
+            ChartAreaPanel subArea = cast(ChartAreaPanel, item)
+            VectorStructureElement level = AddSubChartLevel(container, subArea)
+            inner = ChildrenOf(level, holdsLeaves, subArea)
+        elseif item is BarGroup
+            inner = AddGroupLevel(children, container, name, description, holdsLeaves)
+        else
+            StartBounds()
+            if item is Plot
+                Plot plot = cast(Plot, item)
+                IncludeBounds(PlotRegion(plot))
+            else
+                IncludeRegions(children)
+            end
+            inner = AddItemLevel(container, name, description, holdsLeaves)
+        end
+        AddChildren(children, inner, chart)
+    end
+
+    /*
+        Adds a bar group's level. The group's name covers the strip under
+        its bars, where its name is drawn; its description covers its bars,
+        from the tallest to the axis.
+
+        Attribute: Parameter children The group's bars.
+        Attribute: Parameter container The element the level goes in.
+        Attribute: Parameter name The group's name.
+        Attribute: Parameter description The group's description.
+        Attribute: Parameter holdsLeaves True if its items hold no others.
+        Attribute: Returns The element the group's bars go in.
+    */
+    private action AddGroupLevel(Array<ChartItem> children, VectorStructureElement container, text name, text description, boolean holdsLeaves) returns VectorStructureElement
+        StartBounds()
+        IncludeRegions(children)
+        number left = boundsLeft
+        number right = boundsRight
+        number highest = boundsTop
+        number axis = boundsBottom
+        VectorStructureElement level = AddLevel(LevelContainer(container), left, highest, right - left, axis - highest + GROUP_STRIP_HEIGHT)
+        LabelLevel(level, name, left, axis, right - left, GROUP_STRIP_HEIGHT, description, left, highest, right - left, axis - highest)
+        return ChildrenOf(level, holdsLeaves, left, highest, right - left, axis - highest)
+    end
+
+    /*
+        Grows the region to hold items: each plot's plot area, or each
+        item itself.
+
+        Attribute: Parameter items The items.
+    */
+    private action IncludeRegions(Array<ChartItem> items)
+        integer i = 0
+        repeat while i < items:GetSize()
+            ChartItem item = items:Get(i)
+            if item is Plot
+                Plot plot = cast(Plot, item)
+                IncludeBounds(PlotRegion(plot))
+            else
+                IncludeBounds(item)
             end
             i = i + 1
         end
     end
 
     /*
-        A point: a circle filling its box, as the chart draws it, or only its
-        words if it isn't drawn.
+        Draws what an item that holds others draws, which the keyboard tree
+        doesn't reach, as decoration: a line's segments (if AddItems hasn't
+        drawn them), or a plot's outline and its parts without words, such
+        as a box plot's whiskers.
+
+        Attribute: Parameter item The item.
+        Attribute: Parameter chart The chart.
+    */
+    private action DrawOwned(ChartItem item, Chart chart)
+        if item is ChartLine
+            ChartLine line = cast(ChartLine, item)
+            DrawSegments(line)
+        elseif item is Plot
+            Plot plot = cast(Plot, item)
+            DrawPlot(plot, chart)
+        end
+    end
+
+    /*
+        Adds an item read at the deepest level, drawn by its kind:
+        - a bar: its outline, rounded as a bar chart draws it;
+        - a pie slice: a wedge;
+        - a point: a circle, if the chart draws it;
+        - a regression line: a line between its ends;
+        - any other part of a chart: the rectangle it covers, in its colors;
+        - anything else: its words alone, over the region it covers.
+
+        Attribute: Parameter item The item.
+        Attribute: Parameter list The list it goes in.
+        Attribute: Parameter chart The chart.
+        Attribute: Parameter annotated The parts whose annotations are drawn
+        after the level, to which this one is added.
+    */
+    private action AddLeafItem(ChartItem item, VectorStructureElement list, Chart chart, Array<ChartDrawable> annotated)
+        if item is Bar
+            Bar bar = cast(Bar, item)
+            AddBar(bar, list, chart)
+            annotated:Add(bar)
+        elseif item is PieSlice
+            PieSlice slice = cast(PieSlice, item)
+            AddSlice(slice, list, chart)
+            annotated:Add(slice)
+        elseif item is ChartPoint
+            ChartPoint point = cast(ChartPoint, item)
+            AddPoint(point, list)
+            annotated:Add(point)
+        elseif item is RegressionLine
+            RegressionLine line = cast(RegressionLine, item)
+            AddRegressionLine(line, list)
+        elseif item is ChartDrawable
+            ChartDrawable part = cast(ChartDrawable, item)
+            AddPart(part, list)
+            annotated:Add(part)
+        else
+            AddLeaf(list, item:GetName(), item:GetDescription(), undefined, X(item), Top(item), item:GetWidth(), item:GetHeight())
+        end
+    end
+
+    /*
+        A bar: its outline, with its far end rounded as a bar chart draws
+        it, or the rectangle it covers in any other chart. A bar that isn't
+        showing is left out.
+
+        Attribute: Parameter bar The bar.
+        Attribute: Parameter list The list the bar goes in.
+        Attribute: Parameter chart The chart.
+    */
+    private action AddBar(Bar bar, VectorStructureElement list, Chart chart)
+        if not bar:IsShowing()
+            return now
+        end
+        VectorPath shape = undefined
+        if chart is SharedBarChartParent
+            SharedBarChartParent bars = cast(SharedBarChartParent, chart)
+            shape = BarShape(bar, bars)
+        else
+            VectorPath box
+            Rectangle(box, X(bar), Top(bar), bar:GetWidth(), bar:GetHeight())
+            shape = box
+        end
+        Paint(shape, bar)
+        AddLeaf(list, bar:GetName(), bar:GetDescription(), shape, X(bar), Top(bar), bar:GetWidth(), bar:GetHeight())
+    end
+
+    /*
+        A pie slice: a wedge from its start to its end, as shares of a turn
+        clockwise from the top, between its inner radius (a donut's hole)
+        and its outer radius, pushed out from its pie's center along its
+        middle by its offset. Its words sit in a box inside it. A slice that
+        isn't showing, or covers no angle, is left out.
+
+        Attribute: Parameter slice The slice.
+        Attribute: Parameter list The list the slice goes in.
+        Attribute: Parameter chart The chart, whose default offset a pie
+        chart adds to each slice's own.
+    */
+    private action AddSlice(PieSlice slice, VectorStructureElement list, Chart chart)
+        PieBox box = slice:GetPieBox()
+        if box = undefined
+            return now
+        end
+        number centerX = X(box) + box:GetWidth() / 2
+        number centerY = Top(box) + box:GetHeight() / 2
+        number start = slice:GetStartPercentage() * FULL_TURN
+        number finish = slice:GetEndPercentage() * FULL_TURN
+        if finish <= start and box:GetSize() = 1
+            finish = start + FULL_TURN
+        end
+        if finish <= start or not slice:IsShowing()
+            return now
+        end
+        number middle = (start + finish) / 2
+        number offset = slice:GetRadialOffset()
+        if chart is PieChart
+            PieChart pie = cast(PieChart, chart)
+            offset = offset + pie:GetDefaultRadialOffset()
+        end
+        number x = PolarX(centerX, offset, middle)
+        number y = PolarY(centerY, offset, middle)
+        number outer = slice:GetOuterRadius()
+        number inner = slice:GetInnerRadius()
+        VectorPath shape
+        AddArc(shape, x, y, outer, start, finish, true)
+        if inner > 0
+            shape:LineTo(PolarX(x, inner, finish), PolarY(y, inner, finish))
+            AddArc(shape, x, y, inner, finish, start, false)
+        else
+            shape:LineTo(x, y)
+        end
+        shape:Close()
+        Paint(shape, slice)
+        number distance = outer * SLICE_WORDS_DISTANCE
+        if inner > 0
+            distance = (inner + outer) / 2
+        end
+        number width = outer * SLICE_WORDS_WIDTH
+        number height = outer * SLICE_WORDS_HEIGHT
+        number wordsX = PolarX(x, distance, middle)
+        number wordsY = PolarY(y, distance, middle)
+        AddLeaf(list, slice:GetName(), slice:GetDescription(), shape, wordsX - width / 2, wordsY - height, width, 2 * height)
+    end
+
+    /*
+        A point: a circle filling its box, as the chart draws it, or only
+        its words if the chart hides it, as a line chart without points
+        does.
 
         Attribute: Parameter point The point.
         Attribute: Parameter list The list the point goes in.
-        Attribute: Parameter chart The chart.
-        Attribute: Parameter drawn True if the chart draws the point.
     */
-    private action AddPoint(ChartPoint point, VectorStructureElement list, Chart chart, boolean drawn)
+    private action AddPoint(ChartPoint point, VectorStructureElement list)
         VectorPath shape = undefined
-        if drawn and point:IsShowing() and point:GetHeight() > 0
+        if point:IsShowing() and point:GetHeight() > 0
             shape = Circle(X(point), Top(point), point:GetHeight())
             Paint(shape, point)
         end
         AddLeaf(list, point:GetName(), point:GetDescription(), shape, X(point), Top(point), point:GetWidth(), point:GetHeight())
-        AddAnnotation(point, chart)
     end
 
     /*
-        A series' regression line, if it is shown: a straight line between
-        its ends, which are given from the line's own position, y up.
+        A regression line, if it is showing: a straight line between its
+        ends, which are given from the line's own position, y up, with the
+        chart's words for it, its name and its equation.
 
-        Attribute: Parameter series The series.
+        Attribute: Parameter line The regression line.
         Attribute: Parameter list The list the line goes in.
     */
-    private action AddRegressionLine(Series series, VectorStructureElement list)
-        RegressionLine line = series:GetRegressionLine()
-        if line = undefined or not line:IsShowing()
+    private action AddRegressionLine(RegressionLine line, VectorStructureElement list)
+        if not line:IsShowing()
             return now
         end
         Vector2 start = line:GetPixelStartPosition()
@@ -1400,69 +1364,47 @@ class ChartDrawingReader
         path:MoveTo(x1, y1)
         path:LineTo(x2, y2)
         StrokeWith(path, cast(Color, line:GetColor()), line:GetLineThickness())
-        text description = ""
-        ChartLabel equation = line:GetEquationLabel()
-        if equation not= undefined
-            description = "Regression Equation: " + equation:GetText()
-        end
         number top = math:MinimumOf(y1, y2)
         number height = math:MaximumOf(math:AbsoluteValue(y2 - y1), LINE_WORDS_HEIGHT)
-        AddLeaf(list, series:GetName() + " regression line", description, path, math:MinimumOf(x1, x2), top, math:AbsoluteValue(x2 - x1), height)
+        AddLeaf(list, line:GetName(), line:GetDescription(), path, math:MinimumOf(x1, x2), top, math:AbsoluteValue(x2 - x1), height)
     end
 
     /*
-        Adds a line chart's lines, each a level holding its points, in a
-        level for each panel if the chart is split. The segments between
-        points are decoration under them.
+        Any other part of a chart, such as a plot's median or quartile: the
+        rectangle it covers, in its colors, if it is showing and has a size,
+        or else its words alone.
 
-        Attribute: Parameter chart The line chart.
-        Attribute: Parameter root The drawing's structure root.
+        Attribute: Parameter part The part.
+        Attribute: Parameter list The list it goes in.
     */
-    private action AddLines(LineChart chart, VectorStructureElement root)
-        Array<ChartLine> lines = chart:GetAllLines()
-        ChartAreaPanel area = chart:GetChartArea()
-        Array<ChartAreaPanel> subAreas = chart:GetSubChartAreas()
-        VectorStructureElement container = TopContainer(root, area)
-        if subAreas:IsEmpty()
-            integer i = 0
-            repeat while i < lines:GetSize()
-                AddLine(lines:Get(i), container, chart)
-                i = i + 1
-            end
-            return now
+    private action AddPart(ChartDrawable part, VectorStructureElement list)
+        VectorPath shape = undefined
+        if part:IsShowing() and part:GetWidth() > 0 and part:GetHeight() > 0
+            VectorPath box
+            Rectangle(box, X(part), Top(part), part:GetWidth(), part:GetHeight())
+            Paint(box, part)
+            shape = box
         end
-        integer i = 0
-        repeat while i < subAreas:GetSize()
-            ChartAreaPanel subArea = subAreas:Get(i)
-            VectorStructureElement level = AddSubChartLevel(container, subArea)
-            VectorStructureElement inner = ChildrenOf(level, false, subArea)
-            integer j = 0
-            repeat while j < lines:GetSize()
-                ChartLine line = lines:Get(j)
-                if line:GetPanel() = subArea:GetName() or Holds(subArea, line)
-                    AddLine(line, inner, chart)
-                end
-                j = j + 1
-            end
-            i = i + 1
-        end
+        AddLeaf(list, part:GetName(), part:GetDescription(), shape, X(part), Top(part), part:GetWidth(), part:GetHeight())
     end
 
     /*
-        Adds a line of a line chart: its segments, drawn as decoration, then
-        a level over its points that holds them. A segment's ends are its
-        own if it has them, or else the centers of the points on either side
-        of it.
+        Draws a line's segments, once, as decoration under its points. A
+        segment's ends are its own if it has them, or else the centers of
+        the points on either side of it.
 
         Attribute: Parameter line The line.
-        Attribute: Parameter container The element the line's level goes in.
-        Attribute: Parameter chart The line chart.
     */
-    private action AddLine(ChartLine line, VectorStructureElement container, LineChart chart)
-        Array<ChartPoint> points = line:GetPoints()
-        if points:IsEmpty()
-            return now
+    private action DrawSegments(ChartLine line)
+        integer d = 0
+        repeat while d < drawnLines:GetSize()
+            if drawnLines:Get(d) = line
+                return now
+            end
+            d = d + 1
         end
+        drawnLines:Add(line)
+        Array<ChartPoint> points = line:GetPoints()
         Array<LineSegment> segments = line:GetLines()
         integer i = 0
         repeat while i < segments:GetSize()
@@ -1498,16 +1440,72 @@ class ChartDrawingReader
             end
             i = i + 1
         end
-        StartBounds()
-        i = 0
-        repeat while i < points:GetSize()
-            IncludeBounds(points:Get(i))
-            i = i + 1
+    end
+
+    /*
+        Draws a plot's outline, if it has one, as a violin does: from the
+        plot's points, which are local to the plot, y up from the bottom of
+        the area it is in when the chart is vertical, as the chart's layout
+        makes its shape. Then its parts without words, such as a box plot's
+        whiskers, as decoration; its parts with words are drawn as its items.
+
+        Attribute: Parameter plot The plot.
+        Attribute: Parameter chart The chart, which says whether it is
+        horizontal.
+    */
+    private action DrawPlot(Plot plot, Chart chart)
+        Array<Pair<integer>> points = plot:GetPoints()
+        if points not= undefined and points:GetSize() >= MINIMUM_OUTLINE_POINTS
+            number areaHeight = 0
+            Item2D holder = plot:GetParent()
+            if holder not= undefined
+                areaHeight = holder:GetHeight()
+            end
+            boolean horizontal = chart:GetHorizontalFlag()
+            VectorPath outline
+            integer k = 0
+            repeat while k < points:GetSize()
+                Pair<integer> point = points:Get(k)
+                number x = plot:GetGlobalX() - chartX + point:GetFirstValue()
+                number up = point:GetSecondValue()
+                if not horizontal
+                    up = areaHeight - point:GetSecondValue()
+                end
+                number y = FromGlobalY(plot:GetGlobalY() + up)
+                if k = 0
+                    outline:MoveTo(x, y)
+                else
+                    outline:LineTo(x, y)
+                end
+                k = k + 1
+            end
+            outline:Close()
+            Paint(outline, plot)
+            drawing:Add(outline)
         end
-        VectorStructureElement list = AddItemLevel(container, line:GetName(), line:GetDescription())
-        i = 0
-        repeat while i < points:GetSize()
-            AddPoint(points:Get(i), list, chart, line:GetPointsFlag())
+        Array<ChartDrawable> items = plot:GetPlotItems()
+        if items = undefined
+            return now
+        end
+        /*
+            The first item is the plot's whole area, not a part of it (as
+            the chart's writers number them, such as BoxPlotWriter).
+        */
+        integer i = 1
+        repeat while i < items:GetSize()
+            ChartDrawable item = items:Get(i)
+            if item not= undefined and item:IsShowing() and item:GetWidth() > 0 and item:GetHeight() > 0 and Spoken(item:GetDescription()):IsEmpty()
+                VectorPath shape = undefined
+                if item is ChartPoint
+                    shape = Circle(X(item), Top(item), item:GetHeight())
+                else
+                    VectorPath box
+                    Rectangle(box, X(item), Top(item), item:GetWidth(), item:GetHeight())
+                    shape = box
+                end
+                Paint(shape, item)
+                drawing:Add(shape)
+            end
             i = i + 1
         end
     end

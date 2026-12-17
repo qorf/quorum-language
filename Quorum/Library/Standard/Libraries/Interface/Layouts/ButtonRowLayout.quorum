@@ -4,7 +4,6 @@ use Libraries.Containers.Array
 use Libraries.Interface.Item2D
 use Libraries.Interface.Controls.Control
 use Libraries.Game.Graphics.Font
-use Libraries.Game.Graphics.Glyph
 
 /*
 The ButtonRowLayout puts a row of buttons side by side, each as wide as its
@@ -98,7 +97,7 @@ class ButtonRowLayout is Layout
                 if font not= undefined
                     font = font:Copy()
                     font:SetSize(cast(integer, control:GetFontSize() * scale))
-                    textWidth = MeasureText(font, properties:GetLabelText())
+                    textWidth = font:GetTextWidth(properties:GetLabelText())
                     lineHeight = font:GetLineHeight()
                 end
                 number buttonWidth = textWidth + (control:GetLeftPadding() + control:GetRightPadding()) * scale
@@ -160,22 +159,5 @@ class ButtonRowLayout is Layout
             end
             placeIndex = placeIndex + 1
         end
-    end
-
-    // The width of a line of text in a font.
-    private action MeasureText(Font font, text value) returns number
-        if value = undefined
-            return 0
-        end
-        number width = 0
-        integer index = 0
-        repeat while index < value:GetSize()
-            Glyph glyph = font:GetGlyph(value:GetCharacter(index))
-            if glyph not= undefined
-                width = width + glyph:horizontalAdvance
-            end
-            index = index + 1
-        end
-        return width
     end
 end
