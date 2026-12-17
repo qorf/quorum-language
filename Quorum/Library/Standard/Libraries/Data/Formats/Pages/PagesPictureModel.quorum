@@ -1,0 +1,235 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.Base64
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+
+/*
+    PagesPictureModel holds the objects of one picture saved by Pages
+    14.5, which PagesPictureWriter copies for each picture it writes. A
+    picture in a Pages document is nine objects: the attachment that
+    places it in the text, the picture itself, its mask, and the title and
+    caption boxes Pages can show with it, each with a placement and an
+    empty text. Most of their fields are settings no one has decoded, such
+    as how text wraps around the picture, so the writer copies them from
+    a picture Pages made and changes only the fields it understands. This
+    is also how python-pages (MIT license, REPORT.md, "Stage H") adds
+    pictures.
+
+    The objects come from a document with one 240 by 240 pixel picture,
+    saved with its title and caption turned off and no description. Each
+    object is kept as Base64 text: the TSP.MessageInfo from its header,
+    with its type, format version and notes on its fields, and the
+    message itself. They point at each other by the identifiers they had
+    in that document, and at styles of the Blank template's stylesheet.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Pages.PagesPictureModel
+    use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+
+    PagesPictureModel model
+    ProtocolBufferMessage picture = model:GetMessage(model:IMAGE)
+    output model:GetSampleIdentifier(model:IMAGE)
+*/
+class PagesPictureModel
+    Base64 base64
+
+    /*
+        The positions of the objects, in the order they are kept.
+    */
+    public constant integer ATTACHMENT = 0
+    public constant integer IMAGE = 1
+    public constant integer MASK = 2
+    public constant integer TITLE = 3
+    public constant integer CAPTION = 4
+    public constant integer TITLE_PLACEMENT = 5
+    public constant integer CAPTION_PLACEMENT = 6
+    public constant integer TITLE_TEXT = 7
+    public constant integer CAPTION_TEXT = 8
+
+    /*
+        The attachment in the body text, a TSWP.DrawableAttachmentArchive: object 1733248 of the sample.
+    */
+    constant integer ATTACHMENT_SAMPLE_IDENTIFIER = 1733248
+    constant text ATTACHMENT_INFO = "CNMPEgMBAAUYFCoDtOBp"
+    constant text ATTACHMENT_MESSAGE = "CgQItOBpEAAdADhQQyAALQBkqkM="
+
+    /*
+        The picture, a TSD.ImageArchive: object 1732660 of the sample.
+    */
+    constant integer IMAGE_SAMPLE_IDENTIFIER = 1732660
+    constant text IMAGE_INFO = "CL0XEgMBAAUY1QEiCAoECgIBDBgBIgoKBAoCAQoQARgBIggKBAoCAQ0YASIKCgQKAgELEAEYASoMtONpyONpz9dpiuNpMgEY"
+    constant text IMAGE_MESSAGE = "Ck8KHwoKDQAcjEMVAGTUQxIKDQAAcEMVAABwQxgDJQAAAAASBAi432kaEggEEAIYASUAAEBBLQAAAD8wACgAOAFSBAjI42laBAi042lgAWgBGgQIz9dpIgoNAABwQxUAAHBDKgQIiuNpOABKCg0AAHBDFQAAcENaAggYkAEAmgFUCg4IARIKDQAAAAAVAAAAAAoOCAISCg0AAHBDFQAAAAAKDggCEgoNAABwQxUAAHBDCg4IAhIKDQAAAAAVAABwQwoCCAUKDggBEgoNAAAAABUAAAAA"
+
+    /*
+        Its mask, a TSD.MaskArchive: object 1733002 of the sample.
+    */
+    constant integer MASK_SAMPLE_IDENTIFIER = 1733002
+    constant text MASK_INFO = "CL4XEgMBAAUYrwEiCAoECgIBDBgBIggKBAoCAQ0YAQ=="
+    constant text MASK_MESSAGE = "CkMKHwoKDQAAAAAVAAAAABIKDQAAcEMVAABwQxgDJQAAAAASBAi04GkaEggEEAIYASUAAEBBLQAAAD8wACgAOABgAGgAEmgIABAAKmISCg0AAHBDFQAAcEMaVAoOCAESCg0AAAAAFQAAAAAKDggCEgoNAABwQxUAAAAACg4IAhIKDQAAcEMVAABwQwoOCAISCg0AAAAAFQAAcEMKAggFCg4IARIKDQAAAAAVAAAAAA=="
+
+    /*
+        Its title box (type 633): object 1733064 of the sample.
+    */
+    constant integer TITLE_SAMPLE_IDENTIFIER = 1733064
+    constant text TITLE_INFO = "CPkEEgMKAQAY1gEiCgoGCgQBAQEMGAEiCAoECgIBBhgBIgoKBgoEAQEBDRgBKgmO3GnJ42nf42k="
+    constant text TITLE_MESSAGE = "CssBCroBCkMKHwoKDQAAAAAVAAAAABIKDQAAcEMVAAAAABgBJQAAAAASBAi04GkaEggEEAIYASUAAEBBLQAAAD8wACgAOABgAGgAEgQIjtxpGmgIABAAKmISCg0AAHBDFQAAAAAaVAoOCAESCg0AAAAAFQAAAAAKDggCEgoNAADIQhUAAAAACg4IAhIKDQAAyEIVAADIQgoOCAISCg0AAAAAFQAAyEIKAggFCg4IARIKDQAAAAAVAAAAADUAAAAAEgQIyeNpIgQIyeNpMAESBAjf42kYAg=="
+
+    /*
+        Its caption box (type 633): object 1733044 of the sample.
+    */
+    constant integer CAPTION_SAMPLE_IDENTIFIER = 1733044
+    constant text CAPTION_INFO = "CPkEEgMKAQAY1gEiCgoGCgQBAQEMGAEiCAoECgIBBhgBIgoKBgoEAQEBDRgBKgmP3Gm142ne42k="
+    constant text CAPTION_MESSAGE = "CssBCroBCkMKHwoKDQAAAAAVAAAAABIKDQAAcEMVAAAAABgBJQAAAAASBAi04GkaEggEEAIYASUAAEBBLQAAAD8wACgAOABgAGgAEgQIj9xpGmgIABAAKmISCg0AAHBDFQAAAAAaVAoOCAESCg0AAAAAFQAAAAAKDggCEgoNAADIQhUAAAAACg4IAhIKDQAAyEIVAADIQgoOCAISCg0AAAAAFQAAyEIKAggFCg4IARIKDQAAAAAVAAAAADUAAAAAEgQIteNpIgQIteNpMAESBAje42kYAQ=="
+
+    /*
+        The title box's placement (type 634): object 1733087 of the sample.
+    */
+    constant integer TITLE_PLACEMENT_SAMPLE_IDENTIFIER = 1733087
+    constant text TITLE_PLACEMENT_INFO = "CPoEEgMKAQAYBA=="
+    constant text TITLE_PLACEMENT_MESSAGE = "CAcQAQ=="
+
+    /*
+        The caption box's placement (type 634): object 1733086 of the sample.
+    */
+    constant integer CAPTION_PLACEMENT_SAMPLE_IDENTIFIER = 1733086
+    constant text CAPTION_PLACEMENT_INFO = "CPoEEgMKAQAYBA=="
+    constant text CAPTION_PLACEMENT_MESSAGE = "CAEQBw=="
+
+    /*
+        The title's text, a TSWP.StorageArchive: object 1733065 of the sample.
+    */
+    constant integer TITLE_TEXT_SAMPLE_IDENTIFIER = 1733065
+    constant text TITLE_TEXT_INFO = "CNEPEgMBAAUYRioGjNxpgNdp"
+    constant text TITLE_TEXT_MESSAGE = "EgQIhuBpKgoKCAgAEgQIjNxpMggKBggAEAAYADoKCggIABIECIDXaVABcggKBggAEAAYAMIBCAoGCAAQABgA4gEECgIIAA=="
+
+    /*
+        The caption's text, a TSWP.StorageArchive: object 1733045 of the sample.
+    */
+    constant integer CAPTION_TEXT_SAMPLE_IDENTIFIER = 1733045
+    constant text CAPTION_TEXT_INFO = "CNEPEgMBAAUYRioGjdxpgNdp"
+    constant text CAPTION_TEXT_MESSAGE = "EgQIhuBpKgoKCAgAEgQIjdxpMggKBggAEAAYADoKCggIABIECIDXaVABcggKBggAEAAYAMIBCAoGCAAQABgA4gEECgIIAA=="
+
+    Array<integer> sampleIdentifiers
+    Array<text> infos
+    Array<text> messages
+
+    on create
+        Keep(ATTACHMENT_SAMPLE_IDENTIFIER, ATTACHMENT_INFO, ATTACHMENT_MESSAGE)
+        Keep(IMAGE_SAMPLE_IDENTIFIER, IMAGE_INFO, IMAGE_MESSAGE)
+        Keep(MASK_SAMPLE_IDENTIFIER, MASK_INFO, MASK_MESSAGE)
+        Keep(TITLE_SAMPLE_IDENTIFIER, TITLE_INFO, TITLE_MESSAGE)
+        Keep(CAPTION_SAMPLE_IDENTIFIER, CAPTION_INFO, CAPTION_MESSAGE)
+        Keep(TITLE_PLACEMENT_SAMPLE_IDENTIFIER, TITLE_PLACEMENT_INFO, TITLE_PLACEMENT_MESSAGE)
+        Keep(CAPTION_PLACEMENT_SAMPLE_IDENTIFIER, CAPTION_PLACEMENT_INFO, CAPTION_PLACEMENT_MESSAGE)
+        Keep(TITLE_TEXT_SAMPLE_IDENTIFIER, TITLE_TEXT_INFO, TITLE_TEXT_MESSAGE)
+        Keep(CAPTION_TEXT_SAMPLE_IDENTIFIER, CAPTION_TEXT_INFO, CAPTION_TEXT_MESSAGE)
+    end
+
+    /*
+        Keeps one object.
+
+        Attribute: Parameter identifier The object's identifier in the
+        sample.
+        Attribute: Parameter info Its TSP.MessageInfo, as Base64.
+        Attribute: Parameter message Its message, as Base64.
+    */
+    private action Keep(integer identifier, text info, text message)
+        sampleIdentifiers:Add(identifier)
+        infos:Add(info)
+        messages:Add(message)
+    end
+
+    /*
+        Returns how many objects a picture is made of.
+
+        Attribute: Returns The number of objects.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPictureModel
+
+        PagesPictureModel model
+        output model:GetSize()
+    */
+    action GetSize returns integer
+        return sampleIdentifiers:GetSize()
+    end
+
+    /*
+        Returns an object's identifier in the sample document, by which
+        the other objects point at it.
+
+        Attribute: Parameter index The object's position, such as IMAGE.
+        Attribute: Returns The identifier.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPictureModel
+
+        PagesPictureModel model
+        output model:GetSampleIdentifier(model:MASK)
+    */
+    action GetSampleIdentifier(integer index) returns integer
+        return sampleIdentifiers:Get(index)
+    end
+
+    /*
+        Returns the position of the object a sample identifier names, or
+        -1 if it names none of them.
+
+        Attribute: Parameter identifier An identifier from the sample.
+        Attribute: Returns The position.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPictureModel
+
+        PagesPictureModel model
+        output model:IndexOf(model:GetSampleIdentifier(model:MASK))
+    */
+    action IndexOf(integer identifier) returns integer
+        return sampleIdentifiers:GetFirstLocation(identifier)
+    end
+
+    /*
+        Returns an object's TSP.MessageInfo: its type, format version and
+        notes on its fields, as Pages wrote them.
+
+        Attribute: Parameter index The object's position, such as IMAGE.
+        Attribute: Returns The message description.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPictureModel
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+
+        PagesPictureModel model
+        ProtocolBufferMessage info = model:GetMessageInfo(model:IMAGE)
+    */
+    action GetMessageInfo(integer index) returns ProtocolBufferMessage
+        return Decode(infos:Get(index))
+    end
+
+    /*
+        Returns an object's message, as Pages wrote it.
+
+        Attribute: Parameter index The object's position, such as IMAGE.
+        Attribute: Returns The message.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPictureModel
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+
+        PagesPictureModel model
+        ProtocolBufferMessage picture = model:GetMessage(model:IMAGE)
+    */
+    action GetMessage(integer index) returns ProtocolBufferMessage
+        return Decode(messages:Get(index))
+    end
+
+    /*
+        Returns Base64 text read as a message.
+
+        Attribute: Parameter encoded The Base64 text.
+        Attribute: Returns The message.
+    */
+    private action Decode(text encoded) returns ProtocolBufferMessage
+        ByteArray bytes = base64:Decode(encoded)
+        ProtocolBufferMessage message
+        message:Read(bytes)
+        return message
+    end
+end

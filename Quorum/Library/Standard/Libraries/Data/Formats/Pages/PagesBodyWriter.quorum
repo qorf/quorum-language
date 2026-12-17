@@ -2,7 +2,10 @@ package Libraries.Data.Formats.Pages
 
 use Libraries.Containers.Array
 use Libraries.Language.Support.TextBuilder
+use Libraries.Containers.ByteArray
 use Libraries.Data.Documents.all
+use Libraries.Data.Formats.Images.ImageSource
+use Libraries.Data.Formats.Images.ImageHeader
 
 /*
     PagesBodyWriter walks a document's blocks and lays them out the way a
@@ -16,11 +19,17 @@ use Libraries.Data.Documents.all
     kind, bulleted or numbered, and its level, 0 for the outermost list.
     A line break within a paragraph is the line separator, U+2028, and a
     page break is a paragraph holding only U+0005, as Pages writes them. A
-    code block is one paragraph, its lines joined by line breaks.
+    code block is one paragraph, its lines joined by line breaks. A
+    picture is U+FFFC, the object replacement character, where it stands
+    in the text; GetPictureStarts, GetPictures and GetPictureBytes list
+    them for PagesPictureWriter. A picture on its own is a paragraph
+    holding only that character.
 
-    Pages, through its template, has no place for tables, pictures,
-    footnotes, dividers, task check boxes or raw markup; they are left out
-    and reported once each in the problem list given to Begin. So are the
+    Pages, through its template, has no place for tables, footnotes,
+    dividers, task check boxes or raw markup; they are left out and
+    reported once each in the problem list given to Begin. So are pictures
+    if SetPictureSource wasn't given a source, as when the template lacks
+    the styles a picture uses. So are the
     formats of text Pages styles don't carry here: code, highlights, and
     fonts and colors.
 
@@ -113,10 +122,22 @@ class PagesBodyWriter is DocumentBlockListener
     */
     integer quoteDepth = 0
 
+    /*
+        Where pictures' bytes come from, or undefined if pictures are left
+        out; and each picture written: its character's position in the
+        text, the picture and its bytes.
+    */
+    ImageSource pictureSource = undefined
+    Array<integer> pictureStarts
+    Array<Image> pictures
+    Array<ByteArray> pictureBytes
+    text objectReplacement = ""
+
     on create
         lineSeparator = lineSeparator:GetUnicodeValue(constants:CODE_LINE_SEPARATOR)
         lineFeed = lineFeed:GetLineFeed()
         pageBreak = pageBreak:GetUnicodeValue(pages:CODE_PAGE_BREAK)
+        objectReplacement = objectReplacement:GetUnicodeValue(constants:CODE_OBJECT_REPLACEMENT)
         deepestHeading = constants:MAXIMUM_HEADING_LEVEL
     end
 
@@ -153,6 +174,113 @@ class PagesBodyWriter is DocumentBlockListener
         openItems:Empty()
         openMarked:Empty()
         openStarted:Empty()
+        pictureStarts:Empty()
+        pictures:Empty()
+        pictureBytes:Empty()
+    end
+
+    /*
+        Sets where pictures' bytes come from, so pictures are written. With
+        undefined, the default, pictures are left out and a problem says
+        so.
+
+        Attribute: Parameter source Where pictures' bytes come from.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Images.ImageSource
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Image("chart.png", "A chart of rainfall")
+        ProblemList problems
+        ImageSource source
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:SetPictureSource(source)
+        body:Write(document)
+    */
+    action SetPictureSource(ImageSource source)
+        pictureSource = source
+    end
+
+    /*
+        Returns where each picture's character is in the text, counted in
+        UTF-16 code units, in the order written.
+
+        Attribute: Returns The positions.
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Images.ImageSource
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Image("chart.png", "A chart of rainfall")
+        ProblemList problems
+        ImageSource source
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:SetPictureSource(source)
+        body:Write(document)
+        Array<integer> starts = body:GetPictureStarts()
+    */
+    action GetPictureStarts returns Array<integer>
+        return pictureStarts
+    end
+
+    /*
+        Returns the pictures written, in the order of GetPictureStarts.
+
+        Attribute: Returns The pictures.
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.Image
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Images.ImageSource
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Image("chart.png", "A chart of rainfall")
+        ProblemList problems
+        ImageSource source
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:SetPictureSource(source)
+        body:Write(document)
+        Array<Image> written = body:GetPictures()
+    */
+    action GetPictures returns Array<Image>
+        return pictures
+    end
+
+    /*
+        Returns the bytes of the pictures written, in the order of
+        GetPictureStarts.
+
+        Attribute: Returns The pictures' bytes.
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.ProblemList
+        use Libraries.Data.Formats.Images.ImageSource
+        use Libraries.Data.Formats.Pages.PagesBodyWriter
+
+        Document document
+        document:Image("chart.png", "A chart of rainfall")
+        ProblemList problems
+        ImageSource source
+        PagesBodyWriter body
+        body:Begin(problems)
+        body:SetPictureSource(source)
+        body:Write(document)
+        Array<ByteArray> bytes = body:GetPictureBytes()
+    */
+    action GetPictureBytes returns Array<ByteArray>
+        return pictureBytes
     end
 
     /*
@@ -639,7 +767,7 @@ class PagesBodyWriter is DocumentBlockListener
     end
 
     /*
-        Pictures are left out: the template has none to copy.
+        Writes a picture found among blocks as a paragraph of its own.
 
         Attribute: Parameter picture The picture.
         Attribute: Returns False, since pictures have no children.
@@ -656,7 +784,16 @@ class PagesBodyWriter is DocumentBlockListener
         body:Write(document)
     */
     action EnterImage(Image picture) returns boolean
-        ReportPictures()
+        ByteArray bytes = PictureBytes(picture)
+        if bytes = undefined and ItemListFor(picture) < 0
+            return false
+        end
+        StartBlock(picture, BODY_PARAGRAPH)
+        if bytes not= undefined
+            RunStyle plain
+            AddPicture(picture, bytes, plain)
+        end
+        EndParagraph()
         return false
     end
 
@@ -960,6 +1097,28 @@ class PagesBodyWriter is DocumentBlockListener
         Attribute: Parameter runs The runs.
     */
     private action WriteParagraph(DocumentNode block, integer kind, Array<TextRun> runs)
+        Array<ByteArray> bytes
+        boolean written = false
+        integer r = 0
+        repeat while r < runs:GetSize()
+            TextRun candidate = runs:Get(r)
+            ByteArray found = undefined
+            if candidate:GetPicture() not= undefined
+                found = PictureBytes(candidate:GetPicture())
+                written = written or (found not= undefined)
+            else
+                written = true
+            end
+            bytes:Add(found)
+            r = r + 1
+        end
+        if not written and not runs:IsEmpty() and ItemListFor(block) < 0
+            /*
+                A paragraph of pictures that were all left out is left out
+                too, rather than written empty.
+            */
+            return now
+        end
         StartBlock(block, kind)
         integer last = paragraphFormats:GetSize() - 1
         if block is Paragraph
@@ -980,7 +1139,9 @@ class PagesBodyWriter is DocumentBlockListener
             elseif run:IsLineBreak()
                 AppendText(lineSeparator, style)
             elseif run:GetPicture() not= undefined
-                ReportPictures()
+                if bytes:Get(i) not= undefined
+                    AddPicture(run:GetPicture(), bytes:Get(i), style)
+                end
             elseif run:GetFootnoteReference() not= undefined
                 ReportFootnotes()
             end
@@ -1090,10 +1251,45 @@ class PagesBodyWriter is DocumentBlockListener
     end
 
     /*
-        Reports that pictures were left out.
+        Returns a picture's bytes, or undefined if the picture is left out
+        because pictures can't be written, its bytes can't be found, or
+        they aren't a PNG, JPEG or GIF picture, adding a problem. A picture
+        with no description is reported too.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Returns The bytes, or undefined.
     */
-    private action ReportPictures
-        problems:AddOnce("pictures", "Pictures were left out: the Pages template has none to copy.")
+    private action PictureBytes(Image picture) returns ByteArray
+        if pictureSource = undefined
+            problems:AddOnce("pictures", "Pictures were left out: the Pages template lacks the styles Pages gives pictures.")
+            return undefined
+        end
+        ByteArray bytes = pictureSource:Read(picture)
+        if bytes = undefined
+            problems:Add("The picture " + picture:GetName() + " couldn't be found, so it was left out.")
+            return undefined
+        end
+        ImageHeader header
+        if not header:Read(bytes)
+            problems:Add("The picture " + picture:GetName() + " was left out: only PNG, JPEG and GIF pictures can be written to Pages files.")
+            return undefined
+        end
+        problems:CheckDescription(picture)
+        return bytes
+    end
+
+    /*
+        Writes a picture's character and notes the picture.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Parameter bytes Its bytes, from PictureBytes.
+        Attribute: Parameter style The style of the text around it.
+    */
+    private action AddPicture(Image picture, ByteArray bytes, RunStyle style)
+        pictureStarts:Add(length)
+        pictures:Add(picture)
+        pictureBytes:Add(bytes)
+        AppendText(objectReplacement, style)
     end
 
     /*

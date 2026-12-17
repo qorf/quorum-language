@@ -1,0 +1,922 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Containers.HashTable
+use Libraries.Compute.Math
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Formats.HexadecimalDigits
+use Libraries.Security.CryptographicHash
+use Libraries.Data.Documents.Image
+use Libraries.Data.Formats.Images.ImageHeader
+use Libraries.Data.Formats.Images.PortableNetworkGraphicsDecoder
+use Libraries.Data.Formats.Images.PortableNetworkGraphicsEncoder
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferField
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+/*
+    PagesPictureWriter adds pictures to a Pages document being written.
+    Each picture is a copy of the nine objects of PagesPictureModel, a
+    picture Pages 14.5 saved, with new identifiers, pointing at each other
+    and at the template's styles, and with these fields changed:
+
+    - the picture's size: the size it is shown at, its size in pixels, and
+      the size of its mask and of its title and caption boxes;
+    - its description, which screen readers read;
+    - its file in the Data folder, listed in the package metadata with its
+      SHA-1 digest and size, and, for a PNG picture larger than
+      LARGEST_THUMBNAIL pixels, a smaller copy for Pages to show while
+      editing. A picture used more than once shares its files.
+
+    The title and caption boxes stay hidden and empty. PagesDocumentWriter
+    puts U+FFFC, the object replacement character, in the text where each
+    picture goes, and the attachment Add returns in the storage's
+    attachment table at that character.
+
+    A picture is shown at its own size, or at its size in pixels if it has
+    none, as Pages shows a picture dropped into a document; one wider than
+    WIDEST_PICTURE is shrunk to fit, keeping its proportions.
+
+    Pages crashed (python-pages' REPORT.md, "Stage F") when a large
+    picture's thumbnail was the same file as the picture, so a thumbnail is
+    always a file of its own. A picture no larger than LARGEST_THUMBNAIL
+    pixels has none, as in the pictures Pages saves. A large JPEG or GIF
+    picture has none either, since the library can't decode those.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Documents.Image
+    use Libraries.Data.Formats.Pages.PagesPackage
+    use Libraries.Data.Formats.Pages.PagesStyleCatalog
+    use Libraries.Data.Formats.Pages.PagesPictureWriter
+
+    PagesPackage files = undefined // a template read with Read
+    PagesStyleCatalog styles = undefined // its styles, loaded
+    PagesPictureWriter pictures
+    if pictures:Begin(files, styles, 1732536, 1732614, 1731456)
+        Image picture
+        picture:SetDescription("A white rabbit on grass.")
+        ByteArray bytes = undefined // the picture's bytes
+        integer attachment = pictures:Add(picture, bytes)
+    end
+*/
+class PagesPictureWriter
+    PagesConstants pages
+    PagesPictureModel model
+    CryptographicHash hash
+    HexadecimalDigits hexadecimal
+    Math math
+
+    /*
+        The styles a picture uses, by the identifiers Pages gives them in
+        every template, whatever language it runs in: the picture's style,
+        and the shape and paragraph styles of its title and caption boxes.
+        The paragraph styles are also found by their English names.
+    */
+    constant text IMAGE_STYLE_IDENTIFIER = "image-0-imageStyle"
+    constant text TITLE_SHAPE_STYLE_IDENTIFIER = "captions-0-shapestyle-Object Title"
+    constant text CAPTION_SHAPE_STYLE_IDENTIFIER = "captions-0-shapestyle-Object Caption"
+    constant text TITLE_PARAGRAPH_STYLE_IDENTIFIER = "captions-0-paragraphstyle-Caption Title"
+    constant text CAPTION_PARAGRAPH_STYLE_IDENTIFIER = "captions-0-paragraphstyle-Caption Text"
+    constant text TITLE_PARAGRAPH_STYLE_NAME = "Object Title"
+    constant text CAPTION_PARAGRAPH_STYLE_NAME = "Object Caption"
+
+    /*
+        The widest a picture is shown, in points: the width of the text on
+        a page of Pages' Blank template, 8.5 inches less two margins of 1
+        inch.
+    */
+    constant number WIDEST_PICTURE = 468.0
+
+    /*
+        A PNG picture wider or taller than this many pixels gets a
+        thumbnail this many pixels on its longer side, as python-pages
+        makes them.
+    */
+    constant integer LARGEST_THUMBNAIL = 256
+
+    /*
+        The names of a picture's files in the Data folder: the name of its
+        source file without its ending, or DEFAULT_NAME, then a hyphen and
+        the file's identifier, then its ending. A thumbnail's name adds
+        THUMBNAIL_NAME_ENDING after the picture's, as python-pages names
+        them, and is always a PNG file.
+    */
+    constant text DEFAULT_NAME = "picture"
+    constant text THUMBNAIL_NAME_ENDING = "-small"
+    constant text NAME_SEPARATOR = "-"
+    constant text EXTENSION_SEPARATOR = "."
+    constant text FOLDER_SEPARATOR = "/"
+    constant text PNG_EXTENSION = "png"
+
+    /*
+        The characters kept in a file's name, by their Unicode codes: the
+        digits, the ASCII capital and small letters, the hyphen and the
+        underscore.
+    */
+    constant integer CODE_DIGIT_ZERO = 48
+    constant integer CODE_DIGIT_NINE = 57
+    constant integer CODE_CAPITAL_A = 65
+    constant integer CODE_CAPITAL_Z = 90
+    constant integer CODE_SMALL_A = 97
+    constant integer CODE_SMALL_Z = 122
+    constant integer CODE_HYPHEN = 45
+    constant integer CODE_UNDERSCORE = 95
+
+    /*
+        The bytes of one pixel given to the PNG encoder: red, green, blue
+        and alpha.
+    */
+    constant integer BYTES_PER_PIXEL = 4
+    constant integer GREEN_OFFSET = 1
+    constant integer BLUE_OFFSET = 2
+    constant integer ALPHA_OFFSET = 3
+
+    /*
+        Fields are named by their path: the field numbers from the
+        object's message down, joined by PATH_SEPARATOR. These are the
+        paths of the fields changed, with the PagesConstants they come
+        from:
+
+        - In the attachment, the picture (ATTACHMENT_DRAWABLE).
+        - In the picture, its drawable's geometry size (IMAGE_DRAWABLE,
+          DRAWABLE_GEOMETRY, GEOMETRY_SIZE), parent (DRAWABLE_PARENT),
+          description (DRAWABLE_DESCRIPTION), title box (DRAWABLE_TITLE)
+          and caption box (DRAWABLE_CAPTION); its style (IMAGE_STYLE),
+          shown size (IMAGE_SHOWN_SIZE), mask (IMAGE_MASK), size in
+          pixels (IMAGE_NATURAL_SIZE), file (IMAGE_DATA), thumbnail
+          (IMAGE_THUMBNAIL) and outline (IMAGE_TRACED_PATH).
+        - In the mask, its drawable's geometry size and parent, and its
+          bezier path source's natural size and path (MASK_PATH_SOURCE,
+          PATH_SOURCE_BEZIER, BEZIER_NATURAL_SIZE and BEZIER_PATH).
+        - In a title or caption box (type 633), whose first field is a
+          TSWP.ShapeInfoArchive holding a TSD.ShapeArchive: the drawable's
+          geometry size and parent, the shape style, the path source's
+          natural size, the box's text (fields 2 and 4 of the
+          ShapeInfoArchive) and its placement (field 2 of the box).
+        - In a box's text, a TSWP.StorageArchive: its stylesheet
+          (STORAGE_STYLESHEET), and the style of its one paragraph style
+          entry and list style entry (PARAGRAPH_STYLE_TABLE and
+          LIST_STYLE_TABLE, TABLE_ENTRIES, ENTRY_OBJECT_REFERENCE).
+    */
+    constant text PATH_SEPARATOR = "."
+    constant text ATTACHMENT_PICTURE_PATH = "1"
+    constant text IMAGE_SIZE_PATH = "1.1.2"
+    constant text IMAGE_PARENT_PATH = "1.2"
+    constant text IMAGE_DESCRIPTION_PATH = "1.8"
+    constant text IMAGE_TITLE_PATH = "1.10"
+    constant text IMAGE_CAPTION_PATH = "1.11"
+    constant text IMAGE_STYLE_PATH = "3"
+    constant text IMAGE_SHOWN_SIZE_PATH = "4"
+    constant text IMAGE_MASK_PATH = "5"
+    constant text IMAGE_NATURAL_SIZE_PATH = "9"
+    constant text IMAGE_DATA_PATH = "11"
+    constant text IMAGE_THUMBNAIL_PATH = "12"
+    constant text IMAGE_OUTLINE_PATH = "19"
+    constant text MASK_SIZE_PATH = "1.1.2"
+    constant text MASK_PARENT_PATH = "1.2"
+    constant text MASK_NATURAL_SIZE_PATH = "2.5.2"
+    constant text MASK_OUTLINE_PATH = "2.5.3"
+    constant text BOX_SIZE_PATH = "1.1.1.1.2"
+    constant text BOX_PARENT_PATH = "1.1.1.2"
+    constant text BOX_STYLE_PATH = "1.1.2"
+    constant text BOX_NATURAL_SIZE_PATH = "1.1.3.5.2"
+    constant text BOX_TEXT_PATH = "1.2"
+    constant text BOX_OWNED_TEXT_PATH = "1.4"
+    constant text BOX_PLACEMENT_PATH = "2"
+    constant text TEXT_STYLESHEET_PATH = "2"
+    constant text TEXT_PARAGRAPH_STYLE_PATH = "5.1.2"
+    constant text TEXT_LIST_STYLE_PATH = "7.1.2"
+
+    /*
+        The kinds of change to a field: a reference to an object or a file,
+        a size, a rectangle path, or text.
+    */
+    constant integer REFERENCE_EDIT = 0
+    constant integer SIZE_EDIT = 1
+    constant integer RECTANGLE_EDIT = 2
+    constant integer TEXT_EDIT = 3
+
+    /*
+        A field number larger than any in the messages, for writing the
+        changes to fields a message doesn't have after all its fields.
+    */
+    constant integer AFTER_EVERY_FIELD = 536870911
+
+    /*
+        The package being written, its body text and stylesheet, and for
+        each object of the sample that a picture points at, the object it
+        becomes: the template's styles, stylesheet and body text, and,
+        while a picture is being written, its own new objects.
+    */
+    PagesPackage files = undefined
+    integer storage = -1
+    integer stylesheet = -1
+    HashTable<integer, integer> renamed
+    Array<integer> styleObjects
+
+    /*
+        The files already added for pictures, by their SHA-1 digests as
+        text, and the thumbnail added for each, or -1: a picture used again
+        uses the same files, as Pages shares them.
+    */
+    HashTable<text, integer> filesByDigest
+    HashTable<integer, integer> thumbnails
+
+    /*
+        The changes to the object being written: each one's path, the
+        path of the message holding the field and the field's number, its
+        kind, and its value: an identifier, a width and height, or text.
+        Every path leading to a changed field is in descents.
+    */
+    Array<text> editPaths
+    Array<text> editParents
+    Array<integer> editNumbers
+    Array<integer> editKinds
+    Array<integer> editIdentifiers
+    Array<number> editWidths
+    Array<number> editHeights
+    Array<text> editTexts
+    HashTable<text, boolean> descents
+
+    /*
+        Starts writing pictures into a package: finds the styles pictures
+        use in the template's stylesheet.
+
+        Attribute: Parameter documentPackage The package being written.
+        Attribute: Parameter styles Its styles, loaded with Load.
+        Attribute: Parameter bodyStorage The body text the pictures go in.
+        Attribute: Parameter sheet The stylesheet of the body text.
+        Attribute: Parameter noListStyle The list style of text outside
+        lists, for the title and caption boxes' text.
+        Attribute: Returns True if the template has every style a picture
+        uses; otherwise pictures can't be written.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesStyleCatalog
+        use Libraries.Data.Formats.Pages.PagesPictureWriter
+
+        PagesPackage files = undefined // a template read with Read
+        PagesStyleCatalog styles = undefined // its styles, loaded
+        PagesPictureWriter pictures
+        boolean ready = pictures:Begin(files, styles, 1732536, 1732614, 1731456)
+    */
+    action Begin(PagesPackage documentPackage, PagesStyleCatalog styles, integer bodyStorage, integer sheet, integer noListStyle) returns boolean
+        files = documentPackage
+        storage = bodyStorage
+        stylesheet = sheet
+        renamed:Empty()
+        styleObjects:Empty()
+        filesByDigest:Empty()
+        thumbnails:Empty()
+        integer imageStyle = styles:FindStyle(pages:IMAGE_STYLE_TYPE, IMAGE_STYLE_IDENTIFIER, IMAGE_STYLE_IDENTIFIER)
+        integer titleShapeStyle = styles:FindStyle(pages:SHAPE_STYLE_TYPE, TITLE_SHAPE_STYLE_IDENTIFIER, TITLE_SHAPE_STYLE_IDENTIFIER)
+        integer captionShapeStyle = styles:FindStyle(pages:SHAPE_STYLE_TYPE, CAPTION_SHAPE_STYLE_IDENTIFIER, CAPTION_SHAPE_STYLE_IDENTIFIER)
+        integer titleParagraphStyle = styles:FindStyle(pages:PARAGRAPH_STYLE_TYPE, TITLE_PARAGRAPH_STYLE_IDENTIFIER, TITLE_PARAGRAPH_STYLE_NAME)
+        integer captionParagraphStyle = styles:FindStyle(pages:PARAGRAPH_STYLE_TYPE, CAPTION_PARAGRAPH_STYLE_IDENTIFIER, CAPTION_PARAGRAPH_STYLE_NAME)
+        if imageStyle < 0 or titleShapeStyle < 0 or captionShapeStyle < 0 or titleParagraphStyle < 0 or captionParagraphStyle < 0 or noListStyle < 0
+            return false
+        end
+        ProtocolBufferMessage image = model:GetMessage(model:IMAGE)
+        ProtocolBufferMessage title = model:GetMessage(model:TITLE)
+        ProtocolBufferMessage caption = model:GetMessage(model:CAPTION)
+        ProtocolBufferMessage titleText = model:GetMessage(model:TITLE_TEXT)
+        ProtocolBufferMessage captionText = model:GetMessage(model:CAPTION_TEXT)
+        renamed:Set(ReferenceAt(image, IMAGE_PARENT_PATH), storage)
+        renamed:Set(ReferenceAt(titleText, TEXT_STYLESHEET_PATH), stylesheet)
+        RenameStyle(ReferenceAt(image, IMAGE_STYLE_PATH), imageStyle)
+        RenameStyle(ReferenceAt(title, BOX_STYLE_PATH), titleShapeStyle)
+        RenameStyle(ReferenceAt(caption, BOX_STYLE_PATH), captionShapeStyle)
+        RenameStyle(ReferenceAt(titleText, TEXT_PARAGRAPH_STYLE_PATH), titleParagraphStyle)
+        RenameStyle(ReferenceAt(captionText, TEXT_PARAGRAPH_STYLE_PATH), captionParagraphStyle)
+        RenameStyle(ReferenceAt(titleText, TEXT_LIST_STYLE_PATH), noListStyle)
+        return true
+    end
+
+    /*
+        Notes that a style of the sample becomes a style of the template.
+
+        Attribute: Parameter sampleStyle The style's identifier in the
+        sample.
+        Attribute: Parameter templateStyle The template's style.
+    */
+    private action RenameStyle(integer sampleStyle, integer templateStyle)
+        renamed:Set(sampleStyle, templateStyle)
+        if not styleObjects:Has(templateStyle)
+            styleObjects:Add(templateStyle)
+        end
+    end
+
+    /*
+        Adds one picture's objects and files to the package.
+
+        Attribute: Parameter picture The picture, for its description,
+        size and source file's name.
+        Attribute: Parameter bytes The picture's bytes: a PNG, JPEG or GIF
+        picture.
+        Attribute: Returns The identifier of the attachment to put in the
+        text's attachment table, or -1 if the bytes aren't a picture of
+        those kinds.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Documents.Image
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesStyleCatalog
+        use Libraries.Data.Formats.Pages.PagesPictureWriter
+
+        PagesPackage files = undefined // a template read with Read
+        PagesStyleCatalog styles = undefined // its styles, loaded
+        PagesPictureWriter pictures
+        if pictures:Begin(files, styles, 1732536, 1732614, 1731456)
+            Image picture
+            picture:SetDescription("A white rabbit on grass.")
+            ByteArray bytes = undefined // the picture's bytes
+            integer attachment = pictures:Add(picture, bytes)
+        end
+    */
+    action Add(Image picture, ByteArray bytes) returns integer
+        ImageHeader header
+        if bytes = undefined or not header:Read(bytes)
+            return -1
+        end
+        integer pixelWidth = header:GetWidth()
+        integer pixelHeight = header:GetHeight()
+        number shownWidth = picture:GetWidth()
+        number shownHeight = picture:GetHeight()
+        if shownWidth <= 0 or shownHeight <= 0
+            shownWidth = pixelWidth
+            shownHeight = pixelHeight
+        end
+        if shownWidth > WIDEST_PICTURE
+            shownHeight = shownHeight * WIDEST_PICTURE / shownWidth
+            shownWidth = WIDEST_PICTURE
+        end
+
+        integer i = 0
+        repeat while i < model:GetSize()
+            renamed:Set(model:GetSampleIdentifier(i), files:NewIdentifier())
+            i = i + 1
+        end
+        integer image = NewIdentifierOf(model:IMAGE)
+
+        text name = FileStem(picture:GetSource())
+        Array<integer> dataReferences
+        ByteArray digest = hash:SecureHash1(bytes)
+        text digestKey = DigestText(digest)
+        integer dataIdentifier = -1
+        integer thumbnailIdentifier = -1
+        if filesByDigest:HasKey(digestKey)
+            dataIdentifier = filesByDigest:GetValue(digestKey)
+            thumbnailIdentifier = thumbnails:GetValue(dataIdentifier)
+        else
+            dataIdentifier = files:NewDataIdentifier()
+            text extension = header:GetExtension()
+            files:AddDataFile(dataIdentifier, name + EXTENSION_SEPARATOR + extension, name + NAME_SEPARATOR + dataIdentifier + EXTENSION_SEPARATOR + extension, bytes, digest, pixelWidth, pixelHeight)
+            thumbnailIdentifier = AddThumbnail(bytes, header, name)
+            filesByDigest:Set(digestKey, dataIdentifier)
+            thumbnails:Set(dataIdentifier, thumbnailIdentifier)
+        end
+        dataReferences:Add(dataIdentifier)
+        if thumbnailIdentifier >= 0
+            dataReferences:Add(thumbnailIdentifier)
+        end
+
+        Array<integer> none
+        WriteBox(model:TITLE_PLACEMENT, shownWidth)
+        WriteBox(model:CAPTION_PLACEMENT, shownWidth)
+        WriteBox(model:TITLE_TEXT, shownWidth)
+        WriteBox(model:CAPTION_TEXT, shownWidth)
+        WriteBox(model:TITLE, shownWidth)
+        WriteBox(model:CAPTION, shownWidth)
+
+        ProtocolBufferMessage mask = model:GetMessage(model:MASK)
+        ClearEdits()
+        EditReference(MASK_PARENT_PATH, image)
+        EditSize(MASK_SIZE_PATH, shownWidth, shownHeight)
+        EditSize(MASK_NATURAL_SIZE_PATH, shownWidth, shownHeight)
+        EditRectangle(MASK_OUTLINE_PATH, shownWidth, shownHeight)
+        WriteObject(model:MASK, Rewrite(mask, ""), none)
+
+        ProtocolBufferMessage imageMessage = model:GetMessage(model:IMAGE)
+        ClearEdits()
+        RenameReference(imageMessage, IMAGE_PARENT_PATH)
+        RenameReference(imageMessage, IMAGE_TITLE_PATH)
+        RenameReference(imageMessage, IMAGE_CAPTION_PATH)
+        RenameReference(imageMessage, IMAGE_STYLE_PATH)
+        RenameReference(imageMessage, IMAGE_MASK_PATH)
+        EditSize(IMAGE_SIZE_PATH, shownWidth, shownHeight)
+        EditSize(IMAGE_SHOWN_SIZE_PATH, shownWidth, shownHeight)
+        EditSize(IMAGE_NATURAL_SIZE_PATH, pixelWidth, pixelHeight)
+        EditRectangle(IMAGE_OUTLINE_PATH, pixelWidth, pixelHeight)
+        EditReference(IMAGE_DATA_PATH, dataIdentifier)
+        if thumbnailIdentifier >= 0
+            EditReference(IMAGE_THUMBNAIL_PATH, thumbnailIdentifier)
+        end
+        if not picture:GetDescription():IsEmpty()
+            EditText(IMAGE_DESCRIPTION_PATH, picture:GetDescription())
+        end
+        WriteObject(model:IMAGE, Rewrite(imageMessage, ""), dataReferences)
+        i = 0
+        repeat while i < dataReferences:GetSize()
+            files:RegisterDataUse(dataReferences:Get(i), image)
+            i = i + 1
+        end
+
+        ProtocolBufferMessage attachment = model:GetMessage(model:ATTACHMENT)
+        ClearEdits()
+        RenameReference(attachment, ATTACHMENT_PICTURE_PATH)
+        WriteObject(model:ATTACHMENT, Rewrite(attachment, ""), none)
+
+        files:RegisterUniqueIdentifier(image)
+        files:RegisterUniqueIdentifier(NewIdentifierOf(model:MASK))
+        files:RegisterUniqueIdentifier(NewIdentifierOf(model:TITLE))
+        files:RegisterUniqueIdentifier(NewIdentifierOf(model:CAPTION))
+        files:RegisterUniqueIdentifier(NewIdentifierOf(model:TITLE_TEXT))
+        files:RegisterUniqueIdentifier(NewIdentifierOf(model:CAPTION_TEXT))
+        i = 0
+        repeat while i < styleObjects:GetSize()
+            files:RegisterExternalReference(storage, styleObjects:Get(i))
+            i = i + 1
+        end
+        return NewIdentifierOf(model:ATTACHMENT)
+    end
+
+    /*
+        Writes one of the objects of the title and caption boxes: a box,
+        its placement or its text. A box gets the picture's width; each
+        points at the new objects and the template's styles.
+
+        Attribute: Parameter index The object's position in the model.
+        Attribute: Parameter shownWidth The width the picture is shown at.
+    */
+    private action WriteBox(integer index, number shownWidth)
+        ProtocolBufferMessage message = model:GetMessage(index)
+        ClearEdits()
+        if index = model:TITLE or index = model:CAPTION
+            RenameReference(message, BOX_PARENT_PATH)
+            RenameReference(message, BOX_STYLE_PATH)
+            RenameReference(message, BOX_TEXT_PATH)
+            RenameReference(message, BOX_OWNED_TEXT_PATH)
+            RenameReference(message, BOX_PLACEMENT_PATH)
+            EditSize(BOX_SIZE_PATH, shownWidth, 0)
+            EditSize(BOX_NATURAL_SIZE_PATH, shownWidth, 0)
+        elseif index = model:TITLE_TEXT or index = model:CAPTION_TEXT
+            RenameReference(message, TEXT_STYLESHEET_PATH)
+            RenameReference(message, TEXT_PARAGRAPH_STYLE_PATH)
+            RenameReference(message, TEXT_LIST_STYLE_PATH)
+        end
+        Array<integer> none
+        WriteObject(index, Rewrite(message, ""), none)
+    end
+
+    /*
+        Adds a new object beside the body text with the model's header,
+        pointing at the new objects and styles the model's object pointed
+        at.
+
+        Attribute: Parameter index The object's position in the model.
+        Attribute: Parameter message The new message.
+        Attribute: Parameter dataReferences The files in the Data folder it
+        uses.
+    */
+    private action WriteObject(integer index, ProtocolBufferWriter message, Array<integer> dataReferences)
+        ProtocolBufferMessage info = model:GetMessageInfo(index)
+        Array<integer> sampleReferences = info:GetIntegers(pages:MESSAGE_OBJECT_REFERENCES)
+        Array<integer> references
+        integer i = 0
+        repeat while i < sampleReferences:GetSize()
+            integer reference = sampleReferences:Get(i)
+            if renamed:HasKey(reference)
+                references:Add(renamed:GetValue(reference))
+            else
+                references:Add(reference)
+            end
+            i = i + 1
+        end
+        files:AddObjectFromInfo(storage, NewIdentifierOf(index), info, message:GetBytes(), references, dataReferences)
+    end
+
+    /*
+        Returns the new identifier of one of the model's objects, for the
+        picture being written.
+
+        Attribute: Parameter index The object's position in the model.
+        Attribute: Returns The identifier.
+    */
+    private action NewIdentifierOf(integer index) returns integer
+        return renamed:GetValue(model:GetSampleIdentifier(index))
+    end
+
+    /*
+        Adds a thumbnail of a large PNG picture to the Data folder.
+
+        Attribute: Parameter bytes The picture's bytes.
+        Attribute: Parameter header The picture's header.
+        Attribute: Parameter name The picture's name, without an ending.
+        Attribute: Returns The thumbnail's file identifier, or -1 if the
+        picture needs none or can't be decoded.
+    */
+    private action AddThumbnail(ByteArray bytes, ImageHeader header, text name) returns integer
+        integer width = header:GetWidth()
+        integer height = header:GetHeight()
+        if (width <= LARGEST_THUMBNAIL and height <= LARGEST_THUMBNAIL) or header:GetExtension() not= PNG_EXTENSION
+            return -1
+        end
+        PortableNetworkGraphicsDecoder decoder
+        if not decoder:Decode(bytes)
+            return -1
+        end
+        integer longer = width
+        if height > longer
+            longer = height
+        end
+        integer smallWidth = cast(integer, math:Round(1.0 * width * LARGEST_THUMBNAIL / longer))
+        integer smallHeight = cast(integer, math:Round(1.0 * height * LARGEST_THUMBNAIL / longer))
+        if smallWidth < 1
+            smallWidth = 1
+        end
+        if smallHeight < 1
+            smallHeight = 1
+        end
+        ByteArray pixels
+        pixels:SetSize(smallWidth * smallHeight * BYTES_PER_PIXEL)
+        integer at = 0
+        integer y = 0
+        repeat while y < smallHeight
+            integer sourceY = y * height / smallHeight
+            integer x = 0
+            repeat while x < smallWidth
+                decoder:LoadPixel(x * width / smallWidth, sourceY)
+                pixels:Set(at, decoder:GetRed())
+                pixels:Set(at + GREEN_OFFSET, decoder:GetGreen())
+                pixels:Set(at + BLUE_OFFSET, decoder:GetBlue())
+                pixels:Set(at + ALPHA_OFFSET, decoder:GetAlpha())
+                at = at + BYTES_PER_PIXEL
+                x = x + 1
+            end
+            y = y + 1
+        end
+        PortableNetworkGraphicsEncoder encoder
+        ByteArray thumbnail = encoder:Encode(smallWidth, smallHeight, pixels, true)
+        integer identifier = files:NewDataIdentifier()
+        text smallName = name + THUMBNAIL_NAME_ENDING
+        files:AddDataFile(identifier, smallName + EXTENSION_SEPARATOR + PNG_EXTENSION, smallName + NAME_SEPARATOR + identifier + EXTENSION_SEPARATOR + PNG_EXTENSION, thumbnail, hash:SecureHash1(thumbnail), smallWidth, smallHeight)
+        return identifier
+    end
+
+    /*
+        Returns a digest as hexadecimal text, to look files up by.
+
+        Attribute: Parameter digest The digest's bytes.
+        Attribute: Returns The text.
+    */
+    private action DigestText(ByteArray digest) returns text
+        TextBuilder result
+        integer i = 0
+        repeat while i < digest:GetSize()
+            result:Append(hexadecimal:ByteToText(digest:Get(i)))
+            i = i + 1
+        end
+        return result:ToText()
+    end
+
+    /*
+        Returns the name for a picture's files: its source file's name
+        without its folder or ending, keeping only letters, digits,
+        hyphens and underscores, or DEFAULT_NAME if nothing is left.
+
+        Attribute: Parameter source The picture's source address.
+        Attribute: Returns The name.
+    */
+    private action FileStem(text source) returns text
+        text name = source
+        integer slash = name:IndexOf(FOLDER_SEPARATOR)
+        repeat while slash >= 0
+            name = name:GetSubtext(slash + 1)
+            slash = name:IndexOf(FOLDER_SEPARATOR)
+        end
+        integer dot = name:IndexOf(EXTENSION_SEPARATOR)
+        integer lastDot = -1
+        repeat while dot >= 0
+            lastDot = dot
+            dot = name:IndexOf(EXTENSION_SEPARATOR, dot + 1)
+        end
+        if lastDot >= 0
+            name = name:GetSubtext(0, lastDot)
+        end
+        text result = ""
+        integer i = 0
+        repeat while i < name:GetSize()
+            if IsNameCharacter(name:GetUnicodeInteger(i))
+                result = result + name:GetCharacter(i)
+            end
+            i = i + 1
+        end
+        if result:IsEmpty()
+            return DEFAULT_NAME
+        end
+        return result
+    end
+
+    /*
+        Returns whether a character is kept in a file name: an ASCII
+        letter or digit, a hyphen or an underscore.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns Whether it is kept.
+    */
+    private action IsNameCharacter(integer code) returns boolean
+        return (code >= CODE_DIGIT_ZERO and code <= CODE_DIGIT_NINE) or (code >= CODE_CAPITAL_A and code <= CODE_CAPITAL_Z) or (code >= CODE_SMALL_A and code <= CODE_SMALL_Z) or code = CODE_HYPHEN or code = CODE_UNDERSCORE
+    end
+
+    /* ----- Changing a message ----- */
+
+    /*
+        Forgets the changes to the last object written.
+    */
+    private action ClearEdits
+        editPaths:Empty()
+        editParents:Empty()
+        editNumbers:Empty()
+        editKinds:Empty()
+        editIdentifiers:Empty()
+        editWidths:Empty()
+        editHeights:Empty()
+        editTexts:Empty()
+        descents:Empty()
+    end
+
+    /*
+        Notes a change to a field.
+
+        Attribute: Parameter path The field's path.
+        Attribute: Parameter kind The kind of change, such as SIZE_EDIT.
+        Attribute: Parameter identifier The new identifier, for a reference.
+        Attribute: Parameter width The new width, for a size or rectangle.
+        Attribute: Parameter height The new height, for a size or rectangle.
+        Attribute: Parameter value The new text, for text.
+    */
+    private action AddEdit(text path, integer kind, integer identifier, number width, number height, text value)
+        integer split = LastSeparator(path)
+        text parentPath = ""
+        text last = path
+        if split >= 0
+            parentPath = path:GetSubtext(0, split + 1)
+            last = path:GetSubtext(split + 1)
+        end
+        editPaths:Add(path)
+        editParents:Add(parentPath)
+        editNumbers:Add(last:ParseInteger())
+        editKinds:Add(kind)
+        editIdentifiers:Add(identifier)
+        editWidths:Add(width)
+        editHeights:Add(height)
+        editTexts:Add(value)
+        integer dot = path:IndexOf(PATH_SEPARATOR)
+        repeat while dot >= 0
+            descents:Set(path:GetSubtext(0, dot), true)
+            dot = path:IndexOf(PATH_SEPARATOR, dot + 1)
+        end
+    end
+
+    /*
+        Notes that a field points at another object or file.
+
+        Attribute: Parameter path The field's path.
+        Attribute: Parameter identifier The object's or file's identifier.
+    */
+    private action EditReference(text path, integer identifier)
+        AddEdit(path, REFERENCE_EDIT, identifier, 0, 0, "")
+    end
+
+    /*
+        Notes that a reference in a model message points at what the
+        object it named in the sample becomes.
+
+        Attribute: Parameter message The model's message.
+        Attribute: Parameter path The reference's path.
+    */
+    private action RenameReference(ProtocolBufferMessage message, text path)
+        integer sample = ReferenceAt(message, path)
+        if renamed:HasKey(sample)
+            EditReference(path, renamed:GetValue(sample))
+        end
+    end
+
+    /*
+        Notes a new size, a TSP.Size.
+
+        Attribute: Parameter path The field's path.
+        Attribute: Parameter width The width.
+        Attribute: Parameter height The height.
+    */
+    private action EditSize(text path, number width, number height)
+        AddEdit(path, SIZE_EDIT, 0, width, height, "")
+    end
+
+    /*
+        Notes a new path, a TSP.Path around a rectangle from (0, 0).
+
+        Attribute: Parameter path The field's path.
+        Attribute: Parameter width The rectangle's width.
+        Attribute: Parameter height The rectangle's height.
+    */
+    private action EditRectangle(text path, number width, number height)
+        AddEdit(path, RECTANGLE_EDIT, 0, width, height, "")
+    end
+
+    /*
+        Notes new text.
+
+        Attribute: Parameter path The field's path.
+        Attribute: Parameter value The text.
+    */
+    private action EditText(text path, text value)
+        AddEdit(path, TEXT_EDIT, 0, 0, 0, value)
+    end
+
+    /*
+        Returns a message with the changes noted for its fields. Fields
+        with no change are copied as they are; a message on the way to a
+        changed field is written again the same way; and a change to a
+        field the message lacks is written before the first field with a
+        larger number, so the fields stay in order.
+
+        Attribute: Parameter message The message.
+        Attribute: Parameter prefix The message's path, ending in
+        PATH_SEPARATOR, or an empty text for the object's own message.
+        Attribute: Returns The changed message.
+    */
+    private action Rewrite(ProtocolBufferMessage message, text prefix) returns ProtocolBufferWriter
+        ProtocolBufferWriter result
+        Array<boolean> written
+        integer e = 0
+        repeat while e < editPaths:GetSize()
+            written:Add(false)
+            e = e + 1
+        end
+        Array<ProtocolBufferField> fields = message:GetFields()
+        integer i = 0
+        repeat while i < fields:GetSize()
+            ProtocolBufferField field = fields:Get(i)
+            integer fieldNumber = field:GetNumber()
+            WriteMissingEdits(result, message, prefix, fieldNumber, written)
+            text path = prefix + fieldNumber
+            integer edit = editPaths:GetFirstLocation(path)
+            if edit >= 0
+                WriteEdit(result, edit)
+                written:Set(edit, true)
+            elseif descents:HasKey(path)
+                result:AddMessage(fieldNumber, Rewrite(message:GetMessage(field), path + PATH_SEPARATOR))
+            else
+                result:CopyField(message, field)
+            end
+            i = i + 1
+        end
+        WriteMissingEdits(result, message, prefix, AFTER_EVERY_FIELD, written)
+        return result
+    end
+
+    /*
+        Writes the changes to fields a message lacks whose numbers are
+        below a field's.
+
+        Attribute: Parameter result The message being written.
+        Attribute: Parameter message The message being changed.
+        Attribute: Parameter prefix The message's path.
+        Attribute: Parameter before The field number to stop at.
+        Attribute: Parameter written Which changes are written already.
+    */
+    private action WriteMissingEdits(ProtocolBufferWriter result, ProtocolBufferMessage message, text prefix, integer before, Array<boolean> written)
+        integer e = 0
+        repeat while e < editPaths:GetSize()
+            integer fieldNumber = editNumbers:Get(e)
+            if not written:Get(e) and editParents:Get(e) = prefix and fieldNumber < before and not message:Has(fieldNumber)
+                WriteEdit(result, e)
+                written:Set(e, true)
+            end
+            e = e + 1
+        end
+    end
+
+    /*
+        Writes one change as a field.
+
+        Attribute: Parameter result The message being written.
+        Attribute: Parameter edit The change's position.
+    */
+    private action WriteEdit(ProtocolBufferWriter result, integer edit)
+        integer fieldNumber = editNumbers:Get(edit)
+        integer kind = editKinds:Get(edit)
+        if kind = REFERENCE_EDIT
+            ProtocolBufferWriter reference
+            reference:AddInteger(pages:REFERENCE_IDENTIFIER, editIdentifiers:Get(edit))
+            result:AddMessage(fieldNumber, reference)
+        elseif kind = SIZE_EDIT
+            result:AddMessage(fieldNumber, Size(editWidths:Get(edit), editHeights:Get(edit)))
+        elseif kind = RECTANGLE_EDIT
+            result:AddMessage(fieldNumber, Rectangle(editWidths:Get(edit), editHeights:Get(edit)))
+        else
+            result:AddText(fieldNumber, editTexts:Get(edit))
+        end
+    end
+
+    /*
+        Returns a TSP.Size.
+
+        Attribute: Parameter width The width.
+        Attribute: Parameter height The height.
+        Attribute: Returns The size.
+    */
+    private action Size(number width, number height) returns ProtocolBufferWriter
+        ProtocolBufferWriter size
+        size:AddFloat(pages:SIZE_WIDTH, width)
+        size:AddFloat(pages:SIZE_HEIGHT, height)
+        return size
+    end
+
+    /*
+        Returns a TSP.Path around a rectangle, as Pages writes a picture's
+        outline: a move to (0, 0), lines to the other three corners, a
+        close, and a last move to (0, 0).
+
+        Attribute: Parameter width The rectangle's width.
+        Attribute: Parameter height The rectangle's height.
+        Attribute: Returns The path.
+    */
+    private action Rectangle(number width, number height) returns ProtocolBufferWriter
+        ProtocolBufferWriter path
+        path:AddMessage(pages:PATH_ELEMENTS, PathElement(pages:MOVE_TO, 0, 0))
+        path:AddMessage(pages:PATH_ELEMENTS, PathElement(pages:LINE_TO, width, 0))
+        path:AddMessage(pages:PATH_ELEMENTS, PathElement(pages:LINE_TO, width, height))
+        path:AddMessage(pages:PATH_ELEMENTS, PathElement(pages:LINE_TO, 0, height))
+        ProtocolBufferWriter close
+        close:AddInteger(pages:ELEMENT_TYPE, pages:CLOSE_PATH)
+        path:AddMessage(pages:PATH_ELEMENTS, close)
+        path:AddMessage(pages:PATH_ELEMENTS, PathElement(pages:MOVE_TO, 0, 0))
+        return path
+    end
+
+    /*
+        Returns a path element with one point.
+
+        Attribute: Parameter kind The element's type, such as MOVE_TO.
+        Attribute: Parameter x The point's x.
+        Attribute: Parameter y The point's y.
+        Attribute: Returns The element.
+    */
+    private action PathElement(integer kind, number x, number y) returns ProtocolBufferWriter
+        ProtocolBufferWriter point
+        point:AddFloat(pages:POINT_X, x)
+        point:AddFloat(pages:POINT_Y, y)
+        ProtocolBufferWriter element
+        element:AddInteger(pages:ELEMENT_TYPE, kind)
+        element:AddMessage(pages:ELEMENT_POINTS, point)
+        return element
+    end
+
+    /*
+        Returns the identifier a reference at a path points at.
+
+        Attribute: Parameter message The message.
+        Attribute: Parameter path The reference's path.
+        Attribute: Returns The identifier, or -1 if the path leads nowhere.
+    */
+    private action ReferenceAt(ProtocolBufferMessage message, text path) returns integer
+        ProtocolBufferMessage current = message
+        text rest = path
+        repeat while current not= undefined
+            integer dot = rest:IndexOf(PATH_SEPARATOR)
+            text part = rest
+            if dot >= 0
+                part = rest:GetSubtext(0, dot)
+            end
+            current = current:GetMessage(part:ParseInteger())
+            if dot < 0
+                if current = undefined
+                    return -1
+                end
+                return current:GetInteger(pages:REFERENCE_IDENTIFIER, -1)
+            end
+            rest = rest:GetSubtext(dot + 1)
+        end
+        return -1
+    end
+
+    /*
+        Returns the position of the last PATH_SEPARATOR in a path, or -1.
+
+        Attribute: Parameter path The path.
+        Attribute: Returns The position.
+    */
+    private action LastSeparator(text path) returns integer
+        integer last = -1
+        integer dot = path:IndexOf(PATH_SEPARATOR)
+        repeat while dot >= 0
+            last = dot
+            dot = path:IndexOf(PATH_SEPARATOR, dot + 1)
+        end
+        return last
+    end
+end

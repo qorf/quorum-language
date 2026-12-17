@@ -12,6 +12,8 @@ use Libraries.Data.Documents.ProblemList
 use Libraries.Data.Documents.BlockFormat
 use Libraries.Data.Documents.RichTextConstants
 use Libraries.Data.Documents.RunStyle
+use Libraries.Data.Documents.Image
+use Libraries.Data.Formats.Images.ImageSource
 use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
 use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferField
 use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
@@ -23,7 +25,8 @@ use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
     text uses Body; bulleted and numbered lists use the Bullet and
     Numbered list styles, nested to any level; and bold, italic,
     underline, strikethrough, superscript, subscript, links, line breaks
-    and page breaks are kept.
+    and page breaks are kept. Pictures are written in the text with their
+    descriptions, which screen readers read.
 
     Apple doesn't publish the format, and a Pages file holds hundreds of
     objects Pages needs, such as its styles, page setup and view state.
@@ -40,8 +43,16 @@ use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
     document from Pages 14.5; SetTemplate uses another one, such as a
     document with a company's styles.
 
-    The template has no table, picture or footnote to copy, so these are
-    left out, as are dividers, task check boxes and raw markup; a level 1
+    Each picture is a copy of the objects of a picture Pages saved,
+    PagesPictureModel, with its own size, description and file, as
+    PagesPictureWriter describes. PNG, JPEG and GIF pictures are written;
+    a picture's bytes come from the picture itself, as when it was read
+    from a Word or Pages file, or from its source file, relative to the
+    folder given to SetSourceFolder. A picture whose bytes can't be found
+    is left out.
+
+    The template has no table or footnote to copy, so these are left out,
+    as are dividers, task check boxes and raw markup; a level 1
     heading whose text is the document's title gets the Title style, and
     other level 1 headings the Heading style. Headings deeper than the
     template's deepest heading style, block quotes and code without a
@@ -140,6 +151,8 @@ class PagesDocumentWriter is DocumentWriter
     PagesPackage files = undefined
     PagesStyleCatalog styles
     PagesBodyWriter layout
+    PagesPictureWriter pictureWriter
+    ImageSource pictures
     integer storage = -1
     integer stylesheet = -1
 
@@ -217,6 +230,24 @@ class PagesDocumentWriter is DocumentWriter
         end
         template = bytes
         return true
+    end
+
+    /*
+        Sets the folder that pictures' source addresses are relative to,
+        such as the folder of the Markdown file a document came from.
+
+        Attribute: Parameter folder The folder.
+        Attribute: Example
+        use Libraries.System.File
+        use Libraries.Data.Formats.Pages.PagesDocumentWriter
+
+        File folder
+        folder:SetPath("Pictures")
+        PagesDocumentWriter writer
+        writer:SetSourceFolder(folder)
+    */
+    action SetSourceFolder(File folder)
+        pictures:SetFolder(folder)
     end
 
     /*
@@ -316,6 +347,12 @@ class PagesDocumentWriter is DocumentWriter
 
         layout:Begin(problems)
         layout:SetDeepestHeading(headingStyles:GetSize())
+        if pictureWriter:Begin(files, styles, storage, stylesheet, noListStyle)
+            layout:SetPictureSource(pictures)
+        else
+            ImageSource none = undefined
+            layout:SetPictureSource(none)
+        end
         layout:Write(document)
         WriteStorage(layout)
         styles:Finish()
@@ -479,8 +516,10 @@ class PagesDocumentWriter is DocumentWriter
         Writes the body text storage again: the new text and its tables
         in place of the old, the other tables cut to their first entry, and
         every other field kept. Each paragraph gets an entry in the tables
-        of paragraph styles, list styles, list levels and list starts, and
-        each run of text one for its character style and its link.
+        of paragraph styles, list styles, list levels and list starts, each
+        run of text one for its character style and its link, and each
+        picture's character one in the attachment table, for the objects
+        PagesPictureWriter adds.
 
         Attribute: Parameter body The laid-out body.
     */
@@ -540,6 +579,19 @@ class PagesDocumentWriter is DocumentWriter
             i = i + 1
         end
 
+        PagesAttributeTable attachments
+        Array<integer> pictureStarts = body:GetPictureStarts()
+        Array<Image> pictureList = body:GetPictures()
+        Array<ByteArray> pictureBytes = body:GetPictureBytes()
+        i = 0
+        repeat while i < pictureStarts:GetSize()
+            integer attachment = pictureWriter:Add(pictureList:Get(i), pictureBytes:Get(i))
+            if attachment >= 0
+                attachments:Add(pictureStarts:Get(i), attachment)
+            end
+            i = i + 1
+        end
+
         Array<integer> fieldNumbers
         Array<ProtocolBufferWriter> fieldValues
         fieldNumbers:Add(pages:PARAGRAPH_STYLE_TABLE)
@@ -550,6 +602,10 @@ class PagesDocumentWriter is DocumentWriter
         fieldValues:Add(listStyles:GetMessage())
         fieldNumbers:Add(pages:CHARACTER_STYLE_TABLE)
         fieldValues:Add(characterStyles:GetMessage())
+        if attachments:GetSize() > 0
+            fieldNumbers:Add(pages:ATTACHMENT_TABLE)
+            fieldValues:Add(attachments:GetMessage())
+        end
         fieldNumbers:Add(pages:SMART_FIELD_TABLE)
         fieldValues:Add(links:GetMessage())
         fieldNumbers:Add(pages:PARAGRAPH_STARTS_TABLE)
@@ -560,6 +616,7 @@ class PagesDocumentWriter is DocumentWriter
         AddObjects(references, listStyles:GetObjects())
         AddObjects(references, characterStyles:GetObjects())
         AddObjects(references, links:GetObjects())
+        AddObjects(references, attachments:GetObjects())
 
         ByteArray message = RewriteStorage(body:GetText(), fieldNumbers, fieldValues)
         files:Replace(storage, message, references)

@@ -41,6 +41,12 @@ class PortableDocumentElement
     Array<boolean> kidIsElement
     text entries = ""
     integer rootObject = -1
+    /*
+        The object number of the page the element's first marked content or
+        annotation is on, or -1 if it has none. ToObject writes it as the
+        element's own /Pg.
+    */
+    integer contentPage = -1
 
     /*
         Sets the element's structure type, such as H1, P or LI. It is P until
@@ -140,6 +146,7 @@ class PortableDocumentElement
     action AddMarkedContent(integer page, integer markedContent)
         kids:Add("<< /" + pdf:KEY_TYPE + " /" + pdf:NAME_MARKED_CONTENT_REFERENCE + " /" + pdf:KEY_PAGE + " " + Reference(page) + " /" + pdf:KEY_MARKED_CONTENT_IDENTIFIER + " " + markedContent + " >>")
         kidIsElement:Add(false)
+        KeepContentPage(page)
     end
 
     /*
@@ -151,6 +158,22 @@ class PortableDocumentElement
     action AddAnnotation(integer page, integer annotation)
         kids:Add("<< /" + pdf:KEY_TYPE + " /" + pdf:NAME_OBJECT_REFERENCE + " /" + pdf:KEY_PAGE + " " + Reference(page) + " /" + pdf:KEY_OBJECT + " " + Reference(annotation) + " >>")
         kidIsElement:Add(false)
+        KeepContentPage(page)
+    end
+
+    /*
+        Keeps the page of the element's first marked content or annotation,
+        which ToObject writes as the element's own /Pg. Each kid names its
+        page too, and that is enough by the standard (ISO 32000-1, 14.7.2),
+        but VoiceOver in Preview (macOS 27) then reads a figure's /Alt only
+        when the figure is on the first page.
+
+        Attribute: Parameter page The object number of the page.
+    */
+    private action KeepContentPage(integer page)
+        if contentPage < 0
+            contentPage = page
+        end
     end
 
     /*
@@ -198,7 +221,8 @@ class PortableDocumentElement
 
     /*
         The element's dictionary: its structure type (/S), its parent (/P),
-        its kids (/K) and any entries added.
+        the page of its first content (/Pg) if it has content, its kids (/K)
+        and any entries added.
 
         Attribute: Returns The dictionary, written as PDF text.
     */
@@ -209,6 +233,9 @@ class PortableDocumentElement
             builder:Append(" /" + pdf:KEY_PARENT + " " + Reference(parentElement:GetObjectNumber()))
         elseif rootObject >= 0
             builder:Append(" /" + pdf:KEY_PARENT + " " + Reference(rootObject))
+        end
+        if contentPage >= 0
+            builder:Append(" /" + pdf:KEY_PAGE + " " + Reference(contentPage))
         end
         builder:Append(" /" + pdf:KEY_KIDS + " [")
         integer i = 0

@@ -13,11 +13,14 @@ use Libraries.Data.Formats.BinaryConstants
     the bytes. File formats use hashes to make keys from passwords and to
     check that data wasn't changed.
 
-    It has four hashes:
+    It has five hashes:
     - MessageDigest5 is MD5 (RFC 1321), which gives 16 bytes. It is no
       longer safe against an attacker, who can make two inputs with the
       same digest, but older formats, such as encrypted PDF files, still
       need it.
+    - SecureHash1 is SHA-1 (FIPS 180-4), which gives 20 bytes. It is no
+      longer safe against an attacker either, but formats such as Pages
+      files name the data they hold by its SHA-1 digest.
     - SecureHash256, SecureHash384 and SecureHash512 are SHA-256, SHA-384
       and SHA-512 from the SHA-2 family (FIPS 180-4), which give 32, 48
       and 64 bytes.
@@ -61,6 +64,8 @@ class CryptographicHash
     Integer32BitArray digestWordOrder
     Integer32BitArray digestRotations
     Integer32BitArray digestStart
+    Integer32BitArray secure1Start
+    Integer32BitArray secure1RoundConstants
     Integer32BitArray shortRoundConstants
     Integer32BitArray shortStart
     Integer32BitArray longRoundConstants
@@ -206,6 +211,38 @@ class CryptographicHash
     constant integer LONG_SMALL_SIGMA_1_SHIFT = 6
 
     /*
+        SHA-1's 80 rounds, in 4 stages of 20 that each use their own
+        function and constant (FIPS 180-4, 4.1.1 and 4.2.1): Ch, Parity,
+        Maj and Parity again. Its state is 5 words, and its digest the 5
+        words, 20 bytes.
+    */
+    constant integer SECURE_1_ROUNDS = 80
+    constant integer SECURE_1_ROUNDS_PER_STAGE = 20
+    constant integer SECURE_1_STAGE_CHOOSE = 0
+    constant integer SECURE_1_STAGE_MAJORITY = 2
+    constant integer SECURE_1_STATE_WORDS = 5
+    constant integer SECURE_1_DIGEST_BYTES = 20
+
+    /*
+        SHA-1's message schedule mixes in the words 3, 8, 14 and 16 back,
+        rotated left by 1 bit (FIPS 180-4, 6.1.2). Each round rotates a
+        left by 5 bits and b by 30 bits.
+    */
+    constant integer SCHEDULE_BACK_3 = 3
+    constant integer SCHEDULE_BACK_8 = 8
+    constant integer SCHEDULE_BACK_14 = 14
+    constant integer SECURE_1_SCHEDULE_ROTATION = 1
+    constant integer SECURE_1_A_ROTATION = 5
+    constant integer SECURE_1_B_ROTATION = 30
+
+    /*
+        SHA-1's starting state, H(0) (FIPS 180-4, 5.3.1), and its 4 round
+        constants, one for each stage of 20 rounds (FIPS 180-4, 4.2.1).
+    */
+    constant text SECURE_1_START = "67452301 efcdab89 98badcfe 10325476 c3d2e1f0"
+    constant text SECURE_1_ROUND_CONSTANTS = "5a827999 6ed9eba1 8f1bbcdc ca62c1d6"
+
+    /*
         MD5's starting state, the words A, B, C and D (RFC 1321, 3.3).
     */
     constant text DIGEST_START = "67452301 efcdab89 98badcfe 10325476"
@@ -315,6 +352,8 @@ class CryptographicHash
         digestSineTable = words:ReadHexadecimalWords(DIGEST_SINE_TABLE)
         digestWordOrder = words:ReadHexadecimalWords(DIGEST_WORD_ORDER)
         digestRotations = words:ReadHexadecimalWords(DIGEST_ROTATIONS)
+        secure1Start = words:ReadHexadecimalWords(SECURE_1_START)
+        secure1RoundConstants = words:ReadHexadecimalWords(SECURE_1_ROUND_CONSTANTS)
         shortStart = words:ReadHexadecimalWords(SHORT_START)
         shortRoundConstants = words:ReadHexadecimalWords(SHORT_ROUND_CONSTANTS)
         long512Start = words:ReadHexadecimalWords(LONG_512_START)
@@ -387,6 +426,82 @@ class CryptographicHash
         integer i = 0
         repeat while i < DIGEST_STATE_WORDS
             words:SetLittleEndian(digest, i * words:GetBytesPerWord(), state:Get(i))
+            i = i + 1
+        end
+        return digest
+    end
+
+    /*
+        Returns the SHA-1 digest of some bytes (FIPS 180-4, 6.1). SHA-1 is
+        not safe against an attacker; use it only where a format requires
+        it, as Pages files do to name the pictures they hold.
+
+        Attribute: Parameter data The bytes.
+        Attribute: Returns The 20-byte digest.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.CryptographicHash
+
+        ByteArray empty
+        CryptographicHash hash
+        ByteArray digest = hash:SecureHash1(empty)
+        output digest:GetSize()
+    */
+    action SecureHash1(ByteArray data) returns ByteArray
+        integer blockBytes = WORDS_PER_BLOCK * words:GetBytesPerWord()
+        ByteArray padded = Pad(data, blockBytes, SHORT_LENGTH_BYTES, true)
+        Integer32BitArray state = Copy(secure1Start)
+        Integer32BitArray schedule
+        schedule:SetSize(SECURE_1_ROUNDS)
+        integer offset = 0
+        repeat while offset < padded:GetSize()
+            integer t = 0
+            repeat while t < SECURE_1_ROUNDS
+                if t < WORDS_PER_BLOCK
+                    schedule:Set(t, words:GetBigEndian(padded, offset + t * words:GetBytesPerWord()))
+                else
+                    integer mixed = bits:ExclusiveOr(bits:ExclusiveOr(schedule:Get(t - SCHEDULE_BACK_3), schedule:Get(t - SCHEDULE_BACK_8)), bits:ExclusiveOr(schedule:Get(t - SCHEDULE_BACK_14), schedule:Get(t - SCHEDULE_BACK_16)))
+                    schedule:Set(t, words:RotateLeft(mixed, SECURE_1_SCHEDULE_ROTATION))
+                end
+                t = t + 1
+            end
+            integer a = state:Get(STATE_A)
+            integer b = state:Get(STATE_B)
+            integer c = state:Get(STATE_C)
+            integer d = state:Get(STATE_D)
+            integer e = state:Get(STATE_E)
+            t = 0
+            repeat while t < SECURE_1_ROUNDS
+                integer stage = t / SECURE_1_ROUNDS_PER_STAGE
+                integer mixed = 0
+                if stage = SECURE_1_STAGE_CHOOSE
+                    mixed = Choose(b, c, d)
+                elseif stage = SECURE_1_STAGE_MAJORITY
+                    mixed = Majority(b, c, d)
+                else
+                    mixed = bits:ExclusiveOr(b, bits:ExclusiveOr(c, d))
+                end
+                integer sum = words:Add(words:Add(words:RotateLeft(a, SECURE_1_A_ROTATION), mixed), words:Add(words:Add(e, secure1RoundConstants:Get(stage)), schedule:Get(t)))
+                e = d
+                d = c
+                c = words:RotateLeft(b, SECURE_1_B_ROTATION)
+                b = a
+                a = sum
+                t = t + 1
+            end
+            state:Set(STATE_A, words:Add(state:Get(STATE_A), a))
+            state:Set(STATE_B, words:Add(state:Get(STATE_B), b))
+            state:Set(STATE_C, words:Add(state:Get(STATE_C), c))
+            state:Set(STATE_D, words:Add(state:Get(STATE_D), d))
+            state:Set(STATE_E, words:Add(state:Get(STATE_E), e))
+            offset = offset + blockBytes
+        end
+        ByteArray digest
+        digest:SetSize(SECURE_1_DIGEST_BYTES)
+        integer i = 0
+        repeat while i < SECURE_1_STATE_WORDS
+            words:SetBigEndian(digest, i * words:GetBytesPerWord(), state:Get(i))
             i = i + 1
         end
         return digest

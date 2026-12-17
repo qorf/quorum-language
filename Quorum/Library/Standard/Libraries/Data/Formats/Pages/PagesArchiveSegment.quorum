@@ -75,6 +75,14 @@ class PagesArchiveSegment
     ProtocolBufferMessage versionModel = undefined
 
     /*
+        For an object made with CreateFromInfo: the whole header Pages
+        wrote for a message like it, which is copied but for its length
+        and references, and the files in the Data folder the message uses.
+    */
+    boolean infoKept = false
+    Array<integer> dataReferences
+
+    /*
         Why the last Read failed, or an empty text.
     */
     text problem = ""
@@ -412,6 +420,42 @@ class PagesArchiveSegment
     end
 
     /*
+        Makes a new object with one message, whose header copies a
+        TSP.MessageInfo Pages wrote for a message like it: its type,
+        format version and notes on its fields. Its length and references
+        are new.
+
+        Attribute: Parameter messageInfo The header to copy.
+        Attribute: Parameter newIdentifier The new object's identifier.
+        Attribute: Parameter message The message's bytes.
+        Attribute: Parameter newReferences Every object the message points
+        at.
+        Attribute: Parameter newDataReferences The identifiers of the files
+        in the Data folder the message uses.
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+        use Libraries.Data.Formats.Pages.PagesPictureModel
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+
+        PagesPictureModel model
+        ProtocolBufferMessage picture = model:GetMessage(model:IMAGE)
+        Array<integer> none
+        PagesArchiveSegment segment
+        segment:CreateFromInfo(model:GetMessageInfo(model:IMAGE), 1733000, picture:GetData(), none, none)
+    */
+    action CreateFromInfo(ProtocolBufferMessage messageInfo, integer newIdentifier, ByteArray message, Array<integer> newReferences, Array<integer> newDataReferences)
+        created = true
+        infoKept = true
+        identifier = newIdentifier
+        createdType = messageInfo:GetInteger(pages:MESSAGE_TYPE, 0)
+        versionModel = messageInfo
+        replacement = message
+        references = newReferences
+        dataReferences = newDataReferences
+    end
+
+    /*
         Returns the header's description of the first message, or
         undefined if it has none.
 
@@ -499,7 +543,29 @@ class PagesArchiveSegment
     private action NewMessageInfo(ProtocolBufferMessage original) returns ProtocolBufferWriter
         ProtocolBufferWriter result
         boolean referencesWritten = false
-        if created
+        if infoKept
+            Array<ProtocolBufferField> modelFields = original:GetFields()
+            integer j = 0
+            repeat while j < modelFields:GetSize()
+                ProtocolBufferField field = modelFields:Get(j)
+                integer fieldNumber = field:GetNumber()
+                if fieldNumber = pages:MESSAGE_LENGTH
+                    result:AddInteger(pages:MESSAGE_LENGTH, replacement:GetSize())
+                elseif fieldNumber = pages:MESSAGE_OBJECT_REFERENCES or fieldNumber = pages:MESSAGE_DATA_REFERENCES
+                    if not referencesWritten
+                        AddReferences(result)
+                        referencesWritten = true
+                    end
+                else
+                    result:CopyField(original, field)
+                end
+                j = j + 1
+            end
+            if not referencesWritten
+                AddReferences(result)
+            end
+            return result
+        elseif created
             result:AddInteger(pages:MESSAGE_TYPE, createdType)
             if original not= undefined and original:Has(pages:MESSAGE_VERSION)
                 result:CopyField(original, original:GetField(pages:MESSAGE_VERSION))
@@ -530,14 +596,18 @@ class PagesArchiveSegment
     end
 
     /*
-        Adds the packed references to a message description, unless there
-        are none.
+        Adds the packed references to objects and to files in the Data
+        folder to a message description, leaving out each list that is
+        empty.
 
         Attribute: Parameter messageInfo The description being written.
     */
     private action AddReferences(ProtocolBufferWriter messageInfo)
         if not references:IsEmpty()
             messageInfo:AddPackedIntegers(pages:MESSAGE_OBJECT_REFERENCES, references)
+        end
+        if not dataReferences:IsEmpty()
+            messageInfo:AddPackedIntegers(pages:MESSAGE_DATA_REFERENCES, dataReferences)
         end
     end
 end

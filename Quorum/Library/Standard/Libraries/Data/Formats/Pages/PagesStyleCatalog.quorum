@@ -206,7 +206,8 @@ class PagesStyleCatalog
 
     /*
         Returns a style's TSS.StyleArchive, if the style is of a kind and
-        isn't a variation.
+        isn't a variation. A shape style, TSWP.ShapeStyleArchive, holds it
+        one level deeper, in the super (1) of its TSD.ShapeStyleArchive.
 
         Attribute: Parameter style The style's identifier.
         Attribute: Parameter messageType The kind of style wanted.
@@ -217,6 +218,9 @@ class PagesStyleCatalog
             return undefined
         end
         ProtocolBufferMessage base = files:GetMessage(style):GetMessage(pages:STYLE_BASE)
+        if base not= undefined and messageType = pages:SHAPE_STYLE_TYPE
+            base = base:GetMessage(pages:STYLE_BASE)
+        end
         if base = undefined or base:GetBoolean(pages:BASE_VARIATION)
             return undefined
         end

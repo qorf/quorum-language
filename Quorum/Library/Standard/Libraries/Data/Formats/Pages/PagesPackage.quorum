@@ -22,7 +22,9 @@ use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
 
     Everything that isn't changed is written again as it was, byte for
     byte: pictures, previews, the files in Metadata, and every object no
-    change touched. A changed .iwa file is written again from its objects.
+    change touched. Files added with AddDataFile, such as new pictures,
+    go in the Data folder, each listed in the package metadata with its
+    SHA-1 digest and the objects that use it. A changed .iwa file is written again from its objects.
     The one change in Metadata is the document's UUID: each file written
     gets a new one, so that Pages doesn't take two files made from the
     same template for the same document.
@@ -124,6 +126,22 @@ class PagesPackage
     Array<integer> externalObjects
     Array<text> externalSources
 
+    /*
+        Files added to the Data folder, such as pictures: each one's name
+        and bytes, its TSP.DataInfo for the package metadata, and the
+        largest data identifier given out. Each use of a file by an object
+        is listed too: the file's identifier, the object, and the .iwa
+        file holding the object.
+    */
+    constant text DATA_FOLDER = "Data/"
+    Array<text> dataNames
+    Array<ByteArray> dataBytes
+    Array<ByteArray> dataInfos
+    integer lastDataIdentifier = 0
+    Array<integer> dataUseFiles
+    Array<integer> dataUseObjects
+    Array<text> dataUseSources
+
     text problem = ""
 
     /*
@@ -149,8 +167,15 @@ class PagesPackage
         uniqueObjects:Empty()
         externalObjects:Empty()
         externalSources:Empty()
+        dataNames:Empty()
+        dataBytes:Empty()
+        dataInfos:Empty()
+        dataUseFiles:Empty()
+        dataUseObjects:Empty()
+        dataUseSources:Empty()
         metadataIdentifier = -1
         lastIdentifier = 0
+        lastDataIdentifier = 0
         problem = ""
         if not zip:Read(bytes)
             problem = "The template is not a Pages file: " + zip:GetProblem()
@@ -193,9 +218,19 @@ class PagesPackage
             return false
         end
         metadataIdentifier = metadata:GetIdentifier()
-        integer listed = metadata:GetMessage():GetInteger(pages:METADATA_LAST_IDENTIFIER, 0)
+        ProtocolBufferMessage metadataMessage = metadata:GetMessage()
+        integer listed = metadataMessage:GetInteger(pages:METADATA_LAST_IDENTIFIER, 0)
         if listed > lastIdentifier
             lastIdentifier = listed
+        end
+        Array<ProtocolBufferMessage> datas = metadataMessage:GetMessages(pages:METADATA_DATA_FILES)
+        integer d = 0
+        repeat while d < datas:GetSize()
+            integer dataIdentifier = datas:Get(d):GetInteger(pages:DATA_IDENTIFIER, 0)
+            if dataIdentifier > lastDataIdentifier
+                lastDataIdentifier = dataIdentifier
+            end
+            d = d + 1
         end
         return true
     end
@@ -435,6 +470,145 @@ class PagesPackage
     end
 
     /*
+        Adds a new object to the .iwa file holding another object, with a
+        header copied from one Pages wrote for a message like it, as
+        PagesPictureModel keeps them: its type, format version and notes on
+        its fields.
+
+        Attribute: Parameter neighbor An object in the file to add to.
+        Attribute: Parameter identifier The new object's identifier, from
+        NewIdentifier.
+        Attribute: Parameter messageInfo The TSP.MessageInfo to copy.
+        Attribute: Parameter message The new message's bytes.
+        Attribute: Parameter references Every object the message points at.
+        Attribute: Parameter dataReferences The identifiers of the files in
+        the Data folder the message uses, from NewDataIdentifier.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+        use Libraries.Data.Formats.Pages.PagesPictureModel
+        use Libraries.Containers.Array
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        PagesPictureModel model
+        ProtocolBufferMessage placement = model:GetMessage(model:TITLE_PLACEMENT)
+        Array<integer> none
+        files:AddObjectFromInfo(1, files:NewIdentifier(), model:GetMessageInfo(model:TITLE_PLACEMENT), placement:GetData(), none, none)
+    */
+    action AddObjectFromInfo(integer neighbor, integer identifier, ProtocolBufferMessage messageInfo, ByteArray message, Array<integer> references, Array<integer> dataReferences)
+        if GetSegment(neighbor) = undefined
+            return now
+        end
+        text name = objectArchives:GetValue(neighbor)
+        PagesArchiveSegment segment
+        segment:CreateFromInfo(messageInfo, identifier, message, references, dataReferences)
+        PagesArchiveFile archive = archives:GetValue(name)
+        archive:AddSegment(segment)
+        objectArchives:Set(identifier, name)
+        changedArchives:Set(name, true)
+    end
+
+    /*
+        Returns a new identifier for a file in the Data folder, above every
+        one the package metadata lists or this package gave out.
+
+        Attribute: Returns The identifier.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        output files:NewDataIdentifier()
+    */
+    action NewDataIdentifier returns integer
+        lastDataIdentifier = lastDataIdentifier + 1
+        return lastDataIdentifier
+    end
+
+    /*
+        Adds a file to the Data folder, such as a picture, and its
+        TSP.DataInfo to the package metadata: its identifier, its SHA-1
+        digest, the name it was given and the name it is stored under, and
+        its length. A picture's DataInfo also gives its size in pixels, as
+        Pages 14.5 writes it.
+
+        Attribute: Parameter dataIdentifier The file's identifier, from
+        NewDataIdentifier.
+        Attribute: Parameter preferredName The name the file was given,
+        such as bunny.png.
+        Attribute: Parameter storedName The name it is stored under in the
+        Data folder, such as bunny-24.png.
+        Attribute: Parameter bytes The file's bytes.
+        Attribute: Parameter digest The file's SHA-1 digest, from
+        CryptographicHash:SecureHash1.
+        Attribute: Parameter pixelWidth A picture's width in pixels, or 0
+        for a file that isn't a picture.
+        Attribute: Parameter pixelHeight A picture's height in pixels.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.CryptographicHash
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        ByteArray bytes = undefined // a picture's bytes
+        CryptographicHash hash
+        integer identifier = files:NewDataIdentifier()
+        files:AddDataFile(identifier, "chart.png", "chart-" + identifier + ".png", bytes, hash:SecureHash1(bytes), 640, 480)
+    */
+    action AddDataFile(integer dataIdentifier, text preferredName, text storedName, ByteArray bytes, ByteArray digest, integer pixelWidth, integer pixelHeight)
+        ProtocolBufferWriter info
+        info:AddInteger(pages:DATA_IDENTIFIER, dataIdentifier)
+        info:AddBytes(pages:DATA_DIGEST, digest)
+        info:AddText(pages:DATA_OTHER_FILE_NAME, preferredName)
+        info:AddText(pages:DATA_FILE_NAME, storedName)
+        if pixelWidth > 0
+            ProtocolBufferWriter size
+            size:AddFloat(pages:SIZE_WIDTH, pixelWidth)
+            size:AddFloat(pages:SIZE_HEIGHT, pixelHeight)
+            ProtocolBufferWriter picture
+            picture:AddMessage(pages:PICTURE_ATTRIBUTE_SIZE, size)
+            picture:AddInteger(pages:PICTURE_ATTRIBUTE_OTHER, 0)
+            ProtocolBufferWriter attributes
+            attributes:AddMessage(pages:DATA_PICTURE_ATTRIBUTES, picture)
+            info:AddMessage(pages:DATA_ATTRIBUTES, attributes)
+        end
+        info:AddInteger(pages:DATA_LENGTH, bytes:GetSize())
+        dataInfos:Add(info:GetBytes())
+        dataNames:Add(DATA_FOLDER + storedName)
+        dataBytes:Add(bytes)
+    end
+
+    /*
+        Records that an object uses a file in the Data folder, in the list
+        of the component holding the object, so Pages keeps the file. The
+        object must be added first, so its .iwa file is known.
+
+        Attribute: Parameter dataIdentifier The file's identifier.
+        Attribute: Parameter identifier The object using it.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        files:RegisterDataUse(files:NewDataIdentifier(), 1)
+    */
+    action RegisterDataUse(integer dataIdentifier, integer identifier)
+        dataUseFiles:Add(dataIdentifier)
+        dataUseObjects:Add(identifier)
+        dataUseSources:Add(GetArchiveName(identifier))
+    end
+
+    /*
         Gives a new object a UUID in its component's list, as Pages does
         for styles.
 
@@ -580,6 +754,11 @@ class PagesPackage
             end
             i = i + 1
         end
+        i = 0
+        repeat while i < dataNames:GetSize()
+            writer:AddStored(dataNames:Get(i), dataBytes:Get(i))
+            i = i + 1
+        end
         return writer:GetBytes()
     end
 
@@ -591,12 +770,13 @@ class PagesPackage
     private action UpdateMetadata
         PagesArchiveSegment segment = GetSegment(metadataIdentifier)
         ProtocolBufferMessage metadata = segment:GetMessage()
-        if metadata:GetInteger(pages:METADATA_LAST_IDENTIFIER, 0) = lastIdentifier and uniqueObjects:IsEmpty() and externalObjects:IsEmpty()
+        if metadata:GetInteger(pages:METADATA_LAST_IDENTIFIER, 0) = lastIdentifier and uniqueObjects:IsEmpty() and externalObjects:IsEmpty() and dataInfos:IsEmpty() and dataUseFiles:IsEmpty()
             return now
         end
         ProtocolBufferWriter result
         boolean identifierWritten = false
         Array<ProtocolBufferField> fields = metadata:GetFields()
+        integer lastData = LastFieldOf(metadata, pages:METADATA_DATA_FILES)
         integer i = 0
         repeat while i < fields:GetSize()
             ProtocolBufferField field = fields:Get(i)
@@ -608,7 +788,13 @@ class PagesPackage
             else
                 result:CopyField(metadata, field)
             end
+            if i = lastData
+                AddAll(result, pages:METADATA_DATA_FILES, dataInfos)
+            end
             i = i + 1
+        end
+        if lastData < 0
+            AddAll(result, pages:METADATA_DATA_FILES, dataInfos)
         end
         if not identifierWritten
             result:AddInteger(pages:METADATA_LAST_IDENTIFIER, lastIdentifier)
@@ -621,11 +807,16 @@ class PagesPackage
         uniqueObjects:Empty()
         externalObjects:Empty()
         externalSources:Empty()
+        dataInfos:Empty()
+        dataUseFiles:Empty()
+        dataUseObjects:Empty()
+        dataUseSources:Empty()
     end
 
     /*
-        Writes a component again with the UUIDs and external references
-        that belong to it added after its own.
+        Writes a component again with the UUIDs, external references and
+        uses of Data files that belong to it added after its own. An
+        external reference the component already lists isn't added again.
 
         Attribute: Parameter component The TSP.ComponentInfo.
         Attribute: Returns The component, changed or not.
@@ -638,11 +829,19 @@ class PagesPackage
         text archiveName = INDEX_FOLDER + locator + pages:ARCHIVE_ENDING
         integer componentIdentifier = component:GetInteger(pages:COMPONENT_IDENTIFIER, 0)
 
+        Array<integer> listed
+        Array<ProtocolBufferMessage> existing = component:GetMessages(pages:COMPONENT_EXTERNAL_REFERENCES)
+        integer e = 0
+        repeat while e < existing:GetSize()
+            listed:Add(existing:Get(e):GetInteger(pages:EXTERNAL_OBJECT, -1))
+            e = e + 1
+        end
         Array<ByteArray> references
         integer i = 0
         repeat while i < externalObjects:GetSize()
-            if externalSources:Get(i) = archiveName
+            if externalSources:Get(i) = archiveName and not listed:Has(externalObjects:Get(i))
                 integer target = externalObjects:Get(i)
+                listed:Add(target)
                 ProtocolBufferWriter entry
                 entry:AddInteger(pages:EXTERNAL_COMPONENT, ComponentOf(target))
                 entry:AddInteger(pages:EXTERNAL_OBJECT, target)
@@ -668,8 +867,33 @@ class PagesPackage
             i = i + 1
         end
 
+        Array<ByteArray> uses
+        Array<integer> usedFiles
+        i = 0
+        repeat while i < dataUseFiles:GetSize()
+            integer file = dataUseFiles:Get(i)
+            if dataUseSources:Get(i) = archiveName and not usedFiles:Has(file)
+                usedFiles:Add(file)
+                ProtocolBufferWriter entry
+                entry:AddInteger(pages:DATA_USE_FILE, file)
+                integer k = i
+                repeat while k < dataUseFiles:GetSize()
+                    if dataUseFiles:Get(k) = file and dataUseSources:Get(k) = archiveName
+                        ProtocolBufferWriter user
+                        user:AddInteger(pages:DATA_USE_OBJECT, dataUseObjects:Get(k))
+                        user:AddInteger(pages:DATA_USE_COUNT, 1)
+                        entry:AddMessage(pages:DATA_USE_OBJECTS, user)
+                    end
+                    k = k + 1
+                end
+                uses:Add(entry:GetBytes())
+            end
+            i = i + 1
+        end
+
         ProtocolBufferWriter result
         integer lastReference = LastFieldOf(component, pages:COMPONENT_EXTERNAL_REFERENCES)
+        integer lastUse = LastFieldOf(component, pages:COMPONENT_DATA_REFERENCES)
         integer lastUnique = LastFieldOf(component, pages:COMPONENT_OBJECT_UUIDS)
         Array<ProtocolBufferField> fields = component:GetFields()
         i = 0
@@ -678,6 +902,9 @@ class PagesPackage
             if i = lastReference
                 AddAll(result, pages:COMPONENT_EXTERNAL_REFERENCES, references)
             end
+            if i = lastUse
+                AddAll(result, pages:COMPONENT_DATA_REFERENCES, uses)
+            end
             if i = lastUnique
                 AddAll(result, pages:COMPONENT_OBJECT_UUIDS, uniques)
             end
@@ -685,6 +912,9 @@ class PagesPackage
         end
         if lastReference < 0
             AddAll(result, pages:COMPONENT_EXTERNAL_REFERENCES, references)
+        end
+        if lastUse < 0
+            AddAll(result, pages:COMPONENT_DATA_REFERENCES, uses)
         end
         if lastUnique < 0
             AddAll(result, pages:COMPONENT_OBJECT_UUIDS, uniques)
