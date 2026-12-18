@@ -417,6 +417,66 @@ class ShaderDefinition is ShaderCompositeBuilder
     end
 
     /*
+    This action declares a per-vertex value: one value for each vertex of
+    an item, which the item sets with SetShaderVertexInputs or
+    SetShaderCornerInputs. Like every input, it can be read in each stage.
+    In the fragment stage, a Number, vector or Color is blended between the
+    vertices of the triangle being drawn, as vertex colors are. An Integer
+    isn't blended, so it can be read only in the vertex and geometry stages.
+    A Boolean can't be declared per vertex. Vertices the item doesn't set
+    get zero of the type (white for a Color).
+    Attribute: Parameter inputName The input's name. It must start with a letter and use only letters, digits and underscores.
+    Attribute: Parameter valueType The type, from ShaderValueType: anything but BOOLEAN.
+    Attribute: Returns The declaration, which can be changed further.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+    ShaderValueType types
+    ShaderDefinition glow
+    glow:SetName("Glow")
+    glow:AddVertexInput("fade", types:NUMBER)
+    glow:Fragment()
+    glow:OutputColor(glow:Vector(glow:Input("fade"), glow:Input("fade"), glow:Input("fade"), glow:Number(1)))
+    */
+    action AddVertexInput(text inputName, integer valueType) returns InputDeclaration
+        ShaderValueType types
+        if valueType = types:BOOLEAN
+            alert("I can't declare " + inputName + " per vertex: a Boolean can't be blended between vertices. Declare it as a Number to blend it, or as an Integer.")
+        end
+        InputDeclaration declaration = AddInput(inputName, valueType)
+        InputFrequency frequencies
+        declaration:SetFrequency(frequencies:VERTEX)
+        return declaration
+    end
+
+    /*
+    This action declares a per-vertex value with a default, which every
+    vertex the item doesn't set gets.
+    Attribute: Parameter inputName The input's name.
+    Attribute: Parameter defaultValue The default, whose type is the input's type.
+    Attribute: Returns The declaration, which can be changed further.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValue
+
+    ShaderValue half
+    half:SetNumber(0.5)
+    ShaderDefinition glow
+    glow:SetName("Glow")
+    glow:AddVertexInput("fade", half)
+    */
+    action AddVertexInput(text inputName, ShaderValue defaultValue) returns InputDeclaration
+        InputDeclaration declaration = AddVertexInput(inputName, defaultValue:GetType())
+        ShaderValue copy
+        copy:CopyFrom(defaultValue)
+        declaration:SetDefaultValue(copy)
+        return declaration
+    end
+
+    /*
     This action declares an object number with a default.
     */
     action AddNumberInput(text inputName, number defaultValue) returns InputDeclaration

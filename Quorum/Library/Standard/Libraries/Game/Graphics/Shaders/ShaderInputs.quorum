@@ -3,6 +3,8 @@ package Libraries.Game.Graphics.Shaders
 use Libraries.Containers.Array
 use Libraries.Containers.HashTable
 use Libraries.Containers.Iterator
+use Libraries.Containers.Number32BitArray
+use Libraries.Containers.Integer32BitArray
 use Libraries.Compute.Vector2
 use Libraries.Compute.Vector3
 use Libraries.Compute.Vector4
@@ -31,10 +33,22 @@ Color red
 red:SetColor(1, 0, 0, 1)
 inputs:Set("tint", red)
 inputs:Set("strength", 0.5)
+
+An input declared with AddVertexInput has one value for each vertex of the
+item, set with SetPerVertex:
+
+Number32BitArray fades
+fades:SetSize(4)
+fades:Set(0, 0.0)
+fades:Set(1, 1.0)
+fades:Set(2, 1.0)
+fades:Set(3, 0.0)
+inputs:SetPerVertex("fade", fades)
 */
 class ShaderInputs
     HashTable<text, ShaderValue> values
     HashTable<text, Texture> textures
+    HashTable<text, ShaderVertexValues> vertexValues
     ShaderInputsValidationOptions options
     Array<ShaderInputsListener> listeners
     ShaderDefinition definition = undefined
@@ -169,6 +183,206 @@ class ShaderInputs
     end
 
     /*
+    This action sets a per-vertex input from numbers: one number for each
+    vertex of the item for a Number input, or each vertex's components in
+    turn for a Vector2, Vector3, Vector4 or Color input. The numbers are
+    copied. Whether their count matches the item's vertices is checked when
+    the item is drawn.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter values The numbers, in the shape's vertex order.
+    Attribute: Example
+
+    use Libraries.Containers.Number32BitArray
+    use Libraries.Game.Graphics.Shaders.ShaderInputs
+
+    Number32BitArray fades
+    fades:SetSize(3)
+    fades:Set(0, 0.0)
+    fades:Set(1, 0.5)
+    fades:Set(2, 1.0)
+    ShaderInputs inputs
+    inputs:SetPerVertex("fade", fades)
+    */
+    action SetPerVertex(text name, Number32BitArray values)
+        ShaderVertexValues item
+        item:SetNumbers(values)
+        SetPerVertex(name, item)
+    end
+
+    /*
+    This action sets a per-vertex Integer or Number input from integers,
+    one for each vertex of the item. The integers are copied.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter values The integers, in the shape's vertex order.
+    Attribute: Example
+
+    use Libraries.Containers.Integer32BitArray
+    use Libraries.Game.Graphics.Shaders.ShaderInputs
+
+    Integer32BitArray steps
+    steps:SetSize(3)
+    steps:Set(0, 0)
+    steps:Set(1, 1)
+    steps:Set(2, 2)
+    ShaderInputs inputs
+    inputs:SetPerVertex("step", steps)
+    */
+    action SetPerVertex(text name, Integer32BitArray values)
+        ShaderVertexValues item
+        item:SetIntegers(values)
+        SetPerVertex(name, item)
+    end
+
+    /*
+    This action sets a per-vertex Vector2 input from one Vector2 for each
+    vertex of the item. The values are copied.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter values The values, in the shape's vertex order.
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Compute.Vector2
+    use Libraries.Game.Graphics.Shaders.ShaderInputs
+
+    Array<Vector2> values
+    Vector2 first
+    values:Add(first)
+    ShaderInputs inputs
+    inputs:SetPerVertexVector2s("offset", values)
+    */
+    action SetPerVertexVector2s(text name, Array<Vector2> values)
+        ShaderVertexValues item
+        item:SetVector2s(values)
+        SetPerVertex(name, item)
+    end
+
+    /*
+    This action sets a per-vertex Vector3 input from one Vector3 for each
+    vertex of the item. The values are copied.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter values The values, in the shape's vertex order.
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Compute.Vector3
+    use Libraries.Game.Graphics.Shaders.ShaderInputs
+
+    Array<Vector3> values
+    Vector3 first
+    values:Add(first)
+    ShaderInputs inputs
+    inputs:SetPerVertexVector3s("light", values)
+    */
+    action SetPerVertexVector3s(text name, Array<Vector3> values)
+        ShaderVertexValues item
+        item:SetVector3s(values)
+        SetPerVertex(name, item)
+    end
+
+    /*
+    This action sets a per-vertex Vector4 input from one Vector4 for each
+    vertex of the item. The values are copied.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter values The values, in the shape's vertex order.
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Compute.Vector4
+    use Libraries.Game.Graphics.Shaders.ShaderInputs
+
+    Array<Vector4> values
+    Vector4 first
+    values:Add(first)
+    ShaderInputs inputs
+    inputs:SetPerVertexVector4s("weights", values)
+    */
+    action SetPerVertexVector4s(text name, Array<Vector4> values)
+        ShaderVertexValues item
+        item:SetVector4s(values)
+        SetPerVertex(name, item)
+    end
+
+    /*
+    This action sets a per-vertex Color input from one Color for each
+    vertex of the item. The values are copied.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter values The values, in the shape's vertex order.
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Game.Graphics.Color
+    use Libraries.Game.Graphics.Shaders.ShaderInputs
+
+    Array<Color> values
+    Color first
+    values:Add(first)
+    ShaderInputs inputs
+    inputs:SetPerVertexColors("paint", values)
+    */
+    action SetPerVertexColors(text name, Array<Color> values)
+        ShaderVertexValues item
+        item:SetColors(values)
+        SetPerVertex(name, item)
+    end
+
+    /*
+    This action sets a per-vertex input to a ShaderVertexValues. The values
+    are copied. If these inputs are bound to a shader, the name, frequency
+    and type are checked first.
+    Attribute: Parameter name The input's name.
+    Attribute: Parameter values The values.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderInputs
+    use Libraries.Game.Graphics.Shaders.ShaderValue
+    use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+    ShaderValue low
+    low:SetNumber(0)
+    ShaderValue high
+    high:SetNumber(1)
+    ShaderVertexValues corners
+    corners:SetCorners(low, low, high, high)
+    ShaderInputs inputs
+    inputs:SetPerVertex("fade", corners)
+    */
+    action SetPerVertex(text name, ShaderVertexValues values)
+        ShaderVertexValues copy
+        copy:CopyFrom(values)
+        if definition not= undefined
+            ShaderInputsValidator validator
+            text problem = validator:CheckPerVertex(definition, me, name, copy)
+            if problem not= ""
+                alert(problem)
+            end
+        end
+        vertexValues:Set(name, copy)
+        Changed()
+    end
+
+    /*
+    This action returns the per-vertex values set for a name.
+    Attribute: Parameter name The input's name.
+    Attribute: Returns The values, or undefined if none are set.
+    Attribute: Example
+
+    use Libraries.Containers.Number32BitArray
+    use Libraries.Game.Graphics.Shaders.ShaderInputs
+
+    Number32BitArray fades
+    fades:SetSize(4)
+    ShaderInputs inputs
+    inputs:SetPerVertex("fade", fades)
+    output inputs:GetPerVertex("fade"):GetComponentCount()     // 4
+    */
+    action GetPerVertex(text name) returns ShaderVertexValues
+        if vertexValues:HasKey(name)
+            return vertexValues:GetValue(name)
+        end
+        return undefined
+    end
+
+    /*
     This action sets a texture input. Texture inputs are recorded and
     checked by name, but for now items draw with their own texture.
     Attribute: Parameter name The input's name.
@@ -210,16 +424,17 @@ class ShaderInputs
     end
 
     /*
-    This action says whether an input is set, as a value or a texture.
+    This action says whether an input is set, as a value, per-vertex values
+    or a texture.
     Attribute: Parameter name The input's name.
     Attribute: Returns True if it is set.
     */
     action Has(text name) returns boolean
-        return values:HasKey(name) or textures:HasKey(name)
+        return values:HasKey(name) or textures:HasKey(name) or vertexValues:HasKey(name)
     end
 
     /*
-    This action removes a value or texture by name. Removing a name that
+    This action removes a value, per-vertex values or a texture by name. Removing a name that
     isn't set does nothing.
     */
     action Remove(text name)
@@ -232,14 +447,18 @@ class ShaderInputs
             textures:RemoveKey(name)
             removed = true
         end
+        if vertexValues:HasKey(name)
+            vertexValues:RemoveKey(name)
+            removed = true
+        end
         if removed
             Changed()
         end
     end
 
     /*
-    This action returns the names of every value and texture set, in no
-    particular order.
+    This action returns the names of every value, per-vertex value and
+    texture set, in no particular order.
     */
     action GetNames returns Array<text>
         Array<text> names
@@ -248,6 +467,10 @@ class ShaderInputs
             names:Add(keys:Next())
         end
         keys = textures:GetKeyIterator()
+        repeat while keys:HasNext()
+            names:Add(keys:Next())
+        end
+        keys = vertexValues:GetKeyIterator()
         repeat while keys:HasNext()
             names:Add(keys:Next())
         end

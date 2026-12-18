@@ -1,0 +1,440 @@
+package Libraries.Game.Graphics.Shaders
+
+use Libraries.Containers.Number32BitArray
+use Libraries.Containers.Integer32BitArray
+use Libraries.Containers.Array
+use Libraries.Compute.Vector2
+use Libraries.Compute.Vector3
+use Libraries.Compute.Vector4
+use Libraries.Game.Graphics.Color
+
+/*
+The ShaderVertexValues class holds the values of one per-vertex input for
+one item: one value for each vertex of the item's shape, in the shape's
+vertex order. They are kept as 32-bit numbers, the way they are stored in
+the vertices.
+
+The values can be given four ways:
+- as numbers, with SetNumbers. A Number input takes one number per vertex.
+  A Vector2, Vector3, Vector4 or Color input takes its components, one
+  vertex after another: x and y of the first vertex, then x and y of the
+  second, and so on. A Color's components are red, green, blue and alpha.
+- as integers, with SetIntegers, for an Integer or a Number input.
+- as one vector or Color per vertex, with SetVector2s, SetVector3s,
+  SetVector4s or SetColors.
+- as four values, one for each corner of a rectangle, with SetCorners.
+
+Which of these fits is checked against the shader's declaration, since the
+values alone don't say whether eight numbers are eight Numbers or four
+Vector2s.
+
+Attribute: Example
+
+use Libraries.Containers.Number32BitArray
+use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+Number32BitArray fades
+fades:SetSize(3)
+fades:Set(0, 0.0)
+fades:Set(1, 0.5)
+fades:Set(2, 1.0)
+ShaderVertexValues values
+values:SetNumbers(fades)
+output values:GetComponentCount()     // 3
+*/
+class ShaderVertexValues
+    ShaderValueType types
+    Number32BitArray components
+    integer valueType = 0
+    boolean packed = false
+
+    /*
+    The vertex each corner of a rectangle is, in a rectangle's vertex order:
+    bottom left, top left, top right, then bottom right.
+    */
+    public constant integer BOTTOM_LEFT_VERTEX = 0
+    public constant integer TOP_LEFT_VERTEX = 1
+    public constant integer TOP_RIGHT_VERTEX = 2
+    public constant integer BOTTOM_RIGHT_VERTEX = 3
+    public constant integer CORNER_COUNT = 4
+
+    // Where each channel of a Color is among a vertex's components.
+    public constant integer RED_COMPONENT = 0
+    public constant integer GREEN_COMPONENT = 1
+    public constant integer BLUE_COMPONENT = 2
+    public constant integer ALPHA_COMPONENT = 3
+
+    /*
+    This action sets the values from numbers: one per vertex for a Number
+    input, or the components of each vertex in turn for a vector or Color
+    input. The numbers are copied.
+    Attribute: Parameter values The numbers.
+    Attribute: Example
+
+    use Libraries.Containers.Number32BitArray
+    use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+    // Two Vector2 values, for a shape with two vertices.
+    Number32BitArray offsets
+    offsets:SetSize(4)
+    offsets:Set(0, 0.0)
+    offsets:Set(1, 1.0)
+    offsets:Set(2, 1.0)
+    offsets:Set(3, 0.0)
+    ShaderVertexValues values
+    values:SetNumbers(offsets)
+    */
+    action SetNumbers(Number32BitArray values)
+        components:SetSize(values:GetSize())
+        integer i = 0
+        repeat while i < values:GetSize()
+            components:Set(i, values:Get(i))
+            i = i + 1
+        end
+        valueType = types:NUMBER
+        packed = true
+    end
+
+    /*
+    This action sets the values from integers, one per vertex, for an
+    Integer or a Number input. The integers are copied.
+    Attribute: Parameter values The integers.
+    Attribute: Example
+
+    use Libraries.Containers.Integer32BitArray
+    use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+    Integer32BitArray steps
+    steps:SetSize(3)
+    steps:Set(0, 0)
+    steps:Set(1, 1)
+    steps:Set(2, 2)
+    ShaderVertexValues values
+    values:SetIntegers(steps)
+    */
+    action SetIntegers(Integer32BitArray values)
+        components:SetSize(values:GetSize())
+        integer i = 0
+        repeat while i < values:GetSize()
+            components:Set(i, values:Get(i))
+            i = i + 1
+        end
+        valueType = types:INTEGER
+        packed = false
+    end
+
+    /*
+    This action sets the values from one Vector2 for each vertex, for a
+    Vector2 input. The values are copied.
+    Attribute: Parameter values The values, in the shape's vertex order.
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Compute.Vector2
+    use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+    Array<Vector2> values
+    Vector2 first
+    values:Add(first)
+    ShaderVertexValues vertexValues
+    vertexValues:SetVector2s(values)
+    */
+    action SetVector2s(Array<Vector2> values)
+        integer size = types:ToShaderType(types:VECTOR2):GetSize()
+        components:SetSize(values:GetSize() * size)
+        integer i = 0
+        repeat while i < values:GetSize()
+            ShaderValue value
+            value:SetVector2(values:Get(i):GetX(), values:Get(i):GetY())
+            SetVertex(i, value, size)
+            i = i + 1
+        end
+        valueType = types:VECTOR2
+        packed = false
+    end
+
+    /*
+    This action sets the values from one Vector3 for each vertex, for a
+    Vector3 input. The values are copied.
+    Attribute: Parameter values The values, in the shape's vertex order.
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Compute.Vector3
+    use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+    Array<Vector3> values
+    Vector3 first
+    values:Add(first)
+    ShaderVertexValues vertexValues
+    vertexValues:SetVector3s(values)
+    */
+    action SetVector3s(Array<Vector3> values)
+        integer size = types:ToShaderType(types:VECTOR3):GetSize()
+        components:SetSize(values:GetSize() * size)
+        integer i = 0
+        repeat while i < values:GetSize()
+            ShaderValue value
+            value:SetVector3(values:Get(i):GetX(), values:Get(i):GetY(), values:Get(i):GetZ())
+            SetVertex(i, value, size)
+            i = i + 1
+        end
+        valueType = types:VECTOR3
+        packed = false
+    end
+
+    /*
+    This action sets the values from one Vector4 for each vertex, for a
+    Vector4 input. The values are copied.
+    Attribute: Parameter values The values, in the shape's vertex order.
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Compute.Vector4
+    use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+    Array<Vector4> values
+    Vector4 first
+    values:Add(first)
+    ShaderVertexValues vertexValues
+    vertexValues:SetVector4s(values)
+    */
+    action SetVector4s(Array<Vector4> values)
+        integer size = types:ToShaderType(types:VECTOR4):GetSize()
+        components:SetSize(values:GetSize() * size)
+        integer i = 0
+        repeat while i < values:GetSize()
+            ShaderValue value
+            value:SetVector4(values:Get(i):GetX(), values:Get(i):GetY(), values:Get(i):GetZ(), values:Get(i):GetW())
+            SetVertex(i, value, size)
+            i = i + 1
+        end
+        valueType = types:VECTOR4
+        packed = false
+    end
+
+    /*
+    This action sets the values from one Color for each vertex, for a
+    Color input. The values are copied.
+    Attribute: Parameter values The values, in the shape's vertex order.
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Game.Graphics.Color
+    use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+    Array<Color> values
+    Color first
+    values:Add(first)
+    ShaderVertexValues vertexValues
+    vertexValues:SetColors(values)
+    */
+    action SetColors(Array<Color> values)
+        integer size = types:ToShaderType(types:COLOR):GetSize()
+        components:SetSize(values:GetSize() * size)
+        integer i = 0
+        repeat while i < values:GetSize()
+            ShaderValue value
+            value:SetColor(values:Get(i))
+            SetVertex(i, value, size)
+            i = i + 1
+        end
+        valueType = types:COLOR
+        packed = false
+    end
+
+    /*
+    This action sets one value for each corner of a rectangle, which has
+    four vertices. The corners are given in the order Gradient uses, and
+    stored in the rectangle's vertex order. All four values must have the
+    same type.
+    Attribute: Parameter bottomLeft The bottom left corner's value.
+    Attribute: Parameter bottomRight The bottom right corner's value.
+    Attribute: Parameter topLeft The top left corner's value.
+    Attribute: Parameter topRight The top right corner's value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderValue
+    use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+    ShaderValue low
+    low:SetNumber(0)
+    ShaderValue high
+    high:SetNumber(1)
+    ShaderVertexValues values
+    values:SetCorners(low, low, high, high)
+    */
+    action SetCorners(ShaderValue bottomLeft, ShaderValue bottomRight, ShaderValue topLeft, ShaderValue topRight)
+        integer type = bottomLeft:GetType()
+        if bottomRight:GetType() not= type or topLeft:GetType() not= type or topRight:GetType() not= type
+            alert("The four corner values must have the same type, but they are " + types:GetName(type) + ", " + types:GetName(bottomRight:GetType()) + ", " + types:GetName(topLeft:GetType()) + " and " + types:GetName(topRight:GetType()) + ".")
+        end
+        integer size = types:ToShaderType(type):GetSize()
+        components:SetSize(size * CORNER_COUNT)
+        SetVertex(BOTTOM_LEFT_VERTEX, bottomLeft, size)
+        SetVertex(TOP_LEFT_VERTEX, topLeft, size)
+        SetVertex(TOP_RIGHT_VERTEX, topRight, size)
+        SetVertex(BOTTOM_RIGHT_VERTEX, bottomRight, size)
+        valueType = type
+        packed = false
+    end
+
+    /*
+    This action copies other values into these.
+    Attribute: Parameter other The values to copy.
+    Attribute: Example
+
+    use Libraries.Containers.Number32BitArray
+    use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+    Number32BitArray fades
+    fades:SetSize(4)
+    ShaderVertexValues values
+    values:SetNumbers(fades)
+    ShaderVertexValues copy
+    copy:CopyFrom(values)
+    */
+    action CopyFrom(ShaderVertexValues other)
+        Number32BitArray source = other:GetComponents()
+        components:SetSize(source:GetSize())
+        integer i = 0
+        repeat while i < source:GetSize()
+            components:Set(i, source:Get(i))
+            i = i + 1
+        end
+        valueType = other:GetValueType()
+        packed = other:IsPacked()
+    end
+
+    /*
+    This action returns the type the values were given as, a ShaderValueType
+    constant: NUMBER for SetNumbers, INTEGER for SetIntegers, the vector or
+    Color type for SetVector2s, SetVector3s, SetVector4s and SetColors, and
+    the corner values' type for SetCorners.
+    Attribute: Returns The type.
+    */
+    action GetValueType returns integer
+        return valueType
+    end
+
+    /*
+    This action says whether the values were given as numbers with
+    SetNumbers, so that a vector or Color input reads its components from
+    them in turn.
+    Attribute: Returns True for SetNumbers.
+    */
+    action IsPacked returns boolean
+        return packed
+    end
+
+    /*
+    This action returns the stored numbers, every component of every
+    vertex in turn. Change them only through the Set actions.
+    Attribute: Returns The numbers.
+    */
+    action GetComponents returns Number32BitArray
+        return components
+    end
+
+    /*
+    This action returns how many numbers are stored.
+    Attribute: Returns The count.
+    */
+    action GetComponentCount returns integer
+        return components:GetSize()
+    end
+
+    /*
+    This action says whether these values fit an input of a type: numbers
+    fit any type but Integer and Boolean, integers fit an Integer or a
+    Number, and vectors, Colors and corner values fit their own type
+    (integer corners also fit a Number).
+    Attribute: Parameter declaredType The input's type, a ShaderValueType constant.
+    Attribute: Returns True if they fit.
+    Attribute: Example
+
+    use Libraries.Containers.Integer32BitArray
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+    ShaderValueType types
+    Integer32BitArray steps
+    steps:SetSize(4)
+    ShaderVertexValues values
+    values:SetIntegers(steps)
+    output values:Fits(types:VECTOR2)     // false
+    */
+    action Fits(integer declaredType) returns boolean
+        if declaredType = types:BOOLEAN or declaredType = types:NONE
+            return false
+        end
+        if valueType = types:INTEGER
+            return declaredType = types:INTEGER or declaredType = types:NUMBER
+        end
+        if packed
+            return declaredType not= types:INTEGER
+        end
+        return valueType = declaredType
+    end
+
+    /*
+    This action returns how many vertices the values are for, read as an
+    input of a type: the count of numbers divided by the type's number of
+    components.
+    Attribute: Parameter declaredType The input's type, a ShaderValueType constant.
+    Attribute: Returns The number of vertices, or -1 if the numbers don't divide evenly.
+    Attribute: Example
+
+    use Libraries.Containers.Number32BitArray
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+    ShaderValueType types
+    Number32BitArray offsets
+    offsets:SetSize(6)
+    ShaderVertexValues values
+    values:SetNumbers(offsets)
+    output values:GetVertexCount(types:VECTOR2)     // 3
+    */
+    action GetVertexCount(integer declaredType) returns integer
+        integer size = types:ToShaderType(declaredType):GetSize()
+        if size <= 0 or components:GetSize() mod size not= 0
+            return -1
+        end
+        return components:GetSize() / size
+    end
+
+    /*
+    This action returns one component of one vertex's value, read as an
+    input of a type.
+    Attribute: Parameter declaredType The input's type, a ShaderValueType constant.
+    Attribute: Parameter vertex The vertex, from 0.
+    Attribute: Parameter component The component, from 0.
+    Attribute: Returns The component.
+    Attribute: Example
+
+    use Libraries.Containers.Number32BitArray
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+
+    ShaderValueType types
+    Number32BitArray offsets
+    offsets:SetSize(4)
+    offsets:Set(3, 7.5)
+    ShaderVertexValues values
+    values:SetNumbers(offsets)
+    output values:GetComponent(types:VECTOR2, 1, 1)     // 7.5, the second vertex's y
+    */
+    action GetComponent(integer declaredType, integer vertex, integer component) returns number
+        integer size = types:ToShaderType(declaredType):GetSize()
+        return components:Get(vertex * size + component)
+    end
+
+    private action SetVertex(integer vertex, ShaderValue value, integer size)
+        integer component = 0
+        repeat while component < size
+            components:Set(vertex * size + component, value:GetComponent(component))
+            component = component + 1
+        end
+    end
+end

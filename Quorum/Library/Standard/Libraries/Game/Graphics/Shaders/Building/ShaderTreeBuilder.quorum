@@ -12,6 +12,7 @@ use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplate
 use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplates
 use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
 use Libraries.Game.Graphics.Shaders.Definitions.InputKind
+use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
 use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
 use Libraries.Game.Graphics.Shaders.Tree.ShaderType
 use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
@@ -1067,11 +1068,98 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     end
 
     /*
-    This action reads an input the shader declared with AddInput. Integers
-    and Booleans read as their own type, and a Color reads as a Vector4.
+    This action reads an input the shader declared with AddInput or
+    AddVertexInput. Integers and Booleans read as their own type, and a
+    Color reads as a Vector4. In the fragment stage, a per-vertex Number,
+    vector or Color is blended between the triangle's vertices; a per-vertex
+    Integer can't be read there. In a geometry stage, a per-vertex input
+    reads the first corner's value: read the others with InputAtCorner.
     Attribute: Parameter inputName The input's name.
+    Attribute: Returns The value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderValueType types
+    ShaderDefinition shader
+    shader:SetName("Example")
+    shader:AddInput("strength", types:NUMBER)
+    shader:Fragment()
+    ShaderExpression strength = shader:Input("strength")
     */
     action Input(text inputName) returns ShaderExpression
+        InputDeclaration declaration = GetValueInput(inputName)
+        InputFrequency frequencies
+        if stage = stages:FRAGMENT and declaration:GetFrequency() = frequencies:VERTEX and declaration:GetValueType() = valueTypes:INTEGER
+            Fail(inputName + " is a per-vertex integer, which can't be blended. Read it in the vertex stage, or declare it as a number to blend it.")
+        end
+        return Reference(factory:ParameterRead(inputName, valueTypes:ToShaderType(declaration:GetValueType())))
+    end
+
+    /*
+    This action reads a per-vertex input at a corner of the geometry
+    stage's input triangle: the value the item set at that corner's vertex.
+    Attribute: Parameter inputName The input's name, declared with AddVertexInput.
+    Attribute: Parameter corner The corner, an Integer from 0 up to InputCount.
+    Attribute: Returns The value at that corner.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderValueType types
+    ShaderPrimitive primitives
+    ShaderDefinition shader
+    shader:SetName("Example")
+    shader:AddVertexInput("fade", types:NUMBER)
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression second = shader:InputAtCorner("fade", shader:Integer(1))
+    */
+    action InputAtCorner(text inputName, ShaderExpression corner) returns ShaderExpression
+        CheckGeometry("InputAtCorner", "reads a corner of the geometry stage's input triangle")
+        InputDeclaration declaration = GetValueInput(inputName)
+        InputFrequency frequencies
+        if declaration:GetFrequency() not= frequencies:VERTEX
+            Fail("the input " + inputName + " has one value for the whole item, the same at every corner: read it with Input. InputAtCorner reads inputs declared with AddVertexInput.")
+        end
+        ShaderNode read = factory:ParameterRead(inputName, valueTypes:ToShaderType(declaration:GetValueType()))
+        read:Add(TakeOfType(corner, types:Integer(), "InputAtCorner"))
+        return Reference(read)
+    end
+
+    /*
+    This action reads a per-vertex input at a corner of the geometry
+    stage's input triangle.
+    Attribute: Parameter inputName The input's name, declared with AddVertexInput.
+    Attribute: Parameter corner The corner, from 0 up to InputCount.
+    Attribute: Returns The value at that corner.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    ShaderValueType types
+    ShaderPrimitive primitives
+    ShaderDefinition shader
+    shader:SetName("Example")
+    shader:AddVertexInput("fade", types:NUMBER)
+    shader:SetGeometryOutput(primitives:TRIANGLE_STRIP, 3)
+    shader:Geometry()
+    ShaderExpression first = shader:InputAtCorner("fade", 0)
+    */
+    action InputAtCorner(text inputName, integer corner) returns ShaderExpression
+        return InputAtCorner(inputName, Integer(corner))
+    end
+
+    // The declaration of a value input, or a failure that says what the name is instead.
+    private action GetValueInput(text inputName) returns InputDeclaration
         InputDeclaration declaration = GetInput(inputName)
         if declaration = undefined
             Fail("there's no input named " + inputName + ". Declare it with AddInput first.")
@@ -1083,7 +1171,7 @@ class ShaderTreeBuilder is ShaderOperationBuilder
         if declaration:GetKind() not= kinds:VALUE
             Fail("the input " + inputName + " is a texture. Shaders read the item's own texture with ItemColor() or ItemTexture() so far.")
         end
-        return Reference(factory:ParameterRead(inputName, valueTypes:ToShaderType(declaration:GetValueType())))
+        return declaration
     end
 
     /*

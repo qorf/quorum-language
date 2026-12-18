@@ -622,10 +622,6 @@ VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
         
 DrawableShape shape = drawable:GetDrawableShape()
 
-        if not shape:IsRenderable()
-            return now
-        end
-        
 // TO-DO: Check if the Item has a specific pipeline it needs for rendering.
         ShaderProgram requestedProgram = drawable:GetShaderProgram()
 
@@ -634,7 +630,10 @@ DrawableShape shape = drawable:GetDrawableShape()
         end
         VulkanShaderProgram vulkanProgram = cast(VulkanShaderProgram, requestedProgram:GetShaderProgramStrategy())
         
-        // Made, or made again if it was made for another sample count.
+        // Made, or made again if it was made for another sample count. This
+        // comes before the shape is checked: a shape's vertices aren't
+        // written until its program's pipeline exists, and a shape loaded
+        // from points only learns its size when they are written.
         VulkanPipeline programPipeline = vulkanProgram:GetPipeline()
         if programPipeline = undefined
             vulkanProgram:CreatePipeline(renderPass)
@@ -642,9 +641,17 @@ DrawableShape shape = drawable:GetDrawableShape()
             vulkanProgram:CreatePipeline(renderPass)
         end
 
+        boolean updated = false
         if shape:NeedsUpdate()
             shape:UpdateVertices()
-        elseif shape:AreTextureVerticesValid() = false
+            updated = true
+        end
+
+        if not shape:IsRenderable()
+            return now
+        end
+
+        if not updated and shape:AreTextureVerticesValid() = false
             shape:UpdateTextureVertices()
         end
 

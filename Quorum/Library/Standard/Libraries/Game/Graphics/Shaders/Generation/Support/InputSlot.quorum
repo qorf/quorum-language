@@ -1,13 +1,16 @@
 package Libraries.Game.Graphics.Shaders.Generation.Support
 
 use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
 
 /*
 The InputSlot class records how one declared input reaches the shader on
-one backend. For 2D shaders, every object value is
-moved into the vertex data: it is written into every vertex of the item,
-read by the vertex stage as an attribute, and passed to the fragment stage
-as a flat varying.
+one backend. For 2D shaders, every value per item or per vertex is
+moved into the vertex data: a value per item is written into every vertex
+of the item, and a value per vertex into its own vertex. The vertex stage
+reads it as an attribute and passes it to the fragment stage, flat for a
+value per item, and blended between the vertices for a per-vertex Number,
+vector or Color.
 */
 class InputSlot
     InputDeclaration declaration = undefined
@@ -22,6 +25,9 @@ class InputSlot
     // The GLSL type the value is stored and passed as (a Color is a packed vec4).
     text storageType = "float"
     boolean packedColor = false
+
+    // Whether the fragment stage sees the value blended between the vertices, rather than flat.
+    boolean blended = false
 
     // Names in the generated code.
     text attributeName = ""
@@ -244,9 +250,45 @@ class InputSlot
     end
 
     /*
+    This action says whether the fragment stage sees the value blended
+    between the vertices of the triangle being drawn, as a per-vertex
+    Number, vector or Color is, rather than the same in every vertex.
+    Attribute: Returns True if it is blended.
+    */
+    action IsBlended returns boolean
+        return blended
+    end
+
+    /*
+    This action sets whether the fragment stage sees the value blended
+    between the vertices. VertexCopyPlanner sets it.
+    Attribute: Parameter value True to blend it.
+    */
+    action SetBlended(boolean value)
+        blended = value
+    end
+
+    /*
+    This action says whether the slot holds a per-vertex input, with its own
+    value in each vertex, rather than one value for the whole item.
+    Attribute: Returns True for a per-vertex input.
+    */
+    action IsPerVertex returns boolean
+        if declaration = undefined or IsProvidedValue()
+            return false
+        end
+        InputFrequency frequencies
+        return declaration:GetFrequency() = frequencies:VERTEX
+    end
+
+    /*
     This action describes the slot in words, for generation reports.
     */
     action Describe returns text
-        return GetName() + ": vertex data at word " + vertexOffset + ", " + wordCount + " word(s), stored as " + storageType + ", attribute " + attributeName + ", varying " + varyingName
+        text description = GetName() + ": vertex data at word " + vertexOffset + ", " + wordCount + " word(s), stored as " + storageType + ", attribute " + attributeName + ", varying " + varyingName
+        if blended
+            description = description + ", blended"
+        end
+        return description
     end
 end

@@ -5,14 +5,16 @@ use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
 use Libraries.Game.Graphics.Shaders.Tree.ShaderVisitor
 
 /*
-The ParameterReadNode class is a node of a shader tree, "Read Input". Reads a user input, by name.
+The ParameterReadNode class is a node of a shader tree, "Read Input". Reads a user input, by name. In a geometry stage, an optional child 0 names the corner of the input primitive to read a per-vertex input at; without it, the stage reads the first corner's value.
+
+Child 0, GetCorner: The corner, an Integer from 0, or undefined for the first corner. Optional.
 */
 class ParameterReadNode is ShaderNode
     text parameterName = ""
 
     on create
         SetName("Read Input")
-        SetDescription("Reads a user input, by name.")
+        SetDescription("Reads a user input, by name. In a geometry stage, an optional child 0 names the corner of the input primitive to read a per-vertex input at; without it, the stage reads the first corner's value.")
     end
 
     action AcceptShader(ShaderVisitor visitor)
@@ -32,6 +34,20 @@ class ParameterReadNode is ShaderNode
 
     action GetLabel returns text
         return GetName() + " " + parameterName
+    end
+
+    /*
+    This action returns child 0: the corner, an Integer from 0, or undefined for the first corner. Check HasCorner first.
+    */
+    action GetCorner returns ShaderNode
+        return GetShaderChild(0)
+    end
+
+    /*
+    This action says whether child 0 is there.
+    */
+    action HasCorner returns boolean
+        return GetSize() > 0
     end
 
     /*

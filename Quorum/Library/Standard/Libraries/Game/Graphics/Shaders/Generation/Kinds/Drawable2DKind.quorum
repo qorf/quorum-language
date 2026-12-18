@@ -36,7 +36,8 @@ puts a definition's statements into a whole shader tree, with what every
 - the vertex stage reads the corner's position, color and texture
   coordinates, and on Vulkan the texture's index;
 - each input in the layout is read from the vertex data and passed,
-  unchanged, to the fragment stage;
+  unchanged, to the fragment stage: flat for a value per item, and blended
+  between the vertices for a per-vertex Number, vector or Color;
 - the vertex stage runs the definition's vertex statements on a copy of
   the position, passes the standard values on, and transforms the position
   by the camera;
@@ -47,7 +48,8 @@ A definition with geometry statements also has a geometry stage, between
 the other two. Then the vertex stage passes the position before the camera
 instead of transforming it, and the geometry stage reads each corner's
 passed values, runs the definition's geometry statements, and transforms
-each vertex it emits by the camera. Its passes to the fragment stage are
+each vertex it emits by the camera. It reads a per-vertex input at each
+corner with InputAtCorner. Its passes to the fragment stage are
 named with g_ instead of v_. Each emitted vertex copies the passes the
 statements never set, such as the texture's index and the moved inputs,
 from an input corner. A definition without geometry statements is
@@ -124,11 +126,10 @@ class Drawable2DKind is ShaderKindTemplate
     end
 
     /*
-    This action checks that every value input changes per item, the only
-    frequency 2D shaders draw so far, and that a geometry stage has said
-    what it emits, and
-    that it can't emit more vertices in one run than it said, when that
-    can be counted (ShaderEmitCounter).
+    This action checks that every value input changes per item or per
+    vertex, the frequencies 2D shaders draw so far, and that a geometry
+    stage has said what it emits, and that it can't emit more vertices in
+    one run than it said, when that can be counted (ShaderEmitCounter).
     Attribute: Parameter definition The shader.
     */
     action Check(ShaderDefinition definition)
@@ -263,8 +264,9 @@ class Drawable2DKind is ShaderKindTemplate
 
     /*
     This action stops with a message if the definition has a value input
-    that 2D shaders can't draw yet: values per vertex, shared values and
-    global values are planned, but only values per item are drawn so far.
+    that 2D shaders can't draw yet: shared values and global values are
+    planned, but only values per item and per vertex are drawn so far. A
+    per-vertex Boolean is refused, since it can't be blended.
     Attribute: Parameter definition The shader.
     */
     private action CheckFrequencies(ShaderDefinition definition)
@@ -272,8 +274,38 @@ class Drawable2DKind is ShaderKindTemplate
         integer i = 0
         repeat while i < inputs:GetSize()
             InputDeclaration declared = inputs:Get(i)
-            if declared:GetKind() = inputKinds:VALUE and declared:GetFrequency() not= frequencies:OBJECT
-                alert("I can't generate the shader " + definition:GetName() + ": its input " + declared:GetName() + " has the " + frequencies:GetName(declared:GetFrequency()) + " frequency, but 2D shaders can only draw values that change per item so far.")
+            integer frequency = declared:GetFrequency()
+            if declared:GetKind() = inputKinds:VALUE
+                if frequency not= frequencies:OBJECT and frequency not= frequencies:VERTEX
+                    alert("I can't generate the shader " + definition:GetName() + ": its input " + declared:GetName() + " has the " + frequencies:GetName(frequency) + " frequency, but 2D shaders can only draw values that change per item or per vertex so far.")
+                elseif frequency = frequencies:VERTEX and declared:GetValueType() = valueTypes:BOOLEAN
+                    alert("I can't generate the shader " + definition:GetName() + ": its input " + declared:GetName() + " is a per-vertex Boolean, which can't be blended between vertices. Declare it as a Number to blend it, or as an Integer.")
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+    This action stops with a message if the fragment stage reads a
+    per-vertex value that isn't blended, a per-vertex Integer. The fragment
+    stage would see the value of one corner of the triangle, and which
+    corner that is differs between graphics systems.
+    Attribute: Parameter definition The shader.
+    Attribute: Parameter layout The layout, whose slots say which values are per vertex.
+    Attribute: Parameter statements The fragment stage's statements.
+    */
+    private action CheckFragmentReads(ShaderDefinition definition, InputLayout layout, BlockNode statements)
+        ShaderFeatureCollector reads
+        reads:Collect(statements)
+        Array<InputSlot> slots = layout:GetSlots()
+        integer i = 0
+        repeat while i < slots:GetSize()
+            InputSlot slot = slots:Get(i)
+            if slot:IsPerVertex() and not slot:IsBlended()
+                if reads:ReadsInput(slot:GetName()) or reads:CallsInRawCode(slot:GetAccessorName())
+                    alert("I can't generate the shader " + definition:GetName() + ": " + slot:GetName() + " is a per-vertex integer, which can't be blended. Read it in the vertex stage, or declare it as a number to blend it.")
+                end
             end
             i = i + 1
         end
@@ -291,6 +323,7 @@ class Drawable2DKind is ShaderKindTemplate
 
         boolean geometry = UsesGeometry(definition)
         BlockNode fragmentStatements = GetFragmentStatements(definition)
+        CheckFragmentReads(definition, layout, fragmentStatements)
         ShaderFeatureCollector raw
         raw:Collect(GetStatements(definition, stages:VERTEX))
         raw:Collect(fragmentStatements)
@@ -434,7 +467,7 @@ class Drawable2DKind is ShaderKindTemplate
         integer i = 0
         repeat while i < slots:GetSize()
             InputSlot slot = slots:Get(i)
-            passes:Add(cast(PassNode, factory:Pass(slot:GetVaryingName(), slot:GetVaryingName(), slot:GetVaryingLocation(), GetStorageType(slot), true, false)))
+            passes:Add(cast(PassNode, factory:Pass(slot:GetVaryingName(), slot:GetVaryingName(), slot:GetVaryingLocation(), GetStorageType(slot), not slot:IsBlended(), false)))
             i = i + 1
         end
         return passes

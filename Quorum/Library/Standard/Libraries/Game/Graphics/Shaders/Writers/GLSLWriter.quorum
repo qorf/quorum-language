@@ -774,7 +774,14 @@ class GLSLWriter is ShaderListener
             return now
         end
         InputSlot slot = GetSlot(node:GetParameterName())
-        text stored = GetStoredName(slot)
+        text stored = ""
+        if node:HasCorner()
+            // A geometry stage reading the value at a corner of its input primitive.
+            text corner = PopWithin(SELECTION)
+            stored = GetCornerPass(slot:GetVaryingName()):GetBindingName() + "[" + corner + "]"
+        else
+            stored = GetStoredName(slot)
+        end
         integer type = slot:GetDeclaration():GetValueType()
         if type = valueTypes:INTEGER
             Push("int(round(" + stored + "))", PRIMARY)

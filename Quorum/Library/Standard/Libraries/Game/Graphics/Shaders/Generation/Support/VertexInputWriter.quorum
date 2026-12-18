@@ -9,6 +9,7 @@ use Libraries.Game.Graphics.Shaders.ShaderDefinition
 use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
 use Libraries.Game.Graphics.Shaders.ShaderInputs
 use Libraries.Game.Graphics.Shaders.ShaderValue
+use Libraries.Game.Graphics.Shaders.ShaderVertexValues
 
 /*
 The VertexInputWriter class writes an item's input values into every
@@ -16,12 +17,20 @@ vertex of its shape, at the places the InputLayout gives. It checks the
 item's ShaderInputs against the shader first (once per change), so unknown
 names, wrong types and missing required inputs are reported when the item
 is drawn. Inputs the item doesn't set use their declared defaults.
+
+A per-vertex input's values go one into each vertex, in the shape's vertex
+order, and their count must match the shape's vertices. A per-vertex input
+the item doesn't set has its default in every vertex.
 */
 class VertexInputWriter
     /*
     This action writes an item's input values into each of its vertices,
     where the layout places them. Values the item doesn't set use the
-    declared defaults.
+    declared defaults. Per-vertex values go one into each vertex.
+    Attribute: Parameter definition The shader the item is drawn with.
+    Attribute: Parameter layout Where the shader reads each value.
+    Attribute: Parameter drawable The item.
+    Attribute: Parameter shape The item's shape, whose vertices are written.
     */
     action Write(ShaderDefinition definition, InputLayout layout, Drawable drawable, DrawableShape shape)
         ShaderInputs inputs = drawable:GetShaderInputsIfSet()
@@ -36,15 +45,23 @@ class VertexInputWriter
         repeat while i < slots:GetSize()
             InputSlot slot = slots:Get(i)
             ShaderValue value = undefined
-            if slot:IsProvidedValue()
+            ShaderVertexValues vertexValues = undefined
+            if inputs not= undefined and slot:IsPerVertex()
+                vertexValues = inputs:GetPerVertex(slot:GetName())
+            end
+            if vertexValues not= undefined
+                WritePerVertex(slot, vertexValues, shape)
+            elseif slot:IsProvidedValue()
                 value = GetProvidedValueData(slot, layout, drawable)
             elseif inputs not= undefined
                 value = inputs:Get(slot:GetName())
             end
-            if value = undefined
-                value = slot:GetDeclaration():GetDefaultValue()
+            if vertexValues = undefined
+                if value = undefined
+                    value = slot:GetDeclaration():GetDefaultValue()
+                end
+                WriteSlot(slot, value, shape)
             end
-            WriteSlot(slot, value, shape)
             i = i + 1
         end
     end
@@ -77,6 +94,36 @@ class VertexInputWriter
         end
     end
 
+    // Writes each vertex's own value, after checking there is one for each vertex.
+    private action WritePerVertex(InputSlot slot, ShaderVertexValues values, DrawableShape shape)
+        integer type = slot:GetDeclaration():GetValueType()
+        integer count = values:GetVertexCount(type)
+        integer vertices = shape:GetVertexCount()
+        if count not= vertices
+            alert(slot:GetName() + " has " + count + " values, but this shape has " + vertices + " vertices. Give one value for each vertex.")
+        end
+        integer vertexSize = shape:GetVertexSize()
+        integer vertex = 0
+        repeat while vertex < vertices
+            integer index = vertex * vertexSize + slot:GetVertexOffset()
+            if slot:IsPackedColor()
+                Color color
+                number red = values:GetComponent(type, vertex, values:RED_COMPONENT)
+                number green = values:GetComponent(type, vertex, values:GREEN_COMPONENT)
+                number blue = values:GetComponent(type, vertex, values:BLUE_COMPONENT)
+                number alpha = values:GetComponent(type, vertex, values:ALPHA_COMPONENT)
+                color:SetColor(red, green, blue, alpha)
+                shape:SetVertexData(index, color:EncodeColorAsNumber())
+            else
+                integer component = 0
+                repeat while component < slot:GetWordCount()
+                    shape:SetVertexData(index + component, values:GetComponent(type, vertex, component))
+                    component = component + 1
+                end
+            end
+            vertex = vertex + 1
+        end
+    end
 
     private action CheckNoRequiredInputs(ShaderDefinition definition)
         Array<InputDeclaration> declarations = definition:GetInputs()

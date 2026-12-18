@@ -52,6 +52,9 @@ class ShaderFeatureCollector is ShaderListener
     boolean samplesTextures = false
     // The passes a Set gives a value, such as a geometry stage's vertex color.
     HashTable<text, boolean> passesSet
+    // The inputs read by name, and the GLSL text of every Code statement.
+    HashTable<text, boolean> inputsRead
+    Array<text> rawGLSL
 
     /*
     This action adds what a tree, or a part of one, uses to what has been
@@ -154,6 +157,65 @@ class ShaderFeatureCollector is ShaderListener
     end
 
     /*
+    This action says whether the tree reads an input by name, as Input
+    does.
+    Attribute: Parameter inputName The input's name.
+    Attribute: Returns True if it is read.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderDefinition
+        use Libraries.Game.Graphics.Shaders.ShaderValueType
+        use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
+
+        ShaderValueType types
+        ShaderDefinition shader
+        shader:SetName("Fade")
+        shader:AddInput("fade", types:NUMBER)
+        shader:Fragment()
+        shader:OutputColor(shader:Vector(shader:Input("fade"), shader:Number(0), shader:Number(0), shader:Number(1)))
+        ShaderFeatureCollector collector
+        collector:Collect(shader:GetFragmentBlock())
+        output collector:ReadsInput("fade")     // true
+    */
+    action ReadsInput(text inputName) returns boolean
+        return inputsRead:HasKey(inputName)
+    end
+
+    /*
+    This action says whether code written in GLSL calls a function, such as
+    an input's accessor.
+    Attribute: Parameter functionName The function's name, without parentheses.
+    Attribute: Returns True if some GLSL code has the name followed by an opening parenthesis.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderDefinition
+        use Libraries.Game.Graphics.Shaders.ShaderValueType
+        use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
+
+        ShaderValueType types
+        ShaderDefinition shader
+        shader:SetName("Coded")
+        shader:AddInput("fade", types:NUMBER)
+        shader:Fragment()
+        shader:Code("outputColor = vec4(input_fade());")
+        ShaderFeatureCollector collector
+        collector:Collect(shader:GetFragmentBlock())
+        output collector:CallsInRawCode("input_fade")     // true
+    */
+    action CallsInRawCode(text functionName) returns boolean
+        integer i = 0
+        repeat while i < rawGLSL:GetSize()
+            if rawGLSL:Get(i):Contains(functionName + "(")
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    action ExitParameterRead(ParameterReadNode node)
+        inputsRead:Set(node:GetParameterName(), true)
+    end
+
+    /*
     This action says whether a Set gives a pass a value, as a geometry
     stage does with SetVertexColor before it emits a vertex.
     Attribute: Parameter passName The pass's name.
@@ -206,6 +268,7 @@ class ShaderFeatureCollector is ShaderListener
         if not node:HasWGSL()
             rawWithoutWGSL = true
         end
+        rawGLSL:Add(node:GetGlslCode())
         if node:GetGlslCode():Contains("provided_itemSize(")
             ShaderProvidedValue values
             providedValues:Set(values:ITEM_SIZE, true)

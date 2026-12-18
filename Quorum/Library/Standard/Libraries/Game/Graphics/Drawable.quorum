@@ -23,6 +23,8 @@ use Libraries.Data.Formats.JavaScriptObjectNotation
 use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
 use Libraries.Game.Graphics.Shaders.ShaderMapping
 use Libraries.Game.Graphics.Shaders.ShaderInputs
+use Libraries.Game.Graphics.Shaders.ShaderValue
+use Libraries.Game.Graphics.Shaders.ShaderVertexValues
 use Libraries.Game.Graphics.Shaders.Programs.GeneratedShaderProgram
 use Libraries.Game.Graphics.Shaders.Generation.ShaderInputsVertexUpdater
 use Libraries.Compute.Vector3
@@ -2002,6 +2004,373 @@ GameStateManager manager
     */
     action SetShaderInput(text name, Color value)
         GetShaderInputs():Set(name, value)
+    end
+
+    /*
+    This action sets a per-vertex input of the item's generated shader
+    from numbers, in the order of the shape's vertices. A Number input
+    takes one number for each vertex. A Vector2, Vector3, Vector4 or Color
+    input takes each vertex's components in turn: x and y of the first
+    vertex, then x and y of the second, and so on, with a Color's red,
+    green, blue and alpha. To give one vector or Color per vertex instead,
+    use SetShaderVertexVector2Inputs, SetShaderVertexVector3Inputs,
+    SetShaderVertexVector4Inputs or SetShaderVertexColorInputs. The numbers
+    are copied. If their count doesn't
+    match the shape's vertices, drawing the item reports it.
+    Attribute: Parameter name The input's name, as the shader declares it with AddVertexInput.
+    Attribute: Parameter values The numbers.
+    Attribute: Example
+
+    use Libraries.Containers.Number32BitArray
+    use Libraries.Game.Graphics.Drawable
+
+    Drawable triangle
+    triangle:LoadFilledTriangle(0, 0, 100, 0, 50, 100)
+    Number32BitArray fades
+    fades:SetSize(3)
+    fades:Set(0, 0.0)
+    fades:Set(1, 0.5)
+    fades:Set(2, 1.0)
+    triangle:SetShaderVertexInputs("fade", fades)
+    */
+    action SetShaderVertexInputs(text name, Number32BitArray values)
+        GetShaderInputs():SetPerVertex(name, values)
+    end
+
+    /*
+    This action sets a per-vertex Integer or Number input of the item's
+    generated shader from integers, one for each vertex, in the order of
+    the shape's vertices. The integers are copied.
+    Attribute: Parameter name The input's name, as the shader declares it with AddVertexInput.
+    Attribute: Parameter values The integers.
+    Attribute: Example
+
+    use Libraries.Containers.Integer32BitArray
+    use Libraries.Game.Graphics.Drawable
+
+    Drawable triangle
+    triangle:LoadFilledTriangle(0, 0, 100, 0, 50, 100)
+    Integer32BitArray lifts
+    lifts:SetSize(3)
+    lifts:Set(0, 0)
+    lifts:Set(1, 0)
+    lifts:Set(2, 2)
+    triangle:SetShaderVertexInputs("lift", lifts)
+    */
+    action SetShaderVertexInputs(text name, Integer32BitArray values)
+        GetShaderInputs():SetPerVertex(name, values)
+    end
+
+    /*
+    This action sets a per-vertex Vector2 input of the item's generated
+    shader, one Vector2 for each vertex, in the order of the shape's
+    vertices. The values are copied. If their count doesn't match the
+    shape's vertices, drawing the item reports it.
+    Attribute: Parameter name The input's name, as the shader declares it with AddVertexInput.
+    Attribute: Parameter values The values.
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Compute.Vector2
+    use Libraries.Game.Graphics.Drawable
+
+    Drawable triangle
+    triangle:LoadFilledTriangle(0, 0, 100, 0, 50, 100)
+    Array<Vector2> values
+    integer i = 0
+    repeat while i < 3
+        Vector2 value
+        values:Add(value)
+        i = i + 1
+    end
+    triangle:SetShaderVertexVector2Inputs("offset", values)
+    */
+    action SetShaderVertexVector2Inputs(text name, Array<Vector2> values)
+        GetShaderInputs():SetPerVertexVector2s(name, values)
+    end
+
+    /*
+    This action sets a per-vertex Vector3 input of the item's generated
+    shader, one Vector3 for each vertex, in the order of the shape's
+    vertices. The values are copied. If their count doesn't match the
+    shape's vertices, drawing the item reports it.
+    Attribute: Parameter name The input's name, as the shader declares it with AddVertexInput.
+    Attribute: Parameter values The values.
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Compute.Vector3
+    use Libraries.Game.Graphics.Drawable
+
+    Drawable triangle
+    triangle:LoadFilledTriangle(0, 0, 100, 0, 50, 100)
+    Array<Vector3> values
+    integer i = 0
+    repeat while i < 3
+        Vector3 value
+        values:Add(value)
+        i = i + 1
+    end
+    triangle:SetShaderVertexVector3Inputs("light", values)
+    */
+    action SetShaderVertexVector3Inputs(text name, Array<Vector3> values)
+        GetShaderInputs():SetPerVertexVector3s(name, values)
+    end
+
+    /*
+    This action sets a per-vertex Vector4 input of the item's generated
+    shader, one Vector4 for each vertex, in the order of the shape's
+    vertices. The values are copied. If their count doesn't match the
+    shape's vertices, drawing the item reports it.
+    Attribute: Parameter name The input's name, as the shader declares it with AddVertexInput.
+    Attribute: Parameter values The values.
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Compute.Vector4
+    use Libraries.Game.Graphics.Drawable
+
+    Drawable triangle
+    triangle:LoadFilledTriangle(0, 0, 100, 0, 50, 100)
+    Array<Vector4> values
+    integer i = 0
+    repeat while i < 3
+        Vector4 value
+        values:Add(value)
+        i = i + 1
+    end
+    triangle:SetShaderVertexVector4Inputs("weights", values)
+    */
+    action SetShaderVertexVector4Inputs(text name, Array<Vector4> values)
+        GetShaderInputs():SetPerVertexVector4s(name, values)
+    end
+
+    /*
+    This action sets a per-vertex Color input of the item's generated
+    shader, one Color for each vertex, in the order of the shape's
+    vertices. The values are copied. If their count doesn't match the
+    shape's vertices, drawing the item reports it.
+    Attribute: Parameter name The input's name, as the shader declares it with AddVertexInput.
+    Attribute: Parameter values The values.
+    Attribute: Example
+
+    use Libraries.Containers.Array
+    use Libraries.Game.Graphics.Color
+    use Libraries.Game.Graphics.Drawable
+
+    Drawable triangle
+    triangle:LoadFilledTriangle(0, 0, 100, 0, 50, 100)
+    Array<Color> values
+    integer i = 0
+    repeat while i < 3
+        Color value
+        values:Add(value)
+        i = i + 1
+    end
+    triangle:SetShaderVertexColorInputs("paint", values)
+    */
+    action SetShaderVertexColorInputs(text name, Array<Color> values)
+        GetShaderInputs():SetPerVertexColors(name, values)
+    end
+
+    /*
+    This action sets a per-vertex Number input of the item's generated
+    shader, one value for each corner of a rectangle, in the order Gradient
+    uses. The item's shape must have four vertices, as a rectangle does.
+    Attribute: Parameter name The input's name, as the shader declares it with AddVertexInput.
+    Attribute: Parameter bottomLeft The value at the bottom left corner.
+    Attribute: Parameter bottomRight The value at the bottom right corner.
+    Attribute: Parameter topLeft The value at the top left corner.
+    Attribute: Parameter topRight The value at the top right corner.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+
+    Drawable flag
+    flag:LoadFilledRectangle(200, 100)
+    flag:SetShaderCornerInputs("fade", 0.0, 0.0, 1.0, 1.0)
+    */
+    action SetShaderCornerInputs(text name, number bottomLeft, number bottomRight, number topLeft, number topRight)
+        ShaderValue first
+        first:SetNumber(bottomLeft)
+        ShaderValue second
+        second:SetNumber(bottomRight)
+        ShaderValue third
+        third:SetNumber(topLeft)
+        ShaderValue fourth
+        fourth:SetNumber(topRight)
+        SetShaderCorners(name, first, second, third, fourth)
+    end
+
+    /*
+    This action sets a per-vertex Integer or Number input of the item's generated
+    shader, one value for each corner of a rectangle, in the order Gradient
+    uses. The item's shape must have four vertices, as a rectangle does.
+    Attribute: Parameter name The input's name, as the shader declares it with AddVertexInput.
+    Attribute: Parameter bottomLeft The value at the bottom left corner.
+    Attribute: Parameter bottomRight The value at the bottom right corner.
+    Attribute: Parameter topLeft The value at the top left corner.
+    Attribute: Parameter topRight The value at the top right corner.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+
+    Drawable flag
+    flag:LoadFilledRectangle(200, 100)
+    flag:SetShaderCornerInputs("lift", 0, 0, 1, 1)
+    */
+    action SetShaderCornerInputs(text name, integer bottomLeft, integer bottomRight, integer topLeft, integer topRight)
+        ShaderValue first
+        first:SetInteger(bottomLeft)
+        ShaderValue second
+        second:SetInteger(bottomRight)
+        ShaderValue third
+        third:SetInteger(topLeft)
+        ShaderValue fourth
+        fourth:SetInteger(topRight)
+        SetShaderCorners(name, first, second, third, fourth)
+    end
+
+    /*
+    This action sets a per-vertex Vector2 input of the item's generated
+    shader, one value for each corner of a rectangle, in the order Gradient
+    uses. The item's shape must have four vertices, as a rectangle does.
+    Attribute: Parameter name The input's name, as the shader declares it with AddVertexInput.
+    Attribute: Parameter bottomLeft The value at the bottom left corner.
+    Attribute: Parameter bottomRight The value at the bottom right corner.
+    Attribute: Parameter topLeft The value at the top left corner.
+    Attribute: Parameter topRight The value at the top right corner.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Compute.Vector2
+
+    Drawable flag
+    flag:LoadFilledRectangle(200, 100)
+    Vector2 still
+    Vector2 moving
+    moving:SetY(10)
+    flag:SetShaderCornerInputs("offset", still, still, moving, moving)
+    */
+    action SetShaderCornerInputs(text name, Vector2 bottomLeft, Vector2 bottomRight, Vector2 topLeft, Vector2 topRight)
+        ShaderValue first
+        first:SetVector2(bottomLeft:GetX(), bottomLeft:GetY())
+        ShaderValue second
+        second:SetVector2(bottomRight:GetX(), bottomRight:GetY())
+        ShaderValue third
+        third:SetVector2(topLeft:GetX(), topLeft:GetY())
+        ShaderValue fourth
+        fourth:SetVector2(topRight:GetX(), topRight:GetY())
+        SetShaderCorners(name, first, second, third, fourth)
+    end
+
+    /*
+    This action sets a per-vertex Vector3 input of the item's generated
+    shader, one value for each corner of a rectangle, in the order Gradient
+    uses. The item's shape must have four vertices, as a rectangle does.
+    Attribute: Parameter name The input's name, as the shader declares it with AddVertexInput.
+    Attribute: Parameter bottomLeft The value at the bottom left corner.
+    Attribute: Parameter bottomRight The value at the bottom right corner.
+    Attribute: Parameter topLeft The value at the top left corner.
+    Attribute: Parameter topRight The value at the top right corner.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Compute.Vector3
+
+    Drawable flag
+    flag:LoadFilledRectangle(200, 100)
+    Vector3 low
+    Vector3 high
+    high:SetX(1)
+    high:SetY(1)
+    high:SetZ(1)
+    flag:SetShaderCornerInputs("light", low, low, high, high)
+    */
+    action SetShaderCornerInputs(text name, Vector3 bottomLeft, Vector3 bottomRight, Vector3 topLeft, Vector3 topRight)
+        ShaderValue first
+        first:SetVector3(bottomLeft:GetX(), bottomLeft:GetY(), bottomLeft:GetZ())
+        ShaderValue second
+        second:SetVector3(bottomRight:GetX(), bottomRight:GetY(), bottomRight:GetZ())
+        ShaderValue third
+        third:SetVector3(topLeft:GetX(), topLeft:GetY(), topLeft:GetZ())
+        ShaderValue fourth
+        fourth:SetVector3(topRight:GetX(), topRight:GetY(), topRight:GetZ())
+        SetShaderCorners(name, first, second, third, fourth)
+    end
+
+    /*
+    This action sets a per-vertex Vector4 input of the item's generated
+    shader, one value for each corner of a rectangle, in the order Gradient
+    uses. The item's shape must have four vertices, as a rectangle does.
+    Attribute: Parameter name The input's name, as the shader declares it with AddVertexInput.
+    Attribute: Parameter bottomLeft The value at the bottom left corner.
+    Attribute: Parameter bottomRight The value at the bottom right corner.
+    Attribute: Parameter topLeft The value at the top left corner.
+    Attribute: Parameter topRight The value at the top right corner.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Compute.Vector4
+
+    Drawable flag
+    flag:LoadFilledRectangle(200, 100)
+    Vector4 low
+    Vector4 high
+    high:SetW(1)
+    flag:SetShaderCornerInputs("weights", low, low, high, high)
+    */
+    action SetShaderCornerInputs(text name, Vector4 bottomLeft, Vector4 bottomRight, Vector4 topLeft, Vector4 topRight)
+        ShaderValue first
+        first:SetVector4(bottomLeft:GetX(), bottomLeft:GetY(), bottomLeft:GetZ(), bottomLeft:GetW())
+        ShaderValue second
+        second:SetVector4(bottomRight:GetX(), bottomRight:GetY(), bottomRight:GetZ(), bottomRight:GetW())
+        ShaderValue third
+        third:SetVector4(topLeft:GetX(), topLeft:GetY(), topLeft:GetZ(), topLeft:GetW())
+        ShaderValue fourth
+        fourth:SetVector4(topRight:GetX(), topRight:GetY(), topRight:GetZ(), topRight:GetW())
+        SetShaderCorners(name, first, second, third, fourth)
+    end
+
+    /*
+    This action sets a per-vertex Color input of the item's generated
+    shader, one value for each corner of a rectangle, in the order Gradient
+    uses. The item's shape must have four vertices, as a rectangle does.
+    Attribute: Parameter name The input's name, as the shader declares it with AddVertexInput.
+    Attribute: Parameter bottomLeft The value at the bottom left corner.
+    Attribute: Parameter bottomRight The value at the bottom right corner.
+    Attribute: Parameter topLeft The value at the top left corner.
+    Attribute: Parameter topRight The value at the top right corner.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Color
+
+    Drawable flag
+    flag:LoadFilledRectangle(200, 100)
+    Color red
+    red:SetColor(1, 0, 0, 1)
+    Color blue
+    blue:SetColor(0, 0, 1, 1)
+    flag:SetShaderCornerInputs("glow", red, red, blue, blue)
+    */
+    action SetShaderCornerInputs(text name, Color bottomLeft, Color bottomRight, Color topLeft, Color topRight)
+        ShaderValue first
+        first:SetColor(bottomLeft)
+        ShaderValue second
+        second:SetColor(bottomRight)
+        ShaderValue third
+        third:SetColor(topLeft)
+        ShaderValue fourth
+        fourth:SetColor(topRight)
+        SetShaderCorners(name, first, second, third, fourth)
+    end
+
+    // Stores four corner values as the item's per-vertex values for an input.
+    private action SetShaderCorners(text name, ShaderValue bottomLeft, ShaderValue bottomRight, ShaderValue topLeft, ShaderValue topRight)
+        ShaderVertexValues values
+        values:SetCorners(bottomLeft, bottomRight, topLeft, topRight)
+        GetShaderInputs():SetPerVertex(name, values)
     end
 
     /*

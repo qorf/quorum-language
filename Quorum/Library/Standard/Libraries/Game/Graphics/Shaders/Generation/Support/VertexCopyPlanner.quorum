@@ -14,7 +14,9 @@ still share one batch.
 
 Each value goes after the vertex's standard words (position, color, texture
 coordinates and, on Vulkan, the texture index) and after the values placed
-before it. Storage: numbers, integers and booleans take one 32-bit number;
+before it. A per-vertex value takes the same room as a value per item; the
+item writes each vertex's own value into it, and the fragment stage sees
+it blended between the vertices, except for an Integer. Storage: numbers, integers and booleans take one 32-bit number;
 vectors take one number per component; a Color is packed into one 32-bit
 word as four bytes, like the vertex color. On Vulkan, each value also gets
 the next vertex input location and the next location for its pass to the
@@ -92,6 +94,8 @@ class VertexCopyPlanner
     */
     action Add(InputLayout layout, InputDeclaration declaration) returns InputSlot
         InputSlot slot = PlanValue(declaration)
+        // Integers can't be blended: the fragment stage would see a mix of two whole numbers.
+        slot:SetBlended(slot:IsPerVertex() and declaration:GetValueType() not= types:INTEGER)
         slot:SetAttributeName(layout:INPUT_ATTRIBUTE_PREFIX + declaration:GetName())
         slot:SetVaryingName(layout:INPUT_PASS_PREFIX + declaration:GetName())
         slot:SetAccessorName(layout:INPUT_ACCESSOR_PREFIX + declaration:GetName())
