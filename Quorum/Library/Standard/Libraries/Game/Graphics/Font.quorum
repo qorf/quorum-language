@@ -7,6 +7,9 @@ use Libraries.Containers.Number64BitArray
 use Libraries.Game.GameStateManager
 use Libraries.Game.Graphics.Glyph
 use Libraries.Game.Graphics.ShapedText
+use Libraries.Game.Graphics.ShapedGlyph
+use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+use Libraries.Game.Graphics.Fonts.TextRun
 use Libraries.Game.Graphics.Color
 use Libraries.System.Properties
 use Libraries.Containers.Iterator
@@ -628,6 +631,134 @@ Attribute: Example
     end
 
     /*
+    This action shapes part of a text, using the text around it as context,
+    so letters at the part's edges take the forms their neighbors give them.
+    The glyphs' character positions count from the start of the whole text.
+
+    Attribute: Parameter value The whole text.
+    Attribute: Parameter start Where the part to shape starts.
+    Attribute: Parameter length How many characters to shape.
+    Attribute: Parameter direction ShapedText's GUESS_DIRECTION, LEFT_TO_RIGHT or RIGHT_TO_LEFT.
+    Attribute: Parameter language A language tag such as "ar" or "hi", or "" to guess from the text.
+    Attribute: Parameter features Font features separated by commas, such as "-liga,-calt", or "" for the font's defaults.
+    Attribute: Returns The glyphs for the part, left to right, with where each one goes.
+    Attribute: Example
+
+        use Libraries.Game.Graphics.Font
+        use Libraries.Game.Graphics.ShapedText
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Font font
+                font:LoadFont("Arial")
+                ShapedText shaped
+                shaped = font:Shape("Hello world", 6, 5, shaped:GUESS_DIRECTION, "", "")
+                output "world shapes into " + shaped:GetSize() + " glyphs"
+            end
+        end
+    */
+    action Shape(text value, integer start, integer length, integer direction, text language, text features) returns ShapedText
+        FontManager manager = gameStateManager:GetFontManager()
+        return manager:Shape(me, value, start, length, direction, language, features)
+    end
+
+    /*
+    This action returns true if this font can shape text, with Shape and
+    GetGlyphByNumber. Fonts loaded with FreeType, the usual way, can.
+
+    Attribute: Returns True if the font can shape text.
+    Attribute: Example
+
+        use Libraries.Game.Graphics.Font
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Font font
+                font:LoadFont("Arial")
+                output "This font can shape text: " + font:CanShape()
+            end
+        end
+    */
+    action CanShape returns boolean
+        FontManager manager = gameStateManager:GetFontManager()
+        return manager:CanShape(me)
+    end
+
+    /*
+    This action returns true if Label and GetCharacterPositions shape the
+    parts of a text that need it with this font: the font can shape, and it
+    isn't turned to an angle. Turned text is drawn one glyph per character.
+
+    Attribute: Returns True if text in this font is shaped where it needs to be.
+    Attribute: Example
+
+        use Libraries.Game.Graphics.Font
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Font font
+                font:LoadFont("Arial")
+                font:SetAngle(90)
+                output "Turned text is shaped: " + font:ShapesWhenDrawing()
+            end
+        end
+    */
+    action ShapesWhenDrawing returns boolean
+        return angle = 0 and CanShape()
+    end
+
+    /*
+    This action shapes part of a text the way Label draws it: the direction
+    and language are guessed from the text, and the font's own features are
+    used. The text around the part is context, so letters at the part's
+    edges take the forms their neighbors give them. The glyphs' character
+    positions count from the start of the whole text.
+
+    Attribute: Parameter value The whole text.
+    Attribute: Parameter start Where the part to shape starts.
+    Attribute: Parameter length How many characters to shape.
+    Attribute: Returns The glyphs for the part, left to right, with where each one goes.
+    Attribute: Example
+
+        use Libraries.Game.Graphics.Font
+        use Libraries.Game.Graphics.ShapedText
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Font font
+                font:LoadFont("Arial")
+                ShapedText shaped = font:ShapeRun("Hello world", 6, 5)
+                output "world shapes into " + shaped:GetSize() + " glyphs"
+            end
+        end
+    */
+    action ShapeRun(text value, integer start, integer length) returns ShapedText
+        // Read for its direction constant.
+        ShapedText directions
+        return Shape(value, start, length, directions:GUESS_DIRECTION, "", "")
+    end
+
+    /*
     This action returns a glyph by this font's number for it, from a
     ShapedGlyph. Fonts number their glyphs in their own way, so use a number
     only with the font that shaped it.
@@ -663,12 +794,20 @@ Attribute: Example
 
     /*
     This action returns where each character of a text starts, in pixels
-    from the start of the text, as this font draws it on one line. The
-    array has one more number than the text has characters: the last one
-    is where the text ends, which is its width. A caret before character i
-    goes at the number at i, and the characters from i up to j take the
-    number at j minus the number at i. Each character is measured by the
-    advance of the glyph GetGlyph gives for it.
+    from the start of the text, as a Label draws it with this font on one
+    line. The array has one more number than the text has characters: the
+    last one is where the text ends, which is its width. The characters
+    from i up to j take the number at j minus the number at i.
+
+    Parts of the text in writing systems that need shaping, such as Arabic,
+    Hebrew, Devanagari and Thai, are measured as Shape gives them, the way
+    a Label draws them. When shaping joins several characters into one
+    glyph or a cluster of glyphs, such as a letter and its marks, the first
+    character takes the cluster's whole width and the others take none, so
+    the numbers always go up. Other text is measured one glyph at a time,
+    by the advance of the glyph GetGlyph gives for each character. A font
+    that can't shape, or that is turned to an angle, measures everything
+    one glyph at a time.
 
     Attribute: Parameter value The text to measure.
     Attribute: Returns Where each character starts, then where the text ends.
@@ -692,30 +831,141 @@ Attribute: Example
         end
     */
     action GetCharacterPositions(text value) returns Number64BitArray
+        if value = undefined or not ShapesWhenDrawing()
+            return GetUnshapedCharacterPositions(value)
+        end
+        FontManager manager = gameStateManager:GetFontManager()
+        WritingSystemFinder finder = manager:GetWritingSystemFinder()
+        if not finder:NeedsShaping(value)
+            return GetUnshapedCharacterPositions(value)
+        end
+
+        // The width of each character, by its position in the text.
+        Number64BitArray widths
+        widths:SetSize(value:GetSize())
+        Array<TextRun> runs = finder:SplitIntoRuns(value)
+        integer runIndex = 0
+        repeat while runIndex < runs:GetSize()
+            TextRun run = runs:Get(runIndex)
+            if run:GetScript() = finder:NEEDS_NO_SHAPING
+                StoreGlyphWidths(value, run:GetStart(), run:GetEnd(), widths)
+            else
+                StoreShapedClusterWidths(value, run:GetStart(), run:GetEnd(), widths)
+            end
+            runIndex = runIndex + 1
+        end
+        return ConvertWidthsToPositions(widths)
+    end
+
+    /*
+    This action returns where each character of a text starts as this font
+    draws it one glyph per character, with GetGlyph: the way TextField and
+    TextBox draw text, which don't shape it yet. It is otherwise like
+    GetCharacterPositions.
+
+    Attribute: Parameter value The text to measure.
+    Attribute: Returns Where each character starts, then where the text ends.
+    Attribute: Example
+
+        use Libraries.Game.Graphics.Font
+        use Libraries.Containers.Number64BitArray
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Font font
+                font:LoadFont("Arial")
+                Number64BitArray positions = font:GetUnshapedCharacterPositions("Hello")
+                output "The second l starts at " + positions:Get(3) + " pixels"
+            end
+        end
+    */
+    action GetUnshapedCharacterPositions(text value) returns Number64BitArray
         /*
             A Number64BitArray keeps plain numbers, so measuring a line makes
             one array instead of an object for every character.
         */
-        Number64BitArray positions
-        if value = undefined
-            positions:SetSize(1)
-            positions:Set(0, 0)
-            return positions
+        Number64BitArray widths
+        if value not= undefined
+            widths:SetSize(value:GetSize())
+            StoreGlyphWidths(value, 0, value:GetSize(), widths)
         end
-        positions:SetSize(value:GetSize() + 1)
+        return ConvertWidthsToPositions(widths)
+    end
+
+    /*
+        Adds up the widths of a text's characters into where each character
+        starts: the first starts at 0, and each one after it where the one
+        before it ends. One more number follows: where the text ends.
+
+        Attribute: Parameter widths The width of each character, by its position in the text.
+        Attribute: Returns Where each character starts, then where the text ends.
+    */
+    private action ConvertWidthsToPositions(Number64BitArray widths) returns Number64BitArray
+        Number64BitArray positions
+        positions:SetSize(widths:GetSize() + 1)
         number x = 0
         positions:Set(0, x)
-        FontManager manager = gameStateManager:GetFontManager()
         integer index = 0
-        repeat while index < value:GetSize()
-            Glyph glyph = manager:GetGlyph(me, value:GetCharacter(index))
-            if glyph not= undefined
-                x = x + glyph:horizontalAdvance
-            end
+        repeat while index < widths:GetSize()
+            x = x + widths:Get(index)
             positions:Set(index + 1, x)
             index = index + 1
         end
         return positions
+    end
+
+    /*
+        Stores the advance of each character's glyph, from GetGlyph, as the
+        character's width.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter start The position of the first character to measure.
+        Attribute: Parameter finish The position just after the last character to measure.
+        Attribute: Parameter widths Where each character's width is stored, by its position in the text.
+    */
+    private action StoreGlyphWidths(text value, integer start, integer finish, Number64BitArray widths)
+        FontManager manager = gameStateManager:GetFontManager()
+        integer index = start
+        repeat while index < finish
+            number width = 0
+            Glyph glyph = manager:GetGlyph(me, value:GetCharacter(index))
+            if glyph not= undefined
+                width = glyph:horizontalAdvance
+            end
+            widths:Set(index, width)
+            index = index + 1
+        end
+    end
+
+    /*
+        Shapes the characters from start up to finish and stores the width
+        of each cluster of glyphs as the width of the cluster's first
+        character. The other characters of a cluster get a width of 0.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter start The position of the first character to shape.
+        Attribute: Parameter finish The position just after the last character to shape.
+        Attribute: Parameter widths Where each character's width is stored, by its position in the text.
+    */
+    private action StoreShapedClusterWidths(text value, integer start, integer finish, Number64BitArray widths)
+        integer index = start
+        repeat while index < finish
+            widths:Set(index, 0)
+            index = index + 1
+        end
+        ShapedText shaped = ShapeRun(value, start, finish - start)
+        integer glyphIndex = 0
+        repeat while glyphIndex < shaped:GetSize()
+            ShapedGlyph glyph = shaped:GetGlyph(glyphIndex)
+            integer character = glyph:GetCharacterIndex()
+            widths:Set(character, widths:Get(character) + glyph:GetHorizontalAdvance())
+            glyphIndex = glyphIndex + 1
+        end
     end
 
     /*

@@ -59,6 +59,18 @@ class Color is ColorGroup
     private number blue = 0 
     private number alpha = 0
 
+    /*
+        How many times GetContrastingShade halves the range of mixes it
+        searches, which finds the mix to within one part in a billion.
+    */
+    constant integer SHADE_SEARCH_STEPS = 30
+
+    /*
+        Where in its range of mixes GetContrastingShade tries next: the
+        middle, so each step halves the range.
+    */
+    constant number SHADE_SEARCH_SPLIT = 0.5
+
     BitwiseOperations ops
     NumberUtilities utility
 
@@ -584,6 +596,77 @@ SetColor(sourceColor:GetRed(), sourceColor:GetGreen(), sourceColor:GetBlue(), so
         end
         return false
      end
+
+    /*
+        This action returns a shade of this color with at least the given
+        W3C contrast against it: the color mixed toward white or black,
+        whichever contrasts more with it (see IsBestContrastWhite), by the
+        smallest amount that reaches the contrast. If even white or black
+        doesn't reach it, that end is returned. The shade keeps this
+        color's alpha. Charts draw their patterns in such a shade (see
+        PatternOptionConstants:PATTERN_CONTRAST_RATIO),
+        so a pattern can be seen on its bar without competing with the
+        bar's text, which is drawn in white or black.
+
+        Attribute: Parameter ratio The contrast to reach, from 1 to 21.
+        Attribute: Returns The shade, a new color.
+
+        Attribute: Example
+        use Libraries.Game.Graphics.Color
+        Color color
+        Color blue = color:CustomColor(59.0/255.0, 62.0/255.0, 172.0/255.0, 1)
+        Color shade = blue:GetContrastingShade(3)
+        output blue:CalculateContrast(shade)
+    */
+    action GetContrastingShade(number ratio) returns Color
+        number grayLevel = 0
+        if IsBestContrastWhite()
+            grayLevel = 1
+        end
+        Color shade
+        if ratio <= 1
+            // Every color has a contrast of 1 with itself.
+            shade:SetColor(GetRed(), GetGreen(), GetBlue(), GetAlpha())
+            return shade
+        end
+        shade:SetColor(grayLevel, grayLevel, grayLevel, GetAlpha())
+        if CalculateContrast(shade) < ratio
+            return shade
+        end
+        /*
+            The contrast grows as the mix moves toward the end, so the
+            smallest mix that reaches the ratio is found by halving the
+            range: low never reaches it, high always does.
+        */
+        number low = 0
+        number high = 1
+        integer step = 0
+        repeat while step < SHADE_SEARCH_STEPS
+            number middle = low + (high - low) * SHADE_SEARCH_SPLIT
+            SetToMixWithGray(shade, grayLevel, middle)
+            if CalculateContrast(shade) >= ratio
+                high = middle
+            else
+                low = middle
+            end
+            step = step + 1
+        end
+        SetToMixWithGray(shade, grayLevel, high)
+        return shade
+    end
+
+    /*
+        Sets a color to this color mixed toward a gray level.
+
+        Attribute: Parameter result The color to set.
+        Attribute: Parameter grayLevel The gray level mixed toward: 0 for
+        black, 1 for white.
+        Attribute: Parameter amount How far to mix, from 0 (this color) to
+        1 (the gray level).
+    */
+    private action SetToMixWithGray(Color result, number grayLevel, number amount)
+        result:SetColor(GetRed() + (grayLevel - GetRed()) * amount, GetGreen() + (grayLevel - GetGreen()) * amount, GetBlue() + (grayLevel - GetBlue()) * amount, GetAlpha())
+    end
      
 /*
         This action calculates the perceptual contrast, based on version 2.1 of the 

@@ -55,6 +55,92 @@ on create
 UseDefaultResources2D(true)
     end
     
+    /*
+        Returns the control a drawable is drawn for, looking in order at:
+        the drawable's shader data, the drawable itself, and, if the
+        drawable is a view, the item the view belongs to.
+
+        Attribute: Parameter drawable The drawable.
+        Attribute: Returns The control, or undefined if the drawable has none.
+    */
+    action FindControlFor(Drawable drawable) returns Control
+        if drawable:GetShaderData() is Control
+            Control fromData = cast(Control, drawable:GetShaderData())
+            return fromData
+        elseif drawable is Control
+            Control itself = cast(Control, cast(Object, drawable))
+            return itself
+        elseif drawable is View2D
+            View2D view = cast(View2D, cast(Object, drawable))
+            Item2D item = view:GetItem()
+            if item is Control
+                Control owner = cast(Control, item)
+                return owner
+            end
+        end
+        return undefined
+    end
+
+    /*
+        Returns true if a drawable is a toggle's view and the toggle is on,
+        so it is drawn as selected.
+
+        Attribute: Parameter drawable The drawable.
+        Attribute: Returns True if the drawable is a toggle view that is on.
+    */
+    action IsToggledOn(Drawable drawable) returns boolean
+        if drawable is ToggleView
+            ToggleView toggle = cast(ToggleView, cast(Object, drawable))
+            return toggle:GetToggleState()
+        end
+        return false
+    end
+
+    /*
+        Returns the background color this mapping draws a drawable in. A
+        drawable with layout properties as its shader data uses their
+        background color. Otherwise the color comes from its control's
+        state, in this order: pressed (mouse down), selected (unfocused
+        selection first, while the control isn't showing focus), under
+        the mouse, focused, and then the control's own background color.
+
+        Attribute: Parameter drawable The drawable.
+        Attribute: Returns The background color, or undefined if there is
+        none and the drawable is drawn in its own color.
+    */
+    action GetStateBackgroundColor(Drawable drawable) returns ColorGroup
+        if drawable:GetShaderData() is LayoutProperties
+            LayoutProperties properties = cast(LayoutProperties, drawable:GetShaderData())
+            return properties:GetBackgroundColor()
+        end
+        Control control = FindControlFor(drawable)
+        if control = undefined
+            return undefined
+        end
+        ColorGroup background = undefined
+        if control:IsRenderingMouseDown()
+            background = control:GetMouseDownColor()
+        end
+        if background = undefined and (control:IsRenderingSelection() or IsToggledOn(drawable))
+            if control:IsRenderingFocus() = false
+                background = control:GetUnfocusedSelectionColor()
+            end
+            if background = undefined
+                background = control:GetSelectionColor()
+            end
+        end
+        if background = undefined and control:IsRenderingMouseOver()
+            background = control:GetMouseOverColor()
+        end
+        if background = undefined and control:IsFocused()
+            background = control:GetFocusColor()
+        end
+        if background = undefined
+            background = control:GetBackgroundColor()
+        end
+        return background
+    end
+
     // Returns the size of each vertex in the DrawableShape (which stores values as 32 bit integers).
 action GetVertexSize returns integer
         return antiAliasIndex + 1
@@ -180,25 +266,9 @@ action SetVertexData(ShaderProgram program, Drawable drawable, DrawableShape sha
             if properties:GetBorderColor() not= undefined
                 borderColor = properties:GetBorderColor():GetBottomLeft()
             end
-            backgroundColor = properties:GetBackgroundColor()
         else
-            Control control = undefined
-
-            if drawable:GetShaderData() is Control
-                control = cast(Control, drawable:GetShaderData())
-            elseif drawable is Control
-                control = cast(Control, cast(Object, drawable))
-            elseif drawable is View2D
-                View2D view = cast(View2D, cast(Object, drawable))
-                Item2D item = view:GetItem()
-                if item is Control
-                    control = cast(Control, item)
-                end
-                if view is ToggleView
-                    ToggleView toggle = cast(ToggleView, view)
-                    selected = toggle:GetToggleState()
-                end
-            end
+            Control control = FindControlFor(drawable)
+            selected = IsToggledOn(drawable)
 
             if control not= undefined
                 borderThickness = (1.0 / height) * (control:GetBorderThickness() * control:GetInterfaceScale())
@@ -290,49 +360,21 @@ end
                 We check a hierarchy of potential events, falling through to the next case if the event
                 wasn't fulfilled or if there was no color assigned to that event.
                 */
-                if control:IsRenderingMouseDown()
-                    backgroundColor = control:GetMouseDownColor()
-                end
-
                 if control:IsRenderingSelection() or selected
                     if control:IsRenderingFocus() = false
-                        if backgroundColor = undefined
-                            backgroundColor = control:GetUnfocusedSelectionColor()
-                        end
-                        if borderColor = undefined
-                            borderColor = control:GetUnfocusedSelectionBorderColor()
-                        end
-                    end
-
-                    if backgroundColor = undefined
-                        backgroundColor = control:GetSelectionColor()
+                        borderColor = control:GetUnfocusedSelectionBorderColor()
                     end
                     if borderColor = undefined
                         borderColor = control:GetSelectionBorderColor()
                     end
                 end
 
-if control:IsRenderingMouseOver()
-                    if backgroundColor = undefined
-backgroundColor = control:GetMouseOverColor()
-                    end
-                    if borderColor = undefined
-borderColor = control:GetMouseOverBorderColor()
-                    end
+                if control:IsRenderingMouseOver() and borderColor = undefined
+                    borderColor = control:GetMouseOverBorderColor()
                 end
 
-                if control:IsFocused()
-                    if backgroundColor = undefined
-                        backgroundColor = control:GetFocusColor()
-                    end
-
-                    if borderColor = undefined
-                        borderColor = control:GetFocusBorderColor()
-                    end
-                end
-
-                if backgroundColor = undefined
-                    backgroundColor = control:GetBackgroundColor()
+                if control:IsFocused() and borderColor = undefined
+                    borderColor = control:GetFocusBorderColor()
                 end
 
                 // Get the border color, as well.
@@ -342,6 +384,8 @@ borderColor = control:GetMouseOverBorderColor()
             end
         end
 
+        // The background follows the control's state (see GetStateBackgroundColor).
+        backgroundColor = GetStateBackgroundColor(drawable)
         if backgroundColor not= undefined
             drawable:GetDrawableShape():SetColor(backgroundColor)
         end

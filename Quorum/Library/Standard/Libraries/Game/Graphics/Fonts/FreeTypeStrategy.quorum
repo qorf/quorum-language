@@ -660,10 +660,36 @@ initialized = true
     Attribute: Returns The shaped text.
     */
     action Shape(text value, integer direction, text language, text features) returns ShapedText
-        return ShapeNative(value, direction, language, features)
+        return ShapeNative(value, 0, value:GetSize(), direction, language, features)
     end
 
-    private system action ShapeNative(text value, integer direction, text language, text features) returns ShapedText
+    /*
+    This action shapes part of a text with HarfBuzz, using the text around
+    it as context. The glyphs' character positions count from the start of
+    the whole text.
+
+    Attribute: Parameter value The whole text.
+    Attribute: Parameter start Where the part to shape starts.
+    Attribute: Parameter length How many characters to shape.
+    Attribute: Parameter direction ShapedText's GUESS_DIRECTION, LEFT_TO_RIGHT or RIGHT_TO_LEFT.
+    Attribute: Parameter language A language tag such as "ar" or "hi", or "" to guess from the text.
+    Attribute: Parameter features Font features such as "-liga,-calt", or "" for the font's defaults.
+    Attribute: Returns The shaped part.
+    */
+    action Shape(text value, integer start, integer length, integer direction, text language, text features) returns ShapedText
+        return ShapeNative(value, start, length, direction, language, features)
+    end
+
+    /*
+    This action returns true: FreeType fonts shape text with HarfBuzz.
+
+    Attribute: Returns True.
+    */
+    action CanShape returns boolean
+        return true
+    end
+
+    private system action ShapeNative(text value, integer start, integer length, integer direction, text language, text features) returns ShapedText
 
     /*
     This action returns a glyph by the font's number for it, from a

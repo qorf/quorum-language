@@ -253,7 +253,7 @@ class TextField is Control, MouseListener, MouseMovementListener, FocusListener
     */
     action GetCharacterWidths returns Number32BitArray
         Number32BitArray array
-        Number64BitArray positions = GetFont():GetCharacterPositions(GetText())
+        Number64BitArray positions = GetFont():GetUnshapedCharacterPositions(GetText())
         array:SetSize(positions:GetSize() - 1)
         integer index = 0
         repeat while index < array:GetSize()
@@ -269,7 +269,7 @@ class TextField is Control, MouseListener, MouseMovementListener, FocusListener
     */
     action GetCharacterXPositions returns Number32BitArray
         Number32BitArray array
-        Number64BitArray positions = GetFont():GetCharacterPositions(GetText())
+        Number64BitArray positions = GetFont():GetUnshapedCharacterPositions(GetText())
         array:SetSize(positions:GetSize() - 1)
         integer index = 0
         repeat while index < array:GetSize()
@@ -538,7 +538,7 @@ GameStateManager manager
             return caretX
         end
 
-        Number64BitArray positions = font:GetCharacterPositions(textValue)
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(textValue)
         number x = horizontalOffset + PositionAt(positions, caretCharacter)
 
         caret:SetPosition(x + leftCharacterPadding, cast(integer, GetBottomPadding() * GetInterfaceScale() + 0.5))
@@ -546,8 +546,9 @@ GameStateManager manager
     end
 
     /*
-    Returns where a character starts, from Font:GetCharacterPositions. An
-    index past the end of the text gives the end of the text.
+    Returns where a character starts, from
+    Font:GetUnshapedCharacterPositions. An index past the end of the text
+    gives the end of the text.
     */
     private action PositionAt(Number64BitArray positions, integer index) returns number
         if index >= positions:GetSize()
@@ -757,7 +758,7 @@ GameStateManager manager
         end
 
         number singleCharacterAdvance = GetFont():GetGlyph("W"):horizontalAdvance
-        Number64BitArray positions = font:GetCharacterPositions(textValue)
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(textValue)
         number x = PositionAt(positions, character)
         // The entire advance of the text, to prevent offsetting too far.
         number totalX = positions:Get(positions:GetSize() - 1)
@@ -1332,7 +1333,7 @@ TextChangeEvent changeEvent
 
         position = position - leftCharacterPadding - horizontalOffset
 
-        Number64BitArray positions = font:GetCharacterPositions(lineText)
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(lineText)
         integer counter = 0
         repeat while counter < size
             if positions:Get(counter + 1) > position
@@ -2490,7 +2491,7 @@ TextChangeEvent changeEvent
             else
                 // The highlight starts where the styled text starts, and is
                 // as wide as the styled text.
-                Number64BitArray positions = font:GetCharacterPositions(textValue)
+                Number64BitArray positions = font:GetUnshapedCharacterPositions(textValue)
                 number x = leftCharacterPadding + PositionAt(positions, styleStart)
                 number width = PositionAt(positions, styleEnd) - PositionAt(positions, styleStart)
 

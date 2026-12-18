@@ -175,6 +175,30 @@ class PortableDocumentConstants
     public constant text OPERATOR_LINE_WIDTH = "w"
 
     /*
+        Sets how stroked lines join at corners, from one of the LINE_JOIN
+        values (ISO 32000-1, 8.4.3.4).
+    */
+    public constant text OPERATOR_LINE_JOIN = "j"
+
+    /*
+        The line join styles OPERATOR_LINE_JOIN takes (ISO 32000-1,
+        8.4.3.4, Table 55): mitered corners, the default; round corners,
+        which keep a stroke an even width all the way around a corner; and
+        beveled corners, cut off square.
+    */
+    public constant integer LINE_JOIN_MITER = 0
+    public constant integer LINE_JOIN_ROUND = 1
+    public constant integer LINE_JOIN_BEVEL = 2
+
+    /*
+        A stroke is centered on the path it follows, so half its width
+        falls on each side. A stroke that reaches a distance past a path,
+        such as an outline around letters, is this many times that
+        distance wide.
+    */
+    public constant number STROKE_WIDTH_PER_REACH = 2
+
+    /*
         Sets the dash pattern for stroking: an array of dash and gap
         lengths and a phase; an empty array means solid lines
         (ISO 32000-1, 8.4.4).
@@ -201,10 +225,27 @@ class PortableDocumentConstants
     public constant text OPERATOR_TEXT_FONT = "Tf"
 
     /*
-        Sets the text rendering mode, such as 0 to fill the glyphs or 3
-        to draw them invisibly (ISO 32000-1, 9.3.6).
+        Sets the text rendering mode, one of the TEXT_RENDER values, such
+        as TEXT_RENDER_FILL or TEXT_RENDER_INVISIBLE (ISO 32000-1, 9.3.6).
     */
     public constant text OPERATOR_TEXT_RENDERING_MODE = "Tr"
+
+    /*
+        The text rendering modes OPERATOR_TEXT_RENDERING_MODE takes
+        (ISO 32000-1, 9.3.6, Table 106): fill the glyphs, the default;
+        stroke their outlines; fill and stroke them; neither, so the text
+        is kept to be read but not drawn; the first three again, each also
+        adding the glyphs to the clipping path; and only add them to the
+        clipping path.
+    */
+    public constant integer TEXT_RENDER_FILL = 0
+    public constant integer TEXT_RENDER_STROKE = 1
+    public constant integer TEXT_RENDER_FILL_STROKE = 2
+    public constant integer TEXT_RENDER_INVISIBLE = 3
+    public constant integer TEXT_RENDER_FILL_CLIP = 4
+    public constant integer TEXT_RENDER_STROKE_CLIP = 5
+    public constant integer TEXT_RENDER_FILL_STROKE_CLIP = 6
+    public constant integer TEXT_RENDER_CLIP = 7
 
     /*
         Sets the horizontal scaling of glyphs, as a percent of their
@@ -429,6 +470,18 @@ class PortableDocumentConstants
         and black, each 0 to 1 (ISO 32000-1, 8.6.8).
     */
     public constant text OPERATOR_STROKE_COLOR_CMYK = "K"
+
+    /*
+        Sets the fill color space, such as /Pattern, from its name or
+        array (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_FILL_COLOR_SPACE = "cs"
+
+    /*
+        Sets the stroke color space, such as /Pattern, from its name or
+        array (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_STROKE_COLOR_SPACE = "CS"
 
     /*
         Sets the fill color in the current fill color space, from as many
@@ -792,6 +845,14 @@ class PortableDocumentConstants
         (ISO 32000-1, 7.8.3).
     */
     public constant text KEY_EXTERNAL_OBJECTS = "XObject"
+
+    /*
+        The key in a resource dictionary for the patterns, by the names
+        content streams use with scn (ISO 32000-1, 7.8.3). It is also the
+        Type of a pattern and the name of the Pattern color space
+        (ISO 32000-1, 8.7.3.1 and 8.6.6.2).
+    */
+    public constant text KEY_PATTERN = "Pattern"
 
     /*
         The key for a form XObject's matrix, which maps form space to

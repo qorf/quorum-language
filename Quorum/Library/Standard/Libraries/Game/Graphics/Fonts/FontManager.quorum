@@ -12,6 +12,7 @@ use Libraries.System.File
 use Libraries.System.Properties
 use Libraries.Containers.Iterator
 use Libraries.Game.Graphics.Fonts.FontFamily
+use Libraries.Game.Graphics.Fonts.WritingSystemFinder
 
 class FontManager 
     HashTable<text, FontFamily> families
@@ -51,6 +52,21 @@ class FontManager
     public constant text BORDERLESS_TAG = "BORDERLESS"
 
     /*
+        How far, in pixels, a bordered glyph's distance field reaches past
+        the letter's edge: FreeType's "spread" setting. Bordered fonts (see
+        Label:SetFontOutlineThickness) are drawn from signed distance field
+        glyphs, where each pixel holds how far it is from the letter's
+        edge, so a shader can draw the letter and an outline around it at
+        any width up to the spread. 32 is the largest FreeType allows (its
+        default is 8), so an outline can be as wide as a chart label's
+        clear area (PatternOptionConstants:LABEL_CLEAR_AREA_WIDTH). The
+        natives set FreeType to this value (SDF_SPREAD in FreeTypeStrategy.c
+        and FreeTypeStrategy.cpp), and the bordered font shaders turn the
+        field's values back into pixels with it, so the two must match.
+    */
+    public constant number DISTANCE_FIELD_SPREAD = 32
+
+    /*
         Where a font's style sits in its identifier, which Font builds as
         prefix, name, size, angle, border and style, joined by
         FONT_DELIMITER. The style picks a face of a TrueType collection.
@@ -87,6 +103,9 @@ class FontManager
     */
     Array<File> fontFileList
     boolean hasIndexedFontFiles = false
+
+    // Which characters need shaping, made the first time a font asks.
+    WritingSystemFinder writingSystemFinder = undefined
 
     /*
         The extensions of the font files FindFontFile finds, most preferred
@@ -150,6 +169,54 @@ availableWebFonts:Add("FiraSans-BoldItalic")
     action Shape(Font font, text value, integer direction, text language, text features) returns ShapedText
         FontStrategy strategy = GetFontStrategy(font:GetIdentifier())
         return strategy:Shape(value, direction, language, features)
+    end
+
+    /*
+        Shapes part of a text with a font's strategy, using the text around
+        it as context. The glyphs' character positions count from the start
+        of the whole text.
+
+        Attribute: Parameter font The font to shape with.
+        Attribute: Parameter value The whole text.
+        Attribute: Parameter start Where the part to shape starts.
+        Attribute: Parameter length How many characters to shape.
+        Attribute: Parameter direction ShapedText's GUESS_DIRECTION, LEFT_TO_RIGHT or RIGHT_TO_LEFT.
+        Attribute: Parameter language A language tag such as "ar" or "hi", or "" to guess from the text.
+        Attribute: Parameter features Font features such as "-liga,-calt", or "" for the font's defaults.
+        Attribute: Returns The glyphs for the part, left to right, with where each one goes.
+    */
+    action Shape(Font font, text value, integer start, integer length, integer direction, text language, text features) returns ShapedText
+        FontStrategy strategy = GetFontStrategy(font:GetIdentifier())
+        return strategy:Shape(value, start, length, direction, language, features)
+    end
+
+    /*
+        Returns true if a font is loaded and its strategy can shape text.
+
+        Attribute: Parameter font The font to ask about.
+        Attribute: Returns True if the font can shape text.
+    */
+    action CanShape(Font font) returns boolean
+        if not font:IsLoaded()
+            return false
+        end
+        FontStrategy strategy = GetFontStrategy(font:GetIdentifier())
+        return strategy:CanShape()
+    end
+
+    /*
+        Returns the WritingSystemFinder that tells which characters need
+        shaping, made the first time it is asked for and shared by every
+        font.
+
+        Attribute: Returns The shared WritingSystemFinder.
+    */
+    action GetWritingSystemFinder returns WritingSystemFinder
+        if writingSystemFinder = undefined
+            WritingSystemFinder finder
+            writingSystemFinder = finder
+        end
+        return writingSystemFinder
     end
 
     action GetGlyphByNumber(Font font, integer glyphNumber) returns Glyph

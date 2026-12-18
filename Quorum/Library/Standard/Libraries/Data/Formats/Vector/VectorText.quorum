@@ -44,6 +44,10 @@ class VectorText is VectorItem
     number fitWidth = 0
     number fitHeight = 0
     VectorText matched = undefined
+    number outlineRed = 0
+    number outlineGreen = 0
+    number outlineBlue = 0
+    number outlineWidth = 0
 
     on create
         SetFill(0, 0, 0)
@@ -56,6 +60,26 @@ class VectorText is VectorItem
     */
     action Paint(VectorPainter painter)
         painter:PaintText(me)
+    end
+
+    /*
+        Tells a painter about this text's outline by calling its
+        PaintTextOutline action.
+
+        Attribute: Parameter painter The painter.
+    */
+    action PaintOutline(VectorPainter painter)
+        painter:PaintTextOutline(me)
+    end
+
+    /*
+        Returns true if the text has an outline (see SetOutline) and isn't
+        hidden, as hidden text and its outline aren't drawn.
+
+        Attribute: Returns Whether the text's outline is drawn.
+    */
+    action HasVisibleOutline returns boolean
+        return HasOutline() and not hidden
     end
 
     /*
@@ -243,6 +267,77 @@ class VectorText is VectorItem
     */
     action SetHidden(boolean value)
         hidden = value
+    end
+
+    /*
+        Gives the text an outline: a band of a color around each letter,
+        drawn under the letters, as wide as the width on every side. A chart
+        gives a label over a pattern one in the color under it, so the
+        pattern's marks stay clear of the letters. The outline is only seen;
+        it isn't read.
+
+        Attribute: Parameter red The red part, from 0 to 1.
+        Attribute: Parameter green The green part, from 0 to 1.
+        Attribute: Parameter blue The blue part, from 0 to 1.
+        Attribute: Parameter width How far the outline reaches past the letters, in the drawing's units, or 0 for none.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText label
+        label:SetValue("Apples")
+        label:SetOutline(0.2, 0.4, 0.8, 10)
+    */
+    action SetOutline(number red, number green, number blue, number width)
+        outlineRed = red
+        outlineGreen = green
+        outlineBlue = blue
+        outlineWidth = width
+    end
+
+    /*
+        Returns true if the text has an outline (see SetOutline).
+
+        Attribute: Returns Whether the outline's width is more than 0.
+    */
+    action HasOutline returns boolean
+        return outlineWidth > 0
+    end
+
+    /*
+        Returns the red part of the outline's color.
+
+        Attribute: Returns The red part, from 0 to 1.
+    */
+    action GetOutlineRed returns number
+        return outlineRed
+    end
+
+    /*
+        Returns the green part of the outline's color.
+
+        Attribute: Returns The green part, from 0 to 1.
+    */
+    action GetOutlineGreen returns number
+        return outlineGreen
+    end
+
+    /*
+        Returns the blue part of the outline's color.
+
+        Attribute: Returns The blue part, from 0 to 1.
+    */
+    action GetOutlineBlue returns number
+        return outlineBlue
+    end
+
+    /*
+        Returns how far the outline reaches past the letters.
+
+        Attribute: Returns The width in the drawing's units, or 0 for none.
+    */
+    action GetOutlineWidth returns number
+        return outlineWidth
     end
 
     /*

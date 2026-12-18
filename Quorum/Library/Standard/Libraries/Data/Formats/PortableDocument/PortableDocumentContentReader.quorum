@@ -944,6 +944,23 @@ class PortableDocumentContentReader
             Number64BitArray color = ColorOf(operations)
             if color not= undefined
                 state:SetFill(color:Get(RED), color:Get(GREEN), color:Get(BLUE))
+            elseif operator = pdf:OPERATOR_FILL_COLOR_EXTENDED and operations:GetOperandCount() > 0 and operations:GetLastOperand():IsName()
+                /*
+                    A pattern's name: the fill is that pattern
+                    (ISO 32000-1, 8.6.6.2).
+                */
+                state:SetFillPattern(true)
+            end
+        elseif operator = pdf:OPERATOR_FILL_COLOR_SPACE
+            /*
+                A new color space starts at its first color, black for the
+                device spaces; in the Pattern space there is no pattern yet
+                (ISO 32000-1, 8.6.8).
+            */
+            if operations:GetOperandCount() > 0 and IsPatternSpace(operations:GetLastOperand())
+                state:SetFillPattern(true)
+            else
+                state:SetFillBlack()
             end
         elseif operator = pdf:OPERATOR_STROKE_COLOR_RGB or operator = pdf:OPERATOR_STROKE_COLOR_GRAY or operator = pdf:OPERATOR_STROKE_COLOR_CMYK or operator = pdf:OPERATOR_STROKE_COLOR or operator = pdf:OPERATOR_STROKE_COLOR_EXTENDED
             Number64BitArray color = ColorOf(operations)
@@ -1046,7 +1063,11 @@ class PortableDocumentContentReader
             path:Close()
         end
         if not path:IsEmpty()
-            if fill
+            /*
+                A pattern's tiles aren't read, so a shape filled with a
+                pattern is kept unfilled rather than in the last color.
+            */
+            if fill and not state:IsFillPattern()
                 Color color = state:GetFill()
                 path:SetFill(color:GetRed(), color:GetGreen(), color:GetBlue())
             end
@@ -1063,16 +1084,47 @@ class PortableDocumentContentReader
                 end
                 path:SetDashes(scaled)
             end
-            drawn:Add(path)
-            drawnIdentifiers:Add(CurrentPageIdentifier())
+            if path:IsFilled() or path:IsStroked()
+                drawn:Add(path)
+                drawnIdentifiers:Add(CurrentPageIdentifier())
+            end
         end
         path = undefined
     end
 
     /*
+        Whether a color space, as cs or CS gives it, is the Pattern space:
+        its name, or a resource name for an array that starts with it, as
+        an uncolored pattern's [/Pattern /DeviceRGB] does
+        (ISO 32000-1, 8.6.6.2).
+
+        Attribute: Parameter space The operand: a name.
+        Attribute: Returns True for the Pattern space.
+    */
+    private action IsPatternSpace(PortableDocumentValue space) returns boolean
+        if space = undefined or not space:IsName()
+            return false
+        end
+        if space:GetNameText() = pdf:KEY_PATTERN
+            return true
+        end
+        PortableDocumentValue named = reader:Resolve(FindResource(pdf:KEY_COLOR_SPACE, space:GetNameText()))
+        if named = undefined or not named:IsArray() or named:GetItemCount() = 0
+            return false
+        end
+        PortableDocumentValue family = reader:Resolve(named:GetItem(0))
+        return family not= undefined and family:IsName() and family:GetNameText() = pdf:KEY_PATTERN
+    end
+
+    /*
         Keeps text where it starts on the page, raised by the text rise, its
         size and its turn: a positive angle turns clockwise, as VectorText
-        has it. Text that is only white space is not kept.
+        has it. Text that is only white space is not kept. Text whose
+        rendering mode doesn't fill its glyphs is kept unfilled, and text
+        whose mode strokes them gets an outline in the stroke color,
+        reaching half the line width past the letters, as a stroke does
+        (ISO 32000-1, 9.3.6). A chart label's clear area is written as
+        stroked text, so it reads back as an outline, not as a second label.
 
         Attribute: Parameter value The text shown.
         Attribute: Parameter start The text matrix where the text starts.
@@ -1099,6 +1151,13 @@ class PortableDocumentContentReader
         item:SetHidden(state:IsTextHidden())
         Color color = state:GetFill()
         item:SetFill(color:GetRed(), color:GetGreen(), color:GetBlue())
+        if not state:IsTextHidden() and not state:IsTextFilled()
+            item:RemoveFill()
+        end
+        if state:IsTextStroked()
+            Color stroke = state:GetStroke()
+            item:SetOutline(stroke:GetRed(), stroke:GetGreen(), stroke:GetBlue(), state:GetLineWidth() * state:GetScale() / pdf:STROKE_WIDTH_PER_REACH)
+        end
         drawn:Add(item)
         drawnIdentifiers:Add(CurrentPageIdentifier())
     end

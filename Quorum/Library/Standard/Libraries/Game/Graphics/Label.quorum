@@ -10,6 +10,12 @@ use Libraries.Game.GameStateManager
 use Libraries.Interface.Accessibility
 use Libraries.Interface.Views.ControlShaderView
 use Libraries.Interface.Events.FocusEvent
+use Libraries.Containers.Number64BitArray
+use Libraries.Game.Graphics.ShapedText
+use Libraries.Game.Graphics.ShapedGlyph
+use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+use Libraries.Game.Graphics.Fonts.TextRun
+use Libraries.Game.Graphics.PlacedWord
 
 /*
 The Label class is used to draw text on the screen using a Font that is loaded
@@ -80,6 +86,26 @@ class Label is Control
     
     // A box used to indicate focus, if this Label is made focusable.
     Control focusBox = undefined
+
+    /*
+        The runs of the paragraph being laid out, when part of it needs
+        shaping, each with its shaped glyphs, or none for a run drawn one
+        glyph per character.
+    */
+    Array<TextRun> paragraphRuns
+
+    /*
+        The words placed so far on the line being laid out, when part of
+        its paragraph needs shaping.
+    */
+    Array<PlacedWord> lineWords
+
+    /*
+        The drawables of the line being laid out, left to right, and the
+        indices of those that are spaces.
+    */
+    Array<Drawable> currentLineGlyphs
+    Array<integer> currentLineSpaceIndices
 
     // The focus bar beside a focused label, in points.
     constant number FOCUS_BAR_WIDTH = 3
@@ -764,7 +790,6 @@ class Label is Control
             number x = 0
             number y = 0
 
-            Drawable drawable = undefined
             Glyph glyph = undefined
 
             boolean endsWithSpace = false
@@ -800,8 +825,7 @@ class Label is Control
             // Used to adjust final positions to respect text alignment.
             Array<Array<GlyphDrawable>> finalLineGlyphs
             Array<Array<integer>> finalLineSpaceIndices
-            Array<Drawable> currentLineGlyphs
-            Array<integer> currentLineSpaceIndices
+            StartNewLine()
 
             number originX = x + horizontalMargins
             number originY = y - verticalMargins
@@ -818,8 +842,8 @@ class Label is Control
             // Index of a glyph within the current word.
             integer glyphIndex = 0
             text currentWord = ""
-            integer currentWordLength = 0
-            integer currentLineLength = 0
+            number currentWordLength = 0
+            number currentLineLength = 0
 
             number maxLineWidth = 0
             number startingOriginY = originY
@@ -842,11 +866,29 @@ class Label is Control
 
             ColorGroup outlineColor = GetFontOutlineColor()
 
+            WritingSystemFinder finder = manager:GetFontManager():GetWritingSystemFinder()
+            boolean shapesWhenDrawing = font:ShapesWhenDrawing()
+
             repeat lines:GetSize() times
-                words = Split(lines:Get(lineIndex), " ")
+                text paragraph = lines:Get(lineIndex)
+                words = Split(paragraph, " ")
                 wordsIndex = 0
                 lineGlyphIndex = 0
                 currentLineLength = 0
+
+                /*
+                    A paragraph with parts that need shaping is measured with
+                    GetCharacterPositions and drawn run by run. Any other is
+                    drawn one glyph per character.
+                */
+                boolean shapeParagraph = shapesWhenDrawing and finder:NeedsShaping(paragraph)
+                Number64BitArray paragraphPositions = undefined
+                if shapeParagraph
+                    paragraphPositions = font:GetCharacterPositions(paragraph)
+                    SplitAndShapeRuns(font, finder, paragraph)
+                end
+                // Where the current word starts in the paragraph.
+                integer wordStart = 0
 
                 repeat words:GetSize() times
                     currentWord = words:Get(wordsIndex)
@@ -861,11 +903,20 @@ class Label is Control
                         hasSpace = true
                     end
 
-                    repeat currentWord:GetSize() times
-                        glyph = font:GetGlyph(currentWord:GetCharacter(glyphIndex))
-                        glyphs:Set(glyphIndex, glyph)
-                        currentWordLength = currentWordLength + glyph:horizontalAdvance
-                        glyphIndex = glyphIndex + 1
+                    integer wordEnd = wordStart + currentWord:GetSize()
+                    if wordEnd > paragraph:GetSize()
+                        wordEnd = paragraph:GetSize()
+                    end
+
+                    if shapeParagraph
+                        currentWordLength = paragraphPositions:Get(wordEnd) - paragraphPositions:Get(wordStart)
+                    else
+                        repeat currentWord:GetSize() times
+                            glyph = font:GetGlyph(currentWord:GetCharacter(glyphIndex))
+                            glyphs:Set(glyphIndex, glyph)
+                            currentWordLength = currentWordLength + glyph:horizontalAdvance
+                            glyphIndex = glyphIndex + 1
+                        end
                     end
 
                     if wordsIndex > 0 and availableWidth > 0 and currentLineLength + currentWordLength > availableWidth
@@ -877,72 +928,53 @@ class Label is Control
                         y = originY - font:GetLineHeight()
                         originY = y
                         lineCount = lineCount + 1
-                        
-lineGlyphIndex = 0
-                        finalLineGlyphs:Add(currentLineGlyphs)
-                        finalLineSpaceIndices:Add(currentLineSpaceIndices)
-                        Array<Drawable> newLineGlyphs
-                        currentLineGlyphs = newLineGlyphs
-                        Array<integer> newLineSpaceIndices
-                        currentLineSpaceIndices = newLineSpaceIndices
+                        lineGlyphIndex = 0
+                        FinishLine(finalLineGlyphs, finalLineSpaceIndices)
                     end
                     
-                    if hasSpace
-                        currentLineSpaceIndices:Add(lineGlyphIndex + currentWord:GetSize() - 1)
-                    end
+                    if shapeParagraph
+                        number wordX = x
+                        integer firstDrawable = currentLineGlyphs:GetSize()
+                        x = PlaceWordGlyphs(font, paragraph, wordStart, wordEnd, x, y - maxDescent, fontColor, isBordered, outlineThickness, outlineColor)
+                        lineGlyphIndex = currentLineGlyphs:GetSize()
+                        RecordPlacedWord(firstDrawable, lineGlyphIndex - firstDrawable, wordX, x - wordX, finder:IsRightToLeft(finder:GetRunScript(paragraph, wordStart)))
+                    else
+                        if hasSpace
+                            currentLineSpaceIndices:Add(lineGlyphIndex + currentWord:GetSize() - 1)
+                        end
 
-                    glyphIndex = 0
-                    repeat currentWord:GetSize() times
-                        glyph = glyphs:Get(glyphIndex)
-                        drawable = undefined
-                        if glyph:texture not= undefined
-                            GlyphDrawable newDrawable = GetDrawable()
-                            newDrawable:SetName("Glyph")
-
-                            if isBordered
-                                newDrawable:LoadBorderedGlyph(glyph, outlineThickness, outlineColor)
+                        glyphIndex = 0
+                        repeat currentWord:GetSize() times
+                            glyph = glyphs:Get(glyphIndex)
+                            GlyphDrawable placed = PlaceGlyph(glyph, x, y - maxDescent, glyph:horizontalAdvance, fontColor, isBordered, outlineThickness, outlineColor)
+                            if glyph:texture not= undefined
+                                currentLineGlyphs:Add(placed)
                             else
-                                newDrawable:LoadGlyph(glyph)
+                                /*
+                                    A glyph with no image, such as a space,
+                                    is listed on the line as undefined in
+                                    text drawn one glyph per character.
+                                */
+                                currentLineGlyphs:Add(undefined)
                             end
 
-                            newDrawable:SetColor(fontColor)
-                            drawable = newDrawable
-                        end
-                        
-                        if drawable not= undefined
-                            drawable:SetPosition(x + glyph:lengthToGlyph, y + glyph:heightFromBaseLine - drawable:GetHeight() - maxDescent)
-                            Add(drawable)
-                            currentLineGlyphs:Add(drawable)
-                        else
-                            Drawable space = GetDrawable()
-                            space:SetTexture(undefined)
-                            space:SetPosition(x + glyph:lengthToGlyph, y + glyph:heightFromBaseLine - maxDescent)
-                            space:SetSize(glyph:horizontalAdvance, glyph:verticalAdvance)
-                            Add(space)
-                            currentLineGlyphs:Add(drawable)
-                        end
-
-                        glyphIndex = glyphIndex + 1
-                        lineGlyphIndex = lineGlyphIndex + 1
-                        x = x + glyph:horizontalAdvance
-                        y = y + glyph:verticalAdvance
-                        if wordsIndex > 0 and availableWidth > 0 and x - originX > availableWidth
-                            currentLineLength = 0
-                            currentWordLength = 0
-                            x = originX
-                            y = originY - font:GetLineHeight()
-                            originY = y
-                            lineCount = lineCount + 1
-                            
-lineGlyphIndex = 0
-                        finalLineGlyphs:Add(currentLineGlyphs)
-                        finalLineSpaceIndices:Add(currentLineSpaceIndices)
-                        Array<Drawable> newLineGlyphs
-                        currentLineGlyphs = newLineGlyphs
-                        Array<integer> newLineSpaceIndices
-                        currentLineSpaceIndices = newLineSpaceIndices
+                            glyphIndex = glyphIndex + 1
+                            lineGlyphIndex = lineGlyphIndex + 1
+                            x = x + glyph:horizontalAdvance
+                            y = y + glyph:verticalAdvance
+                            if wordsIndex > 0 and availableWidth > 0 and x - originX > availableWidth
+                                currentLineLength = 0
+                                currentWordLength = 0
+                                x = originX
+                                y = originY - font:GetLineHeight()
+                                originY = y
+                                lineCount = lineCount + 1
+                                lineGlyphIndex = 0
+                                FinishLine(finalLineGlyphs, finalLineSpaceIndices)
+                            end
                         end
                     end
+                    wordStart = wordStart + currentWord:GetSize()
 
                     wordsIndex = wordsIndex + 1
                     currentLineLength = currentLineLength + currentWordLength
@@ -960,18 +992,11 @@ lineGlyphIndex = 0
                 y = originY - font:GetLineHeight()
                 originY = y
                 lineCount = lineCount + 1
-                
-lineGlyphIndex = 0
-                        finalLineGlyphs:Add(currentLineGlyphs)
-                        finalLineSpaceIndices:Add(currentLineSpaceIndices)
-                        Array<Drawable> newLineGlyphs
-                        currentLineGlyphs = newLineGlyphs
-                        Array<integer> newLineSpaceIndices
-                        currentLineSpaceIndices = newLineSpaceIndices
+                lineGlyphIndex = 0
+                FinishLine(finalLineGlyphs, finalLineSpaceIndices)
             end
             
-            finalLineGlyphs:Add(currentLineGlyphs)
-            finalLineSpaceIndices:Add(currentLineSpaceIndices)
+            FinishLine(finalLineGlyphs, finalLineSpaceIndices)
 
             if descendingLines = false and lineCount > 1
                 number offset = (lineCount - 1) * font:GetLineHeight()
@@ -1158,6 +1183,275 @@ multiLineOffset = (GetLineCount() - 1) * GetLineHeight()
                 focusBox:SetPosition(boxX, -borders - extraPadding - multiLineOffset)
             end
         end
+        end
+    end
+
+    /*
+        Ends the line being laid out: puts its right-to-left words in
+        right-to-left order, adds its drawables and space indices to the
+        finished lines, and starts a new, empty line.
+
+        Attribute: Parameter finalLineGlyphs The drawables of each finished line.
+        Attribute: Parameter finalLineSpaceIndices The indices of the spaces among each finished line's drawables.
+    */
+    private action FinishLine(Array<Array<GlyphDrawable>> finalLineGlyphs, Array<Array<integer>> finalLineSpaceIndices)
+        ReverseRightToLeftWords()
+        finalLineGlyphs:Add(currentLineGlyphs)
+        finalLineSpaceIndices:Add(currentLineSpaceIndices)
+        StartNewLine()
+    end
+
+    /*
+        Starts a new, empty line: new arrays for its drawables and space
+        indices, and no placed words.
+    */
+    private action StartNewLine
+        Array<Drawable> newLineGlyphs
+        currentLineGlyphs = newLineGlyphs
+        Array<integer> newLineSpaceIndices
+        currentLineSpaceIndices = newLineSpaceIndices
+        lineWords:Empty()
+    end
+
+    /*
+        Splits a paragraph into runs, each in one script, and shapes the
+        runs that need it, for PlaceWordGlyphs.
+
+        Attribute: Parameter font The font to shape with.
+        Attribute: Parameter finder The WritingSystemFinder that splits the paragraph.
+        Attribute: Parameter paragraph The paragraph's text.
+    */
+    private action SplitAndShapeRuns(Font font, WritingSystemFinder finder, text paragraph)
+        paragraphRuns = finder:SplitIntoRuns(paragraph)
+        integer index = 0
+        repeat while index < paragraphRuns:GetSize()
+            TextRun run = paragraphRuns:Get(index)
+            if run:GetScript() not= finder:NEEDS_NO_SHAPING
+                run:SetShapedText(font:ShapeRun(paragraph, run:GetStart(), run:GetLength()))
+            end
+            index = index + 1
+        end
+    end
+
+    /*
+        Places drawables on the current line for the characters of a
+        paragraph from wordStart up to wordEnd, run by run: a shaped run
+        with the glyphs Shape gave for those characters, in the order it
+        gave them, and any other run one glyph per character.
+
+        Attribute: Parameter font The font to draw with.
+        Attribute: Parameter paragraph The paragraph's text.
+        Attribute: Parameter wordStart The position of the word's first character in the paragraph.
+        Attribute: Parameter wordEnd The position just after the word's last character.
+        Attribute: Parameter x Where the pen starts.
+        Attribute: Parameter baselineY The height of the line's baseline.
+        Attribute: Parameter color The color of the glyphs.
+        Attribute: Parameter isBordered True to draw the glyphs with an outline.
+        Attribute: Parameter outlineThickness How thick the outline is.
+        Attribute: Parameter outlineColor The color of the outline.
+        Attribute: Returns Where the pen ends.
+    */
+    private action PlaceWordGlyphs(Font font, text paragraph, integer wordStart, integer wordEnd, number x, number baselineY, ColorGroup color, boolean isBordered, number outlineThickness, ColorGroup outlineColor) returns number
+        integer runIndex = 0
+        repeat while runIndex < paragraphRuns:GetSize()
+            TextRun run = paragraphRuns:Get(runIndex)
+            integer from = run:GetStart()
+            if from < wordStart
+                from = wordStart
+            end
+            integer to = run:GetEnd()
+            if to > wordEnd
+                to = wordEnd
+            end
+            if from < to
+                ShapedText shaped = run:GetShapedText()
+                if shaped = undefined
+                    integer index = from
+                    repeat while index < to
+                        text character = paragraph:GetCharacter(index)
+                        Glyph glyph = font:GetGlyph(character)
+                        PlaceGlyphOnLine(glyph, x, baselineY, glyph:horizontalAdvance, character = " ", color, isBordered, outlineThickness, outlineColor)
+                        x = x + glyph:horizontalAdvance
+                        index = index + 1
+                    end
+                else
+                    integer glyphIndex = 0
+                    repeat while glyphIndex < shaped:GetSize()
+                        ShapedGlyph shapedGlyph = shaped:GetGlyph(glyphIndex)
+                        integer characterIndex = shapedGlyph:GetCharacterIndex()
+                        if characterIndex >= from and characterIndex < to
+                            Glyph glyph = font:GetGlyphByNumber(shapedGlyph:GetGlyphNumber())
+                            boolean isSpace = paragraph:GetCharacter(characterIndex) = " "
+                            PlaceGlyphOnLine(glyph, x + shapedGlyph:GetHorizontalOffset(), baselineY + shapedGlyph:GetVerticalOffset(), shapedGlyph:GetHorizontalAdvance(), isSpace, color, isBordered, outlineThickness, outlineColor)
+                            x = x + shapedGlyph:GetHorizontalAdvance()
+                        end
+                        glyphIndex = glyphIndex + 1
+                    end
+                end
+            end
+            runIndex = runIndex + 1
+        end
+        return x
+    end
+
+    /*
+        Places a drawable for a glyph with PlaceGlyph and adds it to the end
+        of the current line, recording its index if it is a space.
+
+        Attribute: Parameter glyph The glyph to draw.
+        Attribute: Parameter x Where the pen is.
+        Attribute: Parameter baselineY The height of the baseline.
+        Attribute: Parameter advance How far the glyph moves the pen, the width of a glyph with no image.
+        Attribute: Parameter isSpace True if the glyph is for a space, which alignment and justifying widen.
+        Attribute: Parameter color The color of the glyph.
+        Attribute: Parameter isBordered True to draw the glyph with an outline.
+        Attribute: Parameter outlineThickness How thick the outline is.
+        Attribute: Parameter outlineColor The color of the outline.
+    */
+    private action PlaceGlyphOnLine(Glyph glyph, number x, number baselineY, number advance, boolean isSpace, ColorGroup color, boolean isBordered, number outlineThickness, ColorGroup outlineColor)
+        if isSpace
+            currentLineSpaceIndices:Add(currentLineGlyphs:GetSize())
+        end
+        GlyphDrawable drawable = PlaceGlyph(glyph, x, baselineY, advance, color, isBordered, outlineThickness, outlineColor)
+        currentLineGlyphs:Add(drawable)
+    end
+
+    /*
+        Adds a drawable to the label for a glyph whose pen is at x on a
+        baseline: the glyph's image, or, for a glyph with none, such as a
+        space, an empty drawable as wide as its advance, so alignment and
+        justifying can move and widen it.
+
+        Attribute: Parameter glyph The glyph to draw.
+        Attribute: Parameter x Where the pen is.
+        Attribute: Parameter baselineY The height of the baseline.
+        Attribute: Parameter advance How far the glyph moves the pen, the width of a glyph with no image.
+        Attribute: Parameter color The color of the glyph.
+        Attribute: Parameter isBordered True to draw the glyph with an outline.
+        Attribute: Parameter outlineThickness How thick the outline is.
+        Attribute: Parameter outlineColor The color of the outline.
+        Attribute: Returns The drawable added.
+    */
+    private action PlaceGlyph(Glyph glyph, number x, number baselineY, number advance, ColorGroup color, boolean isBordered, number outlineThickness, ColorGroup outlineColor) returns GlyphDrawable
+        GlyphDrawable drawable = GetDrawable()
+        if glyph:texture not= undefined
+            drawable:SetName("Glyph")
+            if isBordered
+                drawable:LoadBorderedGlyph(glyph, outlineThickness, outlineColor)
+            else
+                drawable:LoadGlyph(glyph)
+            end
+            drawable:SetColor(color)
+            drawable:SetPosition(x + glyph:lengthToGlyph, baselineY + glyph:heightFromBaseLine - drawable:GetHeight())
+        else
+            // Named, since a drawable from the pool keeps its old name.
+            drawable:SetName("Space")
+            drawable:SetTexture(undefined)
+            drawable:SetPosition(x + glyph:lengthToGlyph, baselineY + glyph:heightFromBaseLine)
+            drawable:SetSize(advance, glyph:verticalAdvance)
+        end
+        Add(drawable)
+        return drawable
+    end
+
+    /*
+        Records a word placed on the current line, for
+        ReverseRightToLeftWords.
+
+        Attribute: Parameter firstDrawable The index of the word's first drawable on the line.
+        Attribute: Parameter drawableCount How many drawables the word has.
+        Attribute: Parameter startX Where the word starts.
+        Attribute: Parameter width How wide the word is.
+        Attribute: Parameter isRightToLeft True if the word runs right to left.
+    */
+    private action RecordPlacedWord(integer firstDrawable, integer drawableCount, number startX, number width, boolean isRightToLeft)
+        PlacedWord word
+        word:Set(firstDrawable, drawableCount, startX, width, isRightToLeft)
+        lineWords:Add(word)
+    end
+
+    /*
+        Puts each group of neighboring right-to-left words on the current
+        line in right-to-left order. Words are placed left to right in text
+        order, which is right for left-to-right words, but an Arabic or
+        Hebrew phrase starts on its right. Each word's own glyphs are
+        already in the order Shape draws them.
+    */
+    private action ReverseRightToLeftWords
+        integer first = 0
+        repeat while first < lineWords:GetSize()
+            integer last = first
+            if lineWords:Get(first):IsRightToLeft()
+                boolean extending = true
+                repeat while extending
+                    extending = false
+                    if last + 1 < lineWords:GetSize()
+                        if lineWords:Get(last + 1):IsRightToLeft()
+                            last = last + 1
+                            extending = true
+                        end
+                    end
+                end
+                if last > first
+                    MirrorRightToLeftWords(first, last)
+                end
+            end
+            first = last + 1
+        end
+    end
+
+    /*
+        Mirrors the positions of the current line's words from first to
+        last within the space they take together, and puts their
+        drawables, and the spaces among them, in the new order, since
+        alignment reads a line from left to right.
+
+        Attribute: Parameter first The index of the first word to mirror in lineWords.
+        Attribute: Parameter last The index of the last word to mirror in lineWords.
+    */
+    private action MirrorRightToLeftWords(integer first, integer last)
+        PlacedWord firstWord = lineWords:Get(first)
+        PlacedWord lastWord = lineWords:Get(last)
+        number spanStart = firstWord:GetStartX()
+        number spanEnd = lastWord:GetStartX() + lastWord:GetWidth()
+        integer spanFirst = firstWord:GetFirstDrawable()
+        integer drawablesEnd = lastWord:GetFirstDrawable() + lastWord:GetDrawableCount()
+
+        // The drawables in their new order, and the new place of each old one.
+        Array<Drawable> reordered
+        Array<integer> newPlaces
+        newPlaces:SetSize(drawablesEnd - spanFirst)
+        integer wordIndex = last
+        repeat while wordIndex >= first
+            PlacedWord word = lineWords:Get(wordIndex)
+            // A word starting at start moves to spanStart + spanEnd - start - width.
+            number shift = spanStart + spanEnd - word:GetWidth() - 2 * word:GetStartX()
+            integer index = word:GetFirstDrawable()
+            integer wordEnd = index + word:GetDrawableCount()
+            repeat while index < wordEnd
+                Drawable drawable = currentLineGlyphs:Get(index)
+                if drawable not= undefined
+                    drawable:MoveX(shift)
+                end
+                newPlaces:Set(index - spanFirst, spanFirst + reordered:GetSize())
+                reordered:Add(drawable)
+                index = index + 1
+            end
+            wordIndex = wordIndex - 1
+        end
+
+        integer index = 0
+        repeat while index < reordered:GetSize()
+            currentLineGlyphs:Set(spanFirst + index, reordered:Get(index))
+            index = index + 1
+        end
+        index = 0
+        repeat while index < currentLineSpaceIndices:GetSize()
+            integer place = currentLineSpaceIndices:Get(index)
+            if place >= spanFirst and place < drawablesEnd
+                currentLineSpaceIndices:Set(index, newPlaces:Get(place - spanFirst))
+            end
+            index = index + 1
         end
     end
 

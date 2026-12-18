@@ -263,7 +263,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     */
     action GetCharacterWidths(integer line) returns Number32BitArray
         Number32BitArray array
-        Number64BitArray positions = GetFont():GetCharacterPositions(textValue:GetLine(line):GetText())
+        Number64BitArray positions = GetFont():GetUnshapedCharacterPositions(textValue:GetLine(line):GetText())
         array:SetSize(positions:GetSize() - 1)
         integer index = 0
         repeat while index < array:GetSize()
@@ -279,7 +279,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     */
     action GetCharacterXPositions(integer line) returns Number32BitArray
         Number32BitArray array
-        Number64BitArray positions = GetFont():GetCharacterPositions(textValue:GetLine(line):GetText())
+        Number64BitArray positions = GetFont():GetUnshapedCharacterPositions(textValue:GetLine(line):GetText())
         array:SetSize(positions:GetSize() - 1)
         integer index = 0
         repeat while index < array:GetSize()
@@ -524,7 +524,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
                             // The highlight covers the styled characters on
                             // this line, not counting its line separator.
                             if linePositions = undefined
-                                linePositions = font:GetCharacterPositions(line)
+                                linePositions = font:GetUnshapedCharacterPositions(line)
                             end
                             number styledStart = PositionAt(linePositions, styleStart - textIndex, size)
                             number width = PositionAt(linePositions, styleEnd - textIndex, size) - styledStart
@@ -893,7 +893,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
         
         number horizontalOffset = -GetScrollPercentageX() * GetTotalContentWidth()
         text lineCharacters = textValue:GetLine(caretLine):GetText()
-        Number64BitArray positions = font:GetCharacterPositions(lineCharacters)
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(lineCharacters)
         number x = PositionAt(positions, caretCharacter, lineCharacters:GetSize())
 
         Drawable caret = background:GetCaret()
@@ -903,9 +903,9 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
 
     /*
     Returns where a character starts on a line, from
-    Font:GetCharacterPositions. An index before the start gives the start,
-    and one past the limit gives where the character at the limit starts,
-    so a range can be measured on the part of a line it covers.
+    Font:GetUnshapedCharacterPositions. An index before the start gives the
+    start, and one past the limit gives where the character at the limit
+    starts, so a range can be measured on the part of a line it covers.
     */
     private action PositionAt(Number64BitArray positions, integer index, integer limit) returns number
         if index < 0
@@ -1533,7 +1533,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
 
         text lineCharacters = textValue:GetLines():Get(line):GetText()
 
-        Number64BitArray positions = font:GetCharacterPositions(lineCharacters)
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(lineCharacters)
         number x = PositionAt(positions, character, lineCharacters:GetSize())
 
         if x < left
@@ -1661,7 +1661,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
         end
       
         // The caret goes before the character whose start is nearest.
-        Number64BitArray positions = font:GetCharacterPositions(lineText)
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(lineText)
         integer index = 0
         number distance1 = math:AbsoluteValue(position - x1)
         repeat while index < size
@@ -3414,7 +3414,7 @@ Resize()
     */
     private action AddWrappedLines(text paragraph, text ending, number available, Array<text> lines)
         integer size = paragraph:GetSize()
-        Number64BitArray positions = font:GetCharacterPositions(paragraph)
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(paragraph)
         integer lineStart = 0
         integer breakAfter = -1
         integer index = 0
@@ -4081,7 +4081,7 @@ Resize()
                 integer lineStart = GetIndexOfLine(styleStartLine)
 
                 // The highlight covers the styled characters on its first line.
-                Number64BitArray positions = font:GetCharacterPositions(line)
+                Number64BitArray positions = font:GetUnshapedCharacterPositions(line)
                 number styledStart = PositionAt(positions, styleStart - lineStart, size)
                 number width = PositionAt(positions, styleEnd - lineStart, size) - styledStart
                 number x = leftCharacterPadding + styledStart

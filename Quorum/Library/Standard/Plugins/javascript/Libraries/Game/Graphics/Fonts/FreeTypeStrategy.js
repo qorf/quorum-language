@@ -273,7 +273,9 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
 	// it, left to right, with each one's advance and offset in pixels. The
 	// browser has one FreeType face for every font, so the shaper is made
 	// again each time, for the face loaded now.
-	this.ShapeNative$quorum_text$quorum_integer$quorum_text$quorum_text = function (value, direction, language, features) {
+	// Shapes the part of value from start, length characters long, with the
+	// rest as context. Character positions count from the start of value.
+	this.ShapeNative$quorum_text$quorum_integer$quorum_integer$quorum_integer$quorum_text$quorum_text = function (value, start, length, direction, language, features) {
 		var GLYPH_SIZE = 6;
 		var UNITS_PER_PIXEL = 64.0;
 		this.SetSizeNative$quorum_integer(this.me_.GetSize());
@@ -293,12 +295,12 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
 
 		var room = value.length * 2 + 16;
 		var resultPointer = Module._malloc(room * GLYPH_SIZE * 4);
-		var count = shapeC(textPointer, value.length, 0, value.length, direction, language, features, resultPointer, room * GLYPH_SIZE);
+		var count = shapeC(textPointer, value.length, start, length, direction, language, features, resultPointer, room * GLYPH_SIZE);
 		if (count < 0) {
 			Module._free(resultPointer);
 			room = -count;
 			resultPointer = Module._malloc(room * GLYPH_SIZE * 4);
-			count = shapeC(textPointer, value.length, 0, value.length, direction, language, features, resultPointer, room * GLYPH_SIZE);
+			count = shapeC(textPointer, value.length, start, length, direction, language, features, resultPointer, room * GLYPH_SIZE);
 		}
 
 		var shaped = new quorum_Libraries_Game_Graphics_ShapedText_();
@@ -319,11 +321,33 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
 	// signed distance field if bordered. A glyph with no image, such as a
 	// space, has no texture.
 	this.GetGlyphByNumberNative$quorum_integer$quorum_boolean = function (glyphNumber, bordered) {
+		// What loadGlyphC and loadSDFGlyphC return when they fail.
+		var GLYPH_LOAD_FAILED = 1;
+		// Where getBitmapDataC puts the bitmap's rows and width.
+		var BITMAP_ROWS_INDEX = 2;
+		var BITMAP_WIDTH_INDEX = 3;
 		var glyph = new quorum_Libraries_Game_Graphics_Glyph_();
 		this.SetSizeNative$quorum_integer(this.me_.GetSize());
-		var loadGlyph = Module.cwrap(bordered ? 'loadSDFGlyphC' : 'loadGlyphC', 'number', ['number']);
-		if (loadGlyph(glyphNumber) == 1)
-			console.log('Error loading glyph.');
+		var loadGlyph = Module.cwrap('loadGlyphC', 'number', ['number']);
+		var loadSDFGlyph = Module.cwrap('loadSDFGlyphC', 'number', ['number']);
+		var loaded = false;
+		// True when a bordered glyph is loaded plain, which is right only for one with no image.
+		var plainInsteadOfBordered = false;
+		if (bordered) {
+			loaded = loadSDFGlyph(glyphNumber) != GLYPH_LOAD_FAILED;
+
+			/*
+			FreeType makes no signed distance field for a glyph with no
+			outline, such as a space. Its plain load still gives the
+			glyph's advance and position, and its image is empty, so it
+			gets no texture.
+			*/
+			if (!loaded) {
+				loaded = loadGlyph(glyphNumber) != GLYPH_LOAD_FAILED;
+				plainInsteadOfBordered = true;
+			}
+		} else
+			loaded = loadGlyph(glyphNumber) != GLYPH_LOAD_FAILED;
 
 		// Glyph metrics: 7 numbers of 4 bytes, as getBitmapDataC writes them.
 		var offset = Module._malloc(28);
@@ -333,8 +357,13 @@ function plugins_quorum_Libraries_Game_Graphics_Fonts_FreeTypeStrategy_(quorumFo
 			bitmapData[i] = Module.getValue(offset + i * 4, 'i32');
 		Module._free(offset);
 
-		var width = bitmapData[3];
-		var rows = bitmapData[2];
+		var width = bitmapData[BITMAP_WIDTH_INDEX];
+		var rows = bitmapData[BITMAP_ROWS_INDEX];
+		if (plainInsteadOfBordered && width > 0 && rows > 0)
+			loaded = false;
+		if (!loaded)
+			throw new Error('Could not load glyph number ' + glyphNumber + ' from this font.');
+
 		if (width > 0 && rows > 0) {
 			var size = Math.abs(bitmapData[6]) * rows;
 			var dataPointer = Module._malloc(size);

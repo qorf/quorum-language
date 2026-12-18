@@ -1,8 +1,11 @@
 package Libraries.Data.Formats.Vector
 
 use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Interface.Controls.Charts.PatternOptionConstants
 use Libraries.Compute.Math
 use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.ColorGroup
 use Libraries.Game.Graphics.Drawable
 use Libraries.Interface.Item2D
 use Libraries.Interface.Controls.Control
@@ -32,6 +35,7 @@ use Libraries.Compute.Vector2
 use Libraries.Containers.Support.Pair
 use Libraries.Data.Documents.RichTextConstants
 use Libraries.Data.Formats.PortableDocument.PortableDocumentConstants
+use Libraries.Data.Formats.Vector.VectorPattern
 
 /*
     ChartDrawingReader turns a chart from Quorum's chart library into a
@@ -62,7 +66,13 @@ use Libraries.Data.Formats.PortableDocument.PortableDocumentConstants
 
     Each item is drawn by its own kind, whatever chart it is in: a bar's
     rounded outline, a slice's wedge, a point's circle, a regression line,
-    or else the rectangle the part covers.
+    or else the rectangle the part covers. A chart that shows patterns
+    (Chart:ShowPatterns) has each series' pattern drawn over its bars and
+    pie slices and over its legend box, as it does on screen, as a
+    VectorPattern whose tile is shaped like the screen's, in a shade of
+    the color it lies on with 3:1 contrast against it. A label drawn over
+    a pattern gets a clear area around its letters, where the pattern
+    doesn't show (see VectorText:SetOutline).
 
     The words are the chart's own, without its sentences about keys, which
     belong to the interactive chart. Words that aren't drawn, such as a
@@ -168,6 +178,41 @@ class ChartDrawingReader
         one item, in case they lead around in a circle.
     */
     constant integer MOST_PASS_THROUGH_STEPS = 100
+
+    /*
+        The tiles of the chart's patterns, made once per drawing: by pattern
+        number, then by the color they are drawn in, as hexadecimal text
+        (see Color:GetHexColorWithoutAlpha). Also the chart's pattern
+        numbers and default sizes.
+    */
+    HashTable<integer, HashTable<text, VectorPattern>> patternTiles
+    PatternOptionConstants patternOptions
+
+    /*
+        The turns of the patterns that the screen turns, in degrees
+        counterclockwise as seen, as the chart's pattern shaders turn them,
+        and the table of them by pattern number. Other patterns aren't
+        turned.
+    */
+    constant number SIDEWAYS_TURN = 90
+    constant number DIAGONAL_DOWN_TURN = 45
+    constant number DIAGONAL_UP_TURN = 135
+    HashTable<integer, number> patternTurns
+
+    /*
+        Where the marks in a pattern's tile lie, as shares of the tile's
+        size, as the chart's pattern shaders draw them. Lines run through
+        the tile's middle. A circle's radius is a quarter of the tile.
+        Triangles, dashes and hollow boxes run from a quarter to three
+        quarters of the tile; solid boxes, a little smaller, from three
+        tenths to seven tenths.
+    */
+    constant number TILE_MIDDLE_SHARE = 0.5
+    constant number MARK_RADIUS_SHARE = 0.25
+    constant number MARK_START_SHARE = 0.25
+    constant number MARK_END_SHARE = 0.75
+    constant number SOLID_BOX_START_SHARE = 0.3
+    constant number SOLID_BOX_END_SHARE = 0.7
     integer nesting = NESTING_LABELED_GROUPS
     number chartX = 0
     number chartY = 0
@@ -254,6 +299,17 @@ class ChartDrawingReader
     constant integer MINIMUM_OUTLINE_POINTS = 3
 
     /*
+        Fills the table of pattern turns (see patternTurns).
+    */
+    on create
+        patternTurns:Add(patternOptions:HORIZONTAL_LINES, SIDEWAYS_TURN)
+        patternTurns:Add(patternOptions:DIAGONAL_DOWN_LINES, DIAGONAL_DOWN_TURN)
+        patternTurns:Add(patternOptions:DIAGONAL_CROSSHATCH, DIAGONAL_DOWN_TURN)
+        patternTurns:Add(patternOptions:PINPOINT_DASHES, DIAGONAL_DOWN_TURN)
+        patternTurns:Add(patternOptions:DIAGONAL_UP_LINES, DIAGONAL_UP_TURN)
+    end
+
+    /*
         Sets how the levels of bars nest: NESTING_LABELED_GROUPS (the
         default), NESTING_LIST_BODY or NESTING_SECTIONS.
 
@@ -299,6 +355,7 @@ class ChartDrawingReader
         end
         VectorDrawing fresh
         drawing = fresh
+        patternTiles:Empty()
         chartX = chart:GetGlobalX()
         chartY = chart:GetGlobalY()
         chartHeight = chart:GetHeight()
@@ -431,7 +488,7 @@ class ChartDrawingReader
             drawing:Add(verticalTitle)
         end
         if legendElement not= undefined
-            AddLegend(legend)
+            AddLegend(legend, chart)
         end
 
         if area not= undefined
@@ -745,14 +802,170 @@ class ChartDrawingReader
     end
 
     /*
-        Fills a shape with an item's color and outlines it with its border.
+        Fills a shape with the color an item is filled with on screen (see
+        ChartDrawable:GetFillColor) and outlines it with its border.
 
         Attribute: Parameter shape The shape.
         Attribute: Parameter item The chart item whose colors are used.
     */
     private action Paint(VectorPath shape, ChartDrawable item)
-        FillWith(shape, cast(Color, item:GetColor()))
+        FillWith(shape, item:GetFillColor())
         StrokeBorder(shape, cast(Color, item:GetBorderColor()), item:GetBorderThickness())
+    end
+
+    /*
+        Paints a chart pattern over a shape, as the chart draws it over bars,
+        pie slices and legend swatches on screen, in a shade of the shape's
+        fill color (see PatternOptionConstants:GetPatternColor).
+
+        Attribute: Parameter shape The shape, already filled.
+        Attribute: Parameter pattern The pattern's number, from
+        PatternOptionConstants, or NO_PATTERN.
+        Attribute: Parameter chart The chart, whose interface scale gives
+        the pattern's size.
+    */
+    private action ApplyPattern(VectorPath shape, integer pattern, Chart chart)
+        if pattern = patternOptions:NO_PATTERN or shape = undefined
+            return now
+        end
+        Color fill = undefined
+        if shape:IsFilled()
+            Color made
+            made:SetColor(shape:GetFillRed(), shape:GetFillGreen(), shape:GetFillBlue(), 1)
+            fill = made
+        end
+        shape:SetPattern(FindOrMakePatternTile(pattern, chart, patternOptions:GetPatternColor(fill)))
+    end
+
+    /*
+        Returns the tile of a chart pattern in a color, making it the first
+        time the drawing uses that pattern in that color.
+
+        Attribute: Parameter pattern The pattern's number, from
+        PatternOptionConstants.
+        Attribute: Parameter chart The chart.
+        Attribute: Parameter color The pattern's color.
+        Attribute: Returns The pattern, or undefined for a number the chart
+        doesn't draw.
+    */
+    private action FindOrMakePatternTile(integer pattern, Chart chart, Color color) returns VectorPattern
+        if not patternTiles:HasKey(pattern)
+            HashTable<text, VectorPattern> byColor
+            patternTiles:Add(pattern, byColor)
+        end
+        HashTable<text, VectorPattern> tiles = patternTiles:GetValue(pattern)
+        text colorKey = color:GetHexColorWithoutAlpha()
+        if not tiles:HasKey(colorKey)
+            tiles:Add(colorKey, MakePatternTile(pattern, chart, color))
+        end
+        return tiles:GetValue(colorKey)
+    end
+
+    /*
+        Makes the tile of a chart pattern, as the chart's pattern shaders
+        draw it: a tile of DEFAULT_PATTERN_DISTANCE times the interface
+        scale, with lines DEFAULT_PATTERN_THICKNESS thick, in the given
+        color. Lines run down the middle of the tile, then are turned by
+        the pattern's turn (see patternTurns); circles, boxes and triangles
+        sit in the tile unturned.
+
+        Attribute: Parameter pattern The pattern's number, from
+        PatternOptionConstants.
+        Attribute: Parameter chart The chart.
+        Attribute: Parameter color The pattern's color.
+        Attribute: Returns The pattern, or undefined for a number the chart
+        doesn't draw.
+    */
+    private action MakePatternTile(integer pattern, Chart chart, Color color) returns VectorPattern
+        number scale = chart:GetInterfaceScale()
+        number size = math:Round(patternOptions:DEFAULT_PATTERN_DISTANCE * scale)
+        number thickness = math:Round(patternOptions:DEFAULT_PATTERN_THICKNESS * scale)
+        number middle = size * TILE_MIDDLE_SHARE
+        number markStart = size * MARK_START_SHARE
+        number markEnd = size * MARK_END_SHARE
+
+        VectorPattern tile
+        tile:SetSize(size, size)
+        if pattern = patternOptions:VERTICAL_LINES or pattern = patternOptions:HORIZONTAL_LINES or pattern = patternOptions:DIAGONAL_DOWN_LINES or pattern = patternOptions:DIAGONAL_UP_LINES
+            tile:AddShape(MakePatternLine(middle, 0, middle, size, color, thickness))
+        elseif pattern = patternOptions:PLAIN_CROSSHATCH or pattern = patternOptions:DIAGONAL_CROSSHATCH
+            tile:AddShape(MakePatternLine(middle, 0, middle, size, color, thickness))
+            tile:AddShape(MakePatternLine(0, middle, size, middle, color, thickness))
+        elseif pattern = patternOptions:PINPOINT_DASHES
+            tile:AddShape(MakePatternLine(middle, markStart, middle, markEnd, color, thickness))
+        elseif pattern = patternOptions:SOLID_CIRCLES or pattern = patternOptions:HOLLOW_CIRCLES
+            VectorPath circle
+            AddArc(circle, middle, middle, size * MARK_RADIUS_SHARE, 0, FULL_TURN, true)
+            circle:Close()
+            PaintPatternMark(circle, color, thickness, pattern)
+            tile:AddShape(circle)
+        elseif pattern = patternOptions:SOLID_BOXES or pattern = patternOptions:HOLLOW_BOXES
+            number boxStart = markStart
+            number boxEnd = markEnd
+            if pattern = patternOptions:SOLID_BOXES
+                boxStart = size * SOLID_BOX_START_SHARE
+                boxEnd = size * SOLID_BOX_END_SHARE
+            end
+            number side = boxEnd - boxStart
+            VectorPath box
+            Rectangle(box, boxStart, boxStart, side, side)
+            PaintPatternMark(box, color, thickness, pattern)
+            tile:AddShape(box)
+        elseif pattern = patternOptions:SOLID_TRIANGLES or pattern = patternOptions:HOLLOW_TRIANGLES
+            VectorPath triangle
+            triangle:MoveTo(markStart, markEnd)
+            triangle:LineTo(markEnd, markEnd)
+            triangle:LineTo(markEnd, markStart)
+            triangle:Close()
+            PaintPatternMark(triangle, color, thickness, pattern)
+            tile:AddShape(triangle)
+        else
+            return undefined
+        end
+
+        if patternTurns:HasKey(pattern)
+            tile:SetAngle(patternTurns:GetValue(pattern))
+        end
+        return tile
+    end
+
+    /*
+        Makes a straight line of a pattern's tile.
+
+        Attribute: Parameter fromX The x it starts at.
+        Attribute: Parameter fromY The y it starts at, down from the tile's
+        top.
+        Attribute: Parameter toX The x it ends at.
+        Attribute: Parameter toY The y it ends at.
+        Attribute: Parameter color The pattern's color.
+        Attribute: Parameter thickness The line's thickness.
+        Attribute: Returns The line.
+    */
+    private action MakePatternLine(number fromX, number fromY, number toX, number toY, Color color, number thickness) returns VectorPath
+        VectorPath line
+        line:MoveTo(fromX, fromY)
+        line:LineTo(toX, toY)
+        StrokeWith(line, color, thickness)
+        return line
+    end
+
+    /*
+        Paints a circle, box or triangle of a pattern's tile in the
+        pattern's color: filled for a solid pattern (see
+        PatternOptionConstants:IsSolidPattern), outlined for a hollow one.
+
+        Attribute: Parameter shape The shape.
+        Attribute: Parameter color The pattern's color.
+        Attribute: Parameter thickness The outline's thickness.
+        Attribute: Parameter pattern The pattern's number, from
+        PatternOptionConstants.
+    */
+    private action PaintPatternMark(VectorPath shape, Color color, number thickness, integer pattern)
+        if patternOptions:IsSolidPattern(pattern)
+            FillWith(shape, color)
+        else
+            StrokeWith(shape, color, thickness)
+        end
     end
 
     /*
@@ -1234,7 +1447,7 @@ class ChartDrawingReader
             AddRegressionLine(line, list)
         elseif item is ChartDrawable
             ChartDrawable part = cast(ChartDrawable, item)
-            AddPart(part, list)
+            AddPart(part, list, chart)
             annotated:Add(part)
         else
             AddLeaf(list, item:GetName(), item:GetDescription(), undefined, X(item), Top(item), item:GetWidth(), item:GetHeight())
@@ -1264,6 +1477,7 @@ class ChartDrawingReader
             shape = box
         end
         Paint(shape, bar)
+        ApplyPattern(shape, bar:GetPattern(), chart)
         AddLeaf(list, bar:GetName(), bar:GetDescription(), shape, X(bar), Top(bar), bar:GetWidth(), bar:GetHeight())
     end
 
@@ -1314,6 +1528,7 @@ class ChartDrawingReader
         end
         shape:Close()
         Paint(shape, slice)
+        ApplyPattern(shape, slice:GetPattern(), chart)
         number distance = outer * SLICE_WORDS_DISTANCE
         if inner > 0
             distance = (inner + outer) / 2
@@ -1371,18 +1586,22 @@ class ChartDrawingReader
 
     /*
         Any other part of a chart, such as a plot's median or quartile: the
-        rectangle it covers, in its colors, if it is showing and has a size,
-        or else its words alone.
+        rectangle it covers, in its colors and with its pattern (a box
+        plot's box, when the chart shows patterns), if it is showing and
+        has a size, or else its words alone.
 
         Attribute: Parameter part The part.
         Attribute: Parameter list The list it goes in.
+        Attribute: Parameter chart The chart, whose interface scale gives
+        the pattern's size.
     */
-    private action AddPart(ChartDrawable part, VectorStructureElement list)
+    private action AddPart(ChartDrawable part, VectorStructureElement list, Chart chart)
         VectorPath shape = undefined
         if part:IsShowing() and part:GetWidth() > 0 and part:GetHeight() > 0
             VectorPath box
             Rectangle(box, X(part), Top(part), part:GetWidth(), part:GetHeight())
             Paint(box, part)
+            ApplyPattern(box, part:GetPattern(), chart)
             shape = box
         end
         AddLeaf(list, part:GetName(), part:GetDescription(), shape, X(part), Top(part), part:GetWidth(), part:GetHeight())
@@ -1634,12 +1853,13 @@ class ChartDrawingReader
     end
 
     /*
-        The legend's title and each series' color box and name, drawn as
-        decoration.
+        The legend's title and each series' color box, with its pattern if
+        it has one, and name, drawn as decoration.
 
         Attribute: Parameter legend The legend.
+        Attribute: Parameter chart The chart, for its patterns.
     */
-    private action AddLegend(Legend legend)
+    private action AddLegend(Legend legend, Chart chart)
         ChartLabel title = legend:GetTitleLabel()
         if title not= undefined and title:IsShowing() and not title:GetText():IsEmpty()
             AddLabel(title, title, true, false)
@@ -1652,6 +1872,9 @@ class ChartDrawingReader
             if icon not= undefined and icon:IsShowing()
                 VectorPath box = AddBox(icon, icon:GetColor())
                 StrokeBorder(box, cast(Color, icon:GetBorderColor()), icon:GetBorderThickness())
+                if box not= undefined and series:HasPattern()
+                    ApplyPattern(box, series:GetPattern(), chart)
+                end
             end
             ChartLabel label = series:GetLabel()
             if label not= undefined and label:IsShowing()
@@ -2140,6 +2363,15 @@ class ChartDrawingReader
         Color color = cast(Color, label:GetFontColor())
         if color not= undefined
             result:SetFill(color:GetRed(), color:GetGreen(), color:GetBlue())
+        end
+        /*
+            A label over a pattern has a clear area, an outline of its
+            letters in the color under it (see PieChartLayout).
+        */
+        ColorGroup outlineGroup = label:GetFontOutlineColor()
+        if label:GetFontOutlineThickness() > 0 and outlineGroup not= undefined
+            Color outlineColor = outlineGroup:GetBottomLeft()
+            result:SetOutline(outlineColor:GetRed(), outlineColor:GetGreen(), outlineColor:GetBlue(), label:GetFontOutlineThickness())
         end
         return result
     end

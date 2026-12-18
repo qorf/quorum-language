@@ -2,6 +2,8 @@ package Libraries.Data.Formats.ScalableVectorGraphics
 use Libraries.Containers.HashTable
 use Libraries.Containers.Array
 use Libraries.Interface.Controls.Charts.PatternOptionConstants
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.ColorGroup
 
 /*
     The Pattern class is an implementation of SVG pattern definitions to be used in the SVG standard. Like other
@@ -21,6 +23,12 @@ use Libraries.Interface.Controls.Charts.PatternOptionConstants
     pattern:SetPatternPalette(options:GetPatternPalette())
 
     output pattern:ToText() 
+
+    A chart asks for one pattern for each pattern type and fill color with
+    AddPatternFill. Those patterns are drawn in a shade of the fill color
+    with PatternOptionConstants:PATTERN_CONTRAST_RATIO against it (see
+    PatternOptionConstants:GetPatternColor), so the marks can be noticed on
+    every color without being as strong as text.
 */
 class Pattern is ScalableVectorGraphicsObject
     PatternOptionConstants options
@@ -30,6 +38,54 @@ class Pattern is ScalableVectorGraphicsObject
     number spacing = 0
     private Array<integer> patternPalette
     private HashTable<text, integer> definedPatterns
+
+    /* The patterns asked for with AddPattern, in the order they were asked for. */
+    private Array<ShadedPattern> shadedPatterns
+
+    /* The text between the pattern type and the shade in an identifier. */
+    constant text SHADE_SEPARATOR = "-"
+
+    /* The text before a color written in hexadecimal in SVG. */
+    constant text HEXADECIMAL_COLOR_PREFIX = "#"
+
+    /* An SVG fill that refers to a definition is its identifier between these. */
+    constant text FILL_REFERENCE_START = "url(#"
+    constant text FILL_REFERENCE_END = ")"
+
+    /*
+        The path of one stripe of the line patterns: a line across the tile,
+        reaching a little past both edges so the stripes join up.
+    */
+    constant text STRIPE_PATH = "M -1,2 l 6,0"
+
+    /* The width of the tile of a line pattern, in pixels: one stripe. */
+    constant text STRIPE_TILE_WIDTH = "1"
+
+    /*
+        How much bigger than the spacing the square of a crosshatch is, in
+        pixels, so the squares of neighboring tiles overlap by their edges.
+    */
+    constant number CROSSHATCH_OVERLAP = 1
+
+    /* Where in the tile a circle's center is, as a share of the spacing. */
+    constant number CIRCLE_CENTER_SHARE = 0.5
+
+    /* A circle's radius, as a share of the spacing. */
+    constant number CIRCLE_RADIUS_SHARE = 0.25
+
+    /* The size of a box or triangle, as a share of the spacing. */
+    constant number SHAPE_SIZE_SHARE = 0.5
+
+    /* The fill of a hollow shape. */
+    constant text NO_FILL = "none"
+
+    /*
+        The turns, in degrees, of the line patterns' stripes, which run
+        across the tile before they are turned.
+    */
+    constant text VERTICAL_TURN = "90"
+    constant text DIAGONAL_DOWN_TURN = "45"
+    constant text DIAGONAL_UP_TURN = "-45"
 
     on create
         SetIsContainer(true)
@@ -73,8 +129,19 @@ class Pattern is ScalableVectorGraphicsObject
             text patternID = "pattern" + patternType
 
             if not definedPatterns:HasKey(patternID)
-                result = result + DefinePattern(patternID, patternType)
+                result = result + DefinePattern(patternID, patternType, GetStroke(), GetFill())
                 definedPatterns:Add(patternID, patternType)  
+            end
+            i = i + 1
+        end
+
+        i = 0
+        repeat while i < shadedPatterns:GetSize()
+            ShadedPattern shaded = shadedPatterns:Get(i)
+            if not definedPatterns:HasKey(shaded:GetIdentifier())
+                text shadeText = HEXADECIMAL_COLOR_PREFIX + shaded:GetShade():GetHexColorWithoutAlpha()
+                result = result + DefinePattern(shaded:GetIdentifier(), shaded:GetPatternType(), shadeText, shadeText)
+                definedPatterns:Add(shaded:GetIdentifier(), shaded:GetPatternType())
             end
             i = i + 1
         end
@@ -82,8 +149,127 @@ class Pattern is ScalableVectorGraphicsObject
         return result
     end
 
-    /* This action defines the texture/shapes/lines for a given pattern type */
-    private action DefinePattern(text patternID, integer patternType) returns text
+    /*
+        This action returns the identifier of the pattern of a type drawn over a
+        fill color, without adding it. The pattern is drawn in the shade that
+        PatternOptionConstants:GetPatternColor gives for the fill.
+
+        Attribute: Parameter patternType One of the pattern types in PatternOptionConstants.
+        Attribute: Parameter fill The color the pattern is drawn over.
+        Attribute: Returns The identifier, such as pattern3-4A2F0C.
+
+        Attribute: Example
+
+        use Libraries.Data.Formats.ScalableVectorGraphics.Pattern
+        use Libraries.Interface.Controls.Charts.PatternOptionConstants
+        use Libraries.Game.Graphics.Color
+
+        PatternOptionConstants options
+        Color fill
+        fill:SetColor(0.2, 0.4, 0.8, 1)
+        Pattern patterns
+        output patterns:GetPatternIdentifier(options:PLAIN_CROSSHATCH, fill)
+    */
+    action GetPatternIdentifier(integer patternType, ColorGroup fill) returns text
+        return PatternIdentifier(patternType, options:GetPatternColor(fill))
+    end
+
+    /*
+        This action asks for the pattern of a type drawn over a fill color, and
+        returns its identifier. Each type and shade is defined once, however
+        often it is asked for.
+
+        Attribute: Parameter patternType One of the pattern types in PatternOptionConstants.
+        Attribute: Parameter fill The color the pattern is drawn over.
+        Attribute: Returns The pattern's identifier.
+
+        Attribute: Example
+
+        use Libraries.Data.Formats.ScalableVectorGraphics.Pattern
+        use Libraries.Interface.Controls.Charts.PatternOptionConstants
+        use Libraries.Game.Graphics.Color
+
+        PatternOptionConstants options
+        Color fill
+        fill:SetColor(0.2, 0.4, 0.8, 1)
+        Pattern patterns
+        output patterns:AddPattern(options:PLAIN_CROSSHATCH, fill)
+    */
+    action AddPattern(integer patternType, ColorGroup fill) returns text
+        Color shade = options:GetPatternColor(fill)
+        text identifier = PatternIdentifier(patternType, shade)
+        if not HasShadedPattern(identifier)
+            ShadedPattern shaded
+            shaded:Set(identifier, patternType, shade)
+            shadedPatterns:Add(shaded)
+        end
+        return identifier
+    end
+
+    /*
+        This action asks for the pattern of a type drawn over a fill color, as
+        AddPattern does, and returns the SVG fill that draws with it.
+
+        Attribute: Parameter patternType One of the pattern types in PatternOptionConstants.
+        Attribute: Parameter fill The color the pattern is drawn over.
+        Attribute: Returns The fill, such as url(#pattern3-4A2F0C).
+
+        Attribute: Example
+
+        use Libraries.Data.Formats.ScalableVectorGraphics.Pattern
+        use Libraries.Data.Formats.ScalableVectorGraphics.Rectangle
+        use Libraries.Interface.Controls.Charts.PatternOptionConstants
+        use Libraries.Game.Graphics.Color
+
+        PatternOptionConstants options
+        Color fill
+        fill:SetColor(0.2, 0.4, 0.8, 1)
+        Pattern patterns
+        Rectangle box
+        box:SetFill(patterns:AddPatternFill(options:PLAIN_CROSSHATCH, fill))
+    */
+    action AddPatternFill(integer patternType, ColorGroup fill) returns text
+        return FILL_REFERENCE_START + AddPattern(patternType, fill) + FILL_REFERENCE_END
+    end
+
+    /*
+        This action returns the identifier of a pattern type drawn in a shade.
+
+        Attribute: Parameter patternType One of the pattern types in PatternOptionConstants.
+        Attribute: Parameter shade The color the pattern's marks are drawn in.
+        Attribute: Returns The identifier, such as pattern3-4A2F0C.
+    */
+    private action PatternIdentifier(integer patternType, Color shade) returns text
+        return objectName + patternType + SHADE_SEPARATOR + shade:GetHexColorWithoutAlpha()
+    end
+
+    /*
+        This action returns true if a pattern with an identifier was asked for.
+
+        Attribute: Parameter identifier The pattern's identifier.
+        Attribute: Returns True if AddPattern has added it.
+    */
+    private action HasShadedPattern(text identifier) returns boolean
+        integer index = 0
+        repeat while index < shadedPatterns:GetSize()
+            if shadedPatterns:Get(index):GetIdentifier() = identifier
+                return true
+            end
+            index = index + 1
+        end
+        return false
+    end
+
+    /*
+        This action defines the texture, shapes or lines of a pattern type.
+
+        Attribute: Parameter patternID The identifier to give the pattern.
+        Attribute: Parameter patternType One of the pattern types in PatternOptionConstants.
+        Attribute: Parameter stroke The SVG color of the pattern's lines.
+        Attribute: Parameter fill The SVG color inside the pattern's solid shapes.
+        Attribute: Returns The pattern element, or an empty text for an unknown type.
+    */
+    private action DefinePattern(text patternID, integer patternType, text stroke, text fill) returns text
         text result = ""
         text newLine = result:GetLineFeed()
         text tab = result:GetTab()
@@ -94,55 +280,42 @@ class Pattern is ScalableVectorGraphicsObject
         text height = "" + spacing
         text rotate = "0"
 
+        text stripe = "<path d="+dq+STRIPE_PATH+dq+StrokeAttributes(stroke)+"/>"
         if patternType = options:VERTICAL_LINES
-            width = "1"
-            rotate = "90"
-            patternSVG = "<path d="+dq+"M -1,2 l 6,0" +dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
+            width = STRIPE_TILE_WIDTH
+            rotate = VERTICAL_TURN
+            patternSVG = stripe
         elseif patternType = options:HORIZONTAL_LINES
-            width = "1"
-            patternSVG = "<path d="+dq+"M -1,2 l 6,0" +dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
+            width = STRIPE_TILE_WIDTH
+            patternSVG = stripe
         elseif patternType = options:DIAGONAL_DOWN_LINES
-            width = "1"
-            rotate = "45"
-            patternSVG = "<path d="+dq+"M -1,2 l 6,0" +dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
+            width = STRIPE_TILE_WIDTH
+            rotate = DIAGONAL_DOWN_TURN
+            patternSVG = stripe
         elseif patternType = options:DIAGONAL_UP_LINES
-            width = "1"
-            rotate = "-45"
-            patternSVG = "<path d="+dq+"M -1,2 l 6,0" +dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
-        elseif patternType = options:PLAIN_CROSSHATCH      
-            number x = spacing + 1.0
-            patternSVG = "<rect width="+dq+x+dq+" height="+dq+x+dq+" fill="+dq+"none"+dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
+            width = STRIPE_TILE_WIDTH
+            rotate = DIAGONAL_UP_TURN
+            patternSVG = stripe
+        elseif patternType = options:PLAIN_CROSSHATCH
+            patternSVG = SquareMark(spacing + CROSSHATCH_OVERLAP, NO_FILL, stroke)
         elseif patternType = options:DIAGONAL_CROSSHATCH
-            rotate = "45"
-            number x = spacing + 1.0
-            patternSVG = "<rect width="+dq+x+dq+" height="+dq+x+dq+" fill="+dq+"none"+dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
+            rotate = DIAGONAL_DOWN_TURN
+            patternSVG = SquareMark(spacing + CROSSHATCH_OVERLAP, NO_FILL, stroke)
         elseif patternType = options:SOLID_CIRCLES
-            number cx = spacing/2.0
-            number cy = spacing/2.0
-            number r = spacing/4.0
-            patternSVG = "<circle cx="+dq+cx+dq+" cy="+dq+cy+dq+" r="+dq+r+dq+" fill="+dq+GetFill()+dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
-        elseif patternType = options:HOLLOW_CIRCLES     
-            number cx = spacing/2.0
-            number cy = spacing/2.0
-            number r = spacing/4.0
-            patternSVG = "<circle cx="+dq+cx+dq+" cy="+dq+cy+dq+" r="+dq+r+dq+" fill="+dq+"none"+dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
-        elseif patternType = options:PINPOINT_DASHES  
-            rotate = "45"
-            patternSVG = "<path d="+dq+"M -1,2 l 6,0" +dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
+            patternSVG = CircleMark(fill, stroke)
+        elseif patternType = options:HOLLOW_CIRCLES
+            patternSVG = CircleMark(NO_FILL, stroke)
+        elseif patternType = options:PINPOINT_DASHES
+            rotate = DIAGONAL_DOWN_TURN
+            patternSVG = stripe
         elseif patternType = options:SOLID_TRIANGLES
-            number x = spacing/2.0
-            text points = "0 "+x+","+x+" "+x+","+x+" "+x+","+x+" 0"
-            patternSVG = "<polygon points="+dq+points+dq+" fill="+dq+GetFill()+dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
-        elseif patternType = options:HOLLOW_TRIANGLES    
-            number x = spacing/2.0
-            text points = "0 "+x+","+x+" "+x+","+x+" "+x+","+x+" 0"
-            patternSVG = "<polygon points="+dq+points+dq+" fill="+dq+"none"+dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
+            patternSVG = TriangleMark(fill, stroke)
+        elseif patternType = options:HOLLOW_TRIANGLES
+            patternSVG = TriangleMark(NO_FILL, stroke)
         elseif patternType = options:SOLID_BOXES
-            number x = spacing/2.0
-            patternSVG = "<rect width="+dq+x+dq+" height="+dq+x+dq+" fill="+dq+GetFill()+dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
-        elseif patternType = options:HOLLOW_BOXES   
-            number x = spacing/2.0
-            patternSVG = "<rect width="+dq+x+dq+" height="+dq+x+dq+" fill="+dq+"none"+dq+" stroke="+dq+GetStroke()+dq+" stroke-width="+dq+GetStrokeWidth()+dq+"/>"
+            patternSVG = SquareMark(spacing * SHAPE_SIZE_SHARE, fill, stroke)
+        elseif patternType = options:HOLLOW_BOXES
+            patternSVG = SquareMark(spacing * SHAPE_SIZE_SHARE, NO_FILL, stroke)
         else
             return ""
         end
@@ -172,6 +345,61 @@ class Pattern is ScalableVectorGraphicsObject
         end
 
         return result
+    end
+
+    /*
+        This action returns the SVG attributes that draw a pattern's lines:
+        their color and the pattern's stroke width.
+
+        Attribute: Parameter stroke The SVG color of the lines.
+        Attribute: Returns The attributes, each after a space.
+    */
+    private action StrokeAttributes(text stroke) returns text
+        text dq = stroke:GetDoubleQuote()
+        return " stroke="+dq+stroke+dq+" stroke-width="+dq+GetStrokeWidth()+dq
+    end
+
+    /*
+        This action returns a square at the corner of a pattern's tile.
+
+        Attribute: Parameter size The square's width and height, in pixels.
+        Attribute: Parameter fill The SVG color inside it, or NO_FILL.
+        Attribute: Parameter stroke The SVG color of its edges.
+        Attribute: Returns The square's SVG element.
+    */
+    private action SquareMark(number size, text fill, text stroke) returns text
+        text dq = fill:GetDoubleQuote()
+        return "<rect width="+dq+size+dq+" height="+dq+size+dq+" fill="+dq+fill+dq+StrokeAttributes(stroke)+"/>"
+    end
+
+    /*
+        This action returns a circle in the middle of a pattern's tile.
+
+        Attribute: Parameter fill The SVG color inside it, or NO_FILL.
+        Attribute: Parameter stroke The SVG color of its edge.
+        Attribute: Returns The circle's SVG element.
+    */
+    private action CircleMark(text fill, text stroke) returns text
+        text dq = fill:GetDoubleQuote()
+        number center = spacing * CIRCLE_CENTER_SHARE
+        number radius = spacing * CIRCLE_RADIUS_SHARE
+        return "<circle cx="+dq+center+dq+" cy="+dq+center+dq+" r="+dq+radius+dq+" fill="+dq+fill+dq+StrokeAttributes(stroke)+"/>"
+    end
+
+    /*
+        This action returns a triangle at the corner of a pattern's tile, its
+        corners at the middle of the tile's top, its middle, and the middle
+        of its left side.
+
+        Attribute: Parameter fill The SVG color inside it, or NO_FILL.
+        Attribute: Parameter stroke The SVG color of its edges.
+        Attribute: Returns The triangle's SVG element.
+    */
+    private action TriangleMark(text fill, text stroke) returns text
+        text dq = fill:GetDoubleQuote()
+        number size = spacing * SHAPE_SIZE_SHARE
+        text points = "0 "+size+","+size+" "+size+","+size+" "+size+","+size+" 0"
+        return "<polygon points="+dq+points+dq+" fill="+dq+fill+dq+StrokeAttributes(stroke)+"/>"
     end
 
     /*

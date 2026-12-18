@@ -122,8 +122,8 @@ class PortableDocumentDrawingCopier is VectorPainter
     end
 
     /*
-        Copies a path, with its fill, stroke and dashes, if its middle is
-        inside the area.
+        Copies a path, with its fill, stroke, dashes and pattern, if its
+        middle is inside the area.
 
         Attribute: Parameter item The path, in page coordinates.
     */
@@ -174,6 +174,7 @@ class PortableDocumentDrawingCopier is VectorPainter
             copy:SetStroke(item:GetStrokeRed(), item:GetStrokeGreen(), item:GetStrokeBlue(), item:GetStrokeWidth())
             copy:SetDashes(item:GetDashes())
         end
+        copy:SetPattern(item:GetPattern())
         drawing:Add(copy)
         identifiers:Add(identifier)
     end
@@ -194,9 +195,13 @@ class PortableDocumentDrawingCopier is VectorPainter
         copy:SetBold(item:IsBold())
         copy:SetAngle(item:GetAngle())
         copy:SetHidden(item:IsHidden())
+        // A new VectorText starts filled black, so an unfilled one is copied unfilled.
         if item:IsFilled()
             copy:SetFill(item:GetFillRed(), item:GetFillGreen(), item:GetFillBlue())
+        else
+            copy:RemoveFill()
         end
+        copy:SetOutline(item:GetOutlineRed(), item:GetOutlineGreen(), item:GetOutlineBlue(), item:GetOutlineWidth())
         drawing:Add(copy)
         identifiers:Add(identifier)
     end

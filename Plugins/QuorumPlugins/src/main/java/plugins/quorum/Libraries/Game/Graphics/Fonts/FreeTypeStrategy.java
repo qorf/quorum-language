@@ -47,6 +47,10 @@ public class FreeTypeStrategy
     */
     private final long[] bitmapData = new long[6];
 
+    // Where bitmapData holds the bitmap's rows and width.
+    private static final int BITMAP_ROWS_INDEX = 2;
+    private static final int BITMAP_WIDTH_INDEX = 3;
+
     // The HarfBuzz shaper for faceHandle, made the first time text is shaped, or 0.
     long shaperHandle = 0;
 
@@ -598,11 +602,13 @@ public class FreeTypeStrategy
     private native int GetLastError();
 
     /*
-    Shapes a text with HarfBuzz into a ShapedText: the font's glyphs for it,
-    left to right, with each one's advance and offset in pixels. direction:
-    0 to guess, 1 left to right, 2 right to left.
+    Shapes the part of a text from start, length characters long, with
+    HarfBuzz into a ShapedText: the font's glyphs for it, left to right, with
+    each one's advance and offset in pixels. The rest of the text is context,
+    and character positions count from the start of the whole text.
+    direction: 0 to guess, 1 left to right, 2 right to left.
     */
-    public quorum.Libraries.Game.Graphics.ShapedText_ ShapeNative(String value, int direction, String language, String features)
+    public quorum.Libraries.Game.Graphics.ShapedText_ ShapeNative(String value, int start, int length, int direction, String language, String features)
     {
         if (faceHandle == 0)
             throw new RuntimeException("Load a font before shaping text with it.");
@@ -613,11 +619,11 @@ public class FreeTypeStrategy
                 throw new RuntimeException("HarfBuzz could not shape text with this font.");
         }
 
-        int count = ShapeC(shaperHandle, value, 0, value.length(), direction, language, features, shapeResult);
+        int count = ShapeC(shaperHandle, value, start, length, direction, language, features, shapeResult);
         if (count < 0)
         {
             shapeResult = new int[-count * SHAPED_GLYPH_SIZE];
-            count = ShapeC(shaperHandle, value, 0, value.length(), direction, language, features, shapeResult);
+            count = ShapeC(shaperHandle, value, start, length, direction, language, features, shapeResult);
         }
 
         quorum.Libraries.Game.Graphics.ShapedText shaped = new quorum.Libraries.Game.Graphics.ShapedText();
@@ -642,15 +648,30 @@ public class FreeTypeStrategy
         quorum.Libraries.Game.Graphics.Glyph glyph = new quorum.Libraries.Game.Graphics.Glyph();
         ByteBuffer rawBitmap;
         if (bordered)
+        {
             rawBitmap = LoadGlyphSDFBitmap(bitmapData, glyphNumber, faceHandle);
+
+            /*
+            FreeType makes no signed distance field for a glyph with no
+            outline, such as a space. Its plain load still gives the glyph's
+            advance and position, and its image is empty, so it gets no
+            texture, as GetBorderedGlyphNative does for a space.
+            */
+            if (rawBitmap == null)
+            {
+                rawBitmap = LoadGlyphBitmap(bitmapData, glyphNumber, faceHandle);
+                if (rawBitmap != null && bitmapData[BITMAP_WIDTH_INDEX] > 0 && bitmapData[BITMAP_ROWS_INDEX] > 0)
+                    rawBitmap = null;
+            }
+        }
         else
             rawBitmap = LoadGlyphBitmap(bitmapData, glyphNumber, faceHandle);
 
         if (rawBitmap == null)
             throw new RuntimeException("Could not load glyph number " + glyphNumber + " from this font.");
 
-        int width = (int)bitmapData[3];
-        int rows = (int)bitmapData[2];
+        int width = (int)bitmapData[BITMAP_WIDTH_INDEX];
+        int rows = (int)bitmapData[BITMAP_ROWS_INDEX];
         if (width > 0 && rows > 0)
         {
             int size = rawBitmap.capacity();

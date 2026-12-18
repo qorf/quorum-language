@@ -37,13 +37,6 @@ class PortableDocumentGraphicsState
     */
     constant number DEFAULT_LINE_WIDTH = 1
     /*
-        Text rendering mode 0 fills the glyphs, the default; mode 3 neither
-        fills nor strokes them, so the text is hidden (ISO 32000-1, 9.3.6,
-        Table 106).
-    */
-    constant integer FILL_RENDER_MODE = 0
-    constant integer HIDDEN_RENDER_MODE = 3
-    /*
         Colors are opaque: the content reader doesn't follow transparency.
     */
     constant number OPAQUE = 1
@@ -57,12 +50,18 @@ class PortableDocumentGraphicsState
         The current transformation matrix, from the coordinates the content
         stream draws in to the page's.
     */
+    PortableDocumentConstants pdf
     Affine2 matrix
     Color fill
     Color stroke
+    /*
+        True while the fill is a pattern rather than a color, after
+        /Pattern cs or a pattern's name given to scn (ISO 32000-1, 8.6.6.2).
+    */
+    boolean fillPattern = false
     number lineWidth = DEFAULT_LINE_WIDTH
     Array<number> dashes
-    integer renderMode = FILL_RENDER_MODE
+    integer renderMode = pdf:TEXT_RENDER_FILL
     /*
         The text state's leading (TL), word spacing (Tw) and character
         spacing (Tc), all 0 in a new graphics state (ISO 32000-1, 9.3.1,
@@ -99,6 +98,7 @@ class PortableDocumentGraphicsState
         PortableDocumentGraphicsState copy
         copy:SetMatrix(matrix)
         copy:SetFill(fill:GetRed(), fill:GetGreen(), fill:GetBlue())
+        copy:SetFillPattern(fillPattern)
         copy:SetStroke(stroke:GetRed(), stroke:GetGreen(), stroke:GetBlue())
         copy:SetLineWidth(lineWidth)
         copy:SetDashes(dashes)
@@ -157,7 +157,7 @@ class PortableDocumentGraphicsState
     end
 
     /*
-        Sets the fill color, from 0 to 1.
+        Sets the fill color, from 0 to 1, which ends a pattern fill.
 
         Attribute: Parameter red The red part.
         Attribute: Parameter green The green part.
@@ -165,6 +165,35 @@ class PortableDocumentGraphicsState
     */
     action SetFill(number red, number green, number blue)
         fill:SetColor(red, green, blue, OPAQUE)
+        fillPattern = false
+    end
+
+    /*
+        Sets the fill to black, the color a device color space starts at
+        when cs chooses it (ISO 32000-1, 8.6.8), which ends a pattern fill.
+    */
+    action SetFillBlack
+        SetFill(0, 0, 0)
+    end
+
+    /*
+        Sets whether the fill is a pattern rather than a color. A color
+        given by SetFill ends a pattern fill.
+
+        Attribute: Parameter value True if the fill is a pattern.
+    */
+    action SetFillPattern(boolean value)
+        fillPattern = value
+    end
+
+    /*
+        Returns true if the fill is a pattern rather than a color, so
+        GetFill's color isn't what shapes are filled with.
+
+        Attribute: Returns Whether the fill is a pattern.
+    */
+    action IsFillPattern returns boolean
+        return fillPattern
     end
 
     /*
@@ -259,7 +288,27 @@ class PortableDocumentGraphicsState
         Attribute: Returns Whether text is hidden.
     */
     action IsTextHidden returns boolean
-        return renderMode = HIDDEN_RENDER_MODE
+        return renderMode = pdf:TEXT_RENDER_INVISIBLE
+    end
+
+    /*
+        Returns true if text's glyphs are filled: rendering modes 0, 2, 4
+        and 6 (ISO 32000-1, 9.3.6, Table 106).
+
+        Attribute: Returns Whether text is filled.
+    */
+    action IsTextFilled returns boolean
+        return renderMode = pdf:TEXT_RENDER_FILL or renderMode = pdf:TEXT_RENDER_FILL_STROKE or renderMode = pdf:TEXT_RENDER_FILL_CLIP or renderMode = pdf:TEXT_RENDER_FILL_STROKE_CLIP
+    end
+
+    /*
+        Returns true if text's glyphs are stroked: rendering modes 1, 2, 5
+        and 6 (ISO 32000-1, 9.3.6, Table 106).
+
+        Attribute: Returns Whether text is stroked.
+    */
+    action IsTextStroked returns boolean
+        return renderMode = pdf:TEXT_RENDER_STROKE or renderMode = pdf:TEXT_RENDER_FILL_STROKE or renderMode = pdf:TEXT_RENDER_STROKE_CLIP or renderMode = pdf:TEXT_RENDER_FILL_STROKE_CLIP
     end
 
     /*

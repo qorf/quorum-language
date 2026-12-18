@@ -1,0 +1,120 @@
+package Libraries.Data.Formats.Vector
+
+use Libraries.Containers.Array
+use Libraries.Data.Formats.Vector.VectorPath
+
+/*
+    VectorPattern is a tile that repeats to fill a VectorPath, such as the
+    stripes or dots a chart can draw over its bars so people who can't tell
+    the colors apart can tell them apart by pattern. The tile is a set of
+    paths, in the tile's own coordinates: x to the right and y down from
+    its top left corner, in the drawing's units. The tile repeats every
+    width across and every height down, and the whole pattern can be
+    turned.
+
+    The pattern is painted over the path's fill color, if it has one, so
+    the parts of the tile that nothing covers show that color.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Vector.VectorPath
+    use Libraries.Data.Formats.Vector.VectorPattern
+
+    // Black stripes 12 units apart, leaning like a backslash.
+    VectorPath stripe
+    stripe:MoveTo(6, 0)
+    stripe:LineTo(6, 12)
+    stripe:SetStroke(0, 0, 0, 2)
+    stripe:RemoveFill()
+
+    VectorPattern stripes
+    stripes:SetSize(12, 12)
+    stripes:SetAngle(45)
+    stripes:AddShape(stripe)
+
+    VectorPath bar
+    bar:MoveTo(0, 0)
+    bar:LineTo(40, 0)
+    bar:LineTo(40, 100)
+    bar:LineTo(0, 100)
+    bar:Close()
+    bar:SetFill(0.2, 0.4, 0.8)
+    bar:SetPattern(stripes)
+*/
+class VectorPattern
+    number width = 0
+    number height = 0
+    number angle = 0
+    Array<VectorPath> shapes
+
+    /*
+        Sets the size of one tile: the pattern repeats every width across
+        and every height down.
+
+        Attribute: Parameter tileWidth The tile's width, in the drawing's
+        units.
+        Attribute: Parameter tileHeight The tile's height, in the drawing's
+        units.
+    */
+    action SetSize(number tileWidth, number tileHeight)
+        width = tileWidth
+        height = tileHeight
+    end
+
+    /*
+        Returns the width of one tile.
+
+        Attribute: Returns The width, in the drawing's units.
+    */
+    action GetWidth returns number
+        return width
+    end
+
+    /*
+        Returns the height of one tile.
+
+        Attribute: Returns The height, in the drawing's units.
+    */
+    action GetHeight returns number
+        return height
+    end
+
+    /*
+        Sets how far the pattern is turned, counterclockwise as it is seen,
+        so 90 turns upright stripes on their side, and 45 makes them lean
+        like a backslash.
+
+        Attribute: Parameter degrees The turn, in degrees.
+    */
+    action SetAngle(number degrees)
+        angle = degrees
+    end
+
+    /*
+        Returns how far the pattern is turned, counterclockwise as it is
+        seen.
+
+        Attribute: Returns The turn, in degrees.
+    */
+    action GetAngle returns number
+        return angle
+    end
+
+    /*
+        Adds a path to the tile, in the tile's own coordinates. Its fill and
+        stroke say how it is painted.
+
+        Attribute: Parameter shape The path.
+    */
+    action AddShape(VectorPath shape)
+        shapes:Add(shape)
+    end
+
+    /*
+        Returns the tile's paths, in the order they are painted.
+
+        Attribute: Returns The paths.
+    */
+    action GetShapes returns Array<VectorPath>
+        return shapes
+    end
+end

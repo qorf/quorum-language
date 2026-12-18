@@ -24,10 +24,12 @@ use Libraries.Interface.Controls.Support.TextLayoutRun
 use Libraries.Interface.Controls.Support.TextLayoutFont
 use Libraries.Interface.Controls.Support.FontFileTextMeasurer
 use Libraries.Compute.Math
+use Libraries.Compute.Vector2
 use Libraries.Data.Formats.Vector.VectorDrawing
 use Libraries.Data.Formats.Vector.VectorItem
 use Libraries.Data.Formats.Vector.VectorPainter
 use Libraries.Data.Formats.Vector.VectorPath
+use Libraries.Data.Formats.Vector.VectorPattern
 use Libraries.Data.Formats.Vector.VectorText
 use Libraries.Data.Formats.Vector.VectorStructureElement
 
@@ -135,6 +137,11 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     constant integer CURVE_POINTS = 3
 
     /*
+        A VectorPath keeps each point as two numbers, its x and then its y.
+    */
+    constant integer NUMBERS_PER_POINT = 2
+
+    /*
         The file identifier is two running hashes of the page contents and
         the title. Only some characters of each page are hashed, for speed.
     */
@@ -211,6 +218,7 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     IntegerArrayBuilder pageAnnotations
     HashTable<text, integer> pageFonts
     HashTable<text, integer> pageImages
+    HashTable<text, integer> pagePatterns
     PortableDocumentElement linkElement = undefined
     TextLayoutRun linkRun = undefined
     integer linkBlock = -1
@@ -238,6 +246,13 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     number drawingTop = 0
     number drawingScale = 1
     Math math
+
+    /*
+        The object number of each pattern the drawing being drawn uses.
+        Each drawing writes its own, as a pattern's matrix places its tiles
+        at the drawing's corner and scale.
+    */
+    HashTable<VectorPattern, integer> drawingPatternObjects
 
     /*
         The standards a file is written to meet (see SetStandard):
@@ -439,6 +454,32 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     constant text IMAGE_RESOURCE_PREFIX = "Im"
 
     /*
+        Each pattern's resource name is this prefix and its object number.
+    */
+    constant text PATTERN_RESOURCE_PREFIX = "P"
+
+    /*
+        A tiling pattern's dictionary (ISO 32000-1, 8.7.3.3, Table 75): its
+        PatternType is 1 for tiling, its PaintType 1 for a tile painted in
+        its own colors, and its TilingType 1 for tiles spaced exactly XStep
+        across and YStep up, which may stretch them by a device pixel.
+    */
+    constant text PATTERN_TYPE = "PatternType"
+    constant text PAINT_TYPE = "PaintType"
+    constant text TILING_TYPE = "TilingType"
+    constant text HORIZONTAL_STEP = "XStep"
+    constant text VERTICAL_STEP = "YStep"
+    constant integer TILING_PATTERN = 1
+    constant integer COLORED_PATTERN = 1
+    constant integer CONSTANT_SPACING = 1
+
+    /*
+        An empty dictionary, such as the resources of a pattern whose tile
+        uses no fonts, pictures or other patterns.
+    */
+    constant text EMPTY_DICTIONARY = "<< >>"
+
+    /*
         The Type of an external object, such as an image, drawn by the Do
         operator (ISO 32000-1, 8.8).
     */
@@ -456,13 +497,6 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         Adobe programs write them, store CMYK inverted.
     */
     constant text INVERTED_CMYK_DECODE = "[1 0 1 0 1 0 1 0]"
-
-    /*
-        Text rendering mode 3 draws neither fill nor stroke, so the text
-        is invisible but can still be read and searched
-        (ISO 32000-1, 9.3.6).
-    */
-    constant integer INVISIBLE_TEXT_MODE = 3
 
     /*
         Black as RGB color operands, red, green and blue each 0.
@@ -1501,6 +1535,7 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         pageAnnotations:Empty()
         pageFonts:Empty()
         pageImages:Empty()
+        pagePatterns:Empty()
         linkElement = undefined
         linkRun = undefined
         linkBlock = -1
@@ -1508,8 +1543,9 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     end
 
     /*
-        Returns the page's resource dictionary, which names the fonts and
-        pictures (XObjects) the page's content uses, in order of name.
+        Returns the page's resource dictionary, which names the fonts,
+        pictures (XObjects) and patterns the page's content uses, in order
+        of name.
 
         Attribute: Returns The dictionary as text.
     */
@@ -1530,6 +1566,17 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
             i = 0
             repeat while i < images:GetSize()
                 result = result + " " + objects:Entry(images:Get(i), objects:Reference(pageImages:GetValue(images:Get(i))))
+                i = i + 1
+            end
+            result = result + " >>"
+        end
+        if not pagePatterns:IsEmpty()
+            result = result + " " + objects:Name(pdf:KEY_PATTERN) + " <<"
+            Array<text> patterns = pagePatterns:CopyToKeyArray()
+            patterns:Sort()
+            i = 0
+            repeat while i < patterns:GetSize()
+                result = result + " " + objects:Entry(patterns:Get(i), objects:Reference(pagePatterns:GetValue(patterns:Get(i))))
                 i = i + 1
             end
             result = result + " >>"
@@ -1923,10 +1970,9 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     /*
         Draws text turned by an angle, in degrees clockwise, around its
         start, with a fill given as PDF operands. Invisible text uses text
-        render mode 3, which draws nothing but keeps the text to be read,
-        as scanned pages keep their recognized words; the mode is part of
-        the graphics state, so q and Q keep it from later text. A stretch
-        other than 1 scales the text along its direction (Tz).
+        render mode TEXT_RENDER_INVISIBLE, which draws nothing but keeps
+        the text to be read, as scanned pages keep their recognized words.
+        A stretch other than 1 scales the text along its direction (Tz).
 
         Attribute: Parameter value The text.
         Attribute: Parameter font The style the text is drawn in.
@@ -1940,8 +1986,61 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         direction, where 1 is no change.
     */
     private action DrawText(text value, TextLayoutFont font, text fill, number x, number y, number angle, boolean invisible, number stretch)
+        text state = fill + " " + pdf:OPERATOR_FILL_COLOR_RGB
+        if invisible
+            state = state + " " + pdf:TEXT_RENDER_INVISIBLE + " " + pdf:OPERATOR_TEXT_RENDERING_MODE
+        end
+        WriteTextObject(GlyphOperations(value, font, x, y, angle, stretch), state, invisible, stretch)
+    end
+
+    /*
+        Draws the outline of text turned by an angle, in degrees clockwise,
+        around its start: its letters stroked, not filled
+        (TEXT_RENDER_STROKE), with round joins, so the band reaches the
+        same distance past the letters all the way around (see
+        VectorText:SetOutline). The text's fill color is set too, as for
+        the text itself, though stroked text doesn't use it.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter font The style the text is drawn in.
+        Attribute: Parameter fill The text's fill color as PDF operands.
+        Attribute: Parameter x The start's x, in layout coordinates.
+        Attribute: Parameter y The baseline's y, in layout coordinates.
+        Attribute: Parameter angle The angle in degrees, clockwise.
+        Attribute: Parameter stretch How much to scale the text along its
+        direction, where 1 is no change.
+        Attribute: Parameter outline The outline's color as PDF operands.
+        Attribute: Parameter reach How far the outline reaches past the
+        letters, in page units.
+    */
+    private action DrawTextOutline(text value, TextLayoutFont font, text fill, number x, number y, number angle, number stretch, text outline, number reach)
+        text state = fill + " " + pdf:OPERATOR_FILL_COLOR_RGB
+            + " " + outline + " " + pdf:OPERATOR_STROKE_COLOR_RGB
+            + " " + Fixed(reach * pdf:STROKE_WIDTH_PER_REACH) + " " + pdf:OPERATOR_LINE_WIDTH
+            + " " + pdf:LINE_JOIN_ROUND + " " + pdf:OPERATOR_LINE_JOIN
+            + " " + pdf:TEXT_RENDER_STROKE + " " + pdf:OPERATOR_TEXT_RENDERING_MODE
+        WriteTextObject(GlyphOperations(value, font, x, y, angle, stretch), state, true, stretch)
+    end
+
+    /*
+        Returns the operations that show text's glyphs, switching fonts
+        where a character needs the fallback font. Characters no font has
+        are left out; their measured width was 0, so the rest stays in
+        place.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter font The style the text is drawn in.
+        Attribute: Parameter x The start's x, in layout coordinates.
+        Attribute: Parameter y The baseline's y, in layout coordinates.
+        Attribute: Parameter angle The angle in degrees, clockwise.
+        Attribute: Parameter stretch How much the text is scaled along its
+        direction.
+        Attribute: Returns The operations, or an empty text if no glyph is
+        shown.
+    */
+    private action GlyphOperations(text value, TextLayoutFont font, number x, number y, number angle, number stretch) returns text
         if value:IsEmpty()
-            return now
+            return ""
         end
         number radians = angle * math:pi / DEGREES_PER_HALF_TURN
         number cosine = math:Cosine(radians)
@@ -1978,29 +2077,42 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
             i = i + 1
         end
         operations:Append(GlyphRun(current, font, x, y, segmentX - x, stretch, cosine, sine, glyphs))
-        if operations:GetSize() > 0
-            /*
-                Render mode and scaling are graphics state, so q and Q keep
-                them from later text.
-            */
-            boolean saved = invisible or stretch not= 1
-            text start = pdf:OPERATOR_BEGIN_TEXT + " " + fill + " " + pdf:OPERATOR_FILL_COLOR_RGB
-            if invisible
-                start = start + " " + INVISIBLE_TEXT_MODE + " " + pdf:OPERATOR_TEXT_RENDERING_MODE
-            end
-            if stretch not= 1
-                start = start + " " + Fixed(stretch * PERCENT) + " " + pdf:OPERATOR_HORIZONTAL_SCALING
-            end
-            if saved
-                start = pdf:OPERATOR_SAVE_STATE + " " + start
-            end
-            Emit(start)
-            content:Append(operations:ToText())
-            if saved
-                Emit(pdf:OPERATOR_END_TEXT + " " + pdf:OPERATOR_RESTORE_STATE)
-            else
-                Emit(pdf:OPERATOR_END_TEXT)
-            end
+        return operations:ToText()
+    end
+
+    /*
+        Writes a text object (BT to ET) that sets the text's state and
+        shows its glyphs, if there are any. The rendering mode and scaling
+        are graphics state, so text that changes them is kept between q and
+        Q, which keep them from later text.
+
+        Attribute: Parameter glyphs The operations that show the glyphs
+        (see GlyphOperations).
+        Attribute: Parameter state The operations that set the text's
+        colors, line and rendering mode.
+        Attribute: Parameter changesRendering True if the state changes the
+        rendering mode or line, which later text mustn't keep.
+        Attribute: Parameter stretch How much to scale the text along its
+        direction, where 1 is no change.
+    */
+    private action WriteTextObject(text glyphs, text state, boolean changesRendering, number stretch)
+        if glyphs:IsEmpty()
+            return now
+        end
+        boolean saved = changesRendering or stretch not= 1
+        text start = pdf:OPERATOR_BEGIN_TEXT + " " + state
+        if stretch not= 1
+            start = start + " " + Fixed(stretch * PERCENT) + " " + pdf:OPERATOR_HORIZONTAL_SCALING
+        end
+        if saved
+            start = pdf:OPERATOR_SAVE_STATE + " " + start
+        end
+        Emit(start)
+        content:Append(glyphs)
+        if saved
+            Emit(pdf:OPERATOR_END_TEXT + " " + pdf:OPERATOR_RESTORE_STATE)
+        else
+            Emit(pdf:OPERATOR_END_TEXT)
         end
     end
 
@@ -2113,7 +2225,8 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     end
 
     /*
-        A layout attribute's bounding box, in page coordinates.
+        A bounding box entry, such as a layout attribute's, in page
+        coordinates, or a pattern tile's, in the tile's own.
 
         Attribute: Parameter left The left edge.
         Attribute: Parameter bottom The bottom edge.
@@ -2219,6 +2332,7 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         drawingLeft = left
         drawingTop = top
         drawingScale = width / drawing:GetWidth()
+        drawingPatternObjects:Empty()
         if not drawing:IsStructured()
             BeginPicture(description, layout, element)
             drawing:Paint(me)
@@ -2245,6 +2359,20 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         repeat while i < drawing:GetItemCount()
             VectorItem item = drawing:GetItem(i)
             VectorStructureElement owner = item:GetElement()
+            /*
+                An outline, such as a text's, is only seen, so it is an
+                artifact, drawn before its item and outside the item's own
+                marked content.
+            */
+            if item:HasVisibleOutline()
+                if open
+                    EndMarked()
+                    open = false
+                end
+                BeginArtifact()
+                item:PaintOutline(me)
+                EndMarked()
+            end
             if not open or owner not= openStructure
                 if open
                     EndMarked()
@@ -2383,33 +2511,136 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         Attribute: Parameter item The path.
     */
     action PaintPath(VectorPath item)
-        if item:IsEmpty() or (not item:IsFilled() and not item:IsStroked())
+        if item:IsEmpty() or (not item:IsFilled() and not item:IsStroked() and not item:HasPattern())
             return now
         end
         TextBuilder operations
         operations:Append(pdf:OPERATOR_SAVE_STATE)
-        if item:IsFilled()
-            operations:Append(" " + RedGreenBlue(item:GetFillRed(), item:GetFillGreen(), item:GetFillBlue()) + " " + pdf:OPERATOR_FILL_COLOR_RGB)
-        end
-        if item:IsStroked()
-            operations:Append(" " + RedGreenBlue(item:GetStrokeRed(), item:GetStrokeGreen(), item:GetStrokeBlue()) + " " + pdf:OPERATOR_STROKE_COLOR_RGB + " " + Fixed(item:GetStrokeWidth() * drawingScale) + " " + pdf:OPERATOR_LINE_WIDTH)
-            Array<number> dashes = item:GetDashes()
-            if not dashes:IsEmpty()
-                operations:Append(" [")
-                integer d = 0
-                repeat while d < dashes:GetSize()
-                    operations:Append(" " + Fixed(dashes:Get(d) * drawingScale))
-                    d = d + 1
-                end
-                /*
-                    The dash array and its phase, 0, which starts the
-                    pattern at the path's start (ISO 32000-1, 8.4.3.6).
-                */
-                operations:Append(" ] 0 " + pdf:OPERATOR_DASH_PATTERN)
+        text outline = PageOutlineOperators(item)
+        if not item:HasPattern()
+            operations:Append(PaintOperations(item, drawingScale, outline))
+        else
+            /*
+                The color first, then the pattern over it, then the
+                outline over both, as the pattern covers only the inside.
+            */
+            if item:IsFilled()
+                operations:Append(FillColorOperators(item) + outline + " " + pdf:OPERATOR_FILL)
+            end
+            operations:Append(" " + objects:Name(pdf:KEY_PATTERN) + " " + pdf:OPERATOR_FILL_COLOR_SPACE + " " + objects:Name(FindOrWritePattern(item:GetPattern())) + " " + pdf:OPERATOR_FILL_COLOR_EXTENDED + outline + " " + pdf:OPERATOR_FILL)
+            if item:IsStroked()
+                operations:Append(StrokeSettings(item, drawingScale) + outline + " " + pdf:OPERATOR_STROKE)
             end
         end
-        Array<integer> commands = item:GetCommands()
+        operations:Append(" " + pdf:OPERATOR_RESTORE_STATE)
+        Emit(operations:ToText())
+    end
+
+    /*
+        Returns the operators that set a path's colors and line, build its
+        outline and paint it, each with a space before it.
+
+        Attribute: Parameter item The path.
+        Attribute: Parameter scale How many units of the page or tile one
+        unit of the drawing is, for the line's width and dashes.
+        Attribute: Parameter outline The operators that build the path's
+        outline where it is painted (see PageOutlineOperators and
+        OutlineOperators).
+        Attribute: Returns The operators.
+    */
+    private action PaintOperations(VectorPath item, number scale, text outline) returns text
+        TextBuilder operations
+        if item:IsFilled()
+            operations:Append(FillColorOperators(item))
+        end
+        if item:IsStroked()
+            operations:Append(StrokeSettings(item, scale))
+        end
+        operations:Append(outline)
+        if item:IsFilled() and item:IsStroked()
+            operations:Append(" " + pdf:OPERATOR_FILL_STROKE)
+        elseif item:IsFilled()
+            operations:Append(" " + pdf:OPERATOR_FILL)
+        else
+            operations:Append(" " + pdf:OPERATOR_STROKE)
+        end
+        return operations:ToText()
+    end
+
+    /*
+        Returns the operator that sets the fill color to a path's, with a
+        space before it.
+
+        Attribute: Parameter item The path, which must be filled.
+        Attribute: Returns The operator and its operands.
+    */
+    private action FillColorOperators(VectorPath item) returns text
+        return " " + RedGreenBlue(item:GetFillRed(), item:GetFillGreen(), item:GetFillBlue()) + " " + pdf:OPERATOR_FILL_COLOR_RGB
+    end
+
+    /*
+        Returns the operators that set a path's stroke color, width and
+        dashes, with a space before them.
+
+        Attribute: Parameter item The path, which must be stroked.
+        Attribute: Parameter scale How many units of the page or tile one
+        unit of the drawing is.
+        Attribute: Returns The operators.
+    */
+    private action StrokeSettings(VectorPath item, number scale) returns text
+        TextBuilder operations
+        operations:Append(" " + RedGreenBlue(item:GetStrokeRed(), item:GetStrokeGreen(), item:GetStrokeBlue()) + " " + pdf:OPERATOR_STROKE_COLOR_RGB + " " + Fixed(item:GetStrokeWidth() * scale) + " " + pdf:OPERATOR_LINE_WIDTH)
+        Array<number> dashes = item:GetDashes()
+        if not dashes:IsEmpty()
+            operations:Append(" [")
+            integer d = 0
+            repeat while d < dashes:GetSize()
+                operations:Append(" " + Fixed(dashes:Get(d) * scale))
+                d = d + 1
+            end
+            /*
+                The dash array and its phase, 0, which starts the
+                pattern at the path's start (ISO 32000-1, 8.4.3.6).
+            */
+            operations:Append(" ] 0 " + pdf:OPERATOR_DASH_PATTERN)
+        end
+        return operations:ToText()
+    end
+
+    /*
+        Returns the operators that build the outline of a path of the
+        drawing being drawn on the page, from its points moved to page
+        coordinates (see DrawingX and DrawingY).
+
+        Attribute: Parameter item The path.
+        Attribute: Returns The operators.
+    */
+    private action PageOutlineOperators(VectorPath item) returns text
         Array<number> points = item:GetPoints()
+        Array<number> placed
+        integer p = 0
+        repeat while p < points:GetSize()
+            placed:Add(DrawingX(points:Get(p)))
+            placed:Add(DrawingY(points:Get(p + 1)))
+            p = p + NUMBERS_PER_POINT
+        end
+        return OutlineOperators(item, placed)
+    end
+
+    /*
+        Returns the operators that build a path's outline (m, l, c and h),
+        each with a space before it, without painting it, at the points
+        given: the path's own, as a pattern's tile uses them, or the path's
+        points moved to where it is drawn.
+
+        Attribute: Parameter item The path, whose commands are used.
+        Attribute: Parameter points The path's points, as x and y pairs, in
+        the coordinates to write.
+        Attribute: Returns The operators.
+    */
+    private action OutlineOperators(VectorPath item, Array<number> points) returns text
+        TextBuilder operations
+        Array<integer> commands = item:GetCommands()
         integer p = 0
         integer i = 0
         repeat while i < commands:GetSize()
@@ -2427,38 +2658,150 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
                 end
                 integer k = 0
                 repeat while k < count
-                    operations:Append(" " + Fixed(DrawingX(points:Get(p))) + " " + Fixed(DrawingY(points:Get(p + 1))))
-                    p = p + 2
+                    operations:Append(" " + Fixed(points:Get(p)) + " " + Fixed(points:Get(p + 1)))
+                    p = p + NUMBERS_PER_POINT
                     k = k + 1
                 end
                 operations:Append(" " + operator)
             end
             i = i + 1
         end
-        if item:IsFilled() and item:IsStroked()
-            operations:Append(" " + pdf:OPERATOR_FILL_STROKE)
-        elseif item:IsFilled()
-            operations:Append(" " + pdf:OPERATOR_FILL)
-        else
-            operations:Append(" " + pdf:OPERATOR_STROKE)
+        return operations:ToText()
+    end
+
+    /*
+        Returns the resource name of a pattern for the drawing being drawn,
+        writing the pattern's object the first time the drawing uses it. It
+        is a colored tiling pattern (ISO 32000-1, 8.7.3.2): its tile is
+        painted with the pattern's own colors, and its matrix places the
+        tile's top left corner at the drawing's, at the drawing's scale,
+        turned by the pattern's angle. The tile's paths are in the
+        drawing's units with y down, so the matrix also turns y up the
+        page.
+
+        Attribute: Parameter pattern The pattern.
+        Attribute: Returns The name, without its slash, such as P12.
+    */
+    private action FindOrWritePattern(VectorPattern pattern) returns text
+        if drawingPatternObjects:HasKey(pattern)
+            return PATTERN_RESOURCE_PREFIX + drawingPatternObjects:GetValue(pattern)
         end
-        operations:Append(" " + pdf:OPERATOR_RESTORE_STATE)
-        Emit(operations:ToText())
+        integer patternObject = objects:Allocate()
+        drawingPatternObjects:Add(pattern, patternObject)
+
+        TextBuilder tile
+        Array<VectorPath> shapes = pattern:GetShapes()
+        integer i = 0
+        repeat while i < shapes:GetSize()
+            VectorPath shape = shapes:Get(i)
+            if not shape:IsEmpty() and (shape:IsFilled() or shape:IsStroked())
+                /*
+                    A tile's paths are in its own coordinates, which the
+                    pattern's matrix scales, so they are written as they are.
+                */
+                tile:Append(" " + pdf:OPERATOR_SAVE_STATE + PaintOperations(shape, 1, OutlineOperators(shape, shape:GetPoints())) + " " + pdf:OPERATOR_RESTORE_STATE)
+            end
+            i = i + 1
+        end
+
+        number radians = math:DegreesToRadians(pattern:GetAngle())
+        number cosine = math:Cosine(radians) * drawingScale
+        number sine = math:Sine(radians) * drawingScale
+        text entries = objects:Entry(pdf:KEY_TYPE, objects:Name(pdf:KEY_PATTERN))
+            + " " + objects:Entry(PATTERN_TYPE, "" + TILING_PATTERN)
+            + " " + objects:Entry(PAINT_TYPE, "" + COLORED_PATTERN)
+            + " " + objects:Entry(TILING_TYPE, "" + CONSTANT_SPACING)
+            + " " + BoundingBox(0, 0, pattern:GetWidth(), pattern:GetHeight())
+            + " " + objects:Entry(HORIZONTAL_STEP, Fixed(pattern:GetWidth()))
+            + " " + objects:Entry(VERTICAL_STEP, Fixed(pattern:GetHeight()))
+            + " " + objects:Entry(pdf:KEY_MATRIX, MatrixArray(cosine, sine, sine, 0 - cosine, DrawingX(0), DrawingY(0)))
+            + " " + objects:Entry(pdf:KEY_RESOURCES, EMPTY_DICTIONARY)
+        objects:SetStream(patternObject, entries, tile:ToText():Trim())
+        pagePatterns:Set(PATTERN_RESOURCE_PREFIX + patternObject, patternObject)
+        return PATTERN_RESOURCE_PREFIX + patternObject
+    end
+
+    /*
+        Returns a transformation matrix as a PDF array, [a b c d e f], which
+        moves a point (x, y) to (a x + c y + e, b x + d y + f)
+        (ISO 32000-1, 8.3.3).
+
+        Attribute: Parameter a The x's share of the new x.
+        Attribute: Parameter b The x's share of the new y.
+        Attribute: Parameter c The y's share of the new x.
+        Attribute: Parameter d The y's share of the new y.
+        Attribute: Parameter e How far x moves.
+        Attribute: Parameter f How far y moves.
+        Attribute: Returns The array.
+    */
+    private action MatrixArray(number a, number b, number c, number d, number e, number f) returns text
+        return "[" + Fixed(a) + " " + Fixed(b) + " " + Fixed(c) + " " + Fixed(d) + " " + Fixed(e) + " " + Fixed(f) + "]"
     end
 
     /*
         Draws a piece of text of the drawing being drawn, in the writer's
-        fonts. Like PaintPath, it is called by VectorDrawing:Paint.
+        fonts. Like PaintPath, it is called by VectorDrawing:Paint. Text
+        that is neither filled nor hidden has only its outline (see
+        PaintTextOutline), so it draws nothing here.
 
         Attribute: Parameter item The text.
     */
     action PaintText(VectorText item)
-        text value = item:GetValue()
+        if not item:IsFilled() and not item:IsHidden()
+            return now
+        end
         TextLayoutFont font
+        Vector2 start
+        number stretch = PlaceText(item, font, start)
+        DrawText(item:GetValue(), font, TextFillOperands(item), start:GetX(), start:GetY(), item:GetAngle(), item:IsHidden(), stretch)
+    end
+
+    /*
+        Draws the outline of a piece of text of the drawing being drawn:
+        its letters stroked in the outline's color, reaching the outline's
+        width past them (see VectorText:SetOutline). The writer is the
+        VectorPainter that VectorItem:PaintOutline calls, before the text
+        itself is painted.
+
+        Attribute: Parameter item The text.
+    */
+    action PaintTextOutline(VectorText item)
+        TextLayoutFont font
+        Vector2 start
+        number stretch = PlaceText(item, font, start)
+        text outline = RedGreenBlue(item:GetOutlineRed(), item:GetOutlineGreen(), item:GetOutlineBlue())
+        DrawTextOutline(item:GetValue(), font, TextFillOperands(item), start:GetX(), start:GetY(), item:GetAngle(), stretch, outline, item:GetOutlineWidth() * drawingScale)
+    end
+
+    /*
+        Returns a text's fill color as PDF operands.
+
+        Attribute: Parameter item The text.
+        Attribute: Returns The red, green and blue operands.
+    */
+    private action TextFillOperands(VectorText item) returns text
+        return RedGreenBlue(item:GetFillRed(), item:GetFillGreen(), item:GetFillBlue())
+    end
+
+    /*
+        Works out where and how big a piece of text of the drawing being
+        drawn is drawn on the page: its font's size and weight, scaled to
+        the drawing, or to the text it is matched to or the height it is
+        fitted to; its start, moved back from its anchor; and how much it
+        is stretched along its direction to fit its width.
+
+        Attribute: Parameter item The text.
+        Attribute: Parameter font A new font, which is given the text's size
+        and weight.
+        Attribute: Parameter start A new point, which is set to where the
+        text's baseline starts, in layout coordinates.
+        Attribute: Returns How much the text is stretched along its
+        direction, where 1 is no change.
+    */
+    private action PlaceText(VectorText item, TextLayoutFont font, Vector2 start) returns number
+        text value = item:GetValue()
         font:SetSize(item:GetSize() * drawingScale)
         font:SetBold(item:IsBold())
-        number x = drawingLeft + item:GetX() * drawingScale
-        number y = drawingTop + item:GetY() * drawingScale
         number stretch = 1
         VectorText match = item:GetMatch()
         if match not= undefined
@@ -2490,6 +2833,8 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
                 stretch = item:GetFitWidth() * drawingScale / natural
             end
         end
+        number x = drawingLeft + item:GetX() * drawingScale
+        number y = drawingTop + item:GetY() * drawingScale
         integer anchor = item:GetAnchor()
         if match not= undefined
             anchor = match:GetAnchor()
@@ -2503,8 +2848,9 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
             x = x - width * math:Cosine(radians)
             y = y - width * math:Sine(radians)
         end
-        text fill = RedGreenBlue(item:GetFillRed(), item:GetFillGreen(), item:GetFillBlue())
-        DrawText(value, font, fill, x, y, item:GetAngle(), item:IsHidden(), stretch)
+        start:SetX(x)
+        start:SetY(y)
+        return stretch
     end
 
     /*

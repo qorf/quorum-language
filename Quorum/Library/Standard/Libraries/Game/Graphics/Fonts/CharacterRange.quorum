@@ -1,0 +1,116 @@
+package Libraries.Game.Graphics.Fonts
+
+/*
+    The CharacterRange class is a range of Unicode characters that belong to
+    one script, from its first character to its last, both included.
+    WritingSystemFinder keeps its ranges as CharacterRanges, sorted by their
+    first characters, and finds a character's range by halving them.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.CharacterRange
+    use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+
+    WritingSystemFinder finder
+    CharacterRange hebrew
+    hebrew:Set(1488, 1514, finder:HEBREW)
+    output "The Hebrew letters start at " + hebrew:GetFirst()
+*/
+class CharacterRange
+    integer first = 0
+    integer last = 0
+    integer script = 0
+
+    /*
+        This action sets the range's characters and script.
+
+        Attribute: Parameter firstCharacter The range's first character's Unicode value.
+        Attribute: Parameter lastCharacter The range's last character's Unicode value.
+        Attribute: Parameter scriptNumber The script's number, from WritingSystemFinder, such as its HEBREW.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.CharacterRange
+        use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+
+        WritingSystemFinder finder
+        CharacterRange hebrew
+        hebrew:Set(1488, 1514, finder:HEBREW)
+    */
+    action Set(integer firstCharacter, integer lastCharacter, integer scriptNumber)
+        first = firstCharacter
+        last = lastCharacter
+        script = scriptNumber
+    end
+
+    /*
+        This action returns the range's first character.
+
+        Attribute: Returns The first character's Unicode value.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.CharacterRange
+
+        CharacterRange range
+        range:Set(1488, 1514, 5)
+        output "The range starts at " + range:GetFirst()
+    */
+    action GetFirst returns integer
+        return first
+    end
+
+    /*
+        This action returns the range's last character, which is in the
+        range.
+
+        Attribute: Returns The last character's Unicode value.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.CharacterRange
+
+        CharacterRange range
+        range:Set(1488, 1514, 5)
+        output "The range ends with " + range:GetLast()
+    */
+    action GetLast returns integer
+        return last
+    end
+
+    /*
+        This action returns the number of the script the range belongs to.
+
+        Attribute: Returns A script number from WritingSystemFinder.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.CharacterRange
+
+        CharacterRange range
+        range:Set(1488, 1514, 5)
+        output "The range's script is " + range:GetScript()
+    */
+    action GetScript returns integer
+        return script
+    end
+
+    /*
+        This action compares two ranges by their first characters, so an
+        array of them sorts in the order of the characters.
+
+        Attribute: Parameter object The range to compare with.
+        Attribute: Returns -1 if this range starts first, 0 if both start at the same character, 1 if the other starts first.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.CharacterRange
+
+        CharacterRange hebrew
+        hebrew:Set(1488, 1514, 5)
+        CharacterRange arabic
+        arabic:Set(1569, 1594, 1)
+        output "Hebrew comes before Arabic: " + (hebrew:Compare(arabic) < 0)
+    */
+    action Compare(Object object) returns integer
+        if not (object is CharacterRange)
+            return parent:Object:Compare(object)
+        end
+        CharacterRange other = cast(CharacterRange, object)
+        if first < other:GetFirst()
+            return -1
+        elseif first = other:GetFirst()
+            return 0
+        end
+        return 1
+    end
+end

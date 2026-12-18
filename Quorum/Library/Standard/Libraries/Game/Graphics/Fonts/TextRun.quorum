@@ -1,0 +1,152 @@
+package Libraries.Game.Graphics.Fonts
+
+use Libraries.Game.Graphics.ShapedText
+
+/*
+    The TextRun class is a part of a text in one script, as
+    WritingSystemFinder's SplitIntoRuns finds it: where it starts, where it
+    ends, its script, and, once a font has shaped it, its shaped glyphs.
+    Spaces, punctuation, digits and marks belong to the run they are in.
+
+    Attribute: Example
+    use Libraries.Containers.Array
+    use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+    use Libraries.Game.Graphics.Fonts.TextRun
+
+    WritingSystemFinder finder
+    Array<TextRun> runs = finder:SplitIntoRuns("Hello مرحبا")
+    TextRun arabic = runs:Get(1)
+    output "The Arabic run starts at " + arabic:GetStart() + " and is Arabic: " + (arabic:GetScript() = finder:ARABIC)
+*/
+class TextRun
+    integer start = 0
+    integer finish = 0
+    integer script = 0
+    ShapedText shapedText = undefined
+
+    /*
+        This action sets where the run is in its text and its script.
+
+        Attribute: Parameter startPosition Where the run starts.
+        Attribute: Parameter endPosition The position just after the run.
+        Attribute: Parameter scriptNumber The run's script number, from WritingSystemFinder's GetRunScript.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.TextRun
+        use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+
+        WritingSystemFinder finder
+        TextRun run
+        run:Set(0, 5, finder:NEEDS_NO_SHAPING)
+    */
+    action Set(integer startPosition, integer endPosition, integer scriptNumber)
+        start = startPosition
+        finish = endPosition
+        script = scriptNumber
+    end
+
+    /*
+        This action returns where the run starts in its text.
+
+        Attribute: Returns The position of the run's first character.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.TextRun
+
+        TextRun run
+        run:Set(6, 11, 1)
+        output "The run starts at " + run:GetStart()
+    */
+    action GetStart returns integer
+        return start
+    end
+
+    /*
+        This action returns where the run ends in its text: the position
+        just after its last character.
+
+        Attribute: Returns The position just after the run.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.TextRun
+
+        TextRun run
+        run:Set(6, 11, 1)
+        output "The run ends before " + run:GetEnd()
+    */
+    action GetEnd returns integer
+        return finish
+    end
+
+    /*
+        This action returns how many characters the run has.
+
+        Attribute: Returns The run's length, in characters.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.TextRun
+
+        TextRun run
+        run:Set(6, 11, 1)
+        output "The run has " + run:GetLength() + " characters"
+    */
+    action GetLength returns integer
+        return finish - start
+    end
+
+    /*
+        This action returns the run's script number, from
+        WritingSystemFinder.
+
+        Attribute: Returns The script number, such as WritingSystemFinder's NEEDS_NO_SHAPING or ARABIC.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.TextRun
+
+        TextRun run
+        run:Set(6, 11, 1)
+        output "The run's script is " + run:GetScript()
+    */
+    action GetScript returns integer
+        return script
+    end
+
+    /*
+        This action sets the glyphs a font shaped the run into.
+
+        Attribute: Parameter shaped The shaped glyphs.
+        Attribute: Example
+        use Libraries.Game.Graphics.Font
+        use Libraries.Game.Graphics.Fonts.TextRun
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Font font
+                font:LoadFont("Arial")
+                text value = "Hello مرحبا"
+                TextRun run
+                run:Set(6, 11, 1)
+                run:SetShapedText(font:ShapeRun(value, run:GetStart(), run:GetLength()))
+            end
+        end
+    */
+    action SetShapedText(ShapedText shaped)
+        shapedText = shaped
+    end
+
+    /*
+        This action returns the glyphs a font shaped the run into, or
+        undefined if it hasn't been shaped.
+
+        Attribute: Returns The shaped glyphs, or undefined.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.TextRun
+
+        TextRun run
+        run:Set(0, 5, 0)
+        output "The run is shaped: " + (run:GetShapedText() not= undefined)
+    */
+    action GetShapedText returns ShapedText
+        return shapedText
+    end
+end

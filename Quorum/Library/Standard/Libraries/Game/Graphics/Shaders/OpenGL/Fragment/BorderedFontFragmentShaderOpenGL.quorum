@@ -2,6 +2,7 @@ package Libraries.Game.Graphics.Shaders.OpenGL.Fragment
 
 use Libraries.Game.Graphics.Shaders.Shader
 use Libraries.Game.Graphics.Shaders.DefaultAttributeNames
+use Libraries.Game.Graphics.Fonts.FontManager
 
 class BorderedFontFragmentShaderOpenGL is Shader
 
@@ -13,6 +14,7 @@ class BorderedFontFragmentShaderOpenGL is Shader
 
         // TO-DO: Possibly adjust variable names to use constants instead?
         DefaultAttributeNames attributes
+        FontManager fonts
         SetCode(GetVersionHeader() +
 "
 " +
@@ -35,8 +37,9 @@ void main()
     vec4 textureValue = texture(u_texture, v_texCoords);
     float sdf = textureValue.a;
 
-    // By default Freetype provides a spread of 8 pixels around the glyph
-    float spread = 8.0;
+    // How far, in pixels, the distance field reaches past the letter's edge
+    // (FontManager:DISTANCE_FIELD_SPREAD, which the natives also use).
+    float spread = float(" + fonts:DISTANCE_FIELD_SPREAD + ");
 
     float borderThickness = v_borderThickness;
 
