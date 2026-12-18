@@ -1,0 +1,152 @@
+package Libraries.Data.Documents
+
+use Libraries.Language.Support.TextBuilder
+
+/*
+    CodeBlock holds lines of computer code, shown exactly as written in a
+    fixed-width font. It has no children; the code is its value. The
+    language, such as quorum, is optional.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    CodeBlock code
+    code:SetLanguage("quorum")
+    code:SetValue("output 1 + 2")
+*/
+class CodeBlock is DocumentNode
+    text value = ""
+    text language = ""
+
+    /*
+        Returns the code, with its line breaks.
+
+        Attribute: Returns The value.
+    */
+    action GetValue returns text
+        return value
+    end
+
+    /*
+        Sets the code, with its line breaks.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetValue(text newValue)
+        value = newValue
+    end
+
+    /*
+        Returns the code's language, such as quorum, or an empty text.
+
+        Attribute: Returns The value.
+    */
+    action GetLanguage returns text
+        return language
+    end
+
+    /*
+        Sets the code's language, such as quorum, or an empty text.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetLanguage(text newValue)
+        language = newValue
+    end
+
+    /*
+        Returns the code without one line feed at its end. Readers keep the
+        line feed that ends the last line, but writers put each line on its
+        own, so they use this to avoid an extra empty line.
+
+        Attribute: Returns The code.
+    */
+    action GetValueWithoutFinalLineFeed returns text
+        text lineFeed = value:GetLineFeed()
+        if value:EndsWith(lineFeed)
+            return value:GetSubtext(0, value:GetSize() - lineFeed:GetSize())
+        end
+        return value
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterCodeBlock(me)
+            WalkChildren(listener)
+        end
+        listener:ExitCodeBlock(me)
+    end
+
+    /*
+        Returns CODE_BLOCK from RichTextConstants, the kind of every CodeBlock.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:CODE_BLOCK
+    end
+
+    /*
+        Returns "CodeBlock", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "CodeBlock"
+    end
+
+    /*
+        Returns true, since a code block is a block.
+
+        Attribute: Returns True.
+    */
+    action IsBlock returns boolean
+        return true
+    end
+
+    /*
+        Adds the code to a TextBuilder.
+
+        Attribute: Parameter builder Where to add the text.
+    */
+    action AppendText(TextBuilder builder)
+        builder:Append(value)
+    end
+
+    /*
+        Returns CodeBlock, followed by its value and language when they are
+        not empty, escaped.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "CodeBlock"
+        if not value:IsEmpty()
+            result = result + " value=" + EscapeText(value)
+        end
+        if not language:IsEmpty()
+            result = result + " language=" + EscapeText(language)
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this CodeBlock and everything inside it: a new CodeBlock
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        CodeBlock copy
+        copy:SetValue(value)
+        copy:SetLanguage(language)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

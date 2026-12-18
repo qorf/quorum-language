@@ -1,0 +1,432 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Containers.Array
+use Libraries.Containers.Number64BitArray
+use Libraries.Language.Support.TextBuilder
+
+/*
+    PortableDocumentStructureElement is one structure element of a tagged
+    PDF file, such as a heading (H1), a paragraph (P), a list (L) or a table
+    (Table). It holds the element's type, the standard type the file's role
+    map gives a custom type, and the properties a screen reader uses: the
+    alternate description (/Alt), the replacement text (/ActualText), the
+    language (/Lang) and the title (/T). Figures are the subclass
+    PortableDocumentFigure. PortableDocumentStructureNode says more.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureListener
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureElement
+
+    class HeadingCounter is PortableDocumentStructureListener
+        integer count = 0
+
+        action EnterElement(PortableDocumentStructureElement element) returns boolean
+            if element:IsHeading()
+                count = count + 1
+            end
+            return true
+        end
+    end
+*/
+class PortableDocumentStructureElement is PortableDocumentStructureNode
+    PortableDocumentValue dictionary = undefined
+    integer owner = -1
+    text type = ""
+    text standardType = ""
+    text alternateDescription = ""
+    boolean hasDescription = false
+    text actualText = ""
+    boolean hasActualText = false
+    text language = ""
+    text title = ""
+    PortableDocumentTextString strings
+    /*
+        The layout attribute's bounding box (/A << /O /Layout /BBox >>), in
+        page coordinates.
+    */
+    boolean hasBox = false
+    number boxLeft = 0
+    number boxBottom = 0
+    number boxRight = 0
+    number boxTop = 0
+    /*
+        A bounding box (/BBox) is four numbers, two opposite corners in
+        either order: left or right, bottom or top, then the other two
+        (ISO 32000-1, 14.8.5.4, layout attributes). These are where each is.
+    */
+    constant integer BOX_NUMBERS = 4
+    constant integer FIRST_CORNER_X = 0
+    constant integer FIRST_CORNER_Y = 1
+    constant integer SECOND_CORNER_X = 2
+    constant integer SECOND_CORNER_Y = 3
+    PortableDocumentConstants pdf
+
+    /*
+        Block roles shared with documents, such as ROLE_HEADING, H, the
+        standard structure type of an unnumbered heading, whose level comes
+        from how deeply it is nested in sections (ISO 32000-1, 14.8.4.3.5).
+    */
+    RichTextConstants constants
+
+    /*
+        The digits a numbered heading type (H1 to H6) can end in
+        (ISO 32000-1, 14.8.4.3.5). A numbered heading's type is H followed
+        by one of them.
+    */
+    private constant text HEADING_LEVEL_DIGITS = "123456"
+
+    /*
+        The standard structure types that are inline level: the inline
+        types of ISO 32000-1 (14.8.4.4: Span, Quote, Note, Reference,
+        BibEntry, Code, Link, Annot), the ruby and warichu types (Ruby, RB,
+        RT, RP, Warichu, WT, WP), and the PDF 2.0 types Em, Strong and Sub
+        (ISO 32000-2, 14.8.4.7). Each name has a space on both sides, so a
+        type is found by searching for it with spaces around it.
+    */
+    private constant text INLINE_TYPES = " Span Quote Note Reference BibEntry Code Link Annot Ruby RB RT RP Warichu WT WP Em Strong Sub "
+
+    /*
+        Tells a listener about this element: calls EnterElement, walks the
+        children if it returns true, then calls ExitElement.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(PortableDocumentStructureListener listener)
+        if listener:EnterElement(me)
+            WalkChildren(listener)
+        end
+        listener:ExitElement(me)
+    end
+
+    /*
+        Returns the element's structure type (/S), such as P or H1.
+
+        Attribute: Returns The type.
+    */
+    action GetKindName returns text
+        return type
+    end
+
+    /*
+        Replacement text stands for everything inside the element, so a
+        screen reader reads it in place of the content. Without replacement
+        text, the text of the element's children is added.
+
+        Attribute: Parameter builder The builder the text goes to.
+    */
+    action AppendText(TextBuilder builder)
+        if hasActualText
+            AppendPiece(builder, actualText)
+            return now
+        end
+        parent:PortableDocumentStructureNode:AppendText(builder)
+    end
+
+    /*
+        Sets the element up from its dictionary.
+        PortableDocumentStructureReader calls this.
+
+        Attribute: Parameter element The element's dictionary.
+        Attribute: Parameter ownerNumber The number of the object that holds the dictionary: the element itself, or the object it is written inside.
+        Attribute: Parameter mappedType The standard type the role map gives the element's type.
+        Attribute: Parameter reader The reader, for values kept in other objects.
+    */
+    action SetUp(PortableDocumentValue element, integer ownerNumber, text mappedType, PortableDocumentReader reader)
+        dictionary = element
+        owner = ownerNumber
+        type = element:GetName(pdf:KEY_STRUCTURE_TYPE)
+        standardType = mappedType
+        PortableDocumentValue value = reader:Resolve(element:Get(pdf:KEY_ALTERNATE_DESCRIPTION))
+        if value not= undefined and value:IsString()
+            alternateDescription = strings:Decode(value:GetStringBytes())
+            hasDescription = true
+        end
+        value = reader:Resolve(element:Get(pdf:KEY_ACTUAL_TEXT))
+        if value not= undefined and value:IsString()
+            actualText = strings:Decode(value:GetStringBytes())
+            hasActualText = true
+        end
+        value = reader:Resolve(element:Get(pdf:KEY_LANGUAGE))
+        if value not= undefined and value:IsString()
+            language = strings:Decode(value:GetStringBytes())
+        end
+        value = reader:Resolve(element:Get(pdf:KEY_TITLE))
+        if value not= undefined and value:IsString()
+            title = strings:Decode(value:GetStringBytes())
+        end
+        ReadBox(reader:Resolve(element:Get(pdf:KEY_ATTRIBUTES)), reader)
+    end
+
+    /*
+        Finds a layout bounding box in the attributes: one attribute
+        dictionary, or an array of them, which may hold revision numbers.
+        The first box found is kept.
+
+        Attribute: Parameter attributes The element's /A value, or undefined.
+        Attribute: Parameter reader The reader, for values kept in other objects.
+    */
+    private action ReadBox(PortableDocumentValue attributes, PortableDocumentReader reader)
+        hasBox = false
+        if attributes = undefined
+            return now
+        end
+        if attributes:IsDictionary()
+            ReadBoxFrom(attributes, reader)
+        elseif attributes:IsArray()
+            integer i = 0
+            repeat while i < attributes:GetItemCount() and not hasBox
+                PortableDocumentValue item = reader:Resolve(attributes:GetItem(i))
+                if item not= undefined and item:IsDictionary()
+                    ReadBoxFrom(item, reader)
+                end
+                i = i + 1
+            end
+        end
+    end
+
+    /*
+        Reads the bounding box (/BBox) from a Layout attribute dictionary
+        (one whose owner, /O, is Layout). Other attribute dictionaries, and
+        boxes without four numbers, are skipped.
+
+        Attribute: Parameter attribute The attribute dictionary.
+        Attribute: Parameter reader The reader, for values kept in other objects.
+    */
+    private action ReadBoxFrom(PortableDocumentValue attribute, PortableDocumentReader reader)
+        if attribute:GetName(pdf:KEY_ATTRIBUTE_OWNER) not= pdf:NAME_LAYOUT_OWNER
+            return now
+        end
+        PortableDocumentValue box = reader:Resolve(attribute:Get(pdf:KEY_BOUNDING_BOX))
+        if box = undefined or not box:IsArray() or box:GetItemCount() < BOX_NUMBERS
+            return now
+        end
+        Number64BitArray corners
+        corners:SetSize(BOX_NUMBERS)
+        integer i = 0
+        repeat while i < BOX_NUMBERS
+            PortableDocumentValue corner = reader:Resolve(box:GetItem(i))
+            if corner = undefined or not corner:IsNumber()
+                return now
+            end
+            corners:Set(i, corner:GetNumber())
+            i = i + 1
+        end
+        /*
+            The corners may come in any order.
+        */
+        boxLeft = corners:Get(FIRST_CORNER_X)
+        boxRight = corners:Get(SECOND_CORNER_X)
+        if boxRight < boxLeft
+            boxLeft = corners:Get(SECOND_CORNER_X)
+            boxRight = corners:Get(FIRST_CORNER_X)
+        end
+        boxBottom = corners:Get(FIRST_CORNER_Y)
+        boxTop = corners:Get(SECOND_CORNER_Y)
+        if boxTop < boxBottom
+            boxBottom = corners:Get(SECOND_CORNER_Y)
+            boxTop = corners:Get(FIRST_CORNER_Y)
+        end
+        hasBox = boxRight > boxLeft and boxTop > boxBottom
+    end
+
+    /*
+        Returns true if the element's layout attributes give it a bounding
+        box (/BBox), the area of the page its content takes.
+
+        Attribute: Returns Whether it has a bounding box.
+    */
+    action HasBoundingBox returns boolean
+        return hasBox
+    end
+
+    /*
+        Returns the left edge of the element's bounding box, in page
+        coordinates: points from the page's left edge.
+
+        Attribute: Returns The left edge, or 0 if it has no bounding box.
+    */
+    action GetBoxLeft returns number
+        return boxLeft
+    end
+
+    /*
+        Returns the bottom edge of the element's bounding box, in page
+        coordinates: points up from the page's bottom edge.
+
+        Attribute: Returns The bottom edge, or 0 if it has no bounding box.
+    */
+    action GetBoxBottom returns number
+        return boxBottom
+    end
+
+    /*
+        Returns the right edge of the element's bounding box, in page
+        coordinates.
+
+        Attribute: Returns The right edge, or 0 if it has no bounding box.
+    */
+    action GetBoxRight returns number
+        return boxRight
+    end
+
+    /*
+        Returns the top edge of the element's bounding box, in page
+        coordinates.
+
+        Attribute: Returns The top edge, or 0 if it has no bounding box.
+    */
+    action GetBoxTop returns number
+        return boxTop
+    end
+
+    /*
+        Returns the structure type the file gives the element (/S), such as
+        P, or a custom type.
+
+        Attribute: Returns The type.
+    */
+    action GetType returns text
+        return type
+    end
+
+    /*
+        Returns the standard structure type: the element's type, or the type
+        the file's role map gives a custom type.
+
+        Attribute: Returns The standard type.
+    */
+    action GetStandardType returns text
+        return standardType
+    end
+
+    /*
+        Returns true if the element's standard type is one of the inline
+        types of ISO 32000-1 (14.8.4.4), such as Span, Link or Quote, or the
+        PDF 2.0 types Em, Strong and Sub.
+
+        Attribute: Returns Whether it is inline.
+    */
+    action IsInline returns boolean
+        text inlineTypes = INLINE_TYPES
+        return inlineTypes:Contains(" " + standardType + " ")
+    end
+
+    /*
+        Returns true if the element is a heading: H, or H1 to H6.
+
+        Attribute: Returns Whether it is a heading.
+    */
+    action IsHeading returns boolean
+        return standardType = constants:ROLE_HEADING or GetHeadingLevel() > 0
+    end
+
+    /*
+        Returns a numbered heading's level, 1 to 6, or 0 for any other
+        element, including an unnumbered H.
+
+        Attribute: Returns The level.
+    */
+    action GetHeadingLevel returns integer
+        if standardType:GetSize() = constants:ROLE_HEADING:GetSize() + 1 and standardType:StartsWith(constants:ROLE_HEADING)
+            text digit = standardType:GetCharacter(constants:ROLE_HEADING:GetSize())
+            text levels = HEADING_LEVEL_DIGITS
+            if levels:Contains(digit)
+                return digit:ParseInteger()
+            end
+        end
+        return 0
+    end
+
+    /*
+        Returns the alternate description (/Alt), or an empty text if the
+        element has none.
+
+        Attribute: Returns The description.
+    */
+    action GetAlternateDescription returns text
+        return alternateDescription
+    end
+
+    /*
+        Returns true if the element has an alternate description, even an
+        empty one.
+
+        Attribute: Returns Whether /Alt is there.
+    */
+    action HasAlternateDescription returns boolean
+        return hasDescription
+    end
+
+    /*
+        Sets the alternate description in the element's dictionary. To save
+        it in the file, use PortableDocumentFigureEditor, which records which
+        objects changed.
+
+        Attribute: Parameter description The description.
+    */
+    action SetAlternateDescription(text description)
+        PortableDocumentValue alternate
+        alternate:SetString(strings:Encode(description), false)
+        dictionary:Set(pdf:KEY_ALTERNATE_DESCRIPTION, alternate)
+        alternateDescription = description
+        hasDescription = true
+    end
+
+    /*
+        Returns the replacement text (/ActualText), or an empty text.
+
+        Attribute: Returns The replacement text.
+    */
+    action GetActualText returns text
+        return actualText
+    end
+
+    /*
+        Returns true if the element has replacement text.
+
+        Attribute: Returns Whether /ActualText is there.
+    */
+    action HasActualText returns boolean
+        return hasActualText
+    end
+
+    /*
+        Returns the element's language (/Lang), such as en-US, or an empty
+        text.
+
+        Attribute: Returns The language.
+    */
+    action GetLanguage returns text
+        return language
+    end
+
+    /*
+        Returns the element's title (/T), or an empty text.
+
+        Attribute: Returns The title.
+    */
+    action GetTitle returns text
+        return title
+    end
+
+    /*
+        Returns the number of the object in the file that holds the
+        element's dictionary: the element itself, or the object it is
+        written inside.
+
+        Attribute: Returns The object number.
+    */
+    action GetOwnerObjectNumber returns integer
+        return owner
+    end
+
+    /*
+        Returns the element's dictionary.
+
+        Attribute: Returns The dictionary.
+    */
+    action GetDictionary returns PortableDocumentValue
+        return dictionary
+    end
+end

@@ -1,0 +1,140 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Data.Documents.DocumentNode
+use Libraries.Data.Documents.Image
+use Libraries.Data.Formats.Images.ImageHeader
+use Libraries.Data.Formats.Images.PortableNetworkGraphicsDecoder
+use Libraries.Game.Graphics.Texture
+use Libraries.Game.Graphics.PixelMap
+use Libraries.Game.Graphics.Format
+
+/*
+    PictureTextureCache makes textures for a RichTextBox's pictures, once
+    each: from a picture's bytes, such as a picture read from a Word, Pages
+    or PDF file. PNG pictures are drawn; other kinds, and pictures with no
+    bytes, have no texture, and the box draws a box with the description
+    instead. Large pictures are scaled down as they are read, so a texture
+    is never wider or taller than MAXIMUM_SIZE pixels.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Support.PictureTextureCache
+    use Libraries.Data.Documents.Image
+    use Libraries.Game.Graphics.Texture
+
+    PictureTextureCache cache
+    Image picture
+    Texture texture = cache:GetTexture(picture)
+    output texture = undefined
+*/
+class PictureTextureCache
+    Array<DocumentNode> pictures
+    Array<Texture> textures
+
+    constant integer MAXIMUM_SIZE = 1024
+    /*
+        A pixel's code is its red, green, blue and alpha bytes, red first.
+    */
+    constant integer RED_PLACE = 16777216
+    constant integer GREEN_PLACE = 65536
+    constant integer BLUE_PLACE = 256
+
+    /*
+        Returns a picture's texture, made the first time it is asked for.
+
+        Attribute: Parameter picture An Image node.
+        Attribute: Returns The texture, or undefined if the picture can't be drawn.
+    */
+    action GetTexture(DocumentNode picture) returns Texture
+        integer i = 0
+        repeat while i < pictures:GetSize()
+            if pictures:Get(i) = picture
+                return textures:Get(i)
+            end
+            i = i + 1
+        end
+        Texture texture = MakeTexture(picture)
+        pictures:Add(picture)
+        textures:Add(texture)
+        return texture
+    end
+
+    /*
+        Frees every texture, as when the box gets a new document.
+    */
+    action Empty
+        integer i = 0
+        repeat while i < textures:GetSize()
+            if textures:Get(i) not= undefined
+                textures:Get(i):Dispose()
+            end
+            i = i + 1
+        end
+        pictures:Empty()
+        textures:Empty()
+    end
+
+    /*
+        Makes a texture from a picture's PNG data. A picture wider or taller
+        than MAXIMUM_SIZE is shrunk to fit, keeping its shape. Pictures that
+        are not PNG images, or that fail to decode, have no texture.
+
+        Attribute: Parameter node The document node holding the picture.
+        Attribute: Returns The texture, or undefined if one can't be made.
+    */
+    private action MakeTexture(DocumentNode node) returns Texture
+        if not (node is Image)
+            return undefined
+        end
+        Image picture = cast(Image, node)
+        ByteArray bytes = picture:GetData()
+        if bytes = undefined
+            return undefined
+        end
+        ImageHeader header
+        if not header:Read(bytes) or header:GetMediaType() not= "image/png"
+            return undefined
+        end
+        PortableNetworkGraphicsDecoder decoder
+        if not decoder:Decode(bytes)
+            return undefined
+        end
+        integer width = decoder:GetWidth()
+        integer height = decoder:GetHeight()
+        integer targetWidth = width
+        integer targetHeight = height
+        if targetWidth > MAXIMUM_SIZE or targetHeight > MAXIMUM_SIZE
+            if width >= height
+                targetWidth = MAXIMUM_SIZE
+                targetHeight = height * MAXIMUM_SIZE / width
+            else
+                targetHeight = MAXIMUM_SIZE
+                targetWidth = width * MAXIMUM_SIZE / height
+            end
+            if targetWidth < 1
+                targetWidth = 1
+            end
+            if targetHeight < 1
+                targetHeight = 1
+            end
+        end
+        Format format
+        format:SetValue(format:RGBA8888)
+        PixelMap map
+        map:CreatePixelMap(targetWidth, targetHeight, format)
+        integer y = 0
+        repeat while y < targetHeight
+            integer x = 0
+            repeat while x < targetWidth
+                decoder:LoadPixel(x * width / targetWidth, y * height / targetHeight)
+                map:SetPixel(x, y, decoder:GetRed() * RED_PLACE + decoder:GetGreen() * GREEN_PLACE + decoder:GetBlue() * BLUE_PLACE + decoder:GetAlpha())
+                x = x + 1
+            end
+            y = y + 1
+        end
+        Texture texture
+        texture:LoadFromPixelMap(map)
+        return texture
+    end
+end

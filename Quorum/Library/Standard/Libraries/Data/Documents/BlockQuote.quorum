@@ -1,0 +1,76 @@
+package Libraries.Data.Documents
+
+/*
+    BlockQuote holds blocks quoted from somewhere else, set apart from the
+    text around them.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    BlockQuote quote
+    Paragraph paragraph
+    quote:Add(paragraph)
+*/
+class BlockQuote is DocumentNode
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterBlockQuote(me)
+            WalkChildren(listener)
+        end
+        listener:ExitBlockQuote(me)
+    end
+
+    /*
+        Returns true, since a quotation with nothing in it means nothing.
+
+        Attribute: Returns True.
+    */
+    action IsRemovedWhenEmpty returns boolean
+        return true
+    end
+
+    /*
+        Returns BLOCK_QUOTE from RichTextConstants, the kind of every BlockQuote.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:BLOCK_QUOTE
+    end
+
+    /*
+        Returns "BlockQuote", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "BlockQuote"
+    end
+
+    /*
+        Returns true, since a quote is a block.
+
+        Attribute: Returns True.
+    */
+    action IsBlock returns boolean
+        return true
+    end
+
+    /*
+        Returns a copy of this BlockQuote and everything inside it: a new BlockQuote
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        BlockQuote copy
+        CopyContentsInto(copy)
+        return copy
+    end
+end

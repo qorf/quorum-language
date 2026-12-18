@@ -1,0 +1,100 @@
+package Libraries.Data.Documents
+
+use Libraries.Language.Support.TextBuilder
+
+/*
+    Code is a short piece of computer code inside a line of text, shown in a
+    fixed-width font. It has no children; the code is its value.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    Code code
+    code:SetValue("output")
+*/
+class Code is DocumentNode
+    text value = ""
+
+    /*
+        Returns the code.
+
+        Attribute: Returns The value.
+    */
+    action GetValue returns text
+        return value
+    end
+
+    /*
+        Sets the code.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetValue(text newValue)
+        value = newValue
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterCode(me)
+            WalkChildren(listener)
+        end
+        listener:ExitCode(me)
+    end
+
+    /*
+        Returns CODE from RichTextConstants, the kind of every Code.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:CODE
+    end
+
+    /*
+        Returns "Code", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "Code"
+    end
+
+    /*
+        Adds the code to a TextBuilder.
+
+        Attribute: Parameter builder Where to add the text.
+    */
+    action AppendText(TextBuilder builder)
+        builder:Append(value)
+    end
+
+    /*
+        Returns Code followed by the code, escaped.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "Code"
+        result = result + " " + EscapeText(value)
+        return result
+    end
+
+    /*
+        Returns a copy of this Code and everything inside it: a new Code
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        Code copy
+        copy:SetValue(value)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

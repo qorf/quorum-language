@@ -1,0 +1,155 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Containers.Array
+use Libraries.Data.Documents.Document
+use Libraries.Data.Documents.DocumentNode
+
+/*
+    DocumentHistory keeps copies of a document after each edit, so the edits
+    can be undone and redone. RichTextBox records a step after every
+    finished edit, with the caret where the edit left it. Typing one
+    character right after the last one joins that step, so undo takes back
+    a run of typing at once, as text editors do.
+
+    Undo and Redo put the saved blocks back into the same Document object,
+    so a program that holds the document keeps the right one.
+
+    Attribute: Example
+    use Libraries.Data.Documents.Document
+    use Libraries.Interface.Controls.Support.DocumentHistory
+
+    Document document
+    document:Paragraph("Hello")
+    DocumentHistory history
+    history:Begin(document, 0)
+    document:Paragraph("World")
+    history:Record(document, 5, false)
+    output history:Undo(document)
+*/
+class DocumentHistory
+    /*
+        The most steps kept; the oldest are dropped first.
+    */
+    constant integer MOST_STEPS = 100
+
+    Array<DocumentNode> undoSteps
+    Array<integer> undoCarets
+    Array<DocumentNode> redoSteps
+    Array<integer> redoCarets
+    DocumentNode current = undefined
+    integer currentCaret = 0
+    boolean lastWasTyping = false
+
+    /*
+        Forgets every step and starts from the document as it is.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter caret Where the caret is.
+    */
+    action Begin(Document document, integer caret)
+        undoSteps:Empty()
+        undoCarets:Empty()
+        redoSteps:Empty()
+        redoCarets:Empty()
+        current = document:Copy()
+        currentCaret = caret
+        lastWasTyping = false
+    end
+
+    /*
+        Records the document after an edit.
+
+        Attribute: Parameter document The document, after the edit.
+        Attribute: Parameter caret Where the edit left the caret.
+        Attribute: Parameter typing True for one typed character, which joins the step before it if that was typing too.
+    */
+    action Record(Document document, integer caret, boolean typing)
+        if current = undefined
+            Begin(document, caret)
+            return now
+        end
+        if not (typing and lastWasTyping)
+            undoSteps:Add(current)
+            undoCarets:Add(currentCaret)
+            if undoSteps:GetSize() > MOST_STEPS
+                undoSteps:RemoveAt(0)
+                undoCarets:RemoveAt(0)
+            end
+        end
+        current = document:Copy()
+        currentCaret = caret
+        lastWasTyping = typing
+        redoSteps:Empty()
+        redoCarets:Empty()
+    end
+
+    /*
+        Returns whether there is a step to undo.
+
+        Attribute: Returns True if Undo would change the document.
+    */
+    action CanUndo returns boolean
+        return not undoSteps:IsEmpty()
+    end
+
+    /*
+        Returns whether there is a step to redo.
+
+        Attribute: Returns True if Redo would change the document.
+    */
+    action CanRedo returns boolean
+        return not redoSteps:IsEmpty()
+    end
+
+    /*
+        Puts the document back as it was before the last step.
+
+        Attribute: Parameter document The document to change.
+        Attribute: Returns Where the caret goes, or -1 if there was nothing to undo.
+    */
+    action Undo(Document document) returns integer
+        if undoSteps:IsEmpty()
+            return -1
+        end
+        redoSteps:Add(current)
+        redoCarets:Add(currentCaret)
+        current = undoSteps:RemoveFromEnd()
+        currentCaret = undoCarets:RemoveFromEnd()
+        PutBack(document)
+        return currentCaret
+    end
+
+    /*
+        Puts back the last step undone.
+
+        Attribute: Parameter document The document to change.
+        Attribute: Returns Where the caret goes, or -1 if there was nothing to redo.
+    */
+    action Redo(Document document) returns integer
+        if redoSteps:IsEmpty()
+            return -1
+        end
+        undoSteps:Add(current)
+        undoCarets:Add(currentCaret)
+        current = redoSteps:RemoveFromEnd()
+        currentCaret = redoCarets:RemoveFromEnd()
+        PutBack(document)
+        return currentCaret
+    end
+
+    /*
+        Replaces the document's blocks with copies of the current step's, and
+        ends any run of typing, so the next edit starts a new step.
+
+        Attribute: Parameter document The document to fill.
+    */
+    private action PutBack(Document document)
+        lastWasTyping = false
+        document:Empty()
+        integer i = 0
+        repeat while i < current:GetChildCount()
+            document:Add(current:GetChild(i):Copy())
+            i = i + 1
+        end
+    end
+end

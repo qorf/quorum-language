@@ -51,6 +51,19 @@ use Libraries.Interface.Controls.Charts.ChartItem
 */
 
 class PieChartWriter is ChartWriter
+    /*
+        An SVG stroke is centered on the letters' edges, so half of it lies
+        under the letters: a stroke this many times the outline thickness
+        reaches the thickness past them.
+    */
+    constant integer STROKE_SIDES = 2
+
+    /*
+        The CSS style that draws a label's outline under its letters, with
+        rounded corners, so the outline makes a clear area around them.
+    */
+    constant text OUTLINE_UNDER_LETTERS_STYLE = "paint-order: stroke; stroke-linejoin: round"
+
     private number centerX = 0
     private number centerY = 0
 
@@ -274,11 +287,6 @@ number innerEndX = originPointX + innerRadius * math:Cosine(math:DegreesToRadian
                     text sliceFocus = ""
                     text sliceBlur = ""
 
-                    if pieBox:Get(i):HasPattern()
-                        text patternID = "pattern"+pieBox:Get(i):GetPattern() 
-                        slicePattern:SetFill("url(#"+patternID+")")  
-                        canvas:Add(slicePattern)                 
-                    end
 
                     if HasAccessibility()
                         slice:SetID(sliceSVG:GetID() + "_slice")
@@ -300,6 +308,7 @@ number innerEndX = originPointX + innerRadius * math:Cosine(math:DegreesToRadian
                         end
                     end
                     sliceSVG:Add(slice)
+                    AddSlicePattern(sliceSVG, slicePattern, pieBox:Get(i))
                     sliceSVG:Add(crust)
     
                     if pieBox:Get(i):ShowAnnotation() or chart:ShowAnnotations()
@@ -313,6 +322,7 @@ number innerEndX = originPointX + innerRadius * math:Cosine(math:DegreesToRadian
                             labelSVG:SetFontFamily("Arial")
                             labelSVG:SetFill(cast(Color, label:GetFontColor()))
                             labelSVG:SetFillOpacity(cast(Color, label:GetFontColor()))
+                            AddLabelOutline(labelSVG, label)
                             if HasAccessibility()
                                 labelSVG:SetID(slice:GetID() + "_annotation")
                                 labelSVG:SetStyleClass("quorum-chart-text")
@@ -523,11 +533,6 @@ number innerEndX = originPointX + innerRadius * math:Cosine(math:DegreesToRadian
                         text sliceFocus = ""
                         text sliceBlur = ""
 
-                        if pieBox:Get(i):HasPattern()
-                            text patternID = "pattern"+pieBox:Get(i):GetPattern() 
-                            slicePattern:SetFill("url(#"+patternID+")")  
-                            canvas:Add(slicePattern)                 
-                        end
 
                         if HasAccessibility()
                             slice:SetID(sliceSVG:GetID() + "_slice")
@@ -549,6 +554,7 @@ number innerEndX = originPointX + innerRadius * math:Cosine(math:DegreesToRadian
                             //sliceBlur = sliceBlur + "loseFocus('" + slice:GetID() + "'); "
                         end
                         sliceSVG:Add(slice)
+                        AddSlicePattern(sliceSVG, slicePattern, pieBox:Get(i))
                         sliceSVG:Add(crust)
 
                         if pieBox:Get(i):ShowAnnotation() or chart:ShowAnnotations()
@@ -562,6 +568,7 @@ number innerEndX = originPointX + innerRadius * math:Cosine(math:DegreesToRadian
                                 labelSVG:SetFontFamily("Arial")
                                 labelSVG:SetFill(cast(Color, label:GetFontColor()))
                                 labelSVG:SetFillOpacity(cast(Color, label:GetFontColor()))
+                                AddLabelOutline(labelSVG, label)
                                 if HasAccessibility()
                                     labelSVG:SetID(canvas:GetID() + "_" + label:GetHashCode())
                                     labelSVG:SetStyleClass("quorum-chart-text")
@@ -685,5 +692,41 @@ if pieBox:Get(i):IsSmall()
         scriptText = scriptText + "};" + newLine
         script:AddText(scriptText)
         canvas:Add(script)
+    end
+
+    /*
+        This action adds a slice's pattern to the slice's group, over the slice
+        and under its label, so the label's clear area shows. A slice without
+        a pattern gets none.
+
+        Attribute: Parameter sliceGroup The group the slice is written in.
+        Attribute: Parameter cover A wedge shaped like the slice, which the
+        pattern fills.
+        Attribute: Parameter slice The chart's slice.
+    */
+    private action AddSlicePattern(Group sliceGroup, Wedge cover, PieSlice slice)
+        if slice:HasPattern()
+            cover:SetFill(AddPatternFill(slice:GetPattern(), slice:GetColor()))
+            sliceGroup:Add(cover)
+        end
+    end
+
+    /*
+        This action outlines an SVG label's letters as its chart label's
+        outline does on the screen, so it has the same clear area: drawn
+        under the letters, in the label's outline color, reaching its
+        outline thickness past their edges. Labels inside a patterned slice
+        have one, so the pattern's marks don't cross them.
+
+        Attribute: Parameter labelSVG The SVG label being written.
+        Attribute: Parameter label The chart label it is written from.
+    */
+    private action AddLabelOutline(Label labelSVG, ChartLabel label)
+        if label:GetFontOutlineThickness() <= 0 or label:GetFontOutlineColor() = undefined
+            return now
+        end
+        labelSVG:SetStroke(label:GetFontOutlineColor():GetBottomLeft())
+        labelSVG:SetStrokeWidth(label:GetFontOutlineThickness() * STROKE_SIDES)
+        labelSVG:SetStyle(OUTLINE_UNDER_LETTERS_STYLE)
     end
 end

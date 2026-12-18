@@ -1,0 +1,58 @@
+package Libraries.Data.Documents
+
+/*
+    UnderlineText draws a line under its children.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    UnderlineText underline
+    PlainText words
+    words:SetValue("title")
+    underline:Add(words)
+*/
+class UnderlineText is DocumentNode
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterUnderlineText(me)
+            WalkChildren(listener)
+        end
+        listener:ExitUnderlineText(me)
+    end
+
+    /*
+        Returns UNDERLINE_TEXT from RichTextConstants, the kind of every UnderlineText.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:UNDERLINE_TEXT
+    end
+
+    /*
+        Returns "UnderlineText", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "UnderlineText"
+    end
+
+    /*
+        Returns a copy of this UnderlineText and everything inside it: a new UnderlineText
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        UnderlineText copy
+        CopyContentsInto(copy)
+        return copy
+    end
+end

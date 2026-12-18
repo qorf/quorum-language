@@ -1,0 +1,563 @@
+package Libraries.Data.Formats.Markdown
+
+use Libraries.Containers.Array
+
+/*
+    MarkdownBlock is one block found while MarkdownReader reads the
+    structure of a Markdown file: a quote, list, list item, paragraph,
+    heading, code block, table and so on, with the lines that belong to it.
+    MarkdownReader turns these into Document nodes when the whole file has
+    been read. People reading Markdown don't use this class directly.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Markdown.MarkdownBlock
+
+    MarkdownBlock block
+    block:SetKind(block:PARAGRAPH)
+*/
+class MarkdownBlock
+    public constant integer DOCUMENT = 1
+    public constant integer BLOCK_QUOTE = 2
+    public constant integer LIST = 3
+    public constant integer ITEM = 4
+    public constant integer PARAGRAPH = 5
+    public constant integer HEADING = 6
+    public constant integer FENCED_CODE = 7
+    public constant integer INDENTED_CODE = 8
+    public constant integer HTML = 9
+    public constant integer THEMATIC_BREAK = 10
+    public constant integer TABLE = 11
+    public constant integer FOOTNOTE = 12
+
+    integer kind = 0
+    boolean open = true
+    boolean lastLineBlank = false
+    boolean lastLineChecked = false
+    Array<MarkdownBlock> children
+    MarkdownBlock parentBlock = undefined
+    Array<text> lines
+    integer startLine = 0
+
+    /*
+        Headings
+    */
+    integer level = 0
+    text content = ""
+
+    /*
+        Fenced code
+    */
+    integer fenceCharacter = 0
+    integer fenceLength = 0
+    integer fenceOffset = 0
+    text info = ""
+
+    /*
+        Lists and items
+    */
+    boolean ordered = false
+    integer bulletCharacter = 0
+    integer delimiter = 0
+    integer start = 1
+    boolean tight = true
+    integer markerOffset = 0
+    integer padding = 0
+
+    /*
+        HTML blocks
+    */
+    integer htmlType = 0
+
+    /*
+        Tables: the header cells and the alignment of each column.
+    */
+    Array<text> headerCells
+    Array<integer> alignments
+
+    /*
+        Footnotes
+    */
+    text label = ""
+
+    /*
+        Returns the kind of block, one of the constants such as PARAGRAPH or
+        LIST.
+
+        Attribute: Returns The kind of block.
+    */
+    action GetKind returns integer
+        return kind
+    end
+    /*
+        Sets the kind of block, one of the constants such as PARAGRAPH or LIST.
+
+        Attribute: Parameter value The kind of block.
+    */
+    action SetKind(integer value)
+        kind = value
+    end
+    /*
+        Returns true while the block can still take more lines.
+
+        Attribute: Returns Whether the block is open.
+    */
+    action IsOpen returns boolean
+        return open
+    end
+    /*
+        Sets whether the block can still take more lines.
+
+        Attribute: Parameter value Whether the block is open.
+    */
+    action SetOpen(boolean value)
+        open = value
+    end
+    /*
+        Returns true if the last line read into this block was blank.
+
+        Attribute: Returns Whether the last line was blank.
+    */
+    action IsLastLineBlank returns boolean
+        return lastLineBlank
+    end
+    /*
+        Sets whether the last line read into this block was blank.
+
+        Attribute: Parameter value Whether the last line was blank.
+    */
+    action SetLastLineBlank(boolean value)
+        lastLineBlank = value
+    end
+    /*
+        Returns true once the reader has checked whether this block ends
+        with a blank line.
+
+        Attribute: Returns Whether the last line was checked.
+    */
+    action IsLastLineChecked returns boolean
+        return lastLineChecked
+    end
+    /*
+        Sets whether the reader has checked whether this block ends with a
+        blank line.
+
+        Attribute: Parameter value Whether the last line was checked.
+    */
+    action SetLastLineChecked(boolean value)
+        lastLineChecked = value
+    end
+    /*
+        Returns the blocks inside this one, in order.
+
+        Attribute: Returns The child blocks.
+    */
+    action GetChildren returns Array<MarkdownBlock>
+        return children
+    end
+    /*
+        Returns the block that holds this one, or undefined for the document.
+
+        Attribute: Returns The parent block.
+    */
+    action GetParentBlock returns MarkdownBlock
+        return parentBlock
+    end
+    /*
+        Sets the block that holds this one.
+
+        Attribute: Parameter value The parent block.
+    */
+    action SetParentBlock(MarkdownBlock value)
+        parentBlock = value
+    end
+    /*
+        Returns the lines of text that belong to this block.
+
+        Attribute: Returns The block's lines.
+    */
+    action GetLines returns Array<text>
+        return lines
+    end
+    /*
+        Returns the line number in the file where this block starts.
+
+        Attribute: Returns The starting line number.
+    */
+    action GetStartLine returns integer
+        return startLine
+    end
+    /*
+        Sets the line number in the file where this block starts.
+
+        Attribute: Parameter value The starting line number.
+    */
+    action SetStartLine(integer value)
+        startLine = value
+    end
+
+    /*
+        Adds a block at the end of this block's children and makes this
+        block its parent.
+
+        Attribute: Parameter child The block to add.
+    */
+    action AddChild(MarkdownBlock child)
+        child:SetParentBlock(me)
+        children:Add(child)
+    end
+
+    /*
+        Removes a block from this block's children.
+
+        Attribute: Parameter child The block to remove.
+    */
+    action RemoveChild(MarkdownBlock child)
+        children:Remove(child)
+    end
+
+    /*
+        Returns the last block inside this one, or undefined if there are none.
+
+        Attribute: Returns The last child block.
+    */
+    action GetLastChild returns MarkdownBlock
+        if children:IsEmpty()
+            return undefined
+        end
+        return children:Get(children:GetSize() - 1)
+    end
+
+    /*
+        Returns true if this block holds any other blocks.
+
+        Attribute: Returns Whether the block has children.
+    */
+    action HasChildren returns boolean
+        return not children:IsEmpty()
+    end
+
+    /*
+        Returns the block after this one in its parent, or undefined.
+
+        Attribute: Returns The next block.
+    */
+    action GetNextSibling returns MarkdownBlock
+        if parentBlock = undefined
+            return undefined
+        end
+        Array<MarkdownBlock> siblings = parentBlock:GetChildren()
+        integer i = 0
+        repeat while i < siblings:GetSize() - 1
+            if siblings:Get(i) = me
+                return siblings:Get(i + 1)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Returns true for blocks that can hold other blocks: the document,
+        quotes, lists, items and footnotes.
+
+        Attribute: Parameter childKind The kind of the block to hold.
+        Attribute: Returns Whether the block holds blocks.
+    */
+    action CanContain(integer childKind) returns boolean
+        if kind = DOCUMENT or kind = BLOCK_QUOTE or kind = ITEM or kind = FOOTNOTE
+            return childKind not= ITEM
+        elseif kind = LIST
+            return childKind = ITEM
+        end
+        return false
+    end
+
+    /*
+        Returns true for blocks whose lines are kept as they are: code and
+        HTML.
+
+        Attribute: Returns Whether the block takes raw lines.
+    */
+    action TakesRawLines returns boolean
+        return kind = FENCED_CODE or kind = INDENTED_CODE or kind = HTML
+    end
+
+    /*
+        Returns the level of a heading, from 1 to 6.
+
+        Attribute: Returns The heading level.
+    */
+    action GetLevel returns integer
+        return level
+    end
+    /*
+        Sets the level of a heading.
+
+        Attribute: Parameter value The heading level.
+    */
+    action SetLevel(integer value)
+        level = value
+    end
+    /*
+        Returns the text of a heading or paragraph after the reader has
+        finished the block.
+
+        Attribute: Returns The block's text.
+    */
+    action GetContent returns text
+        return content
+    end
+    /*
+        Sets the text of a heading or paragraph.
+
+        Attribute: Parameter value The block's text.
+    */
+    action SetContent(text value)
+        content = value
+    end
+    /*
+        Returns the Unicode value of the character that opened a fenced code
+        block, a backtick or a tilde.
+
+        Attribute: Returns The fence character.
+    */
+    action GetFenceCharacter returns integer
+        return fenceCharacter
+    end
+    /*
+        Sets the Unicode value of the character that opened a fenced code block.
+
+        Attribute: Parameter value The fence character.
+    */
+    action SetFenceCharacter(integer value)
+        fenceCharacter = value
+    end
+    /*
+        Returns how many fence characters opened a fenced code block.
+
+        Attribute: Returns The fence length.
+    */
+    action GetFenceLength returns integer
+        return fenceLength
+    end
+    /*
+        Sets how many fence characters opened a fenced code block.
+
+        Attribute: Parameter value The fence length.
+    */
+    action SetFenceLength(integer value)
+        fenceLength = value
+    end
+    /*
+        Returns how far the opening fence of a fenced code block was indented.
+
+        Attribute: Returns The fence indentation.
+    */
+    action GetFenceOffset returns integer
+        return fenceOffset
+    end
+    /*
+        Sets how far the opening fence of a fenced code block was indented.
+
+        Attribute: Parameter value The fence indentation.
+    */
+    action SetFenceOffset(integer value)
+        fenceOffset = value
+    end
+    /*
+        Returns the info text after the opening fence of a fenced code
+        block, usually a language name.
+
+        Attribute: Returns The info text.
+    */
+    action GetInfo returns text
+        return info
+    end
+    /*
+        Sets the info text after the opening fence of a fenced code block.
+
+        Attribute: Parameter value The info text.
+    */
+    action SetInfo(text value)
+        info = value
+    end
+    /*
+        Returns true if a list is numbered.
+
+        Attribute: Returns Whether the list is ordered.
+    */
+    action IsOrdered returns boolean
+        return ordered
+    end
+    /*
+        Sets whether a list is numbered.
+
+        Attribute: Parameter value Whether the list is ordered.
+    */
+    action SetOrdered(boolean value)
+        ordered = value
+    end
+    /*
+        Returns the Unicode value of the bullet character of a bullet list.
+
+        Attribute: Returns The bullet character.
+    */
+    action GetBulletCharacter returns integer
+        return bulletCharacter
+    end
+    /*
+        Sets the Unicode value of the bullet character of a bullet list.
+
+        Attribute: Parameter value The bullet character.
+    */
+    action SetBulletCharacter(integer value)
+        bulletCharacter = value
+    end
+    /*
+        Returns the Unicode value of the character after the numbers of a
+        numbered list.
+
+        Attribute: Returns The delimiter character.
+    */
+    action GetDelimiter returns integer
+        return delimiter
+    end
+    /*
+        Sets the Unicode value of the character after the numbers of a
+        numbered list.
+
+        Attribute: Parameter value The delimiter character.
+    */
+    action SetDelimiter(integer value)
+        delimiter = value
+    end
+    /*
+        Returns the number the first item of a numbered list starts at.
+
+        Attribute: Returns The starting number.
+    */
+    action GetStart returns integer
+        return start
+    end
+    /*
+        Sets the number the first item of a numbered list starts at.
+
+        Attribute: Parameter value The starting number.
+    */
+    action SetStart(integer value)
+        start = value
+    end
+    /*
+        Returns true if a list is tight, with no blank lines between its items.
+
+        Attribute: Returns Whether the list is tight.
+    */
+    action IsTight returns boolean
+        return tight
+    end
+    /*
+        Sets whether a list is tight, with no blank lines between its items.
+
+        Attribute: Parameter value Whether the list is tight.
+    */
+    action SetTight(boolean value)
+        tight = value
+    end
+    /*
+        Returns how far a list item's marker was indented.
+
+        Attribute: Returns The marker indentation.
+    */
+    action GetMarkerOffset returns integer
+        return markerOffset
+    end
+    /*
+        Sets how far a list item's marker was indented.
+
+        Attribute: Parameter value The marker indentation.
+    */
+    action SetMarkerOffset(integer value)
+        markerOffset = value
+    end
+    /*
+        Returns the width of a list item's marker plus the spaces after it.
+
+        Attribute: Returns The item padding.
+    */
+    action GetPadding returns integer
+        return padding
+    end
+    /*
+        Sets the width of a list item's marker plus the spaces after it.
+
+        Attribute: Parameter value The item padding.
+    */
+    action SetPadding(integer value)
+        padding = value
+    end
+    /*
+        Returns which kind of HTML start an HTML block has, one of the
+        reader's HTML type constants.
+
+        Attribute: Returns The HTML type.
+    */
+    action GetHtmlType returns integer
+        return htmlType
+    end
+    /*
+        Sets which kind of HTML start an HTML block has.
+
+        Attribute: Parameter value The HTML type.
+    */
+    action SetHtmlType(integer value)
+        htmlType = value
+    end
+    /*
+        Returns the header cells of a table.
+
+        Attribute: Returns The header cells.
+    */
+    action GetHeaderCells returns Array<text>
+        return headerCells
+    end
+    /*
+        Sets the header cells of a table.
+
+        Attribute: Parameter value The header cells.
+    */
+    action SetHeaderCells(Array<text> value)
+        headerCells = value
+    end
+    /*
+        Returns the alignment of each column of a table.
+
+        Attribute: Returns The column alignments.
+    */
+    action GetAlignments returns Array<integer>
+        return alignments
+    end
+    /*
+        Sets the alignment of each column of a table.
+
+        Attribute: Parameter value The column alignments.
+    */
+    action SetAlignments(Array<integer> value)
+        alignments = value
+    end
+    /*
+        Returns the label of a footnote definition.
+
+        Attribute: Returns The footnote label.
+    */
+    action GetLabel returns text
+        return label
+    end
+    /*
+        Sets the label of a footnote definition.
+
+        Attribute: Parameter value The footnote label.
+    */
+    action SetLabel(text value)
+        label = value
+    end
+end

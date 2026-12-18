@@ -1,0 +1,102 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Game.Graphics.Fonts.FontFileReader
+
+/*
+    FontFileTextMeasurer measures text from font files' own tables, through
+    the standard library's FontFileReader: a character's advance from hmtx,
+    and the ascent and descent from hhea, scaled from the font's units per
+    em to the style's size. The font files come from a FontFileChooser, such
+    as a PDF writer's font set, so lines break where the embedded fonts need
+    them to.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Support.FontFileTextMeasurer
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentFontSet
+
+    PortableDocumentFontSet fonts
+    FontFileTextMeasurer measurer
+    measurer:SetChooser(fonts)
+*/
+class FontFileTextMeasurer is TextMeasurer
+    FontFileChooser chooser = undefined
+
+    /*
+        Shares of the font size used for the ascent and descent when the
+        chooser has no font for a style.
+    */
+    constant number FALLBACK_ASCENT_SHARE = 0.8
+    constant number FALLBACK_DESCENT_SHARE = 0.2
+
+    /*
+        Sets what chooses the font files text is measured with. It must be
+        set before measuring.
+
+        Attribute: Parameter newChooser The chooser, such as a
+        PortableDocumentFontSet.
+    */
+    action SetChooser(FontFileChooser newChooser)
+        chooser = newChooser
+    end
+
+    /*
+        Returns what chooses the font files text is measured with.
+
+        Attribute: Returns The chooser, or undefined if none is set.
+    */
+    action GetChooser returns FontFileChooser
+        return chooser
+    end
+
+    /*
+        Returns how far a character moves the pen, with the font file the
+        chooser picks for that character and style. It is 0 for an empty
+        text or a character no font can draw.
+
+        Attribute: Parameter character The character; only its first character is measured.
+        Attribute: Parameter font The font and size of the text.
+        Attribute: Returns The advance, in the units of the font's size.
+    */
+    action GetAdvance(text character, TextLayoutFont font) returns number
+        if character:IsEmpty()
+            return 0
+        end
+        integer code = character:GetUnicodeInteger(0)
+        FontFileReader reader = chooser:GetFontFileFor(code, font)
+        if reader = undefined
+            return 0
+        end
+        return reader:GetAdvance(reader:GetGlyph(code)) * font:GetSize() / reader:GetFileInformation():GetUnitsPerEm()
+    end
+
+    /*
+        Returns how far text in a font rises above the baseline. If the
+        chooser has no font for the style, it is 0.8 of the size.
+
+        Attribute: Parameter font The font and size of the text.
+        Attribute: Returns The ascent, in the units of the font's size.
+    */
+    action GetAscent(TextLayoutFont font) returns number
+        FontFileReader reader = chooser:GetFontFile(font)
+        if reader = undefined
+            return font:GetSize() * FALLBACK_ASCENT_SHARE
+        end
+        return reader:GetFileInformation():GetMaximumAscent() * font:GetSize() / reader:GetFileInformation():GetUnitsPerEm()
+    end
+
+    /*
+        Returns how far text in a font falls below the baseline, as a
+        positive number. If the chooser has no font for the style, it is 0.2
+        of the size.
+
+        Attribute: Parameter font The font and size of the text.
+        Attribute: Returns The descent, in the units of the font's size.
+    */
+    action GetDescent(TextLayoutFont font) returns number
+        FontFileReader reader = chooser:GetFontFile(font)
+        if reader = undefined
+            return font:GetSize() * FALLBACK_DESCENT_SHARE
+        end
+        return 0 - reader:GetFileInformation():GetMaximumDescent() * font:GetSize() / reader:GetFileInformation():GetUnitsPerEm()
+    end
+end

@@ -1,0 +1,476 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Containers.Array
+use Libraries.Compute.Math
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Drawable
+use Libraries.Game.Graphics.Font
+use Libraries.Game.Graphics.Glyph
+use Libraries.Interface.Item2D
+use Libraries.Data.Formats.Vector.VectorPainter
+use Libraries.Data.Formats.Vector.VectorPath
+use Libraries.Data.Formats.Vector.VectorText
+
+/*
+    RichTextBoxDrawingPainter draws a VectorDrawing into a RichTextBox:
+    each path as filled polygons and stroked line segments, and each line
+    of text as glyphs, turned if the text is. RichTextBox uses it for
+    pictures that have a drawing (see RichTextBox:SetDrawing), such as a
+    chart read back from a PDF file, and for drawing its own text.
+
+    Curves are drawn as short straight segments. A path's subpaths are
+    filled one by one, so a subpath meant as a hole is filled over. Lines
+    are segments with square ends and no joins. Hidden text isn't drawn.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.Support.RichTextBoxDrawingPainter
+    use Libraries.Interface.Controls.Support.FontTextMeasurer
+    use Libraries.Interface.Item2D
+    use Libraries.Data.Formats.Vector.VectorDrawing
+
+    Item2D canvas
+    FontTextMeasurer measurer
+    RichTextBoxDrawingPainter painter
+    painter:SetUp(canvas, measurer)
+    VectorDrawing drawing
+    drawing:SetSize(100, 50)
+    painter:SetPlace(10, 200, 2)
+    drawing:Paint(painter)
+*/
+class RichTextBoxDrawingPainter is VectorPainter
+    Item2D canvas = undefined
+    FontTextMeasurer measurer = undefined
+    Math math
+    /*
+        Where the drawing's top left corner goes, in the canvas's
+        coordinates (y up), and how many canvas units one drawing unit takes.
+    */
+    number left = 0
+    number top = 0
+    number scale = 1
+
+    /*
+        Straight segments drawn for each cubic curve.
+    */
+    constant integer CURVE_STEPS = 12
+    /*
+        Thinner lines than this, in canvas units, are drawn this thick, so
+        they don't vanish.
+    */
+    constant number THINNEST_LINE = 1
+    /*
+        A dash pattern whose lengths add up to less than this is drawn solid.
+    */
+    constant number SHORTEST_PATTERN = 0.5
+    constant integer POINT_NUMBERS = 2
+    constant integer POLYGON_NUMBERS = 6
+
+    /*
+        Sets what to draw into and how to measure and find fonts. Call this
+        before painting.
+
+        Attribute: Parameter target The item drawn items are added to.
+        Attribute: Parameter fonts The measurer whose fonts draw text.
+    */
+    action SetUp(Item2D target, FontTextMeasurer fonts)
+        canvas = target
+        measurer = fonts
+    end
+
+    /*
+        Sets where the next drawing goes.
+
+        Attribute: Parameter drawingLeft The canvas x of the drawing's left edge.
+        Attribute: Parameter drawingTop The canvas y of the drawing's top edge; y goes up.
+        Attribute: Parameter drawingScale Canvas units for each drawing unit.
+    */
+    action SetPlace(number drawingLeft, number drawingTop, number drawingScale)
+        left = drawingLeft
+        top = drawingTop
+        scale = drawingScale
+    end
+
+    /*
+        Draws a path: each subpath filled, if the path is filled, then its
+        lines stroked, if it is stroked.
+
+        Attribute: Parameter item The path.
+    */
+    action PaintPath(VectorPath item)
+        Array<Array<number>> lines
+        Array<boolean> closed
+        Flatten(item, lines, closed)
+        if item:IsFilled()
+            Color fill
+            fill:SetColor(item:GetFillRed(), item:GetFillGreen(), item:GetFillBlue(), 1)
+            integer i = 0
+            repeat while i < lines:GetSize()
+                FillPolygon(lines:Get(i), fill)
+                i = i + 1
+            end
+        end
+        if item:IsStroked()
+            Color stroke
+            stroke:SetColor(item:GetStrokeRed(), item:GetStrokeGreen(), item:GetStrokeBlue(), 1)
+            number width = math:MaximumOf(item:GetStrokeWidth() * scale, THINNEST_LINE)
+            Array<number> dashes = Scaled(item:GetDashes())
+            integer i = 0
+            repeat while i < lines:GetSize()
+                StrokeLine(lines:Get(i), closed:Get(i), width, dashes, stroke)
+                i = i + 1
+            end
+        end
+    end
+
+    /*
+        Draws a line of text from its starting point, in its fill color,
+        or black, unless it is hidden.
+
+        Attribute: Parameter item The text.
+    */
+    action PaintText(VectorText item)
+        if item:IsHidden()
+            return now
+        end
+        Color color
+        if item:IsFilled()
+            color:SetColor(item:GetFillRed(), item:GetFillGreen(), item:GetFillBlue(), 1)
+        else
+            color:SetColor(0, 0, 0, 1)
+        end
+        TextLayoutFont font
+        font:SetSize(item:GetSize() * scale)
+        font:SetBold(item:IsBold())
+        DrawText(item:GetValue(), font, X(item:GetX()), Y(item:GetY()), item:GetAngle(), color)
+    end
+
+    /*
+        Draws text as glyphs along its baseline.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter spec The font.
+        Attribute: Parameter x The canvas x where the baseline starts.
+        Attribute: Parameter baseline The canvas y of the baseline's start; y goes up.
+        Attribute: Parameter angle How far the text turns clockwise, in degrees.
+        Attribute: Parameter color The color.
+    */
+    action DrawText(text value, TextLayoutFont spec, number x, number baseline, number angle, Color color)
+        Font font = measurer:GetFont(spec)
+        number radians = math:DegreesToRadians(angle)
+        /*
+            Along the baseline, and up from it, on the canvas.
+        */
+        number alongX = math:Cosine(radians)
+        number alongY = -math:Sine(radians)
+        number upX = -alongY
+        number upY = alongX
+        number pen = 0
+        integer i = 0
+        repeat while i < value:GetSize()
+            Glyph glyph = font:GetGlyph(value:GetCharacter(i))
+            if glyph not= undefined
+                if glyph:texture not= undefined
+                    Drawable draw
+                    draw:Load(glyph:texture)
+                    number along = pen + glyph:lengthToGlyph
+                    number up = glyph:heightFromBaseLine - draw:GetHeight()
+                    draw:SetPosition(x + along * alongX + up * upX, baseline + along * alongY + up * upY)
+                    if angle not= 0
+                        /*
+                            Item2D:SetRotation turns clockwise, as the text's
+                            angle does, so a glyph turns by the same angle:
+                            -90 reads upward, as a vertical axis title does.
+                        */
+                        draw:SetOrigin(0, 0)
+                        draw:SetRotation(angle)
+                    end
+                    draw:SetColor(color)
+                    canvas:Add(draw)
+                end
+                pen = pen + glyph:horizontalAdvance
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Turns a path into lists of canvas points, x y x y and so on, one list
+        per subpath. Curves are cut into CURVE_STEPS straight segments. It also
+        records whether each subpath is closed.
+
+        Attribute: Parameter item The path.
+        Attribute: Parameter lines Receives one list of points per subpath.
+        Attribute: Parameter closed Receives, for each subpath, true if it is
+        closed.
+    */
+    private action Flatten(VectorPath item, Array<Array<number>> lines, Array<boolean> closed)
+        Array<integer> commands = item:GetCommands()
+        Array<number> points = item:GetPoints()
+        Array<number> line = undefined
+        number lastX = 0
+        number lastY = 0
+        integer p = 0
+        integer i = 0
+        repeat while i < commands:GetSize()
+            integer command = commands:Get(i)
+            if command = item:MOVE or line = undefined
+                Array<number> fresh
+                line = fresh
+                lines:Add(line)
+                closed:Add(false)
+            end
+            if command = item:MOVE or command = item:LINE
+                lastX = X(points:Get(p))
+                lastY = Y(points:Get(p + 1))
+                line:Add(lastX)
+                line:Add(lastY)
+                p = p + POINT_NUMBERS
+            elseif command = item:CURVE
+                number x1 = X(points:Get(p))
+                number y1 = Y(points:Get(p + 1))
+                number x2 = X(points:Get(p + 2))
+                number y2 = Y(points:Get(p + 3))
+                number x3 = X(points:Get(p + 4))
+                number y3 = Y(points:Get(p + 5))
+                integer step = 1
+                repeat while step <= CURVE_STEPS
+                    number t = cast(number, step) / CURVE_STEPS
+                    number s = 1 - t
+                    line:Add(s * s * s * lastX + 3 * s * s * t * x1 + 3 * s * t * t * x2 + t * t * t * x3)
+                    line:Add(s * s * s * lastY + 3 * s * s * t * y1 + 3 * s * t * t * y2 + t * t * t * y3)
+                    step = step + 1
+                end
+                lastX = x3
+                lastY = y3
+                p = p + 3 * POINT_NUMBERS
+            else
+                closed:Set(closed:GetSize() - 1, true)
+                line = undefined
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Fills a polygon. Its points are put in clockwise order, as the shape
+        loader needs them. A polygon with fewer than three points, or one too
+        thin to cut into triangles, isn't drawn.
+
+        Attribute: Parameter polygon The points, x y x y, in canvas units.
+        Attribute: Parameter color The fill color.
+    */
+    private action FillPolygon(Array<number> polygon, Color color)
+        if polygon:GetSize() < POLYGON_NUMBERS
+            return now
+        end
+        Array<number> points = polygon
+        if SignedArea(polygon) > 0
+            points = Reversed(polygon)
+        end
+        number lowX = points:Get(0)
+        number lowY = points:Get(1)
+        integer i = 0
+        repeat while i < points:GetSize()
+            lowX = math:MinimumOf(lowX, points:Get(i))
+            lowY = math:MinimumOf(lowY, points:Get(i + 1))
+            i = i + POINT_NUMBERS
+        end
+        Array<number> local
+        i = 0
+        repeat while i < points:GetSize()
+            local:Add(points:Get(i) - lowX)
+            local:Add(points:Get(i + 1) - lowY)
+            i = i + POINT_NUMBERS
+        end
+        check
+            Drawable shape
+            shape:LoadShape(local, color)
+            shape:SetPosition(lowX, lowY)
+            canvas:Add(shape)
+        detect error
+            /*
+                A polygon too thin to cut into triangles isn't drawn.
+            */
+        end
+    end
+
+    /*
+        Strokes a line segment by segment, following the dash pattern. A
+        closed line also gets a segment from its last point back to its first.
+        If the pattern's lengths add up to less than SHORTEST_PATTERN, the
+        line is solid.
+
+        Attribute: Parameter line The points, x y x y, in canvas units.
+        Attribute: Parameter isClosed True if the line returns to its start.
+        Attribute: Parameter width The line's thickness.
+        Attribute: Parameter dashes The lengths of dashes and gaps, in turn,
+        starting with a dash.
+        Attribute: Parameter color The line's color.
+    */
+    private action StrokeLine(Array<number> line, boolean isClosed, number width, Array<number> dashes, Color color)
+        Array<number> points = line
+        if isClosed and line:GetSize() >= POINT_NUMBERS * 2
+            Array<number> loop
+            integer k = 0
+            repeat while k < line:GetSize()
+                loop:Add(line:Get(k))
+                k = k + 1
+            end
+            loop:Add(line:Get(0))
+            loop:Add(line:Get(1))
+            points = loop
+        end
+        number pattern = 0
+        integer d = 0
+        repeat while d < dashes:GetSize()
+            pattern = pattern + dashes:Get(d)
+            d = d + 1
+        end
+        boolean dashed = pattern >= SHORTEST_PATTERN
+        /*
+            Where the pattern is: which length, how much of it is left, and
+            whether it is a dash or a gap.
+        */
+        integer dash = 0
+        number remaining = 0
+        if dashed
+            remaining = dashes:Get(0)
+        end
+        integer i = POINT_NUMBERS
+        repeat while i < points:GetSize()
+            number startX = points:Get(i - 2)
+            number startY = points:Get(i - 1)
+            number endX = points:Get(i)
+            number endY = points:Get(i + 1)
+            if not dashed
+                Segment(startX, startY, endX, endY, width, color)
+            else
+                number length = math:SquareRoot((endX - startX) * (endX - startX) + (endY - startY) * (endY - startY))
+                number done = 0
+                repeat while done < length
+                    number piece = math:MinimumOf(remaining, length - done)
+                    if dash mod 2 = 0
+                        number from = done / length
+                        number to = (done + piece) / length
+                        Segment(startX + (endX - startX) * from, startY + (endY - startY) * from, startX + (endX - startX) * to, startY + (endY - startY) * to, width, color)
+                    end
+                    done = done + piece
+                    remaining = remaining - piece
+                    if remaining <= 0
+                        dash = (dash + 1) mod dashes:GetSize()
+                        remaining = dashes:Get(dash)
+                    end
+                end
+            end
+            i = i + POINT_NUMBERS
+        end
+    end
+
+    /*
+        Draws one straight piece of a line, as a filled rectangle along it.
+        A piece with no length isn't drawn.
+
+        Attribute: Parameter startX Where the piece starts, across.
+        Attribute: Parameter startY Where the piece starts, up.
+        Attribute: Parameter endX Where the piece ends, across.
+        Attribute: Parameter endY Where the piece ends, up.
+        Attribute: Parameter width The line's thickness.
+        Attribute: Parameter color The line's color.
+    */
+    private action Segment(number startX, number startY, number endX, number endY, number width, Color color)
+        number length = math:SquareRoot((endX - startX) * (endX - startX) + (endY - startY) * (endY - startY))
+        if length <= 0
+            return now
+        end
+        /*
+            Half the width, across the segment.
+        */
+        number acrossX = -(endY - startY) / length * width / 2
+        number acrossY = (endX - startX) / length * width / 2
+        Array<number> corners
+        corners:Add(startX + acrossX)
+        corners:Add(startY + acrossY)
+        corners:Add(endX + acrossX)
+        corners:Add(endY + acrossY)
+        corners:Add(endX - acrossX)
+        corners:Add(endY - acrossY)
+        corners:Add(startX - acrossX)
+        corners:Add(startY - acrossY)
+        FillPolygon(corners, color)
+    end
+
+    /*
+        Finds twice the polygon's area, with a sign that tells which way its
+        points go.
+
+        Attribute: Parameter points The points, x y x y.
+        Attribute: Returns Twice the area, positive if the points go
+        counterclockwise with y up.
+    */
+    private action SignedArea(Array<number> points) returns number
+        number area = 0
+        integer count = points:GetSize()
+        integer i = 0
+        repeat while i < count
+            integer next = (i + POINT_NUMBERS) mod count
+            area = area + points:Get(i) * points:Get(next + 1) - points:Get(next) * points:Get(i + 1)
+            i = i + POINT_NUMBERS
+        end
+        return area
+    end
+
+    /*
+        Returns the points of a polygon in the opposite order, keeping each
+        x and y pair together.
+
+        Attribute: Parameter points The points, x y x y.
+        Attribute: Returns A new list of the points, last to first.
+    */
+    private action Reversed(Array<number> points) returns Array<number>
+        Array<number> result
+        integer i = points:GetSize() - POINT_NUMBERS
+        repeat while i >= 0
+            result:Add(points:Get(i))
+            result:Add(points:Get(i + 1))
+            i = i - POINT_NUMBERS
+        end
+        return result
+    end
+
+    /*
+        Converts lengths from drawing units to canvas units.
+
+        Attribute: Parameter lengths The lengths, in drawing units.
+        Attribute: Returns A new list of the lengths, in canvas units.
+    */
+    private action Scaled(Array<number> lengths) returns Array<number>
+        Array<number> result
+        integer i = 0
+        repeat while i < lengths:GetSize()
+            result:Add(lengths:Get(i) * scale)
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Converts a drawing's x to the canvas's x.
+
+        Attribute: Parameter drawingX The x, in drawing units.
+        Attribute: Returns The x, in canvas units.
+    */
+    private action X(number drawingX) returns number
+        return left + drawingX * scale
+    end
+
+    /*
+        Converts a drawing's y, which grows downward, to the canvas's y, which
+        grows upward.
+
+        Attribute: Parameter drawingY The y, in drawing units.
+        Attribute: Returns The y, in canvas units.
+    */
+    private action Y(number drawingY) returns number
+        return top - drawingY * scale
+    end
+end

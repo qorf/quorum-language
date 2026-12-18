@@ -1,0 +1,403 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.Integer32BitArray
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Containers.ByteArray
+use Libraries.Containers.HashTable
+use Libraries.Data.Formats.ByteArrayBuilder
+use Libraries.Data.Formats.TextEncoding
+use Libraries.Language.Support.TextBuilder
+
+/*
+    PortableDocumentCharacterMap turns the codes in a PDF string shown with
+    a font into text, using the font's ToUnicode CMap: its code space ranges
+    (how many bytes each code takes), its single mappings (bfchar) and its
+    ranges (bfrange). Decode reads codes the map does not name as Latin-1
+    for one-byte fonts, and leaves them out for others;
+    PortableDocumentTextFont reads them through a simple font's encoding
+    instead, with GetCodeLength and GetMappedText.
+
+    Ported from Apache FontBox (part of PDFBox): org.apache.fontbox.cmap
+    CMapParser, CMap and CodespaceRange. Changed: translated to Quorum,
+    reading with PortableDocumentOperationReader, and keeping each bfrange
+    as a range instead of one mapping per code. The ported parts are
+    licensed under the Apache License, Version 2.0; see
+    ThirdParty/PDFBox/LICENSE.txt and NOTICE.txt.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentCharacterMap
+    use Libraries.Data.Formats.ByteArrayBuilder
+
+    ByteArrayBuilder map
+    map:AddByteText("1 begincodespacerange <0000> <FFFF> endcodespacerange ")
+    map:AddByteText("1 beginbfchar <0024> <0041> endbfchar")
+    PortableDocumentCharacterMap characters
+    characters:Read(map:ToByteArray())
+    ByteArrayBuilder shown
+    shown:Add(0)
+    shown:Add(36)
+    output characters:Decode(shown:ToByteArray())
+*/
+class PortableDocumentCharacterMap
+    BinaryConstants binaryConstants
+    TextEncoding encoding
+    PortableDocumentTextString strings
+    /*
+        Code space ranges: the lowest and highest bytes of each.
+    */
+    Array<ByteArray> spaceLows
+    Array<ByteArray> spaceHighs
+    /*
+        bfchar mappings, by the code's bytes written in hexadecimal.
+    */
+    HashTable<text, text> singles
+    /*
+        bfrange mappings.
+    */
+    Array<ByteArray> rangeLows
+    Array<ByteArray> rangeHighs
+    Array<PortableDocumentValue> rangeTargets
+    integer defaultLength = 1
+
+    constant integer MAXIMUM_CODE_LENGTH = 4
+
+    /*
+        The digits used to write a code's bytes in hexadecimal, sixteen to
+        a place, as the keys of the bfchar mappings.
+    */
+    constant text HEXADECIMAL_DIGITS = "0123456789ABCDEF"
+    constant integer HEXADECIMAL_BASE = 16
+
+    /*
+        How many operands each mapping takes before the CMap operator that
+        ends its list (ISO 32000-1, 9.10.3, on ToUnicode CMaps): a code
+        space range is a low and a high code, a
+        bfchar mapping a code and its text, and a bfrange mapping a low and
+        a high code and the text, or array of texts, they map to.
+    */
+    constant integer CODE_SPACE_RANGE_OPERANDS = 2
+    constant integer CHARACTER_MAPPING_OPERANDS = 2
+    constant integer RANGE_MAPPING_OPERANDS = 3
+    /*
+        Where each operand is within one mapping.
+    */
+    constant integer LOW_CODE = 0
+    constant integer HIGH_CODE = 1
+    constant integer CODE = 0
+    constant integer CHARACTER_TARGET = 1
+    constant integer RANGE_TARGET = 2
+
+    PortableDocumentConstants pdf
+
+    /*
+        Sets how many bytes a code takes when the map has no code space
+        ranges: 1 for simple fonts, and 2 for composite (Type0) fonts.
+
+        Attribute: Parameter value The length.
+    */
+    action SetDefaultCodeLength(integer value)
+        defaultLength = value
+    end
+
+    /*
+        Reads a ToUnicode CMap.
+
+        Attribute: Parameter bytes The CMap stream, decoded.
+    */
+    action Read(ByteArray bytes)
+        PortableDocumentOperationReader operations
+        operations:SetSource(bytes)
+        repeat while operations:ReadOperation()
+            text operator = operations:GetOperator()
+            integer count = operations:GetOperandCount()
+            if operator = pdf:CMAP_END_CODE_SPACE_RANGE
+                integer i = 0
+                repeat while i + CODE_SPACE_RANGE_OPERANDS <= count
+                    PortableDocumentValue low = operations:GetOperand(i + LOW_CODE)
+                    PortableDocumentValue high = operations:GetOperand(i + HIGH_CODE)
+                    if low:IsString() and high:IsString() and low:GetStringBytes():GetSize() = high:GetStringBytes():GetSize()
+                        spaceLows:Add(low:GetStringBytes())
+                        spaceHighs:Add(high:GetStringBytes())
+                    end
+                    i = i + CODE_SPACE_RANGE_OPERANDS
+                end
+            elseif operator = pdf:CMAP_END_BASE_FONT_CHARACTER
+                integer i = 0
+                repeat while i + CHARACTER_MAPPING_OPERANDS <= count
+                    PortableDocumentValue code = operations:GetOperand(i + CODE)
+                    PortableDocumentValue target = operations:GetOperand(i + CHARACTER_TARGET)
+                    if code:IsString()
+                        text key = KeyOf(code:GetStringBytes(), 0, code:GetStringBytes():GetSize())
+                        if target:IsString()
+                            Remember(key, strings:DecodeUtf16(target:GetStringBytes(), 0))
+                        elseif target:IsName()
+                            Remember(key, target:GetNameText())
+                        end
+                    end
+                    i = i + CHARACTER_MAPPING_OPERANDS
+                end
+            elseif operator = pdf:CMAP_END_BASE_FONT_RANGE
+                integer i = 0
+                repeat while i + RANGE_MAPPING_OPERANDS <= count
+                    PortableDocumentValue low = operations:GetOperand(i + LOW_CODE)
+                    PortableDocumentValue high = operations:GetOperand(i + HIGH_CODE)
+                    PortableDocumentValue target = operations:GetOperand(i + RANGE_TARGET)
+                    if low:IsString() and high:IsString() and low:GetStringBytes():GetSize() = high:GetStringBytes():GetSize() and (target:IsString() or target:IsArray())
+                        rangeLows:Add(low:GetStringBytes())
+                        rangeHighs:Add(high:GetStringBytes())
+                        rangeTargets:Add(target)
+                    end
+                    i = i + RANGE_MAPPING_OPERANDS
+                end
+            end
+        end
+    end
+
+    /*
+        Returns the text a string shown with the font stands for.
+
+        Attribute: Parameter bytes The string's bytes.
+        Attribute: Returns The text.
+    */
+    action Decode(ByteArray bytes) returns text
+        TextBuilder builder
+        integer at = 0
+        integer size = bytes:GetSize()
+        repeat while at < size
+            integer length = GetCodeLength(bytes, at)
+            if at + length > size
+                length = size - at
+            end
+            text mapped = GetMappedText(bytes, at, length)
+            if not mapped:IsEmpty()
+                builder:Append(mapped)
+            elseif length = 1
+                encoding:AppendCode(builder, bytes:GetUnsigned(at))
+            end
+            at = at + length
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Returns the text the map gives one code, from its single mappings
+        (bfchar) or its ranges (bfrange), with no Latin-1 fallback.
+
+        Attribute: Parameter bytes The string's bytes.
+        Attribute: Parameter at Where the code starts in the bytes.
+        Attribute: Parameter length The code's length in bytes, as
+            GetCodeLength gives it.
+        Attribute: Returns The text, or an empty text if the map doesn't
+            name the code.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentCharacterMap
+        use Libraries.Data.Formats.ByteArrayBuilder
+
+        ByteArrayBuilder map
+        map:AddByteText("1 begincodespacerange <00> <FF> endcodespacerange ")
+        map:AddByteText("1 beginbfchar <01> <2022> endbfchar")
+        PortableDocumentCharacterMap characters
+        characters:Read(map:ToByteArray())
+        ByteArrayBuilder shown
+        shown:Add(1)
+        output characters:GetMappedText(shown:ToByteArray(), 0, 1)
+    */
+    action GetMappedText(ByteArray bytes, integer at, integer length) returns text
+        text key = KeyOf(bytes, at, length)
+        if singles:HasKey(key)
+            return singles:GetValue(key)
+        end
+        return FromRange(bytes, at, length)
+    end
+
+    /*
+        Keeps the text for a bfchar code, replacing any text an earlier
+        mapping gave the same code.
+
+        Attribute: Parameter key The code's bytes, written in hexadecimal.
+        Attribute: Parameter value The text the code stands for.
+    */
+    private action Remember(text key, text value)
+        if singles:HasKey(key)
+            singles:RemoveKey(key)
+        end
+        singles:Add(key, value)
+    end
+
+    /*
+        Returns how many bytes the code at a place takes: the shortest
+        length whose bytes fall inside a code space range, or else the
+        shortest range length, as Adobe Reader and PDFBox do. With no code
+        space ranges it is the default code length. The code may run past
+        the string's end; the caller cuts it short.
+
+        Attribute: Parameter bytes The string's bytes.
+        Attribute: Parameter at Where the code starts in the bytes.
+        Attribute: Returns The code's length in bytes.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentCharacterMap
+        use Libraries.Data.Formats.ByteArrayBuilder
+
+        PortableDocumentCharacterMap characters
+        characters:SetDefaultCodeLength(2)
+        ByteArrayBuilder shown
+        shown:Add(0)
+        shown:Add(65)
+        output characters:GetCodeLength(shown:ToByteArray(), 0)
+    */
+    action GetCodeLength(ByteArray bytes, integer at) returns integer
+        if spaceLows:IsEmpty()
+            return defaultLength
+        end
+        integer shortest = MAXIMUM_CODE_LENGTH
+        integer i = 0
+        repeat while i < spaceLows:GetSize()
+            if spaceLows:Get(i):GetSize() < shortest
+                shortest = spaceLows:Get(i):GetSize()
+            end
+            i = i + 1
+        end
+        integer length = shortest
+        repeat while length <= MAXIMUM_CODE_LENGTH and at + length <= bytes:GetSize()
+            i = 0
+            repeat while i < spaceLows:GetSize()
+                if InRange(bytes, at, length, spaceLows:Get(i), spaceHighs:Get(i), length)
+                    return length
+                end
+                i = i + 1
+            end
+            length = length + 1
+        end
+        return shortest
+    end
+
+    /*
+        Whether a code is within a range, byte by byte: each byte must be
+        between the low and high codes' bytes at the same place. Only the
+        first checkedBytes bytes are compared, and the range's codes must be
+        as long as the code.
+
+        Attribute: Parameter bytes The string's bytes.
+        Attribute: Parameter at Where the code starts in the bytes.
+        Attribute: Parameter length The code's length in bytes.
+        Attribute: Parameter low The range's lowest code.
+        Attribute: Parameter high The range's highest code.
+        Attribute: Parameter checkedBytes How many of the code's bytes to compare.
+        Attribute: Returns True if the code is within the range.
+    */
+    private action InRange(ByteArray bytes, integer at, integer length, ByteArray low, ByteArray high, integer checkedBytes) returns boolean
+        if low:GetSize() not= length
+            return false
+        end
+        integer i = 0
+        repeat while i < checkedBytes
+            integer value = bytes:GetUnsigned(at + i)
+            if value < low:GetUnsigned(i) or value > high:GetUnsigned(i)
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        A bfrange's text for a code. Its codes differ only in the last byte;
+        the target is either the first code's text, counted up, or an array
+        with one text for each code.
+
+        Attribute: Parameter bytes The string's bytes.
+        Attribute: Parameter at Where the code starts in the bytes.
+        Attribute: Parameter length The code's length in bytes.
+        Attribute: Returns The code's text, or an empty text if no bfrange
+            maps the code.
+    */
+    private action FromRange(ByteArray bytes, integer at, integer length) returns text
+        integer i = 0
+        repeat while i < rangeLows:GetSize()
+            ByteArray low = rangeLows:Get(i)
+            if InRange(bytes, at, length, low, rangeHighs:Get(i), length)
+                integer offset = bytes:GetUnsigned(at + length - 1) - low:GetUnsigned(length - 1)
+                /*
+                    Earlier bytes must equal the low code's, as the ranges are read.
+                */
+                integer k = 0
+                boolean same = true
+                repeat while k < length - 1
+                    if bytes:GetUnsigned(at + k) not= low:GetUnsigned(k)
+                        same = false
+                    end
+                    k = k + 1
+                end
+                if same
+                    PortableDocumentValue target = rangeTargets:Get(i)
+                    if target:IsArray()
+                        if offset < target:GetItemCount() and target:GetItem(offset):IsString()
+                            return strings:DecodeUtf16(target:GetItem(offset):GetStringBytes(), 0)
+                        end
+                        return ""
+                    end
+                    return strings:DecodeUtf16(CountUp(target:GetStringBytes(), offset), 0)
+                end
+            end
+            i = i + 1
+        end
+        return ""
+    end
+
+    /*
+        Adds to a big-endian value, carrying into earlier bytes. A carry past
+        the first byte is dropped.
+
+        Attribute: Parameter value The value's bytes, most significant first.
+        Attribute: Parameter offset The amount to add.
+        Attribute: Returns The new bytes, as many as the value had.
+    */
+    private action CountUp(ByteArray value, integer offset) returns ByteArray
+        Integer32BitArray digits
+        digits:SetSize(value:GetSize())
+        integer i = 0
+        repeat while i < value:GetSize()
+            digits:Set(i, value:GetUnsigned(i))
+            i = i + 1
+        end
+        integer carry = offset
+        i = digits:GetSize() - 1
+        repeat while i >= 0 and carry > 0
+            integer sum = digits:Get(i) + carry
+            digits:Set(i, sum mod binaryConstants:BYTE_VALUES)
+            carry = sum / binaryConstants:BYTE_VALUES
+            i = i - 1
+        end
+        ByteArrayBuilder out
+        i = 0
+        repeat while i < digits:GetSize()
+            out:Add(digits:Get(i))
+            i = i + 1
+        end
+        return out:ToByteArray()
+    end
+
+    /*
+        Writes a code's bytes as upper-case hexadecimal, two digits a byte, to
+        look it up among the bfchar mappings.
+
+        Attribute: Parameter bytes The bytes holding the code.
+        Attribute: Parameter at Where the code starts in the bytes.
+        Attribute: Parameter length The code's length in bytes.
+        Attribute: Returns The code in hexadecimal.
+    */
+    private action KeyOf(ByteArray bytes, integer at, integer length) returns text
+        TextBuilder builder
+        integer i = 0
+        repeat while i < length
+            integer value = bytes:GetUnsigned(at + i)
+            builder:Append(HEXADECIMAL_DIGITS:GetCharacter(value / HEXADECIMAL_BASE))
+            builder:Append(HEXADECIMAL_DIGITS:GetCharacter(value mod HEXADECIMAL_BASE))
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+end

@@ -1,0 +1,119 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.HashTable
+
+/*
+    PortableDocumentStructureTree is the top of a tagged PDF file's
+    structure tree (/StructTreeRoot). Its children are the file's top
+    structure elements, in reading order, followed by any elements the file
+    lists only in its parent tree, which some writers leave out of /K.
+    PortableDocumentStructureNode says more.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureReader
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureTree
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentReader reader
+    if reader:Read(file)
+        PortableDocumentStructureReader structure
+        PortableDocumentStructureTree tree = structure:Read(reader)
+        output "Top elements: " + tree:GetChildCount()
+    end
+*/
+class PortableDocumentStructureTree is PortableDocumentStructureNode
+    PortableDocumentValue dictionary = undefined
+    PortableDocumentConstants pdf
+    HashTable<integer, PortableDocumentContentReader> pageContent
+    integer pageCount = 0
+
+    /*
+        Tells a listener about the tree: calls EnterStructureTree, walks the
+        top elements if it returns true, then calls ExitStructureTree.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(PortableDocumentStructureListener listener)
+        if listener:EnterStructureTree(me)
+            WalkChildren(listener)
+        end
+        listener:ExitStructureTree(me)
+    end
+
+    /*
+        Returns "StructTreeRoot", the description of the tree in dumps and
+        messages.
+
+        Attribute: Returns The description.
+    */
+    action GetKindName returns text
+        return pdf:NAME_STRUCTURE_TREE_ROOT
+    end
+
+    /*
+        Returns the /StructTreeRoot dictionary.
+
+        Attribute: Returns The dictionary.
+    */
+    action GetDictionary returns PortableDocumentValue
+        return dictionary
+    end
+
+    /*
+        Sets the /StructTreeRoot dictionary. PortableDocumentStructureReader
+        calls this.
+
+        Attribute: Parameter value The dictionary.
+    */
+    action SetDictionary(PortableDocumentValue value)
+        dictionary = value
+    end
+
+    /*
+        Returns what a page shows, as its content was read with the tree,
+        such as the shapes and text it draws (see
+        PortableDocumentContentReader:GetDrawing).
+
+        Attribute: Parameter pageNumber The page, counting from 1.
+        Attribute: Returns The page's content, or undefined if the tree was read without content.
+    */
+    action GetPageContent(integer pageNumber) returns PortableDocumentContentReader
+        if pageContent:HasKey(pageNumber)
+            return pageContent:GetValue(pageNumber)
+        end
+        return undefined
+    end
+
+    /*
+        Returns how many pages the file has, if the tree was read with
+        content.
+
+        Attribute: Returns The count, or 0.
+    */
+    action GetPageCount returns integer
+        return pageCount
+    end
+
+    /*
+        Sets how many pages the file has. PortableDocumentStructureReader
+        calls this.
+
+        Attribute: Parameter count The count.
+    */
+    action SetPageCount(integer count)
+        pageCount = count
+    end
+
+    /*
+        Keeps a page's content. PortableDocumentStructureReader calls this.
+
+        Attribute: Parameter pageNumber The page, counting from 1.
+        Attribute: Parameter content The page's content.
+    */
+    action SetPageContent(integer pageNumber, PortableDocumentContentReader content)
+        pageContent:Set(pageNumber, content)
+    end
+end

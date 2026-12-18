@@ -1,0 +1,233 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Language.Support.TextBuilder
+
+/*
+    PortableDocumentMarkedContent is a piece of a page's content that
+    belongs to a structure element: the content between BDC and EMC that
+    carries a marked-content identifier (/MCID). It is written in the
+    structure tree as a number, or as an /MCR dictionary. If
+    PortableDocumentStructureReader was asked to read text, the node holds
+    the text that the content shows. PortableDocumentStructureNode says
+    more.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureListener
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentMarkedContent
+
+    class ContentCounter is PortableDocumentStructureListener
+        integer count = 0
+
+        action EnterMarkedContent(PortableDocumentMarkedContent content) returns boolean
+            count = count + 1
+            return true
+        end
+    end
+*/
+class PortableDocumentMarkedContent is PortableDocumentStructureNode
+    integer identifier = -1
+    integer streamObject = -1
+    text contentText = ""
+    PortableDocumentConstants pdf
+    Array<PortableDocumentPlacedImage> images
+    /*
+        Where the content first draws on its page, if the page's content
+        was read and it draws text or an image there.
+    */
+    boolean hasStart = false
+    Array<PortableDocumentShownText> shownTexts
+    number startX = 0
+    number startY = 0
+
+    /*
+        Tells a listener about this content: calls EnterMarkedContent, walks
+        the children if it returns true, then calls ExitMarkedContent.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(PortableDocumentStructureListener listener)
+        if listener:EnterMarkedContent(me)
+            WalkChildren(listener)
+        end
+        listener:ExitMarkedContent(me)
+    end
+
+    /*
+        Returns "MCID", the description of marked content in dumps and
+        messages.
+
+        Attribute: Returns The description.
+    */
+    action GetKindName returns text
+        return pdf:KEY_MARKED_CONTENT_IDENTIFIER
+    end
+
+    /*
+        Returns true: marked content runs inside a line of text.
+
+        Attribute: Returns Always true.
+    */
+    action IsInline returns boolean
+        return true
+    end
+
+    /*
+        Returns true: this node is page content itself.
+
+        Attribute: Returns Always true.
+    */
+    action IsMarkedContent returns boolean
+        return true
+    end
+
+    /*
+        Adds the text the content shows to a builder, with AppendPiece.
+
+        Attribute: Parameter builder The builder.
+    */
+    action AppendText(TextBuilder builder)
+        AppendPiece(builder, contentText)
+    end
+
+    /*
+        Adds the images the content draws to a list, in order.
+
+        Attribute: Parameter found The list.
+    */
+    action AppendImages(Array<PortableDocumentPlacedImage> found)
+        integer i = 0
+        repeat while i < images:GetSize()
+            found:Add(images:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        Sets the images the content draws.
+
+        Attribute: Parameter drawn The images.
+    */
+    action SetImages(Array<PortableDocumentPlacedImage> drawn)
+        images = drawn
+    end
+
+    /*
+        Returns the marked-content identifier (/MCID).
+
+        Attribute: Returns The identifier.
+    */
+    action GetIdentifier returns integer
+        return identifier
+    end
+
+    /*
+        Sets the marked-content identifier.
+
+        Attribute: Parameter value The identifier.
+    */
+    action SetIdentifier(integer value)
+        identifier = value
+    end
+
+    /*
+        Returns the number of the form XObject whose content this is (/Stm),
+        or -1 if it is in the page's own content.
+
+        Attribute: Returns The object number.
+    */
+    action GetStreamObjectNumber returns integer
+        return streamObject
+    end
+
+    /*
+        Sets the number of the form XObject whose content this is.
+
+        Attribute: Parameter value The object number, or -1.
+    */
+    action SetStreamObjectNumber(integer value)
+        streamObject = value
+    end
+
+    /*
+        Returns the text the content shows, or an empty text if it shows
+        none or the text was not read.
+
+        Attribute: Returns The text.
+    */
+    action GetContentText returns text
+        return contentText
+    end
+
+    /*
+        Sets the text the content shows.
+
+        Attribute: Parameter value The text.
+    */
+    action SetContentText(text value)
+        contentText = value
+    end
+
+    /*
+        Sets where the content first draws on its page: where its first
+        text starts, or the top left corner of its first image.
+
+        Attribute: Parameter x The point's x, in page coordinates.
+        Attribute: Parameter y The point's y, in page coordinates.
+    */
+    action SetStart(number x, number y)
+        hasStart = true
+        startX = x
+        startY = y
+    end
+
+    /*
+        Returns true if the content's page was read and it draws text or an
+        image there, so GetStartX and GetStartY say where.
+
+        Attribute: Returns Whether its start is known.
+    */
+    action HasStart returns boolean
+        return hasStart
+    end
+
+    /*
+        Returns the x of where the content first draws, in page coordinates.
+
+        Attribute: Returns The x, or 0 if HasStart is false.
+    */
+    action GetStartX returns number
+        return startX
+    end
+
+    /*
+        Returns the y of where the content first draws, in page coordinates,
+        which grow up the page.
+
+        Attribute: Returns The y, or 0 if HasStart is false.
+    */
+    action GetStartY returns number
+        return startY
+    end
+
+    /*
+        Sets each piece of text the content shows, with its font, size and
+        place (PortableDocumentContentReader:GetFormShownText).
+
+        Attribute: Parameter shown The pieces, in the order shown.
+    */
+    action SetShownText(Array<PortableDocumentShownText> shown)
+        shownTexts = shown
+    end
+
+    /*
+        Returns each piece of text the content shows, with its font, size
+        and place, in the order shown. Their places in the text are places
+        in GetContentText's text.
+
+        Attribute: Returns The pieces, which may be none.
+    */
+    action GetShownText returns Array<PortableDocumentShownText>
+        return shownTexts
+    end
+end

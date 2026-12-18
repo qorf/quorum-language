@@ -1,0 +1,455 @@
+package Libraries.Data.Documents
+
+/*
+    RunStyle is every style that applies to one run of text, all at once:
+    whether it is strong, emphasized, underlined, a link, and so on. Formats
+    such as Word and Pages, and controls such as RichTextBox, store styles
+    this way rather than as nested nodes. InlineFlattener makes runs from
+    nodes, and InlineBuilder makes nodes from runs.
+
+    Attribute: Example
+    use Libraries.Data.Documents.RunStyle
+
+    RunStyle style
+    style:SetStrong(true)
+    output style:IsStrong()
+*/
+class RunStyle
+    boolean strong = false
+    boolean emphasis = false
+    boolean underline = false
+    boolean strikeThrough = false
+    boolean code = false
+    boolean superscript = false
+    boolean subscript = false
+    boolean highlight = false
+    text highlightColor = ""
+    text linkAddress = ""
+    text linkTitle = ""
+    text fontFamily = ""
+    number fontSize = 0
+    text color = ""
+    text backgroundColor = ""
+    text language = ""
+    boolean smallCaps = false
+    boolean regularWeight = false
+
+    /*
+        Returns true if the run is strong.
+
+        Attribute: Returns Whether the run is strong.
+    */
+    action IsStrong returns boolean
+        return strong
+    end
+
+    /*
+        Sets whether the run is strong.
+
+        Attribute: Parameter value Whether the run is strong.
+    */
+    action SetStrong(boolean value)
+        strong = value
+    end
+
+    /*
+        Returns true if the run is emphasized.
+
+        Attribute: Returns Whether the run is emphasized.
+    */
+    action IsEmphasis returns boolean
+        return emphasis
+    end
+
+    /*
+        Sets whether the run is emphasized.
+
+        Attribute: Parameter value Whether the run is emphasized.
+    */
+    action SetEmphasis(boolean value)
+        emphasis = value
+    end
+
+    /*
+        Returns true if the run is underlined.
+
+        Attribute: Returns Whether the run is underlined.
+    */
+    action IsUnderline returns boolean
+        return underline
+    end
+
+    /*
+        Sets whether the run is underlined.
+
+        Attribute: Parameter value Whether the run is underlined.
+    */
+    action SetUnderline(boolean value)
+        underline = value
+    end
+
+    /*
+        Returns true if the run is struck through.
+
+        Attribute: Returns Whether the run is struck through.
+    */
+    action IsStrikeThrough returns boolean
+        return strikeThrough
+    end
+
+    /*
+        Sets whether the run is struck through.
+
+        Attribute: Parameter value Whether the run is struck through.
+    */
+    action SetStrikeThrough(boolean value)
+        strikeThrough = value
+    end
+
+    /*
+        Returns true if the run is computer code.
+
+        Attribute: Returns Whether the run is computer code.
+    */
+    action IsCode returns boolean
+        return code
+    end
+
+    /*
+        Sets whether the run is computer code.
+
+        Attribute: Parameter value Whether the run is computer code.
+    */
+    action SetCode(boolean value)
+        code = value
+    end
+
+    /*
+        Returns true if the run is superscript.
+
+        Attribute: Returns Whether the run is superscript.
+    */
+    action IsSuperscript returns boolean
+        return superscript
+    end
+
+    /*
+        Sets whether the run is superscript.
+
+        Attribute: Parameter value Whether the run is superscript.
+    */
+    action SetSuperscript(boolean value)
+        superscript = value
+    end
+
+    /*
+        Returns true if the run is subscript.
+
+        Attribute: Returns Whether the run is subscript.
+    */
+    action IsSubscript returns boolean
+        return subscript
+    end
+
+    /*
+        Sets whether the run is subscript.
+
+        Attribute: Parameter value Whether the run is subscript.
+    */
+    action SetSubscript(boolean value)
+        subscript = value
+    end
+
+    /*
+        Returns true if the run is highlighted.
+
+        Attribute: Returns Whether the run is highlighted.
+    */
+    action IsHighlight returns boolean
+        return highlight
+    end
+
+    /*
+        Sets whether the run is highlighted.
+
+        Attribute: Parameter value Whether the run is highlighted.
+    */
+    action SetHighlight(boolean value)
+        highlight = value
+    end
+
+    /*
+        Returns the highlight's color as one of Word's highlight names, such
+        as green, or an empty text for the usual yellow.
+
+        Attribute: Returns The name.
+    */
+    action GetHighlightColor returns text
+        return highlightColor
+    end
+
+    /*
+        Sets the highlight's color as one of Word's highlight names, such as
+        green. An empty text is the usual yellow. It doesn't turn the
+        highlight on: SetHighlight does.
+
+        Attribute: Parameter name The name.
+    */
+    action SetHighlightColor(text name)
+        highlightColor = name
+    end
+
+    /*
+        Returns the address of the link the run is part of, or an empty text
+        if it isn't a link.
+
+        Attribute: Returns The address.
+    */
+    action GetLinkAddress returns text
+        return linkAddress
+    end
+
+    /*
+        Sets the address of the link the run is part of. An empty text means
+        the run isn't a link.
+
+        Attribute: Parameter value The address.
+    */
+    action SetLinkAddress(text value)
+        linkAddress = value
+    end
+
+    /*
+        Returns the title of the link the run is part of, a description of
+        where it goes, or an empty text.
+
+        Attribute: Returns The title.
+    */
+    action GetLinkTitle returns text
+        return linkTitle
+    end
+
+    /*
+        Sets the title of the link the run is part of, a description of
+        where it goes.
+
+        Attribute: Parameter value The title.
+    */
+    action SetLinkTitle(text value)
+        linkTitle = value
+    end
+
+    /*
+        Returns true if the run is part of a link: its link address isn't
+        empty.
+
+        Attribute: Returns Whether the run is a link.
+    */
+    action IsLink returns boolean
+        return not linkAddress:IsEmpty()
+    end
+
+    /*
+        Returns the font's name, or an empty text if not set.
+
+        Attribute: Returns The name.
+    */
+    action GetFontFamily returns text
+        return fontFamily
+    end
+
+    /*
+        Sets the font's name. An empty text means not set.
+
+        Attribute: Parameter value The name.
+    */
+    action SetFontFamily(text value)
+        fontFamily = value
+    end
+
+    /*
+        Returns the font's size in points, or 0 if not set.
+
+        Attribute: Returns The size.
+    */
+    action GetFontSize returns number
+        return fontSize
+    end
+
+    /*
+        Sets the font's size in points. 0 means not set.
+
+        Attribute: Parameter value The size.
+    */
+    action SetFontSize(number value)
+        fontSize = value
+    end
+
+    /*
+        Returns the text color as six hexadecimal digits, such as 1F4E79, or
+        an empty text if not set.
+
+        Attribute: Returns The color.
+    */
+    action GetColor returns text
+        return color
+    end
+
+    /*
+        Sets the text color as six hexadecimal digits, such as 1F4E79. An
+        empty text means not set.
+
+        Attribute: Parameter value The color.
+    */
+    action SetColor(text value)
+        color = value
+    end
+
+    /*
+        Returns the background color as six hexadecimal digits, or an empty
+        text if not set.
+
+        Attribute: Returns The color.
+    */
+    action GetBackgroundColor returns text
+        return backgroundColor
+    end
+
+    /*
+        Sets the background color as six hexadecimal digits. An empty text
+        means not set.
+
+        Attribute: Parameter value The color.
+    */
+    action SetBackgroundColor(text value)
+        backgroundColor = value
+    end
+
+    /*
+        Returns the language of the text, such as fr, or an empty text if not
+        set.
+
+        Attribute: Returns The language code.
+    */
+    action GetLanguage returns text
+        return language
+    end
+
+    /*
+        Sets the language of the text, such as fr. An empty text means not
+        set.
+
+        Attribute: Parameter value The language code.
+    */
+    action SetLanguage(text value)
+        language = value
+    end
+
+    /*
+        Returns true if the run is in small capitals.
+
+        Attribute: Returns Whether the run is in small capitals.
+    */
+    action IsSmallCaps returns boolean
+        return smallCaps
+    end
+
+    /*
+        Sets whether the run is in small capitals.
+
+        Attribute: Parameter value True for small capitals.
+    */
+    action SetSmallCaps(boolean value)
+        smallCaps = value
+    end
+
+    /*
+        Returns true if the run is in the regular weight, not bold, even
+        where it would otherwise be bold (StyledSpan:IsRegularWeight).
+
+        Attribute: Returns Whether the run is in the regular weight.
+    */
+    action IsRegularWeight returns boolean
+        return regularWeight
+    end
+
+    /*
+        Sets whether the run is in the regular weight.
+
+        Attribute: Parameter value True for the regular weight.
+    */
+    action SetRegularWeight(boolean value)
+        regularWeight = value
+    end
+
+    /*
+        Returns true if any of the settings a StyledSpan holds are set: font,
+        size, small capitals, regular weight, color, background color or
+        language.
+
+        Attribute: Returns Whether the run needs a StyledSpan.
+    */
+    action HasSpanStyle returns boolean
+        return not fontFamily:IsEmpty() or fontSize > 0 or smallCaps or regularWeight or not color:IsEmpty() or not backgroundColor:IsEmpty() or not language:IsEmpty()
+    end
+
+    /*
+        Returns true if the other style has the same StyledSpan settings.
+
+        Attribute: Parameter other The other style.
+        Attribute: Returns Whether the settings match.
+    */
+    action HasSameSpanStyle(RunStyle other) returns boolean
+        return fontFamily = other:GetFontFamily() and fontSize = other:GetFontSize() and smallCaps = other:IsSmallCaps() and regularWeight = other:IsRegularWeight() and color = other:GetColor() and backgroundColor = other:GetBackgroundColor() and language = other:GetLanguage()
+    end
+
+    /*
+        Returns true if the other style is the same in every way.
+
+        Attribute: Parameter other The other style.
+        Attribute: Returns Whether the styles match.
+    */
+    action IsSameAs(RunStyle other) returns boolean
+        if strong not= other:IsStrong() or emphasis not= other:IsEmphasis() or underline not= other:IsUnderline()
+            return false
+        end
+        if strikeThrough not= other:IsStrikeThrough() or code not= other:IsCode() or superscript not= other:IsSuperscript()
+            return false
+        end
+        if subscript not= other:IsSubscript() or highlight not= other:IsHighlight() or highlightColor not= other:GetHighlightColor()
+            return false
+        end
+        if linkAddress not= other:GetLinkAddress() or linkTitle not= other:GetLinkTitle()
+            return false
+        end
+        return HasSameSpanStyle(other)
+    end
+
+    /*
+        Returns a copy of this style.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns RunStyle
+        RunStyle style
+        style:SetStrong(strong)
+        style:SetEmphasis(emphasis)
+        style:SetUnderline(underline)
+        style:SetStrikeThrough(strikeThrough)
+        style:SetCode(code)
+        style:SetSuperscript(superscript)
+        style:SetSubscript(subscript)
+        style:SetHighlight(highlight)
+        style:SetHighlightColor(highlightColor)
+        style:SetLinkAddress(linkAddress)
+        style:SetLinkTitle(linkTitle)
+        style:SetFontFamily(fontFamily)
+        style:SetFontSize(fontSize)
+        style:SetColor(color)
+        style:SetBackgroundColor(backgroundColor)
+        style:SetLanguage(language)
+        style:SetSmallCaps(smallCaps)
+        style:SetRegularWeight(regularWeight)
+        return style
+    end
+end

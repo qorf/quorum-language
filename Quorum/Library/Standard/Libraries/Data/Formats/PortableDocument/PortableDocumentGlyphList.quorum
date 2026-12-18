@@ -1,0 +1,614 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Integer32BitArray
+use Libraries.Data.Formats.CharacterTests
+
+/*
+    PortableDocumentGlyphList knows the glyph names of the PDF standard
+    encodings: the character each name stands for, and the code each
+    encoding gives it. PortableDocumentTextFont uses it to read the text of
+    simple fonts that have no ToUnicode CMap (ISO 32000-1, 9.10.2): the
+    font's encoding gives each code a glyph name, and the name gives the
+    character.
+
+    It holds the names of the four encodings in ISO 32000-1, Annex D:
+    StandardEncoding, MacRomanEncoding and WinAnsiEncoding (D.2, the Latin
+    character set), and the Symbol font's built-in encoding (D.5). Other
+    names are read by the Adobe Glyph List's rule for names that give
+    their character's code point in hexadecimal: uniXXXX, with four
+    digits, and uXXXX to uXXXXXX, with four to six (Adobe, "Unicode and
+    Glyph Names"). A suffix after a period, as in a.swash, is left out
+    first. Other names in the full Adobe Glyph List, which has over 4000,
+    are not known.
+
+    The table is read the first time a name or an encoding is asked for.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentGlyphList
+
+    PortableDocumentGlyphList glyphs
+    output glyphs:GetCodePoint("quotedblleft")
+    output glyphs:GetCodePoint("uni2192")
+*/
+class PortableDocumentGlyphList
+    /*
+        The name used for the Symbol font's built-in encoding, which has no
+        PDF name of its own (ISO 32000-1, Annex D, D.5).
+    */
+    public constant text SYMBOL_ENCODING = "SymbolEncoding"
+
+    /*
+        The code point given for a name or code that has none.
+    */
+    public constant integer NO_CHARACTER = -1
+
+    /*
+        A simple font's codes are one byte, so an encoding has 256 codes
+        (ISO 32000-1, 9.6.6.1).
+    */
+    constant integer CODE_COUNT = 256
+
+    /*
+        Each line of the table has a glyph name, its character's code
+        point in hexadecimal, and then its code in each encoding, in octal
+        as Annex D writes them, or NOT_ENCODED if the encoding doesn't have
+        it. The encodings are in the order of ENCODING_NAMES.
+    */
+    constant integer NAME_FIELD = 0
+    constant integer CODE_POINT_FIELD = 1
+    constant integer FIRST_ENCODING_FIELD = 2
+    constant integer FIELD_COUNT = 6
+    constant text NOT_ENCODED = "-"
+    constant text ENCODING_NAMES = "StandardEncoding MacRomanEncoding WinAnsiEncoding SymbolEncoding"
+    constant integer HEXADECIMAL_BASE = 16
+    constant integer OCTAL_BASE = 8
+
+    /*
+        The Adobe Glyph List's names that give a code point: uni and four
+        hexadecimal digits, or u and four to six digits. Surrogate code
+        points, and code points past the last one, are not characters
+        (Adobe, "Unicode and Glyph Names").
+    */
+    constant text UNICODE_PREFIX = "uni"
+    constant integer UNICODE_NAME_SIZE = 7
+    constant text SHORT_UNICODE_PREFIX = "u"
+    constant integer SHORT_UNICODE_SMALLEST_SIZE = 5
+    constant integer SHORT_UNICODE_LARGEST_SIZE = 7
+    constant integer FIRST_SURROGATE = 55296
+    constant integer LAST_SURROGATE = 57343
+    constant integer LAST_CODE_POINT = 1114111
+    /*
+        A glyph name's suffix, as in a.swash, starts with a period.
+    */
+    constant text SUFFIX_START = "."
+
+    /*
+        The glyph names of ISO 32000-1, Annex D, Table D.2 (the Latin
+        character set and encodings) and Table D.5 (the Symbol set and
+        encoding), one to a line: the name; the code point the Adobe Glyph
+        List gives it, in hexadecimal; and its code in StandardEncoding,
+        MacRomanEncoding, WinAnsiEncoding and the Symbol font's encoding,
+        in octal, or - if that encoding doesn't have it. In
+        WinAnsiEncoding, code 240 is nbspace and 255 is sfthyphen, as
+        Apache PDFBox has them; Annex D shows them as space and hyphen.
+
+        The codes match Apache PDFBox's StandardEncoding, MacRomanEncoding,
+        WinAnsiEncoding and SymbolEncoding tables, and the code points are
+        those of the Adobe Glyph List (glyphlist.txt, Copyright Adobe
+        Systems Incorporated, under its BSD-style license, which PDFBox
+        also ships).
+    */
+    constant text GLYPH_TABLE = "
+        A 0041 101 101 101 -
+        a 0061 141 141 141 -
+        Aacute 00C1 - 347 301 -
+        aacute 00E1 - 207 341 -
+        Acircumflex 00C2 - 345 302 -
+        acircumflex 00E2 - 211 342 -
+        acute 00B4 302 253 264 -
+        Adieresis 00C4 - 200 304 -
+        adieresis 00E4 - 212 344 -
+        AE 00C6 341 256 306 -
+        ae 00E6 361 276 346 -
+        Agrave 00C0 - 313 300 -
+        agrave 00E0 - 210 340 -
+        aleph 2135 - - - 300
+        Alpha 0391 - - - 101
+        alpha 03B1 - - - 141
+        ampersand 0026 046 046 046 046
+        angle 2220 - - - 320
+        angleleft 2329 - - - 341
+        angleright 232A - - - 361
+        approxequal 2248 - - - 273
+        Aring 00C5 - 201 305 -
+        aring 00E5 - 214 345 -
+        arrowboth 2194 - - - 253
+        arrowdblboth 21D4 - - - 333
+        arrowdbldown 21D3 - - - 337
+        arrowdblleft 21D0 - - - 334
+        arrowdblright 21D2 - - - 336
+        arrowdblup 21D1 - - - 335
+        arrowdown 2193 - - - 257
+        arrowhorizex F8E7 - - - 276
+        arrowleft 2190 - - - 254
+        arrowright 2192 - - - 256
+        arrowup 2191 - - - 255
+        arrowvertex F8E6 - - - 275
+        asciicircum 005E 136 136 136 -
+        asciitilde 007E 176 176 176 -
+        asterisk 002A 052 052 052 -
+        asteriskmath 2217 - - - 052
+        at 0040 100 100 100 -
+        Atilde 00C3 - 314 303 -
+        atilde 00E3 - 213 343 -
+        B 0042 102 102 102 -
+        b 0062 142 142 142 -
+        backslash 005C 134 134 134 -
+        bar 007C 174 174 174 174
+        Beta 0392 - - - 102
+        beta 03B2 - - - 142
+        braceex F8F4 - - - 357
+        braceleft 007B 173 173 173 173
+        braceleftbt F8F3 - - - 356
+        braceleftmid F8F2 - - - 355
+        bracelefttp F8F1 - - - 354
+        braceright 007D 175 175 175 175
+        bracerightbt F8FE - - - 376
+        bracerightmid F8FD - - - 375
+        bracerighttp F8FC - - - 374
+        bracketleft 005B 133 133 133 133
+        bracketleftbt F8F0 - - - 353
+        bracketleftex F8EF - - - 352
+        bracketlefttp F8EE - - - 351
+        bracketright 005D 135 135 135 135
+        bracketrightbt F8FB - - - 373
+        bracketrightex F8FA - - - 372
+        bracketrighttp F8F9 - - - 371
+        breve 02D8 306 371 - -
+        brokenbar 00A6 - - 246 -
+        bullet 2022 267 245 225 267
+        C 0043 103 103 103 -
+        c 0063 143 143 143 -
+        caron 02C7 317 377 - -
+        carriagereturn 21B5 - - - 277
+        Ccedilla 00C7 - 202 307 -
+        ccedilla 00E7 - 215 347 -
+        cedilla 00B8 313 374 270 -
+        cent 00A2 242 242 242 -
+        Chi 03A7 - - - 103
+        chi 03C7 - - - 143
+        circlemultiply 2297 - - - 304
+        circleplus 2295 - - - 305
+        circumflex 02C6 303 366 210 -
+        club 2663 - - - 247
+        colon 003A 072 072 072 072
+        comma 002C 054 054 054 054
+        congruent 2245 - - - 100
+        copyright 00A9 - 251 251 -
+        copyrightsans F8E9 - - - 343
+        copyrightserif F6D9 - - - 323
+        currency 00A4 250 333 244 -
+        D 0044 104 104 104 -
+        d 0064 144 144 144 -
+        dagger 2020 262 240 206 -
+        daggerdbl 2021 263 340 207 -
+        degree 00B0 - 241 260 260
+        Delta 2206 - - - 104
+        delta 03B4 - - - 144
+        diamond 2666 - - - 250
+        dieresis 00A8 310 254 250 -
+        divide 00F7 - 326 367 270
+        dollar 0024 044 044 044 -
+        dotaccent 02D9 307 372 - -
+        dotlessi 0131 365 365 - -
+        dotmath 22C5 - - - 327
+        E 0045 105 105 105 -
+        e 0065 145 145 145 -
+        Eacute 00C9 - 203 311 -
+        eacute 00E9 - 216 351 -
+        Ecircumflex 00CA - 346 312 -
+        ecircumflex 00EA - 220 352 -
+        Edieresis 00CB - 350 313 -
+        edieresis 00EB - 221 353 -
+        Egrave 00C8 - 351 310 -
+        egrave 00E8 - 217 350 -
+        eight 0038 070 070 070 070
+        element 2208 - - - 316
+        ellipsis 2026 274 311 205 274
+        emdash 2014 320 321 227 -
+        emptyset 2205 - - - 306
+        endash 2013 261 320 226 -
+        Epsilon 0395 - - - 105
+        epsilon 03B5 - - - 145
+        equal 003D 075 075 075 075
+        equivalence 2261 - - - 272
+        Eta 0397 - - - 110
+        eta 03B7 - - - 150
+        Eth 00D0 - - 320 -
+        eth 00F0 - - 360 -
+        Euro 20AC - - 200 240
+        exclam 0021 041 041 041 041
+        exclamdown 00A1 241 301 241 -
+        existential 2203 - - - 044
+        F 0046 106 106 106 -
+        f 0066 146 146 146 -
+        fi FB01 256 336 - -
+        five 0035 065 065 065 065
+        fl FB02 257 337 - -
+        florin 0192 246 304 203 246
+        four 0034 064 064 064 064
+        fraction 2044 244 332 - 244
+        G 0047 107 107 107 -
+        g 0067 147 147 147 -
+        Gamma 0393 - - - 107
+        gamma 03B3 - - - 147
+        germandbls 00DF 373 247 337 -
+        gradient 2207 - - - 321
+        grave 0060 301 140 140 -
+        greater 003E 076 076 076 076
+        greaterequal 2265 - - - 263
+        guillemotleft 00AB 253 307 253 -
+        guillemotright 00BB 273 310 273 -
+        guilsinglleft 2039 254 334 213 -
+        guilsinglright 203A 255 335 233 -
+        H 0048 110 110 110 -
+        h 0068 150 150 150 -
+        heart 2665 - - - 251
+        hungarumlaut 02DD 315 375 - -
+        hyphen 002D 055 055 055 -
+        I 0049 111 111 111 -
+        i 0069 151 151 151 -
+        Iacute 00CD - 352 315 -
+        iacute 00ED - 222 355 -
+        Icircumflex 00CE - 353 316 -
+        icircumflex 00EE - 224 356 -
+        Idieresis 00CF - 354 317 -
+        idieresis 00EF - 225 357 -
+        Ifraktur 2111 - - - 301
+        Igrave 00CC - 355 314 -
+        igrave 00EC - 223 354 -
+        infinity 221E - - - 245
+        integral 222B - - - 362
+        integralbt 2321 - - - 365
+        integralex F8F5 - - - 364
+        integraltp 2320 - - - 363
+        intersection 2229 - - - 307
+        Iota 0399 - - - 111
+        iota 03B9 - - - 151
+        J 004A 112 112 112 -
+        j 006A 152 152 152 -
+        K 004B 113 113 113 -
+        k 006B 153 153 153 -
+        Kappa 039A - - - 113
+        kappa 03BA - - - 153
+        L 004C 114 114 114 -
+        l 006C 154 154 154 -
+        Lambda 039B - - - 114
+        lambda 03BB - - - 154
+        less 003C 074 074 074 074
+        lessequal 2264 - - - 243
+        logicaland 2227 - - - 331
+        logicalnot 00AC - 302 254 330
+        logicalor 2228 - - - 332
+        lozenge 25CA - - - 340
+        Lslash 0141 350 - - -
+        lslash 0142 370 - - -
+        M 004D 115 115 115 -
+        m 006D 155 155 155 -
+        macron 00AF 305 370 257 -
+        minus 2212 - - - 055
+        minute 2032 - - - 242
+        Mu 039C - - - 115
+        mu 00B5 - 265 265 155
+        multiply 00D7 - - 327 264
+        N 004E 116 116 116 -
+        n 006E 156 156 156 -
+        nbspace 00A0 - 312 240 -
+        nine 0039 071 071 071 071
+        notelement 2209 - - - 317
+        notequal 2260 - - - 271
+        notsubset 2284 - - - 313
+        Ntilde 00D1 - 204 321 -
+        ntilde 00F1 - 226 361 -
+        Nu 039D - - - 116
+        nu 03BD - - - 156
+        numbersign 0023 043 043 043 043
+        O 004F 117 117 117 -
+        o 006F 157 157 157 -
+        Oacute 00D3 - 356 323 -
+        oacute 00F3 - 227 363 -
+        Ocircumflex 00D4 - 357 324 -
+        ocircumflex 00F4 - 231 364 -
+        Odieresis 00D6 - 205 326 -
+        odieresis 00F6 - 232 366 -
+        OE 0152 352 316 214 -
+        oe 0153 372 317 234 -
+        ogonek 02DB 316 376 - -
+        Ograve 00D2 - 361 322 -
+        ograve 00F2 - 230 362 -
+        Omega 2126 - - - 127
+        omega 03C9 - - - 167
+        omega1 03D6 - - - 166
+        Omicron 039F - - - 117
+        omicron 03BF - - - 157
+        one 0031 061 061 061 061
+        onehalf 00BD - - 275 -
+        onequarter 00BC - - 274 -
+        onesuperior 00B9 - - 271 -
+        ordfeminine 00AA 343 273 252 -
+        ordmasculine 00BA 353 274 272 -
+        Oslash 00D8 351 257 330 -
+        oslash 00F8 371 277 370 -
+        Otilde 00D5 - 315 325 -
+        otilde 00F5 - 233 365 -
+        P 0050 120 120 120 -
+        p 0070 160 160 160 -
+        paragraph 00B6 266 246 266 -
+        parenleft 0028 050 050 050 050
+        parenleftbt F8ED - - - 350
+        parenleftex F8EC - - - 347
+        parenlefttp F8EB - - - 346
+        parenright 0029 051 051 051 051
+        parenrightbt F8F8 - - - 370
+        parenrightex F8F7 - - - 367
+        parenrighttp F8F6 - - - 366
+        partialdiff 2202 - - - 266
+        percent 0025 045 045 045 045
+        period 002E 056 056 056 056
+        periodcentered 00B7 264 341 267 -
+        perpendicular 22A5 - - - 136
+        perthousand 2030 275 344 211 -
+        Phi 03A6 - - - 106
+        phi 03C6 - - - 146
+        phi1 03D5 - - - 152
+        Pi 03A0 - - - 120
+        pi 03C0 - - - 160
+        plus 002B 053 053 053 053
+        plusminus 00B1 - 261 261 261
+        product 220F - - - 325
+        propersubset 2282 - - - 314
+        propersuperset 2283 - - - 311
+        proportional 221D - - - 265
+        Psi 03A8 - - - 131
+        psi 03C8 - - - 171
+        Q 0051 121 121 121 -
+        q 0071 161 161 161 -
+        question 003F 077 077 077 077
+        questiondown 00BF 277 300 277 -
+        quotedbl 0022 042 042 042 -
+        quotedblbase 201E 271 343 204 -
+        quotedblleft 201C 252 322 223 -
+        quotedblright 201D 272 323 224 -
+        quoteleft 2018 140 324 221 -
+        quoteright 2019 047 325 222 -
+        quotesinglbase 201A 270 342 202 -
+        quotesingle 0027 251 047 047 -
+        R 0052 122 122 122 -
+        r 0072 162 162 162 -
+        radical 221A - - - 326
+        radicalex F8E5 - - - 140
+        reflexsubset 2286 - - - 315
+        reflexsuperset 2287 - - - 312
+        registered 00AE - 250 256 -
+        registersans F8E8 - - - 342
+        registerserif F6DA - - - 322
+        Rfraktur 211C - - - 302
+        Rho 03A1 - - - 122
+        rho 03C1 - - - 162
+        ring 02DA 312 373 - -
+        S 0053 123 123 123 -
+        s 0073 163 163 163 -
+        Scaron 0160 - - 212 -
+        scaron 0161 - - 232 -
+        second 2033 - - - 262
+        section 00A7 247 244 247 -
+        semicolon 003B 073 073 073 073
+        seven 0037 067 067 067 067
+        sfthyphen 00AD - - 255 -
+        Sigma 03A3 - - - 123
+        sigma 03C3 - - - 163
+        sigma1 03C2 - - - 126
+        similar 223C - - - 176
+        six 0036 066 066 066 066
+        slash 002F 057 057 057 057
+        space 0020 040 040 040 040
+        spade 2660 - - - 252
+        sterling 00A3 243 243 243 -
+        suchthat 220B - - - 047
+        summation 2211 - - - 345
+        T 0054 124 124 124 -
+        t 0074 164 164 164 -
+        Tau 03A4 - - - 124
+        tau 03C4 - - - 164
+        therefore 2234 - - - 134
+        Theta 0398 - - - 121
+        theta 03B8 - - - 161
+        theta1 03D1 - - - 112
+        Thorn 00DE - - 336 -
+        thorn 00FE - - 376 -
+        three 0033 063 063 063 063
+        threequarters 00BE - - 276 -
+        threesuperior 00B3 - - 263 -
+        tilde 02DC 304 367 230 -
+        trademark 2122 - 252 231 -
+        trademarksans F8EA - - - 344
+        trademarkserif F6DB - - - 324
+        two 0032 062 062 062 062
+        twosuperior 00B2 - - 262 -
+        U 0055 125 125 125 -
+        u 0075 165 165 165 -
+        Uacute 00DA - 362 332 -
+        uacute 00FA - 234 372 -
+        Ucircumflex 00DB - 363 333 -
+        ucircumflex 00FB - 236 373 -
+        Udieresis 00DC - 206 334 -
+        udieresis 00FC - 237 374 -
+        Ugrave 00D9 - 364 331 -
+        ugrave 00F9 - 235 371 -
+        underscore 005F 137 137 137 137
+        union 222A - - - 310
+        universal 2200 - - - 042
+        Upsilon 03A5 - - - 125
+        upsilon 03C5 - - - 165
+        Upsilon1 03D2 - - - 241
+        V 0056 126 126 126 -
+        v 0076 166 166 166 -
+        W 0057 127 127 127 -
+        w 0077 167 167 167 -
+        weierstrass 2118 - - - 303
+        X 0058 130 130 130 -
+        x 0078 170 170 170 -
+        Xi 039E - - - 130
+        xi 03BE - - - 170
+        Y 0059 131 131 131 -
+        y 0079 171 171 171 -
+        Yacute 00DD - - 335 -
+        yacute 00FD - - 375 -
+        Ydieresis 0178 - 331 237 -
+        ydieresis 00FF - 330 377 -
+        yen 00A5 245 264 245 -
+        Z 005A 132 132 132 -
+        z 007A 172 172 172 -
+        Zcaron 017D - - 216 -
+        zcaron 017E - - 236 -
+        zero 0030 060 060 060 060
+        Zeta 0396 - - - 132
+        zeta 03B6 - - - 172"
+
+    CharacterTests characters
+    HashTable<text, integer> codePoints
+    Array<text> encodingNames
+    Array<Integer32BitArray> encodings
+    boolean loaded = false
+
+    /*
+        Returns the character a glyph name stands for: a name in the table,
+        or a uniXXXX or uXXXX name.
+
+        Attribute: Parameter name The glyph name, without its slash.
+        Attribute: Returns The code point, or NO_CHARACTER if the name isn't known.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentGlyphList
+
+        PortableDocumentGlyphList glyphs
+        output glyphs:GetCodePoint("Euro")
+    */
+    action GetCodePoint(text name) returns integer
+        Load()
+        text base = name
+        integer suffix = name:IndexOf(SUFFIX_START)
+        if suffix > 0
+            base = name:GetSubtext(0, suffix)
+        end
+        if codePoints:HasKey(base)
+            return codePoints:GetValue(base)
+        end
+        return CodePointInName(base)
+    end
+
+    /*
+        Returns a copy of a standard encoding: the code point of each code
+        from 0 to 255.
+
+        Attribute: Parameter name StandardEncoding, MacRomanEncoding,
+            WinAnsiEncoding or SYMBOL_ENCODING.
+        Attribute: Returns The code points, NO_CHARACTER for codes the
+            encoding leaves out, or undefined if the name isn't one of these.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentGlyphList
+        use Libraries.Containers.Integer32BitArray
+
+        PortableDocumentGlyphList glyphs
+        Integer32BitArray codes = glyphs:GetEncoding("WinAnsiEncoding")
+        output codes:Get(147)
+    */
+    action GetEncoding(text name) returns Integer32BitArray
+        Load()
+        integer i = 0
+        repeat while i < encodingNames:GetSize()
+            if encodingNames:Get(i) = name
+                Integer32BitArray source = encodings:Get(i)
+                Integer32BitArray copy
+                copy:SetSize(CODE_COUNT)
+                integer code = 0
+                repeat while code < CODE_COUNT
+                    copy:Set(code, source:Get(code))
+                    code = code + 1
+                end
+                return copy
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Reads the table into the names' code points and the encodings, the
+        first time it is needed.
+    */
+    private action Load
+        if loaded
+            return now
+        end
+        loaded = true
+        encodingNames = ENCODING_NAMES:Split(" ")
+        integer i = 0
+        repeat while i < encodingNames:GetSize()
+            Integer32BitArray codes
+            codes:SetSize(CODE_COUNT)
+            codes:Fill(NO_CHARACTER)
+            encodings:Add(codes)
+            i = i + 1
+        end
+        Array<text> lines = GLYPH_TABLE:SplitIntoLines()
+        i = 0
+        repeat while i < lines:GetSize()
+            Array<text> fields = lines:Get(i):Trim():Split(" ")
+            if fields:GetSize() = FIELD_COUNT
+                integer codePoint = characters:ParseDigits(fields:Get(CODE_POINT_FIELD), HEXADECIMAL_BASE)
+                codePoints:Add(fields:Get(NAME_FIELD), codePoint)
+                integer encoding = 0
+                repeat while encoding < encodingNames:GetSize()
+                    text code = fields:Get(FIRST_ENCODING_FIELD + encoding)
+                    if code not= NOT_ENCODED
+                        encodings:Get(encoding):Set(characters:ParseDigits(code, OCTAL_BASE), codePoint)
+                    end
+                    encoding = encoding + 1
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        The code point a uniXXXX or uXXXX to uXXXXXX name gives in its
+        hexadecimal digits, which must be upper case (Adobe, "Unicode and
+        Glyph Names").
+
+        Attribute: Parameter name The glyph name, without a suffix.
+        Attribute: Returns The code point, or NO_CHARACTER if the name
+            isn't one of these or doesn't give a character.
+    */
+    private action CodePointInName(text name) returns integer
+        text digits = ""
+        if name:GetSize() = UNICODE_NAME_SIZE and name:StartsWith(UNICODE_PREFIX)
+            digits = name:GetSubtext(UNICODE_PREFIX:GetSize())
+        elseif name:GetSize() >= SHORT_UNICODE_SMALLEST_SIZE and name:GetSize() <= SHORT_UNICODE_LARGEST_SIZE and name:StartsWith(SHORT_UNICODE_PREFIX)
+            digits = name:GetSubtext(SHORT_UNICODE_PREFIX:GetSize())
+        else
+            return NO_CHARACTER
+        end
+        if digits not= digits:ToUpperCase()
+            return NO_CHARACTER
+        end
+        integer codePoint = characters:ParseDigits(digits, HEXADECIMAL_BASE)
+        if codePoint < 0 or codePoint > LAST_CODE_POINT or (codePoint >= FIRST_SURROGATE and codePoint <= LAST_SURROGATE)
+            return NO_CHARACTER
+        end
+        return codePoint
+    end
+end

@@ -1,0 +1,134 @@
+package Libraries.Data.Formats.WordDocument
+
+use Libraries.Containers.Array
+use Libraries.Language.Support.TextBuilder
+
+/*
+    WordPartPaths works out the names of the parts of a Word file, which
+    is a zip archive: the folder a part is in, the part that holds its
+    relationships, and the part a relationship's relative target names.
+
+    Attribute: Example
+    use Libraries.Data.Formats.WordDocument.WordPartPaths
+
+    WordPartPaths paths
+    output paths:ResolvePath("word/", "../customXml/item1.xml")
+    output paths:RelationsOf("word/document.xml")
+*/
+class WordPartPaths
+    WordprocessingConstants word
+
+    /*
+        The folder, inside a part's own folder, that holds the part's
+        relationships part (ECMA-376 Part 2, 9.3.3).
+    */
+    constant text RELATIONSHIPS_FOLDER = "_rels/"
+
+    /*
+        The path segments that name the folder itself and the folder above
+        it in a relative target (RFC 3986, 5.2.4, which ECMA-376 Part 2
+        uses for part names).
+    */
+    constant text CURRENT_FOLDER = "."
+    constant text PARENT_FOLDER = ".."
+
+    /*
+        What IndexOf and LastIndexOf give when the text isn't found.
+    */
+    constant integer NOT_FOUND = -1
+    /*
+        Returns the folder of a part, ending with a slash, or "" at the top.
+
+        Attribute: Parameter partName The part, such as word/document.xml.
+        Attribute: Returns The folder, such as word/.
+    */
+    action FolderOf(text partName) returns text
+        integer slash = LastIndexOf(partName, word:PART_SEPARATOR)
+        if slash = NOT_FOUND
+            return ""
+        end
+        return partName:GetSubtext(0, slash + 1)
+    end
+
+    /*
+        Returns a part's name without its folder.
+
+        Attribute: Parameter partName The part.
+        Attribute: Returns The name, such as document.xml.
+    */
+    action NameOf(text partName) returns text
+        integer slash = LastIndexOf(partName, word:PART_SEPARATOR)
+        return partName:GetSubtext(slash + 1)
+    end
+
+    /*
+        Returns the part that holds a part's relationships, such as
+        word/_rels/document.xml.rels. "" gives the package's own, _rels/.rels.
+
+        Attribute: Parameter partName The part.
+        Attribute: Returns The relationships part.
+    */
+    action RelationsOf(text partName) returns text
+        return FolderOf(partName) + RELATIONSHIPS_FOLDER + NameOf(partName) + word:RELATIONSHIPS_EXTENSION
+    end
+
+    /*
+        Returns where the last copy of a piece of text starts in a text.
+
+        Attribute: Parameter value The text to search.
+        Attribute: Parameter part The text to find.
+        Attribute: Returns The index, or -1 if it isn't found.
+    */
+    private action LastIndexOf(text value, text part) returns integer
+        integer found = NOT_FOUND
+        integer at = value:IndexOf(part)
+        repeat while at not= NOT_FOUND
+            found = at
+            if at + 1 < value:GetSize()
+                at = value:IndexOf(part, at + 1)
+            else
+                at = NOT_FOUND
+            end
+        end
+        return found
+    end
+
+    /*
+        Joins a folder and a relationship's relative target, removing . and
+        .. parts. A target starting with a slash is from the top.
+
+        Attribute: Parameter folder The folder of the part the relationship belongs to.
+        Attribute: Parameter target The target.
+        Attribute: Returns The part's name.
+    */
+    action ResolvePath(text folder, text target) returns text
+        text whole = folder + target
+        if target:StartsWith(word:PART_SEPARATOR)
+            whole = target:GetSubtext(word:PART_SEPARATOR:GetSize())
+        end
+        Array<text> parts = whole:Split(word:PART_SEPARATOR)
+        Array<text> kept
+        integer i = 0
+        repeat while i < parts:GetSize()
+            text part = parts:Get(i)
+            if part = PARENT_FOLDER
+                if not kept:IsEmpty()
+                    kept:RemoveAt(kept:GetSize() - 1)
+                end
+            elseif part not= CURRENT_FOLDER and not part:IsEmpty()
+                kept:Add(part)
+            end
+            i = i + 1
+        end
+        TextBuilder builder
+        i = 0
+        repeat while i < kept:GetSize()
+            if i > 0
+                builder:Append(word:PART_SEPARATOR)
+            end
+            builder:Append(kept:Get(i))
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+end

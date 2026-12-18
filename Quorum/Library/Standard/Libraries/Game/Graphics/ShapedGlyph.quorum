@@ -1,0 +1,125 @@
+package Libraries.Game.Graphics
+
+/*
+The ShapedGlyph class is one glyph of a ShapedText: which of the font's
+glyphs to draw, the character in the text it came from, and where it goes.
+A font's Shape action makes them; most users will never need to make one
+directly.
+
+Shaping doesn't give one glyph per character. Several characters can become
+one glyph (an Arabic ligature, or a letter and its accent), one character can
+become several, and glyphs come in the order they are drawn, left to right,
+even for right-to-left text.
+
+Attribute: Example
+
+    use Libraries.Game.Graphics.Font
+    use Libraries.Game.Graphics.ShapedText
+    use Libraries.Game.Graphics.ShapedGlyph
+    use Libraries.Game.Game
+
+    class Main is Game
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            Font font
+            font:LoadFont("Arial")
+            ShapedText shaped = font:Shape("Hello")
+            ShapedGlyph first = shaped:GetGlyph(0)
+            output "The first glyph is number " + first:GetGlyphNumber()
+        end
+    end
+*/
+class ShapedGlyph
+    integer glyphNumber = 0
+    integer characterIndex = 0
+    number horizontalAdvance = 0
+    number verticalAdvance = 0
+    number horizontalOffset = 0
+    number verticalOffset = 0
+
+    /*
+    This action sets everything a ShapedGlyph holds. Font strategies use it
+    when they shape text.
+
+    Attribute: Parameter glyphNumber The font's number for the glyph.
+    Attribute: Parameter characterIndex The index in the text of the first character the glyph came from.
+    Attribute: Parameter horizontalAdvance How far right to move after drawing the glyph, in pixels.
+    Attribute: Parameter verticalAdvance How far up to move after drawing the glyph, in pixels.
+    Attribute: Parameter horizontalOffset How far right of its place to draw the glyph, in pixels.
+    Attribute: Parameter verticalOffset How far above its place to draw the glyph, in pixels.
+    */
+    action Set(integer glyphNumber, integer characterIndex, number horizontalAdvance, number verticalAdvance, number horizontalOffset, number verticalOffset)
+        me:glyphNumber = glyphNumber
+        me:characterIndex = characterIndex
+        me:horizontalAdvance = horizontalAdvance
+        me:verticalAdvance = verticalAdvance
+        me:horizontalOffset = horizontalOffset
+        me:verticalOffset = verticalOffset
+    end
+
+    /*
+    This action returns the font's number for this glyph. Fonts number their
+    glyphs in their own way, so the same number means different glyphs in
+    different fonts. Font's GetGlyphByNumber gives the glyph's image.
+
+    Attribute: Returns The font's number for this glyph.
+    */
+    action GetGlyphNumber returns integer
+        return glyphNumber
+    end
+
+    /*
+    This action returns the index in the text of the first character this
+    glyph came from, counted the way text counts its characters. Glyphs from
+    the same characters, such as a letter and the accent placed on it, share
+    an index, and a cursor should treat them as one.
+
+    Attribute: Returns The index in the text of the first character this glyph came from.
+    */
+    action GetCharacterIndex returns integer
+        return characterIndex
+    end
+
+    /*
+    This action returns how far to move right after drawing this glyph, in
+    pixels. A mark placed on another glyph, such as an accent, moves nothing.
+
+    Attribute: Returns How far right to move after drawing this glyph, in pixels.
+    */
+    action GetHorizontalAdvance returns number
+        return horizontalAdvance
+    end
+
+    /*
+    This action returns how far to move up after drawing this glyph, in
+    pixels. It is 0 for text written in lines across the screen.
+
+    Attribute: Returns How far up to move after drawing this glyph, in pixels.
+    */
+    action GetVerticalAdvance returns number
+        return verticalAdvance
+    end
+
+    /*
+    This action returns how far right of its place to draw this glyph, in
+    pixels. Marks such as accents use it to sit over the right letter.
+
+    Attribute: Returns How far right of its place to draw this glyph, in pixels.
+    */
+    action GetHorizontalOffset returns number
+        return horizontalOffset
+    end
+
+    /*
+    This action returns how far above its place to draw this glyph, in
+    pixels. Marks such as accents use it to sit above or below a letter.
+
+    Attribute: Returns How far above its place to draw this glyph, in pixels.
+    */
+    action GetVerticalOffset returns number
+        return verticalOffset
+    end
+end

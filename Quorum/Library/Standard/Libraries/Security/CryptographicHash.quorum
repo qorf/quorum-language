@@ -1,0 +1,925 @@
+package Libraries.Security
+
+use Libraries.Compute.BitwiseOperations
+use Libraries.Containers.ByteArray
+use Libraries.Containers.Integer32BitArray
+use Libraries.Data.Formats.BinaryConstants
+
+/*
+    CryptographicHash works out a hash of some bytes: a short, fixed-size
+    summary, called a digest, that changes completely if even one bit of
+    the bytes changes. Unlike a checksum, it is made so that no one can
+    find other bytes with the same digest, or work back from a digest to
+    the bytes. File formats use hashes to make keys from passwords and to
+    check that data wasn't changed.
+
+    It has five hashes:
+    - MessageDigest5 is MD5 (RFC 1321), which gives 16 bytes. It is no
+      longer safe against an attacker, who can make two inputs with the
+      same digest, but older formats, such as encrypted PDF files, still
+      need it.
+    - SecureHash1 is SHA-1 (FIPS 180-4), which gives 20 bytes. It is no
+      longer safe against an attacker either, but formats such as Pages
+      files name the data they hold by its SHA-1 digest.
+    - SecureHash256, SecureHash384 and SecureHash512 are SHA-256, SHA-384
+      and SHA-512 from the SHA-2 family (FIPS 180-4), which give 32, 48
+      and 64 bytes.
+
+    Each works through the bytes in blocks, mixing each block into a few
+    words of state with additions, rotations and bitwise operations. SHA-384
+    and SHA-512 work on 64-bit words, which are kept here as pairs of 32-bit
+    words, a high one and a low one, so they work the same on every
+    platform Quorum runs on.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Security.CryptographicHash
+
+    ByteArray bytes
+    bytes:SetSize(3)
+    bytes:Set(0, 97)
+    bytes:Set(1, 98)
+    bytes:Set(2, 99)
+    CryptographicHash hash
+    ByteArray digest = hash:SecureHash256(bytes)
+    output digest:GetSize()
+*/
+class CryptographicHash
+    WordArithmetic words
+    BitwiseOperations bits
+    BinaryConstants binaryConstants
+
+    /*
+        The running total of a 64-bit sum, as its high and low words, kept
+        by StartSum and AddToSum.
+    */
+    integer sumHigh = 0
+    integer sumLow = 0
+
+    /*
+        The tables below are read from the text constants once, when the
+        object is made.
+    */
+    Integer32BitArray digestSineTable
+    Integer32BitArray digestWordOrder
+    Integer32BitArray digestRotations
+    Integer32BitArray digestStart
+    Integer32BitArray secure1Start
+    Integer32BitArray secure1RoundConstants
+    Integer32BitArray shortRoundConstants
+    Integer32BitArray shortStart
+    Integer32BitArray longRoundConstants
+    Integer32BitArray long512Start
+    Integer32BitArray long384Start
+
+    /*
+        The bits in a word.
+    */
+    constant integer BITS_PER_WORD = 32
+
+    /*
+        A 64-bit word of SHA-384 and SHA-512 is kept as 2 words, its high
+        half, then its low half. The padding's length is 2 words too.
+    */
+    constant integer HALVES = 2
+
+    /*
+        The first padding byte, 80 in hexadecimal: a single 1 bit after the
+        message, then 0 bits (RFC 1321, 3.1; FIPS 180-4, 5.1).
+    */
+    constant integer PADDING_FIRST_BYTE = 128
+
+    /*
+        The message's length is added to the padding in bits, and a byte is
+        8 bits, so the length in bytes is shifted left by 3. Its top 3 bits
+        go to the next word up, so the byte count is shifted right by 32
+        minus 3 for that word.
+    */
+    constant integer BYTE_TO_BIT_SHIFT = 3
+
+    /*
+        The words in one block of MD5, SHA-256, SHA-384 and SHA-512: 16
+        words of 32 bits for MD5 and SHA-256 (64 bytes), and 16 words of 64
+        bits for SHA-384 and SHA-512 (128 bytes).
+    */
+    constant integer WORDS_PER_BLOCK = 16
+
+    /*
+        The bytes at the end of the padding that hold the message's length
+        in bits: 8 for MD5 and SHA-256, 16 for SHA-384 and SHA-512
+        (RFC 1321, 3.2; FIPS 180-4, 5.1.1 and 5.1.2).
+    */
+    constant integer SHORT_LENGTH_BYTES = 8
+    constant integer LONG_LENGTH_BYTES = 16
+
+    /*
+        The steps in MD5's main loop: 4 rounds of 16 (RFC 1321, 3.4), and
+        the different rotation amounts each round uses, one for each step
+        in turn.
+    */
+    constant integer DIGEST_STEPS = 64
+    constant integer DIGEST_STEPS_PER_ROUND = 16
+    constant integer DIGEST_ROTATIONS_PER_ROUND = 4
+
+    /*
+        The rounds of SHA-256 (64) and of SHA-384 and SHA-512 (80)
+        (FIPS 180-4, 6.2.2 and 6.4.2).
+    */
+    constant integer SHORT_ROUNDS = 64
+    constant integer LONG_ROUNDS = 80
+
+    /*
+        The words of state: 4 for MD5, 8 for SHA-2.
+    */
+    constant integer DIGEST_STATE_WORDS = 4
+    constant integer SECURE_STATE_WORDS = 8
+
+    /*
+        MD5's rounds: the first uses the choose function, the second the
+        choose function with its words in another order, the third
+        exclusive or, and the fourth its own mix (RFC 1321, 3.4).
+    */
+    constant integer DIGEST_ROUND_CHOOSE = 0
+    constant integer DIGEST_ROUND_CHOOSE_AGAIN = 1
+    constant integer DIGEST_ROUND_PARITY = 2
+
+    /*
+        Where SHA-2's working words a to h are kept, in the order FIPS
+        180-4, 6.2.2 names them. For SHA-384 and SHA-512 each takes two
+        places, so each is at twice this, high word first.
+    */
+    constant integer STATE_A = 0
+    constant integer STATE_B = 1
+    constant integer STATE_C = 2
+    constant integer STATE_D = 3
+    constant integer STATE_E = 4
+    constant integer STATE_F = 5
+    constant integer STATE_G = 6
+    constant integer STATE_H = 7
+
+    /*
+        The digest sizes in bytes: SHA-256 gives 32, SHA-384 48 and
+        SHA-512 64.
+    */
+    constant integer SHORT_DIGEST_BYTES = 32
+    constant integer LONG_384_DIGEST_BYTES = 48
+    constant integer LONG_512_DIGEST_BYTES = 64
+
+    /*
+        The message schedule of SHA-2 mixes in the words 2, 7, 15 and 16
+        places back (FIPS 180-4, 6.2.2 step 1 and 6.4.2 step 1).
+    */
+    constant integer SCHEDULE_BACK_2 = 2
+    constant integer SCHEDULE_BACK_7 = 7
+    constant integer SCHEDULE_BACK_15 = 15
+    constant integer SCHEDULE_BACK_16 = 16
+
+    /*
+        The rotation and shift amounts of SHA-256's four functions
+        (FIPS 180-4, 4.1.2): the large sigma 0 and 1, used on the state,
+        rotate three times; the small sigma 0 and 1, used on the message
+        schedule, rotate twice and shift once.
+    */
+    constant integer SHORT_LARGE_SIGMA_0_A = 2
+    constant integer SHORT_LARGE_SIGMA_0_B = 13
+    constant integer SHORT_LARGE_SIGMA_0_C = 22
+    constant integer SHORT_LARGE_SIGMA_1_A = 6
+    constant integer SHORT_LARGE_SIGMA_1_B = 11
+    constant integer SHORT_LARGE_SIGMA_1_C = 25
+    constant integer SHORT_SMALL_SIGMA_0_A = 7
+    constant integer SHORT_SMALL_SIGMA_0_B = 18
+    constant integer SHORT_SMALL_SIGMA_0_SHIFT = 3
+    constant integer SHORT_SMALL_SIGMA_1_A = 17
+    constant integer SHORT_SMALL_SIGMA_1_B = 19
+    constant integer SHORT_SMALL_SIGMA_1_SHIFT = 10
+
+    /*
+        The rotation and shift amounts of the same four functions for
+        SHA-384 and SHA-512, on 64-bit words (FIPS 180-4, 4.1.3).
+    */
+    constant integer LONG_LARGE_SIGMA_0_A = 28
+    constant integer LONG_LARGE_SIGMA_0_B = 34
+    constant integer LONG_LARGE_SIGMA_0_C = 39
+    constant integer LONG_LARGE_SIGMA_1_A = 14
+    constant integer LONG_LARGE_SIGMA_1_B = 18
+    constant integer LONG_LARGE_SIGMA_1_C = 41
+    constant integer LONG_SMALL_SIGMA_0_A = 1
+    constant integer LONG_SMALL_SIGMA_0_B = 8
+    constant integer LONG_SMALL_SIGMA_0_SHIFT = 7
+    constant integer LONG_SMALL_SIGMA_1_A = 19
+    constant integer LONG_SMALL_SIGMA_1_B = 61
+    constant integer LONG_SMALL_SIGMA_1_SHIFT = 6
+
+    /*
+        SHA-1's 80 rounds, in 4 stages of 20 that each use their own
+        function and constant (FIPS 180-4, 4.1.1 and 4.2.1): Ch, Parity,
+        Maj and Parity again. Its state is 5 words, and its digest the 5
+        words, 20 bytes.
+    */
+    constant integer SECURE_1_ROUNDS = 80
+    constant integer SECURE_1_ROUNDS_PER_STAGE = 20
+    constant integer SECURE_1_STAGE_CHOOSE = 0
+    constant integer SECURE_1_STAGE_MAJORITY = 2
+    constant integer SECURE_1_STATE_WORDS = 5
+    constant integer SECURE_1_DIGEST_BYTES = 20
+
+    /*
+        SHA-1's message schedule mixes in the words 3, 8, 14 and 16 back,
+        rotated left by 1 bit (FIPS 180-4, 6.1.2). Each round rotates a
+        left by 5 bits and b by 30 bits.
+    */
+    constant integer SCHEDULE_BACK_3 = 3
+    constant integer SCHEDULE_BACK_8 = 8
+    constant integer SCHEDULE_BACK_14 = 14
+    constant integer SECURE_1_SCHEDULE_ROTATION = 1
+    constant integer SECURE_1_A_ROTATION = 5
+    constant integer SECURE_1_B_ROTATION = 30
+
+    /*
+        SHA-1's starting state, H(0) (FIPS 180-4, 5.3.1), and its 4 round
+        constants, one for each stage of 20 rounds (FIPS 180-4, 4.2.1).
+    */
+    constant text SECURE_1_START = "67452301 efcdab89 98badcfe 10325476 c3d2e1f0"
+    constant text SECURE_1_ROUND_CONSTANTS = "5a827999 6ed9eba1 8f1bbcdc ca62c1d6"
+
+    /*
+        MD5's starting state, the words A, B, C and D (RFC 1321, 3.3).
+    */
+    constant text DIGEST_START = "67452301 efcdab89 98badcfe 10325476"
+
+    /*
+        MD5's 64 step constants, T[1] to T[64]: the whole part of
+        4294967296 times the absolute value of the sine of i, for i from 1
+        to 64 in radians (RFC 1321, 3.4).
+    */
+    constant text DIGEST_SINE_TABLE = "
+        d76aa478 e8c7b756 242070db c1bdceee f57c0faf 4787c62a a8304613 fd469501
+        698098d8 8b44f7af ffff5bb1 895cd7be 6b901122 fd987193 a679438e 49b40821
+        f61e2562 c040b340 265e5a51 e9b6c7aa d62f105d 02441453 d8a1e681 e7d3fbc8
+        21e1cde6 c33707d6 f4d50d87 455a14ed a9e3e905 fcefa3f8 676f02d9 8d2a4c8a
+        fffa3942 8771f681 6d9d6122 fde5380c a4beea44 4bdecfa9 f6bb4b60 bebfbc70
+        289b7ec6 eaa127fa d4ef3085 04881d05 d9d4d039 e6db99e5 1fa27cf8 c4ac5665
+        f4292244 432aff97 ab9423a7 fc93a039 655b59c3 8f0ccc92 ffeff47d 85845dd1
+        6fa87e4f fe2ce6e0 a3014314 4e0811a1 f7537e82 bd3af235 2ad7d2bb eb86d391"
+
+    /*
+        Which word of the block each of MD5's 64 steps adds, one hexadecimal
+        digit each, 16 steps to a line: in order in round 1, then counting
+        from 1 by 5, from 5 by 3 and from 0 by 7, each modulo 16
+        (RFC 1321, 3.4).
+    */
+    constant text DIGEST_WORD_ORDER = "
+        0 1 2 3 4 5 6 7 8 9 a b c d e f
+        1 6 b 0 5 a f 4 9 e 3 8 d 2 7 c
+        5 8 b e 1 4 7 a d 0 3 6 9 c f 2
+        0 7 e 5 c 3 a 1 8 f 6 d 4 b 2 9"
+
+    /*
+        The rotations of MD5's steps, in hexadecimal, 4 for each round: 7,
+        12, 17 and 22; 5, 9, 14 and 20; 4, 11, 16 and 23; 6, 10, 15 and 21
+        (RFC 1321, 3.4).
+    */
+    constant text DIGEST_ROTATIONS = "07 0c 11 16 05 09 0e 14 04 0b 10 17 06 0a 0f 15"
+
+    /*
+        SHA-256's starting state, H(0): the first 32 bits of the fractional
+        parts of the square roots of the first 8 primes (FIPS 180-4, 5.3.3).
+    */
+    constant text SHORT_START = "6a09e667 bb67ae85 3c6ef372 a54ff53a 510e527f 9b05688c 1f83d9ab 5be0cd19"
+
+    /*
+        SHA-256's 64 round constants, K: the first 32 bits of the
+        fractional parts of the cube roots of the first 64 primes
+        (FIPS 180-4, 4.2.2).
+    */
+    constant text SHORT_ROUND_CONSTANTS = "
+        428a2f98 71374491 b5c0fbcf e9b5dba5 3956c25b 59f111f1 923f82a4 ab1c5ed5
+        d807aa98 12835b01 243185be 550c7dc3 72be5d74 80deb1fe 9bdc06a7 c19bf174
+        e49b69c1 efbe4786 0fc19dc6 240ca1cc 2de92c6f 4a7484aa 5cb0a9dc 76f988da
+        983e5152 a831c66d b00327c8 bf597fc7 c6e00bf3 d5a79147 06ca6351 14292967
+        27b70a85 2e1b2138 4d2c6dfc 53380d13 650a7354 766a0abb 81c2c92e 92722c85
+        a2bfe8a1 a81a664b c24b8b70 c76c51a3 d192e819 d6990624 f40e3585 106aa070
+        19a4c116 1e376c08 2748774c 34b0bcb5 391c0cb3 4ed8aa4a 5b9cca4f 682e6ff3
+        748f82ee 78a5636f 84c87814 8cc70208 90befffa a4506ceb bef9a3f7 c67178f2"
+
+    /*
+        SHA-512's starting state, H(0): the first 64 bits of the fractional
+        parts of the square roots of the first 8 primes, each written as
+        its high word, then its low word (FIPS 180-4, 5.3.5).
+    */
+    constant text LONG_512_START = "
+        6a09e667 f3bcc908 bb67ae85 84caa73b 3c6ef372 fe94f82b a54ff53a 5f1d36f1
+        510e527f ade682d1 9b05688c 2b3e6c1f 1f83d9ab fb41bd6b 5be0cd19 137e2179"
+
+    /*
+        SHA-384's starting state, H(0): the first 64 bits of the fractional
+        parts of the square roots of the 9th to 16th primes, high word
+        first (FIPS 180-4, 5.3.4).
+    */
+    constant text LONG_384_START = "
+        cbbb9d5d c1059ed8 629a292a 367cd507 9159015a 3070dd17 152fecd8 f70e5939
+        67332667 ffc00b31 8eb44a87 68581511 db0c2e0d 64f98fa7 47b5481d befa4fa4"
+
+    /*
+        The 80 round constants of SHA-384 and SHA-512, K: the first 64 bits
+        of the fractional parts of the cube roots of the first 80 primes,
+        high word first, 4 constants to a line (FIPS 180-4, 4.2.3).
+    */
+    constant text LONG_ROUND_CONSTANTS = "
+        428a2f98 d728ae22 71374491 23ef65cd b5c0fbcf ec4d3b2f e9b5dba5 8189dbbc
+        3956c25b f348b538 59f111f1 b605d019 923f82a4 af194f9b ab1c5ed5 da6d8118
+        d807aa98 a3030242 12835b01 45706fbe 243185be 4ee4b28c 550c7dc3 d5ffb4e2
+        72be5d74 f27b896f 80deb1fe 3b1696b1 9bdc06a7 25c71235 c19bf174 cf692694
+        e49b69c1 9ef14ad2 efbe4786 384f25e3 0fc19dc6 8b8cd5b5 240ca1cc 77ac9c65
+        2de92c6f 592b0275 4a7484aa 6ea6e483 5cb0a9dc bd41fbd4 76f988da 831153b5
+        983e5152 ee66dfab a831c66d 2db43210 b00327c8 98fb213f bf597fc7 beef0ee4
+        c6e00bf3 3da88fc2 d5a79147 930aa725 06ca6351 e003826f 14292967 0a0e6e70
+        27b70a85 46d22ffc 2e1b2138 5c26c926 4d2c6dfc 5ac42aed 53380d13 9d95b3df
+        650a7354 8baf63de 766a0abb 3c77b2a8 81c2c92e 47edaee6 92722c85 1482353b
+        a2bfe8a1 4cf10364 a81a664b bc423001 c24b8b70 d0f89791 c76c51a3 0654be30
+        d192e819 d6ef5218 d6990624 5565a910 f40e3585 5771202a 106aa070 32bbd1b8
+        19a4c116 b8d2d0c8 1e376c08 5141ab53 2748774c df8eeb99 34b0bcb5 e19b48a8
+        391c0cb3 c5c95a63 4ed8aa4a e3418acb 5b9cca4f 7763e373 682e6ff3 d6b2b8a3
+        748f82ee 5defb2fc 78a5636f 43172f60 84c87814 a1f0ab72 8cc70208 1a6439ec
+        90befffa 23631e28 a4506ceb de82bde9 bef9a3f7 b2c67915 c67178f2 e372532b
+        ca273ece ea26619c d186b8c7 21c0c207 eada7dd6 cde0eb1e f57d4f7f ee6ed178
+        06f067aa 72176fba 0a637dc5 a2c898a6 113f9804 bef90dae 1b710b35 131c471b
+        28db77f5 23047d84 32caab7b 40c72493 3c9ebe0a 15c9bebc 431d67c4 9c100d4c
+        4cc5d4be cb3e42b6 597f299c fc657e2a 5fcb6fab 3ad6faec 6c44198c 4a475817"
+
+    on create
+        digestStart = words:ReadHexadecimalWords(DIGEST_START)
+        digestSineTable = words:ReadHexadecimalWords(DIGEST_SINE_TABLE)
+        digestWordOrder = words:ReadHexadecimalWords(DIGEST_WORD_ORDER)
+        digestRotations = words:ReadHexadecimalWords(DIGEST_ROTATIONS)
+        secure1Start = words:ReadHexadecimalWords(SECURE_1_START)
+        secure1RoundConstants = words:ReadHexadecimalWords(SECURE_1_ROUND_CONSTANTS)
+        shortStart = words:ReadHexadecimalWords(SHORT_START)
+        shortRoundConstants = words:ReadHexadecimalWords(SHORT_ROUND_CONSTANTS)
+        long512Start = words:ReadHexadecimalWords(LONG_512_START)
+        long384Start = words:ReadHexadecimalWords(LONG_384_START)
+        longRoundConstants = words:ReadHexadecimalWords(LONG_ROUND_CONSTANTS)
+    end
+
+    /*
+        Returns the MD5 digest of some bytes (RFC 1321). MD5 is not safe
+        against an attacker; use it only where a format requires it.
+
+        Attribute: Parameter data The bytes.
+        Attribute: Returns The 16-byte digest.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.CryptographicHash
+
+        ByteArray empty
+        CryptographicHash hash
+        ByteArray digest = hash:MessageDigest5(empty)
+        output digest:GetSize()
+    */
+    action MessageDigest5(ByteArray data) returns ByteArray
+        integer blockBytes = WORDS_PER_BLOCK * words:GetBytesPerWord()
+        ByteArray padded = Pad(data, blockBytes, SHORT_LENGTH_BYTES, false)
+        Integer32BitArray state = Copy(digestStart)
+        Integer32BitArray block
+        block:SetSize(WORDS_PER_BLOCK)
+        integer offset = 0
+        repeat while offset < padded:GetSize()
+            integer j = 0
+            repeat while j < WORDS_PER_BLOCK
+                block:Set(j, words:GetLittleEndian(padded, offset + j * words:GetBytesPerWord()))
+                j = j + 1
+            end
+            integer a = state:Get(STATE_A)
+            integer b = state:Get(STATE_B)
+            integer c = state:Get(STATE_C)
+            integer d = state:Get(STATE_D)
+            integer step = 0
+            repeat while step < DIGEST_STEPS
+                integer round = step / DIGEST_STEPS_PER_ROUND
+                integer mixed = 0
+                if round = DIGEST_ROUND_CHOOSE
+                    mixed = Choose(b, c, d)
+                elseif round = DIGEST_ROUND_CHOOSE_AGAIN
+                    mixed = Choose(d, b, c)
+                elseif round = DIGEST_ROUND_PARITY
+                    mixed = bits:ExclusiveOr(b, bits:ExclusiveOr(c, d))
+                else
+                    mixed = bits:ExclusiveOr(c, bits:Or(b, bits:Negate(d)))
+                end
+                integer sum = words:Add(words:Add(a, mixed), words:Add(digestSineTable:Get(step), block:Get(digestWordOrder:Get(step))))
+                integer rotation = digestRotations:Get(round * DIGEST_ROTATIONS_PER_ROUND + step mod DIGEST_ROTATIONS_PER_ROUND)
+                a = d
+                d = c
+                c = b
+                b = words:Add(b, words:RotateLeft(sum, rotation))
+                step = step + 1
+            end
+            state:Set(STATE_A, words:Add(state:Get(STATE_A), a))
+            state:Set(STATE_B, words:Add(state:Get(STATE_B), b))
+            state:Set(STATE_C, words:Add(state:Get(STATE_C), c))
+            state:Set(STATE_D, words:Add(state:Get(STATE_D), d))
+            offset = offset + blockBytes
+        end
+        ByteArray digest
+        digest:SetSize(DIGEST_STATE_WORDS * words:GetBytesPerWord())
+        integer i = 0
+        repeat while i < DIGEST_STATE_WORDS
+            words:SetLittleEndian(digest, i * words:GetBytesPerWord(), state:Get(i))
+            i = i + 1
+        end
+        return digest
+    end
+
+    /*
+        Returns the SHA-1 digest of some bytes (FIPS 180-4, 6.1). SHA-1 is
+        not safe against an attacker; use it only where a format requires
+        it, as Pages files do to name the pictures they hold.
+
+        Attribute: Parameter data The bytes.
+        Attribute: Returns The 20-byte digest.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.CryptographicHash
+
+        ByteArray empty
+        CryptographicHash hash
+        ByteArray digest = hash:SecureHash1(empty)
+        output digest:GetSize()
+    */
+    action SecureHash1(ByteArray data) returns ByteArray
+        integer blockBytes = WORDS_PER_BLOCK * words:GetBytesPerWord()
+        ByteArray padded = Pad(data, blockBytes, SHORT_LENGTH_BYTES, true)
+        Integer32BitArray state = Copy(secure1Start)
+        Integer32BitArray schedule
+        schedule:SetSize(SECURE_1_ROUNDS)
+        integer offset = 0
+        repeat while offset < padded:GetSize()
+            integer t = 0
+            repeat while t < SECURE_1_ROUNDS
+                if t < WORDS_PER_BLOCK
+                    schedule:Set(t, words:GetBigEndian(padded, offset + t * words:GetBytesPerWord()))
+                else
+                    integer mixed = bits:ExclusiveOr(bits:ExclusiveOr(schedule:Get(t - SCHEDULE_BACK_3), schedule:Get(t - SCHEDULE_BACK_8)), bits:ExclusiveOr(schedule:Get(t - SCHEDULE_BACK_14), schedule:Get(t - SCHEDULE_BACK_16)))
+                    schedule:Set(t, words:RotateLeft(mixed, SECURE_1_SCHEDULE_ROTATION))
+                end
+                t = t + 1
+            end
+            integer a = state:Get(STATE_A)
+            integer b = state:Get(STATE_B)
+            integer c = state:Get(STATE_C)
+            integer d = state:Get(STATE_D)
+            integer e = state:Get(STATE_E)
+            t = 0
+            repeat while t < SECURE_1_ROUNDS
+                integer stage = t / SECURE_1_ROUNDS_PER_STAGE
+                integer mixed = 0
+                if stage = SECURE_1_STAGE_CHOOSE
+                    mixed = Choose(b, c, d)
+                elseif stage = SECURE_1_STAGE_MAJORITY
+                    mixed = Majority(b, c, d)
+                else
+                    mixed = bits:ExclusiveOr(b, bits:ExclusiveOr(c, d))
+                end
+                integer sum = words:Add(words:Add(words:RotateLeft(a, SECURE_1_A_ROTATION), mixed), words:Add(words:Add(e, secure1RoundConstants:Get(stage)), schedule:Get(t)))
+                e = d
+                d = c
+                c = words:RotateLeft(b, SECURE_1_B_ROTATION)
+                b = a
+                a = sum
+                t = t + 1
+            end
+            state:Set(STATE_A, words:Add(state:Get(STATE_A), a))
+            state:Set(STATE_B, words:Add(state:Get(STATE_B), b))
+            state:Set(STATE_C, words:Add(state:Get(STATE_C), c))
+            state:Set(STATE_D, words:Add(state:Get(STATE_D), d))
+            state:Set(STATE_E, words:Add(state:Get(STATE_E), e))
+            offset = offset + blockBytes
+        end
+        ByteArray digest
+        digest:SetSize(SECURE_1_DIGEST_BYTES)
+        integer i = 0
+        repeat while i < SECURE_1_STATE_WORDS
+            words:SetBigEndian(digest, i * words:GetBytesPerWord(), state:Get(i))
+            i = i + 1
+        end
+        return digest
+    end
+
+    /*
+        Returns the SHA-256 digest of some bytes (FIPS 180-4, 6.2).
+
+        Attribute: Parameter data The bytes.
+        Attribute: Returns The 32-byte digest.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.CryptographicHash
+
+        ByteArray empty
+        CryptographicHash hash
+        ByteArray digest = hash:SecureHash256(empty)
+        output digest:GetSize()
+    */
+    action SecureHash256(ByteArray data) returns ByteArray
+        integer blockBytes = WORDS_PER_BLOCK * words:GetBytesPerWord()
+        ByteArray padded = Pad(data, blockBytes, SHORT_LENGTH_BYTES, true)
+        Integer32BitArray state = Copy(shortStart)
+        Integer32BitArray schedule
+        schedule:SetSize(SHORT_ROUNDS)
+        Integer32BitArray working
+        working:SetSize(SECURE_STATE_WORDS)
+        integer offset = 0
+        repeat while offset < padded:GetSize()
+            integer t = 0
+            repeat while t < SHORT_ROUNDS
+                if t < WORDS_PER_BLOCK
+                    schedule:Set(t, words:GetBigEndian(padded, offset + t * words:GetBytesPerWord()))
+                else
+                    integer back2 = schedule:Get(t - SCHEDULE_BACK_2)
+                    integer back15 = schedule:Get(t - SCHEDULE_BACK_15)
+                    integer small1 = Mix32(back2, SHORT_SMALL_SIGMA_1_A, SHORT_SMALL_SIGMA_1_B, bits:ShiftRightPositive(back2, SHORT_SMALL_SIGMA_1_SHIFT))
+                    integer small0 = Mix32(back15, SHORT_SMALL_SIGMA_0_A, SHORT_SMALL_SIGMA_0_B, bits:ShiftRightPositive(back15, SHORT_SMALL_SIGMA_0_SHIFT))
+                    schedule:Set(t, words:Add(words:Add(small1, schedule:Get(t - SCHEDULE_BACK_7)), words:Add(small0, schedule:Get(t - SCHEDULE_BACK_16))))
+                end
+                t = t + 1
+            end
+            integer i = 0
+            repeat while i < SECURE_STATE_WORDS
+                working:Set(i, state:Get(i))
+                i = i + 1
+            end
+            t = 0
+            repeat while t < SHORT_ROUNDS
+                integer a = working:Get(STATE_A)
+                integer e = working:Get(STATE_E)
+                integer large1 = Mix32(e, SHORT_LARGE_SIGMA_1_A, SHORT_LARGE_SIGMA_1_B, words:RotateRight(e, SHORT_LARGE_SIGMA_1_C))
+                integer first = words:Add(words:Add(working:Get(STATE_H), large1), words:Add(Choose(e, working:Get(STATE_F), working:Get(STATE_G)), words:Add(shortRoundConstants:Get(t), schedule:Get(t))))
+                integer large0 = Mix32(a, SHORT_LARGE_SIGMA_0_A, SHORT_LARGE_SIGMA_0_B, words:RotateRight(a, SHORT_LARGE_SIGMA_0_C))
+                integer second = words:Add(large0, Majority(a, working:Get(STATE_B), working:Get(STATE_C)))
+                ShiftState(working)
+                working:Set(STATE_E, words:Add(working:Get(STATE_E), first))
+                working:Set(STATE_A, words:Add(first, second))
+                t = t + 1
+            end
+            i = 0
+            repeat while i < SECURE_STATE_WORDS
+                state:Set(i, words:Add(state:Get(i), working:Get(i)))
+                i = i + 1
+            end
+            offset = offset + blockBytes
+        end
+        ByteArray digest
+        digest:SetSize(SHORT_DIGEST_BYTES)
+        integer i = 0
+        repeat while i < SECURE_STATE_WORDS
+            words:SetBigEndian(digest, i * words:GetBytesPerWord(), state:Get(i))
+            i = i + 1
+        end
+        return digest
+    end
+
+    /*
+        Returns the SHA-384 digest of some bytes (FIPS 180-4, 6.5): SHA-512
+        with another starting state, cut to 48 bytes.
+
+        Attribute: Parameter data The bytes.
+        Attribute: Returns The 48-byte digest.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.CryptographicHash
+
+        ByteArray empty
+        CryptographicHash hash
+        ByteArray digest = hash:SecureHash384(empty)
+        output digest:GetSize()
+    */
+    action SecureHash384(ByteArray data) returns ByteArray
+        return LongHash(data, long384Start, LONG_384_DIGEST_BYTES)
+    end
+
+    /*
+        Returns the SHA-512 digest of some bytes (FIPS 180-4, 6.4).
+
+        Attribute: Parameter data The bytes.
+        Attribute: Returns The 64-byte digest.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.CryptographicHash
+
+        ByteArray empty
+        CryptographicHash hash
+        ByteArray digest = hash:SecureHash512(empty)
+        output digest:GetSize()
+    */
+    action SecureHash512(ByteArray data) returns ByteArray
+        return LongHash(data, long512Start, LONG_512_DIGEST_BYTES)
+    end
+
+    /*
+        The hash SHA-384 and SHA-512 share, on 64-bit words kept as pairs:
+        word i of the state is the high word at 2i and the low word at
+        2i + 1 (FIPS 180-4, 6.4.2).
+
+        Attribute: Parameter data The bytes.
+        Attribute: Parameter start The starting state, high word first.
+        Attribute: Parameter digestBytes How many bytes of the final state
+            to return.
+        Attribute: Returns The digest.
+    */
+    private action LongHash(ByteArray data, Integer32BitArray start, integer digestBytes) returns ByteArray
+        integer pairBytes = HALVES * words:GetBytesPerWord()
+        integer blockBytes = WORDS_PER_BLOCK * pairBytes
+        ByteArray padded = Pad(data, blockBytes, LONG_LENGTH_BYTES, true)
+        Integer32BitArray state = Copy(start)
+        Integer32BitArray schedule
+        schedule:SetSize(HALVES * LONG_ROUNDS)
+        Integer32BitArray working
+        working:SetSize(HALVES * SECURE_STATE_WORDS)
+        integer offset = 0
+        repeat while offset < padded:GetSize()
+            integer t = 0
+            repeat while t < LONG_ROUNDS
+                if t < WORDS_PER_BLOCK
+                    schedule:Set(HALVES * t, words:GetBigEndian(padded, offset + t * pairBytes))
+                    schedule:Set(HALVES * t + 1, words:GetBigEndian(padded, offset + t * pairBytes + words:GetBytesPerWord()))
+                else
+                    integer back2 = HALVES * (t - SCHEDULE_BACK_2)
+                    integer back15 = HALVES * (t - SCHEDULE_BACK_15)
+                    StartSum(schedule:Get(HALVES * (t - SCHEDULE_BACK_7)), schedule:Get(HALVES * (t - SCHEDULE_BACK_7) + 1))
+                    AddToSum(schedule:Get(HALVES * (t - SCHEDULE_BACK_16)), schedule:Get(HALVES * (t - SCHEDULE_BACK_16) + 1))
+                    AddMix64(schedule:Get(back2), schedule:Get(back2 + 1), LONG_SMALL_SIGMA_1_A, LONG_SMALL_SIGMA_1_B, LONG_SMALL_SIGMA_1_SHIFT, true)
+                    AddMix64(schedule:Get(back15), schedule:Get(back15 + 1), LONG_SMALL_SIGMA_0_A, LONG_SMALL_SIGMA_0_B, LONG_SMALL_SIGMA_0_SHIFT, true)
+                    schedule:Set(HALVES * t, sumHigh)
+                    schedule:Set(HALVES * t + 1, sumLow)
+                end
+                t = t + 1
+            end
+            integer i = 0
+            repeat while i < HALVES * SECURE_STATE_WORDS
+                working:Set(i, state:Get(i))
+                i = i + 1
+            end
+            t = 0
+            repeat while t < LONG_ROUNDS
+                integer aHigh = working:Get(HALVES * STATE_A)
+                integer aLow = working:Get(HALVES * STATE_A + 1)
+                integer eHigh = working:Get(HALVES * STATE_E)
+                integer eLow = working:Get(HALVES * STATE_E + 1)
+                StartSum(working:Get(HALVES * STATE_H), working:Get(HALVES * STATE_H + 1))
+                AddMix64(eHigh, eLow, LONG_LARGE_SIGMA_1_A, LONG_LARGE_SIGMA_1_B, LONG_LARGE_SIGMA_1_C, false)
+                AddToSum(Choose(eHigh, working:Get(HALVES * STATE_F), working:Get(HALVES * STATE_G)), Choose(eLow, working:Get(HALVES * STATE_F + 1), working:Get(HALVES * STATE_G + 1)))
+                AddToSum(longRoundConstants:Get(HALVES * t), longRoundConstants:Get(HALVES * t + 1))
+                AddToSum(schedule:Get(HALVES * t), schedule:Get(HALVES * t + 1))
+                integer firstHigh = sumHigh
+                integer firstLow = sumLow
+                StartSum(Majority(aHigh, working:Get(HALVES * STATE_B), working:Get(HALVES * STATE_C)), Majority(aLow, working:Get(HALVES * STATE_B + 1), working:Get(HALVES * STATE_C + 1)))
+                AddMix64(aHigh, aLow, LONG_LARGE_SIGMA_0_A, LONG_LARGE_SIGMA_0_B, LONG_LARGE_SIGMA_0_C, false)
+                integer secondHigh = sumHigh
+                integer secondLow = sumLow
+                ShiftLongState(working)
+                StartSum(working:Get(HALVES * STATE_E), working:Get(HALVES * STATE_E + 1))
+                AddToSum(firstHigh, firstLow)
+                working:Set(HALVES * STATE_E, sumHigh)
+                working:Set(HALVES * STATE_E + 1, sumLow)
+                StartSum(firstHigh, firstLow)
+                AddToSum(secondHigh, secondLow)
+                working:Set(HALVES * STATE_A, sumHigh)
+                working:Set(HALVES * STATE_A + 1, sumLow)
+                t = t + 1
+            end
+            i = 0
+            repeat while i < SECURE_STATE_WORDS
+                StartSum(state:Get(HALVES * i), state:Get(HALVES * i + 1))
+                AddToSum(working:Get(HALVES * i), working:Get(HALVES * i + 1))
+                state:Set(HALVES * i, sumHigh)
+                state:Set(HALVES * i + 1, sumLow)
+                i = i + 1
+            end
+            offset = offset + blockBytes
+        end
+        ByteArray digest
+        digest:SetSize(digestBytes)
+        integer i = 0
+        repeat while i * words:GetBytesPerWord() < digestBytes
+            words:SetBigEndian(digest, i * words:GetBytesPerWord(), state:Get(i))
+            i = i + 1
+        end
+        return digest
+    end
+
+    /*
+        Pads a message for hashing (RFC 1321, 3.1 and 3.2; FIPS 180-4,
+        5.1): a 1 bit, 0 bits up to a whole number of blocks, and the
+        message's length in bits at the end.
+
+        Attribute: Parameter data The message.
+        Attribute: Parameter blockBytes The bytes in a block.
+        Attribute: Parameter lengthBytes The bytes the length takes at the
+            end. Only its last 8 bytes can be other than 0.
+        Attribute: Parameter bigEndian True to write the length most
+            significant byte first, as SHA-2 does; false for least
+            significant first, as MD5 does.
+        Attribute: Returns The padded message.
+    */
+    private action Pad(ByteArray data, integer blockBytes, integer lengthBytes, boolean bigEndian) returns ByteArray
+        integer size = data:GetSize()
+        integer blocks = (size + 1 + lengthBytes + blockBytes - 1) / blockBytes
+        integer total = blocks * blockBytes
+        ByteArray padded
+        padded:SetSize(total)
+        integer i = 0
+        repeat while i < size
+            padded:Set(i, data:Get(i))
+            i = i + 1
+        end
+        padded:Set(size, words:ToByte(PADDING_FIRST_BYTE))
+        integer lengthLow = bits:ShiftLeft(size, BYTE_TO_BIT_SHIFT)
+        integer lengthHigh = bits:ShiftRightPositive(size, BITS_PER_WORD - BYTE_TO_BIT_SHIFT)
+        integer bytesPerWord = words:GetBytesPerWord()
+        if bigEndian
+            words:SetBigEndian(padded, total - HALVES * bytesPerWord, lengthHigh)
+            words:SetBigEndian(padded, total - bytesPerWord, lengthLow)
+        else
+            words:SetLittleEndian(padded, total - HALVES * bytesPerWord, lengthLow)
+            words:SetLittleEndian(padded, total - bytesPerWord, lengthHigh)
+        end
+        return padded
+    end
+
+    /*
+        Returns a copy of a table of words.
+
+        Attribute: Parameter table The words.
+        Attribute: Returns A new array with the same words.
+    */
+    private action Copy(Integer32BitArray table) returns Integer32BitArray
+        Integer32BitArray result
+        result:SetSize(table:GetSize())
+        integer i = 0
+        repeat while i < table:GetSize()
+            result:Set(i, table:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        The choose function (FIPS 180-4, 4.1.1, Ch; RFC 1321, F): each bit
+        of the first word chooses the bit of the second word where it is 1,
+        and of the third where it is 0.
+
+        Attribute: Parameter chooser The word whose bits choose.
+        Attribute: Parameter whenSet The word chosen where a bit is 1.
+        Attribute: Parameter whenClear The word chosen where a bit is 0.
+        Attribute: Returns The chosen bits.
+    */
+    private action Choose(integer chooser, integer whenSet, integer whenClear) returns integer
+        return bits:ExclusiveOr(bits:And(chooser, whenSet), bits:And(bits:Negate(chooser), whenClear))
+    end
+
+    /*
+        The majority function (FIPS 180-4, 4.1.1, Maj): each bit is the
+        value at least two of the three words have.
+
+        Attribute: Parameter first The first word.
+        Attribute: Parameter second The second word.
+        Attribute: Parameter third The third word.
+        Attribute: Returns The majority bits.
+    */
+    private action Majority(integer first, integer second, integer third) returns integer
+        return bits:ExclusiveOr(bits:ExclusiveOr(bits:And(first, second), bits:And(first, third)), bits:And(second, third))
+    end
+
+    /*
+        The shape of SHA-256's sigma functions (FIPS 180-4, 4.1.2): two
+        rotations of a word and a third value, all combined with exclusive
+        or.
+
+        Attribute: Parameter value The word.
+        Attribute: Parameter first The first rotation.
+        Attribute: Parameter second The second rotation.
+        Attribute: Parameter third The third rotation or shift of the word,
+            already worked out.
+        Attribute: Returns The mixed word.
+    */
+    private action Mix32(integer value, integer first, integer second, integer third) returns integer
+        return bits:ExclusiveOr(bits:ExclusiveOr(words:RotateRight(value, first), words:RotateRight(value, second)), third)
+    end
+
+    /*
+        Adds one of SHA-512's sigma functions of a 64-bit word to the sum
+        (FIPS 180-4, 4.1.3): two rotations and a third rotation or shift,
+        combined with exclusive or.
+
+        Attribute: Parameter high The word's high half.
+        Attribute: Parameter low The word's low half.
+        Attribute: Parameter first The first rotation.
+        Attribute: Parameter second The second rotation.
+        Attribute: Parameter third The third rotation or shift.
+        Attribute: Parameter shifted True if the third is a shift, less
+            than 32, rather than a rotation.
+    */
+    private action AddMix64(integer high, integer low, integer first, integer second, integer third, boolean shifted)
+        integer mixedHigh = bits:ExclusiveOr(RotateHigh(high, low, first), RotateHigh(high, low, second))
+        integer mixedLow = bits:ExclusiveOr(RotateLow(high, low, first), RotateLow(high, low, second))
+        if shifted
+            mixedHigh = bits:ExclusiveOr(mixedHigh, bits:ShiftRightPositive(high, third))
+        else
+            mixedHigh = bits:ExclusiveOr(mixedHigh, RotateHigh(high, low, third))
+        end
+        /*
+            Below 32 places, the low half of a shift right is the same as
+            the low half of a rotation.
+        */
+        mixedLow = bits:ExclusiveOr(mixedLow, RotateLow(high, low, third))
+        AddToSum(mixedHigh, mixedLow)
+    end
+
+    /*
+        The high half of a 64-bit word rotated right. Rotating by 32 or more
+        swaps the halves, so it is the low half of rotating by 32 fewer.
+
+        Attribute: Parameter high The word's high half.
+        Attribute: Parameter low The word's low half.
+        Attribute: Parameter amount How many places, from 1 to 63.
+        Attribute: Returns The rotated word's high half.
+    */
+    private action RotateHigh(integer high, integer low, integer amount) returns integer
+        if amount >= BITS_PER_WORD
+            return RotateLow(high, low, amount - BITS_PER_WORD)
+        end
+        return bits:Or(bits:ShiftRightPositive(high, amount), bits:ShiftLeft(low, BITS_PER_WORD - amount))
+    end
+
+    /*
+        The low half of a 64-bit word rotated right.
+
+        Attribute: Parameter high The word's high half.
+        Attribute: Parameter low The word's low half.
+        Attribute: Parameter amount How many places, from 1 to 63.
+        Attribute: Returns The rotated word's low half.
+    */
+    private action RotateLow(integer high, integer low, integer amount) returns integer
+        if amount >= BITS_PER_WORD
+            return RotateHigh(high, low, amount - BITS_PER_WORD)
+        end
+        return bits:Or(bits:ShiftRightPositive(low, amount), bits:ShiftLeft(high, BITS_PER_WORD - amount))
+    end
+
+    /*
+        Starts a 64-bit sum.
+
+        Attribute: Parameter high The first number's high half.
+        Attribute: Parameter low The first number's low half.
+    */
+    private action StartSum(integer high, integer low)
+        sumHigh = high
+        sumLow = low
+    end
+
+    /*
+        Adds a 64-bit number to the sum, carrying from the low half to the
+        high half.
+
+        Attribute: Parameter high The number's high half.
+        Attribute: Parameter low The number's low half.
+    */
+    private action AddToSum(integer high, integer low)
+        integer newLow = words:Add(sumLow, low)
+        sumHigh = words:Add(words:Add(sumHigh, high), words:CarryOf(newLow, low))
+        sumLow = newLow
+    end
+
+    /*
+        Moves SHA-256's working words down one place for the next round:
+        h takes g, g takes f, and so on to b, which takes a. The caller then
+        sets a and e.
+
+        Attribute: Parameter working The 8 working words, a to h.
+    */
+    private action ShiftState(Integer32BitArray working)
+        integer i = SECURE_STATE_WORDS - 1
+        repeat while i > 0
+            working:Set(i, working:Get(i - 1))
+            i = i - 1
+        end
+    end
+
+    /*
+        Moves SHA-512's working words down one place for the next round, as
+        ShiftState does, for pairs of words.
+
+        Attribute: Parameter working The 8 working words, a to h, as pairs.
+    */
+    private action ShiftLongState(Integer32BitArray working)
+        integer i = HALVES * SECURE_STATE_WORDS - 1
+        repeat while i >= HALVES
+            working:Set(i, working:Get(i - HALVES))
+            i = i - 1
+        end
+    end
+end

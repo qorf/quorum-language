@@ -1,0 +1,162 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.ByteArray
+use Libraries.Data.Compression.ZipArchiveReader
+
+/*
+    PagesObjectReader reads the objects in the .iwa files of an iWork
+    document (Pages, Numbers or Keynote, 2013 and later). Each .iwa file is
+    a series of Snappy chunks, each with a one byte type and a three byte
+    little-endian length; the expanded stream is a series of objects, each
+    a length, an ArchiveInfo message and the object's own message.
+    PagesArchiveFile reads each file; this class gathers the objects of
+    all of them, so they can be found by identifier.
+
+    The format is described in iWorkFileFormat by Sean Patrick O'Brien
+    (MIT license, https://github.com/obriensp/iWorkFileFormat).
+
+    Attribute: Example
+    use Libraries.System.File
+    use Libraries.Data.Compression.ZipArchiveReader
+    use Libraries.Data.Formats.Pages.PagesObjectReader
+    use Libraries.Data.Formats.Pages.PagesObject
+
+    File file
+    file:SetPath("Essay.pages")
+    ZipArchiveReader zip
+    if zip:Read(file)
+        PagesObjectReader archive
+        archive:ReadAll(zip)
+        PagesObject first = archive:GetObject(1)
+    end
+*/
+class PagesObjectReader
+    /*
+        The .iwa file ending and the other numbers of the format.
+    */
+    PagesConstants pages
+
+    HashTable<integer, PagesObject> objects
+    Array<PagesObject> order
+    Array<text> problems
+
+    /*
+        Reads every Index/*.iwa file in a document's zip archive.
+
+        Attribute: Parameter zip The document, already read.
+    */
+    action ReadAll(ZipArchiveReader zip)
+        objects:Empty()
+        order:Empty()
+        problems:Empty()
+        Array<text> names = zip:GetEntryNames()
+        integer i = 0
+        repeat while i < names:GetSize()
+            text name = names:Get(i)
+            if name:EndsWith(pages:ARCHIVE_ENDING)
+                ReadArchive(name, zip:GetBytes(name))
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns the problems found by the last ReadAll, such as a file that is cut short, one message for each.
+
+        Attribute: Returns The problems.
+    */
+    action GetProblems returns Array<text>
+        return problems
+    end
+
+    /*
+        Returns true if the last ReadAll found an object with this identifier.
+
+        Attribute: Parameter identifier The object's identifier.
+        Attribute: Returns Whether the object was found.
+    */
+    action HasObject(integer identifier) returns boolean
+        return objects:HasKey(identifier)
+    end
+
+    /*
+        Returns the object with this identifier, or undefined if there is none.
+
+        Attribute: Parameter identifier The object's identifier.
+        Attribute: Returns The object.
+    */
+    action GetObject(integer identifier) returns PagesObject
+        if objects:HasKey(identifier)
+            return objects:GetValue(identifier)
+        end
+        return undefined
+    end
+
+    /*
+        Every object, in the order the files held them.
+
+        Attribute: Returns The objects.
+    */
+    action GetObjects returns Array<PagesObject>
+        return order
+    end
+
+    /*
+        The first object of a message type, or undefined.
+
+        Attribute: Parameter messageType The message type to look for.
+        Attribute: Returns The first object of that type.
+    */
+    action FindFirst(integer messageType) returns PagesObject
+        integer i = 0
+        repeat while i < order:GetSize()
+            PagesObject item = order:Get(i)
+            if item:GetType() = messageType
+                return item
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Reads one .iwa file's bytes with PagesArchiveFile, and keeps the
+        first message of each object; objects have one message in
+        practice. If the file is damaged, the objects before the damage
+        are kept and a problem is added.
+
+        Attribute: Parameter name The file's name, for problem reports.
+        Attribute: Parameter bytes The file's bytes.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesObjectReader
+
+        ByteArray bytes = undefined // the bytes of an .iwa file
+        PagesObjectReader archive
+        archive:ReadArchive("Index/Document.iwa", bytes)
+    */
+    action ReadArchive(text name, ByteArray bytes)
+        if bytes = undefined
+            return now
+        end
+        PagesArchiveFile file
+        boolean whole = file:Read(name, bytes)
+        Array<PagesArchiveSegment> segments = file:GetSegments()
+        integer i = 0
+        repeat while i < segments:GetSize()
+            PagesArchiveSegment segment = segments:Get(i)
+            if segment:GetMessageCount() > 0
+                PagesObject item
+                item:Set(segment:GetIdentifier(), segment:GetType(0), segment:GetData(0), segment:GetStart(0), segment:GetFinish(0))
+                objects:Set(segment:GetIdentifier(), item)
+                order:Add(item)
+            end
+            i = i + 1
+        end
+        if not whole
+            problems:Add(file:GetProblem())
+        end
+    end
+end

@@ -1,0 +1,108 @@
+package Libraries.Data.Compression
+
+use Libraries.Containers.Integer32BitArray
+
+/*
+    BitCodeTable holds a table of variable-length bit codes, as deflate data
+    describes it (RFC 1951, section 3.2.2): how many codes there are of
+    each length, and the symbols in code order. Short codes stand for common
+    symbols and long codes for rare ones. Codes built this way are known as
+    canonical Huffman codes, after David Huffman's 1952 paper "A Method for
+    the Construction of Minimum-Redundancy Codes".
+
+    ZipEntryDecompressor builds these from the code lengths in the data and
+    reads symbols with them.
+
+    Attribute: Example
+    use Libraries.Data.Compression.BitCodeTable
+    use Libraries.Containers.Integer32BitArray
+
+    Integer32BitArray lengths
+    lengths:SetSize(3)
+    lengths:Set(0, 1)
+    lengths:Set(1, 2)
+    lengths:Set(2, 2)
+    BitCodeTable code
+    code:Build(lengths, 0, 3)
+    output code:GetCount(2)
+*/
+class BitCodeTable
+    /*
+        How many codes there are of each length in bits, from 0 to 15.
+    */
+    Integer32BitArray counts
+    /*
+        The symbols, in code order: shortest codes first, and in symbol
+        order within a length.
+    */
+    Integer32BitArray symbols
+
+    /*
+        Deflate codes are at most 15 bits long.
+    */
+    public constant integer MAXIMUM_BITS = 15
+
+    /*
+        Builds the code from code lengths: the length of symbol i is
+        lengths:Get(start + i), and a length of 0 means the symbol is unused.
+
+        Attribute: Parameter lengths The code length of each symbol.
+        Attribute: Parameter start Where this code's lengths begin.
+        Attribute: Parameter count How many symbols the code has.
+    */
+    action Build(Integer32BitArray lengths, integer start, integer count)
+        counts:SetSize(MAXIMUM_BITS + 1)
+        counts:Fill(0)
+        symbols:SetSize(count)
+        symbols:Fill(0)
+        integer i = 0
+        repeat while i < count
+            integer length = lengths:Get(start + i)
+            counts:Set(length, counts:Get(length) + 1)
+            i = i + 1
+        end
+
+        /*
+            Where each length's symbols begin in code order.
+        */
+        Integer32BitArray offsets
+        offsets:SetSize(MAXIMUM_BITS + 1)
+        offsets:Fill(0)
+        i = 1
+        repeat while i < MAXIMUM_BITS
+            offsets:Set(i + 1, offsets:Get(i) + counts:Get(i))
+            i = i + 1
+        end
+
+        i = 0
+        repeat while i < count
+            integer length = lengths:Get(start + i)
+            if length not= 0
+                integer place = offsets:Get(length)
+                symbols:Set(place, i)
+                offsets:Set(length, place + 1)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns how many codes have the given length in bits.
+
+        Attribute: Parameter length A code length, from 1 to 15.
+        Attribute: Returns How many codes have that length.
+    */
+    action GetCount(integer length) returns integer
+        return counts:Get(length)
+    end
+
+    /*
+        Returns the symbol at the given place in code order.
+
+        Attribute: Parameter index The place in code order.
+        Attribute: Returns The symbol.
+    */
+    action GetSymbol(integer index) returns integer
+        return symbols:Get(index)
+    end
+end

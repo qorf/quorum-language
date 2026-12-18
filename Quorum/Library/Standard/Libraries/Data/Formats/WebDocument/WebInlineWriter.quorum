@@ -1,0 +1,510 @@
+package Libraries.Data.Formats.WebDocument
+
+use Libraries.Containers.Array
+use Libraries.Web.WebTextEscaper
+use Libraries.Web.Page.WebTag
+use Libraries.Web.Page.CodeBlock
+use Libraries.Web.Page.Emphasize
+use Libraries.Web.Page.Highlight
+use Libraries.Web.Page.Image
+use Libraries.Web.Page.LineBreak
+use Libraries.Web.Page.Link
+use Libraries.Web.Page.Span
+use Libraries.Web.Page.StrikeThrough
+use Libraries.Web.Page.StrongText
+use Libraries.Web.Page.SubscriptText
+use Libraries.Web.Page.SuperscriptText
+use Libraries.Web.Page.UnderlineText
+use Libraries.Data.Documents.DocumentListener
+use Libraries.Data.Documents.DocumentNode
+use Libraries.Data.Documents.FootnoteNumbering
+use Libraries.Data.Documents.ProblemList
+use Libraries.Data.Documents.RichTextColor
+use Libraries.Data.Formats.Images.ImageAddress
+
+/*
+    WebInlineWriter writes the inline content of a block, such as the text
+    of a paragraph with its styles, links and pictures, as web tags.
+    WebBlockWriter uses it for each heading, paragraph and table cell.
+
+    Each style is entered by pushing its tag, so the text inside is added to
+    it, and exited by adding the finished tag to the tag below.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+    use Libraries.Data.Formats.WebDocument.WebInlineWriter
+    use Libraries.Web.Page.Paragraph
+
+    Paragraph source
+    PlainText words
+    words:SetValue("Hello")
+    source:Add(words)
+    WebInlineWriter writer
+    ProblemList problems
+    FootnoteNumbering numbering
+    writer:Begin(problems, numbering)
+    Libraries.Web.Page.Paragraph tag
+    writer:Write(source, tag)
+    output tag:Generate()
+*/
+class WebInlineWriter is DocumentListener
+    ImageAddress addresses
+    WebTextEscaper escaper
+    ProblemList problems = undefined
+    FootnoteNumbering numbering = undefined
+    Array<WebTag> tags
+    integer referenceCount = 0
+    WebDocumentConstants web
+
+    /*
+        The ARIA attribute that names the element describing another
+        (WAI-ARIA 1.2, aria-describedby). A footnote reference names the
+        Footnotes heading with it.
+    */
+    constant text DESCRIBED_BY_ATTRIBUTE = "aria-describedby"
+
+    /*
+        The CSS properties a styled span can set: its font, its size, its
+        text color and the color behind it (CSS Fonts Module Level 3,
+        font-family and font-size; CSS Color Module Level 3, color;
+        CSS Backgrounds and Borders Module Level 3, background-color).
+    */
+    constant text FONT_FAMILY_PROPERTY = "font-family"
+    constant text FONT_SIZE_PROPERTY = "font-size"
+    constant text COLOR_PROPERTY = "color"
+    constant text BACKGROUND_COLOR_PROPERTY = "background-color"
+
+    /*
+        The CSS property and value for small capitals (CSS Fonts Module
+        Level 3, font-variant).
+    */
+    constant text FONT_VARIANT_PROPERTY = "font-variant"
+    constant text SMALL_CAPS_VALUE = "small-caps"
+    /*
+        The CSS property and value for the regular weight in a heading or
+        header cell, which are bold otherwise (CSS Fonts Module Level 3,
+        font-weight).
+    */
+    constant text FONT_WEIGHT_PROPERTY = "font-weight"
+    constant text NORMAL_WEIGHT_VALUE = "normal"
+
+    /*
+        The CSS unit of a font size in points, 1/72 of an inch (CSS Values
+        and Units Module Level 3, absolute lengths). Documents give font
+        sizes in points.
+    */
+    constant text POINT_UNIT = "pt"
+
+    /*
+        Sets where pictures that hold only bytes get their addresses: data
+        addresses, or files in a picture folder (ImageAddress).
+
+        Attribute: Parameter pictureAddresses The addresses to use.
+    */
+    action SetImageAddresses(ImageAddress pictureAddresses)
+        addresses = pictureAddresses
+    end
+
+    /*
+        Starts a new document.
+
+        Attribute: Parameter problemList Where to report problems.
+        Attribute: Parameter footnotes The document's footnote numbers.
+    */
+    action Begin(ProblemList problemList, FootnoteNumbering footnotes)
+        problems = problemList
+        numbering = footnotes
+        referenceCount = 0
+        tags:Empty()
+    end
+
+    /*
+        Reports a problem unless one of the same kind was reported already,
+        for the block writers, which share this writer's problems.
+
+        Attribute: Parameter kind A name for this kind of problem.
+        Attribute: Parameter message What went wrong.
+    */
+    action AddProblemOnce(text kind, text message)
+        problems:AddOnce(kind, message)
+    end
+
+    /*
+        Writes the children of a block into a tag.
+
+        Attribute: Parameter container The block, such as a paragraph.
+        Attribute: Parameter tag The tag to write into.
+    */
+    action Write(DocumentNode container, WebTag tag)
+        tags:Add(tag)
+        container:WalkChildren(me)
+        tags:RemoveAt(tags:GetSize() - 1)
+    end
+
+    /*
+        Writes one inline node and its children into a tag, for an inline
+        node found where a block belongs.
+
+        Attribute: Parameter node The node.
+        Attribute: Parameter tag The tag to write into.
+    */
+    action WriteNode(DocumentNode node, WebTag tag)
+        tags:Add(tag)
+        node:Walk(me)
+        tags:RemoveAt(tags:GetSize() - 1)
+    end
+
+    /*
+        Writes plain text, escaped for a web page.
+
+        Attribute: Parameter plainText The text.
+        Attribute: Returns False, since plain text has no children.
+    */
+    action EnterPlainText(Libraries.Data.Documents.PlainText plainText) returns boolean
+        Top():AddText(escaper:Escape(plainText:GetValue()))
+        return false
+    end
+
+    /*
+        Writes code as a code tag.
+
+        Attribute: Parameter code The code.
+        Attribute: Returns False, since code has no children.
+    */
+    action EnterCode(Libraries.Data.Documents.Code code) returns boolean
+        CodeBlock tag
+        tag:AddText(escaper:Escape(code:GetValue()))
+        Top():AddNestedTag(tag)
+        return false
+    end
+
+    /*
+        Starts a strong tag for strong text, so the text inside is added to it.
+
+        Attribute: Parameter strongText The strong text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterStrongText(Libraries.Data.Documents.StrongText strongText) returns boolean
+        StrongText tag
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished strong tag to the tag that holds it.
+
+        Attribute: Parameter strongText The strong text.
+    */
+    action ExitStrongText(Libraries.Data.Documents.StrongText strongText)
+        PopIntoTop()
+    end
+
+    /*
+        Starts an em tag for emphasized text, so the text inside is added to it.
+
+        Attribute: Parameter emphasizedText The emphasized text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterEmphasizedText(Libraries.Data.Documents.EmphasizedText emphasizedText) returns boolean
+        Emphasize tag
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished em tag to the tag that holds it.
+
+        Attribute: Parameter emphasizedText The emphasized text.
+    */
+    action ExitEmphasizedText(Libraries.Data.Documents.EmphasizedText emphasizedText)
+        PopIntoTop()
+    end
+
+    /*
+        Starts a u tag for underlined text, so the text inside is added to it.
+
+        Attribute: Parameter underlineText The underlined text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterUnderlineText(Libraries.Data.Documents.UnderlineText underlineText) returns boolean
+        UnderlineText tag
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished u tag to the tag that holds it.
+
+        Attribute: Parameter underlineText The underlined text.
+    */
+    action ExitUnderlineText(Libraries.Data.Documents.UnderlineText underlineText)
+        PopIntoTop()
+    end
+
+    /*
+        Starts a s tag for struck-through text, so the text inside is added
+        to it.
+
+        Attribute: Parameter strikeThrough The struck-through text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterStrikeThrough(Libraries.Data.Documents.StrikeThrough strikeThrough) returns boolean
+        StrikeThrough tag
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished s tag to the tag that holds it.
+
+        Attribute: Parameter strikeThrough The struck-through text.
+    */
+    action ExitStrikeThrough(Libraries.Data.Documents.StrikeThrough strikeThrough)
+        PopIntoTop()
+    end
+
+    /*
+        Starts a sup tag for superscript text, so the text inside is added
+        to it.
+
+        Attribute: Parameter superscriptText The superscript text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterSuperscriptText(Libraries.Data.Documents.SuperscriptText superscriptText) returns boolean
+        SuperscriptText tag
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished sup tag to the tag that holds it.
+
+        Attribute: Parameter superscriptText The superscript text.
+    */
+    action ExitSuperscriptText(Libraries.Data.Documents.SuperscriptText superscriptText)
+        PopIntoTop()
+    end
+
+    /*
+        Starts a sub tag for subscript text, so the text inside is added to it.
+
+        Attribute: Parameter subscriptText The subscript text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterSubscriptText(Libraries.Data.Documents.SubscriptText subscriptText) returns boolean
+        SubscriptText tag
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished sub tag to the tag that holds it.
+
+        Attribute: Parameter subscriptText The subscript text.
+    */
+    action ExitSubscriptText(Libraries.Data.Documents.SubscriptText subscriptText)
+        PopIntoTop()
+    end
+
+    /*
+        Starts a mark tag for highlighted text, so the text inside is added
+        to it.
+
+        Attribute: Parameter highlight The highlighted text.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterHighlight(Libraries.Data.Documents.Highlight highlight) returns boolean
+        Highlight tag
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished mark tag to the tag that holds it.
+
+        Attribute: Parameter highlight The highlighted text.
+    */
+    action ExitHighlight(Libraries.Data.Documents.Highlight highlight)
+        PopIntoTop()
+    end
+
+    /*
+        Starts an a tag for a link, with its address and, if it has one, its
+        title.
+
+        Attribute: Parameter link The link.
+        Attribute: Returns True, so the link's text is written.
+    */
+    action EnterLink(Libraries.Data.Documents.Link link) returns boolean
+        Link tag
+        tag:SetAddress(escaper:EscapeAttribute(link:GetAddress()))
+        if not link:GetTitle():IsEmpty()
+            tag:SetTitle(escaper:EscapeAttribute(link:GetTitle()))
+        end
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished a tag to the tag that holds it.
+
+        Attribute: Parameter link The link.
+    */
+    action ExitLink(Libraries.Data.Documents.Link link)
+        PopIntoTop()
+    end
+
+    /*
+        Starts a span tag for a styled span, with its font, size and colors
+        as a style and its language.
+
+        Attribute: Parameter styledSpan The styled span.
+        Attribute: Returns True, so its children are written.
+    */
+    action EnterStyledSpan(Libraries.Data.Documents.StyledSpan styledSpan) returns boolean
+        Span tag
+        text style = SpanStyle(styledSpan)
+        if not style:IsEmpty()
+            tag:SetStyle(style)
+        end
+        if not styledSpan:GetLanguage():IsEmpty()
+            tag:SetLanguage(escaper:EscapeAttribute(styledSpan:GetLanguage()))
+        end
+        tags:Add(tag)
+        return true
+    end
+
+    /*
+        Adds the finished span tag to the tag that holds it.
+
+        Attribute: Parameter styledSpan The styled span.
+    */
+    action ExitStyledSpan(Libraries.Data.Documents.StyledSpan styledSpan)
+        PopIntoTop()
+    end
+
+    /*
+        Writes a line break as a br tag.
+
+        Attribute: Parameter lineBreak The line break.
+        Attribute: Returns False, since line breaks have no children.
+    */
+    action EnterLineBreak(Libraries.Data.Documents.LineBreak lineBreak) returns boolean
+        LineBreak tag
+        Top():AddNestedTag(tag)
+        return false
+    end
+
+    /*
+        Writes a picture as an img tag, using WritePicture.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Returns False, since the picture is written whole.
+    */
+    action EnterImage(Libraries.Data.Documents.Image picture) returns boolean
+        Top():AddNestedTag(WritePicture(picture))
+        return false
+    end
+
+    /*
+        Writes a footnote reference as its number, raised, linking to the
+        footnote at the end of the page.
+
+        Attribute: Parameter footnoteReference The footnote reference.
+        Attribute: Returns False, since the reference has no children.
+    */
+    action EnterFootnoteReference(Libraries.Data.Documents.FootnoteReference footnoteReference) returns boolean
+        integer noteNumber = numbering:GetNumber(footnoteReference:GetLabel())
+        referenceCount = referenceCount + 1
+        SuperscriptText raised
+        Link link
+        link:SetAddress(web:FRAGMENT_START + web:FOOTNOTE_IDENTIFIER_PREFIX + noteNumber)
+        link:SetIdentifier(web:FOOTNOTE_REFERENCE_IDENTIFIER_PREFIX + referenceCount)
+        link:AddAttribute(DESCRIBED_BY_ATTRIBUTE, web:FOOTNOTES_LABEL_IDENTIFIER)
+        link:AddText("" + noteNumber)
+        raised:AddNestedTag(link)
+        Top():AddNestedTag(raised)
+        return false
+    end
+
+    /*
+        Returns a picture's tag, with its description as its alternate text.
+        A picture with no description is reported.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Returns The tag.
+    */
+    action WritePicture(Libraries.Data.Documents.Image picture) returns WebTag
+        problems:CheckDescription(picture)
+        Image tag
+        /*
+            A picture with only bytes, such as one read from a Word file,
+            carries them in a data address, or is written to a file.
+        */
+        tag:SetAddress(escaper:EscapeAttribute(addresses:GetAddress(picture)))
+        tag:SetAlternate(escaper:EscapeAttribute(picture:GetDescription()))
+        if not picture:GetTitle():IsEmpty()
+            tag:SetTitle(escaper:EscapeAttribute(picture:GetTitle()))
+        end
+        if picture:GetWidth() > 0
+            integer width = cast(integer, picture:GetWidth())
+            tag:SetWidth("" + width)
+        end
+        if picture:GetHeight() > 0
+            integer height = cast(integer, picture:GetHeight())
+            tag:SetHeight("" + height)
+        end
+        return tag
+    end
+
+    /*
+        Returns the tag being written into, the last one on the stack.
+
+        Attribute: Returns The tag.
+    */
+    private action Top returns WebTag
+        return tags:Get(tags:GetSize() - 1)
+    end
+
+    /*
+        Takes the last tag off the stack and adds it to the tag below it.
+    */
+    private action PopIntoTop
+        WebTag tag = tags:RemoveAt(tags:GetSize() - 1)
+        Top():AddNestedTag(tag)
+    end
+
+    /*
+        Returns a styled span's font family, font size in points, small
+        capitals, regular weight, color and background color as a style for
+        its tag. Colors that can't be read
+        are left out.
+
+        Attribute: Parameter span The styled span.
+        Attribute: Returns The style, or empty text if it sets none of
+        these.
+    */
+    private action SpanStyle(Libraries.Data.Documents.StyledSpan span) returns text
+        text style = ""
+        if not span:GetFontFamily():IsEmpty()
+            style = style + FONT_FAMILY_PROPERTY + web:PROPERTY_SEPARATOR + escaper:EscapeAttribute(span:GetFontFamily()) + web:DECLARATION_END
+        end
+        if span:GetFontSize() > 0
+            style = style + FONT_SIZE_PROPERTY + web:PROPERTY_SEPARATOR + span:GetFontSize() + POINT_UNIT + web:DECLARATION_END
+        end
+        if span:IsSmallCaps()
+            style = style + FONT_VARIANT_PROPERTY + web:PROPERTY_SEPARATOR + SMALL_CAPS_VALUE + web:DECLARATION_END
+        end
+        if span:IsRegularWeight()
+            style = style + FONT_WEIGHT_PROPERTY + web:PROPERTY_SEPARATOR + NORMAL_WEIGHT_VALUE + web:DECLARATION_END
+        end
+        RichTextColor color
+        if color:Parse(span:GetColor())
+            style = style + COLOR_PROPERTY + web:PROPERTY_SEPARATOR + color:ToWebText() + web:DECLARATION_END
+        end
+        if color:Parse(span:GetBackgroundColor())
+            style = style + BACKGROUND_COLOR_PROPERTY + web:PROPERTY_SEPARATOR + color:ToWebText() + web:DECLARATION_END
+        end
+        return style:Trim()
+    end
+end

@@ -46,17 +46,65 @@ public class FreeTypeStrategy
         [5] : The distance to advance the cursor's Y coordinate.
     */
     private final long[] bitmapData = new long[6];
+
+    // Where bitmapData holds the bitmap's rows and width.
+    private static final int BITMAP_ROWS_INDEX = 2;
+    private static final int BITMAP_WIDTH_INDEX = 3;
+
+    // The HarfBuzz shaper for faceHandle, made the first time text is shaped, or 0.
+    long shaperHandle = 0;
+
+    // How many numbers ShapeC writes for each glyph.
+    private static final int SHAPED_GLYPH_SIZE = 6;
+
+    // FreeType and HarfBuzz give distances in 1/64 of a pixel.
+    private static final double UNITS_PER_PIXEL = 64.0;
+
+    // Where ShapeC writes its glyphs; it grows when a text needs more room.
+    private int[] shapeResult = new int[SHAPED_GLYPH_SIZE * 64];
     
-    public void LoadFontNative(String fontFile)
+    /*
+        Loads a face of a font file. faceIndex picks the face of a TrueType
+        collection (.ttc), counting from 0. If style isn't empty, the face
+        whose style name matches it (ignoring case), such as "Bold", is used
+        instead, and faceIndex is the fallback when none matches.
+    */
+    public void LoadFontNative(String fontFile, int faceIndex, String style)
     {   
         if (libHandle == 0)
             libHandle = InitFreeType();
+
+        // A shaper made for an earlier face can't shape with this one.
+        if (shaperHandle != 0)
+        {
+            DisposeShaperC(shaperHandle);
+            shaperHandle = 0;
+        }
         
-        // We can now use our fontFile string to load the face.
-        faceHandle = LoadFontC(libHandle, fontFile);
+        faceHandle = LoadFontC(libHandle, fontFile, faceIndex);
         
         if (faceHandle == 0)
             throw new RuntimeException("Could not load font!");
+
+        if (style != null && !style.isEmpty() && !style.equalsIgnoreCase(GetStyleName(faceHandle)))
+        {
+            int count = GetFaceCountC(faceHandle);
+            for (int i = 0; i < count; i++)
+            {
+                if (i == faceIndex)
+                    continue;
+                long candidate = LoadFontC(libHandle, fontFile, i);
+                if (candidate == 0)
+                    continue;
+                if (style.equalsIgnoreCase(GetStyleName(candidate)))
+                {
+                    DisposeC(faceHandle);
+                    faceHandle = candidate;
+                    break;
+                }
+                DisposeC(candidate);
+            }
+        }
         
         // After loading our font, we should set its initial color and size.
         quorum.Libraries.Game.Graphics.Fonts.FontStrategy_ quorumFont = (quorum.Libraries.Game.Graphics.Fonts.FontStrategy_)me_;
@@ -95,7 +143,13 @@ public class FreeTypeStrategy
        necessary. */
     private native long InitFreeType();
     
-    private native long LoadFontC(long library, String pathName);
+    private native long LoadFontC(long library, String pathName, int faceIndex);
+
+    /* The number of faces in the opened font's file: more than 1 for a .ttc. */
+    private native int GetFaceCountC(long face);
+
+    /* The face's style name, such as "Bold Italic", or "" if unknown. */
+    private native String GetStyleName(long face);
     
     private native void SetSizeC(long face, int size);
     
@@ -111,7 +165,7 @@ public class FreeTypeStrategy
     
         LoadBitmap will also return a bitmap as a ByteBuffer so it can be drawn.
     */
-    private native ByteBuffer LoadBitmap(long[] data, char glyph, long handle);
+    private native ByteBuffer LoadBitmap(long[] data, int codePoint, long handle);
 
     /* The data parameter will contain the following information after a call to LoadBitmap:
         [0] : The distance from the cursor to the left side of the bitmap.
@@ -128,11 +182,12 @@ public class FreeTypeStrategy
         positive if the pixel is outside the bounds of the glyph and negative if the
         pixel is inside the glyph.
     */
-    private native ByteBuffer LoadSDFBitmap(long[] data, char glyph, long handle);
+    private native ByteBuffer LoadSDFBitmap(long[] data, int codePoint, long handle);
 
     public quorum.Libraries.Game.Graphics.Glyph_ GetGlyphNative(String character)
     {
-        char target = character.charAt(0);
+        /* The whole code point, so characters above U+FFFF (two Java chars) load too. */
+        int target = character.codePointAt(0);
         quorum.Libraries.Game.Graphics.Glyph glyph = new quorum.Libraries.Game.Graphics.Glyph();
         
         ByteBuffer rawBitmap = LoadBitmap(bitmapData, target, faceHandle);
@@ -181,7 +236,8 @@ public class FreeTypeStrategy
 
     public quorum.Libraries.Game.Graphics.Glyph_ GetBorderedGlyphNative(String character)
     {
-        char target = character.charAt(0);
+        /* The whole code point, so characters above U+FFFF (two Java chars) load too. */
+        int target = character.codePointAt(0);
         quorum.Libraries.Game.Graphics.Glyph glyph = new quorum.Libraries.Game.Graphics.Glyph();
 
         ByteBuffer rawBitmap = LoadSDFBitmap(bitmapData, target, faceHandle);
@@ -522,6 +578,12 @@ public class FreeTypeStrategy
     
     public void DisposeNative()
     {
+        // The shaper holds a reference to the face, so it goes first.
+        if (shaperHandle != 0)
+        {
+            DisposeShaperC(shaperHandle);
+            shaperHandle = 0;
+        }
         if (faceHandle != 0)
         {
             DisposeC(faceHandle);
@@ -538,6 +600,141 @@ public class FreeTypeStrategy
     not be stored. Using this naively might give you the wrong idea!
     */
     private native int GetLastError();
+
+    /*
+    Shapes the part of a text from start, length characters long, with
+    HarfBuzz into a ShapedText: the font's glyphs for it, left to right, with
+    each one's advance and offset in pixels. The rest of the text is context,
+    and character positions count from the start of the whole text.
+    direction: 0 to guess, 1 left to right, 2 right to left.
+    */
+    public quorum.Libraries.Game.Graphics.ShapedText_ ShapeNative(String value, int start, int length, int direction, String language, String features)
+    {
+        if (faceHandle == 0)
+            throw new RuntimeException("Load a font before shaping text with it.");
+        if (shaperHandle == 0)
+        {
+            shaperHandle = CreateShaperC(faceHandle);
+            if (shaperHandle == 0)
+                throw new RuntimeException("HarfBuzz could not shape text with this font.");
+        }
+
+        int count = ShapeC(shaperHandle, value, start, length, direction, language, features, shapeResult);
+        if (count < 0)
+        {
+            shapeResult = new int[-count * SHAPED_GLYPH_SIZE];
+            count = ShapeC(shaperHandle, value, start, length, direction, language, features, shapeResult);
+        }
+
+        quorum.Libraries.Game.Graphics.ShapedText shaped = new quorum.Libraries.Game.Graphics.ShapedText();
+        shaped.SetText(value);
+        for (int i = 0; i < count; i++)
+        {
+            int at = i * SHAPED_GLYPH_SIZE;
+            shaped.AddGlyph(shapeResult[at], shapeResult[at + 1],
+                shapeResult[at + 2] / UNITS_PER_PIXEL, shapeResult[at + 3] / UNITS_PER_PIXEL,
+                shapeResult[at + 4] / UNITS_PER_PIXEL, shapeResult[at + 5] / UNITS_PER_PIXEL);
+        }
+        return shaped;
+    }
+
+    /*
+    A glyph by its number from ShapeNative, with its image as a texture: a
+    signed distance field if bordered, as GetBorderedGlyphNative makes them.
+    A glyph with no image, such as a space, has no texture.
+    */
+    public quorum.Libraries.Game.Graphics.Glyph_ GetGlyphByNumberNative(int glyphNumber, boolean bordered)
+    {
+        quorum.Libraries.Game.Graphics.Glyph glyph = new quorum.Libraries.Game.Graphics.Glyph();
+        ByteBuffer rawBitmap;
+        if (bordered)
+        {
+            rawBitmap = LoadGlyphSDFBitmap(bitmapData, glyphNumber, faceHandle);
+
+            /*
+            FreeType makes no signed distance field for a glyph with no
+            outline, such as a space. Its plain load still gives the glyph's
+            advance and position, and its image is empty, so it gets no
+            texture, as GetBorderedGlyphNative does for a space.
+            */
+            if (rawBitmap == null)
+            {
+                rawBitmap = LoadGlyphBitmap(bitmapData, glyphNumber, faceHandle);
+                if (rawBitmap != null && bitmapData[BITMAP_WIDTH_INDEX] > 0 && bitmapData[BITMAP_ROWS_INDEX] > 0)
+                    rawBitmap = null;
+            }
+        }
+        else
+            rawBitmap = LoadGlyphBitmap(bitmapData, glyphNumber, faceHandle);
+
+        if (rawBitmap == null)
+            throw new RuntimeException("Could not load glyph number " + glyphNumber + " from this font.");
+
+        int width = (int)bitmapData[BITMAP_WIDTH_INDEX];
+        int rows = (int)bitmapData[BITMAP_ROWS_INDEX];
+        if (width > 0 && rows > 0)
+        {
+            int size = rawBitmap.capacity();
+            ByteBuffer bitmap = BufferUtils.newByteBuffer(size * 4);
+            for (int i = 0; i < size; i++)
+            {
+                bitmap.put((byte)255);
+                bitmap.put((byte)255);
+                bitmap.put((byte)255);
+                bitmap.put(rawBitmap.get(i));
+            }
+            bitmap.flip();
+
+            quorum.Libraries.Game.Graphics.PixelMap pixmap = new quorum.Libraries.Game.Graphics.PixelMap();
+            pixmap.plugin_.LoadFromByteBuffer(bitmap, width, rows, PixelMap.FORMAT_RGBA8888);
+
+            quorum.Libraries.Game.Graphics.Texture texture = new quorum.Libraries.Game.Graphics.Texture();
+            texture.LoadFromPixelMap(pixmap);
+
+            quorum.Libraries.Game.Graphics.TextureRegion region = new quorum.Libraries.Game.Graphics.TextureRegion();
+            region.LoadTextureRegion(texture);
+            glyph.texture = region;
+        }
+        else
+            glyph.texture = null;
+
+        glyph.horizontalAdvance = (int)(bitmapData[4] >> 6);
+        glyph.verticalAdvance = (int)(bitmapData[5] >> 6);
+        glyph.lengthToGlyph = (int)bitmapData[0];
+        glyph.heightFromBaseLine = (int)(bitmapData[1]);
+        return glyph;
+    }
+
+    /*
+    The HarfBuzz natives that ShapeNative and GetGlyphByNumberNative use.
+    */
+
+    /*
+    A shaper for an opened face, or 0. Dispose it with DisposeShaperC before
+    DisposeC closes the face, since the shaper holds a reference to the face.
+    */
+    private native long CreateShaperC(long face);
+
+    private native void DisposeShaperC(long shaper);
+
+    /*
+    Shapes the part of text that starts at start and is length characters
+    long, in UTF-16 units as Quorum's text. direction: 0 to guess, 1 left to
+    right, 2 right to left. language: a tag such as "ar", or "" to guess.
+    features: such as "-liga,-calt" to turn ligatures off, or "".
+
+    Writes 6 numbers per glyph into result: the glyph number (for
+    LoadGlyphBitmap), the position in text of the first character it came
+    from, the x and y advance, and the x and y offset, in 1/64 of a pixel.
+    Returns the number of glyphs, or minus that number if result is too small.
+    */
+    private native int ShapeC(long shaper, String text, int start, int length, int direction, String language, String features, int[] result);
+
+    /* As LoadBitmap, but by glyph number (from ShapeC) instead of by character. */
+    private native ByteBuffer LoadGlyphBitmap(long[] data, int glyphNumber, long handle);
+
+    /* As LoadSDFBitmap, but by glyph number (from ShapeC) instead of by character. */
+    private native ByteBuffer LoadGlyphSDFBitmap(long[] data, int glyphNumber, long handle);
 
     public void SetColorNative(Color_ c)
     {

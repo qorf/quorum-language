@@ -21,6 +21,7 @@ use Libraries.Interface.Controls.Charts.Graphics.ChartDrawable
 use Libraries.Game.Graphics.ColorGroup
 use Libraries.Interface.Views.PatternControlShaderView
 use Libraries.Interface.Views.ControlShaderView
+use Libraries.Interface.Controls.Charts.PatternOptionConstants
 
 /*
     This class determines the visual layout for the chart.
@@ -58,6 +59,7 @@ use Libraries.Interface.Views.ControlShaderView
 */
 
 class BoxPlotLayout is ChartLayout
+    PatternOptionConstants patternOptions
     boolean horizontal = false // Default is vertical for box plots
     boolean separateBySeries = false
     boolean separateByFactor = false
@@ -242,8 +244,11 @@ class BoxPlotLayout is ChartLayout
                                 view:Initialize(plot:GetSeries():GetPattern())
                                 interQuartile:SetView2D(view)
                                 interQuartile:LoadFilledRectangle(center+line, cast(integer, SpanLength(valueScale, lowerQuartile, upperQuartile) * height)+line, lightColor:CustomColor(0, 0, 0, 0))
-                                interQuartile:SetBackgroundColor(lightColor)
+                                interQuartile:SetPatternBackground(lightColor)
+                                interQuartile:SetPattern(plot:GetSeries():GetPattern())
                             else
+                                interQuartile:SetPatternBackground(undefined)
+                                interQuartile:SetPattern(patternOptions:NO_PATTERN)
 interQuartile:LoadFilledRectangle(center+line, cast(integer, SpanLength(valueScale, lowerQuartile, upperQuartile) * height)+line, lightColor)
                             end
                             

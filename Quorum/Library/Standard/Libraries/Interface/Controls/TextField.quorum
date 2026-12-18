@@ -26,6 +26,7 @@ use Libraries.Interface.Layouts.LayoutProperties
 use Libraries.Interface.Selections.TextFieldSelection
 use Libraries.Interface.Views.DrawableView
 use Libraries.Containers.Array
+use Libraries.Containers.Number64BitArray
 use Libraries.Containers.MultipleLineText
 use Libraries.Containers.Support.Pair
 use Libraries.System.File
@@ -252,15 +253,12 @@ class TextField is Control, MouseListener, MouseMovementListener, FocusListener
     */
     action GetCharacterWidths returns Number32BitArray
         Number32BitArray array
-        Font font = GetFont()
-        text value = GetText()
-        array:SetSize(value:GetSize())
-        i = 0
-        repeat while value not= undefined and i < value:GetSize()
-            Glyph glyph = font:GetGlyph(value)
-            number advance = glyph:horizontalAdvance
-            array:Set(i, advance)
-            i = i + 1
+        Number64BitArray positions = GetFont():GetUnshapedCharacterPositions(GetText())
+        array:SetSize(positions:GetSize() - 1)
+        integer index = 0
+        repeat while index < array:GetSize()
+            array:Set(index, positions:Get(index + 1) - positions:Get(index))
+            index = index + 1
         end
         return array
     end
@@ -270,19 +268,13 @@ class TextField is Control, MouseListener, MouseMovementListener, FocusListener
         hand side of the screen. 
     */
     action GetCharacterXPositions returns Number32BitArray
-        
         Number32BitArray array
-        Font font = GetFont()
-        text value = GetText()
-        array:SetSize(value:GetSize())
-        i = 0
-        number sum = 0.0
-        repeat while value not= undefined and i < value:GetSize()
-            Glyph glyph = font:GetGlyph(value)
-            number advance = glyph:horizontalAdvance
-            array:Set(i, sum)
-            sum = sum + advance
-            i = i + 1
+        Number64BitArray positions = GetFont():GetUnshapedCharacterPositions(GetText())
+        array:SetSize(positions:GetSize() - 1)
+        integer index = 0
+        repeat while index < array:GetSize()
+            array:Set(index, positions:Get(index))
+            index = index + 1
         end
         return array
     end
@@ -546,18 +538,23 @@ GameStateManager manager
             return caretX
         end
 
-        number x = horizontalOffset
-        text lineCharacters = textValue
-
-        integer counter = 0
-        repeat while counter < caretCharacter
-            Glyph glyph = font:GetGlyph(lineCharacters:GetCharacter(counter))
-            x = x + glyph:horizontalAdvance
-            counter = counter + 1
-        end
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(textValue)
+        number x = horizontalOffset + PositionAt(positions, caretCharacter)
 
         caret:SetPosition(x + leftCharacterPadding, cast(integer, GetBottomPadding() * GetInterfaceScale() + 0.5))
         return x + leftCharacterPadding
+    end
+
+    /*
+    Returns where a character starts, from
+    Font:GetUnshapedCharacterPositions. An index past the end of the text
+    gives the end of the text.
+    */
+    private action PositionAt(Number64BitArray positions, integer index) returns number
+        if index >= positions:GetSize()
+            return positions:Get(positions:GetSize() - 1)
+        end
+        return positions:Get(index)
     end
 
     /*
@@ -761,20 +758,11 @@ GameStateManager manager
         end
 
         number singleCharacterAdvance = GetFont():GetGlyph("W"):horizontalAdvance
-        number x = 0
-        number totalX = 0
-        integer characterCounter = 0
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(textValue)
+        number x = PositionAt(positions, character)
+        // The entire advance of the text, to prevent offsetting too far.
+        number totalX = positions:Get(positions:GetSize() - 1)
         integer finalCharacter = GetSize()
-
-        // calculate the entire advance of the string to prevent offsetting too far 
-        repeat GetSize() times
-            Glyph glyph = font:GetGlyph(textValue:GetCharacter(characterCounter))
-            totalX = totalX + glyph:horizontalAdvance
-            if characterCounter < character
-                x = x + glyph:horizontalAdvance
-                characterCounter = characterCounter + 1
-            end
-        end
 
         // move half a width over to fit show text before and after character
         if (x + horizontalOffset < 0)
@@ -784,7 +772,7 @@ GameStateManager manager
         end
 
         // if on the final character show nothing to the right
-        if characterCounter = finalCharacter
+        if character >= finalCharacter
             horizontalOffset = -x + GetWidth() - singleCharacterAdvance * 1.5
         end
 
@@ -1345,17 +1333,12 @@ TextChangeEvent changeEvent
 
         position = position - leftCharacterPadding - horizontalOffset
 
-        number x1 = 0
-        number x2 = 0
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(lineText)
         integer counter = 0
-        number distance1 = position
         repeat while counter < size
-            Glyph glyph = font:GetGlyph(lineText:GetCharacter(counter))
-            x2 = x1 + glyph:horizontalAdvance
-            if x2 > position
+            if positions:Get(counter + 1) > position
                 return counter
             end
-            x1 = x2
             counter = counter + 1
         end
 
@@ -2506,39 +2489,11 @@ TextChangeEvent changeEvent
                 draw = highlight:GetDrawable(GetWidth(), highlightHeight)
                 draw:SetPosition(0, targetY)
             else
-                integer characterCounter = 0
-                number width = 0
-                number x = leftCharacterPadding
-                integer size = textValue:GetSize()
-
-                repeat while characterCounter < size
-                    Glyph glyph = font:GetGlyph(textValue:GetCharacter(characterCounter))
-
-                    /*
-                    If we haven't reached the styled portion of the
-                    text, advance the x position that we'll place
-                    the highlight at.
-                    */
-                    if (characterCounter < styleStart)
-                        x = x + glyph:horizontalAdvance
-
-                    /*
-                    If we've reached the styled portion and we
-                    aren't past the end, increase the width of the
-                    eventual highlight.
-                    */
-                    elseif (characterCounter < styleEnd)
-                        width = width + glyph:horizontalAdvance
-                    
-                    /*
-                    If we're past the style's end point, then we're
-                    done. Exit the loop and generate the highlight.
-                    */
-                    else
-                        characterCounter = size
-                    end
-                    characterCounter = characterCounter + 1
-                end
+                // The highlight starts where the styled text starts, and is
+                // as wide as the styled text.
+                Number64BitArray positions = font:GetUnshapedCharacterPositions(textValue)
+                number x = leftCharacterPadding + PositionAt(positions, styleStart)
+                number width = PositionAt(positions, styleEnd) - PositionAt(positions, styleStart)
 
                 draw = highlight:GetDrawable(width, highlightHeight)
                 draw:SetPosition(x, targetY)

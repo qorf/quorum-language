@@ -1,0 +1,196 @@
+package Libraries.Data.Formats
+
+use Libraries.Containers.Number64BitArray
+
+/*
+    NumberArrayBuilder collects numbers one at a time, growing as needed, and keeps
+    them unboxed in a Number64BitArray. A Libraries.Containers.Array<number> wraps
+    each number in an object, which costs time and memory when there are
+    thousands of them, such as one per object in a PDF file. Number64BitArray holds
+    plain numbers but can't grow by itself: its SetSize replaces its
+    contents. This class grows by copying into one twice as large.
+
+    Attribute: Example
+    use Libraries.Data.Formats.NumberArrayBuilder
+
+    NumberArrayBuilder values
+    values:Add(1.5)
+    values:Add(2.25)
+    output values:Get(1)
+    output values:GetSize()
+*/
+class NumberArrayBuilder
+    /*
+        The numbers, with spare room at the end; only the first size count.
+    */
+    Number64BitArray buffer
+    /*
+        How many numbers were added.
+    */
+    integer size = 0
+
+    /*
+        How many numbers fit before the first growth.
+    */
+    constant integer FIRST_CAPACITY = 16
+
+    on create
+        buffer:SetSize(FIRST_CAPACITY)
+    end
+
+    /*
+        Removes every number, for a new start.
+    */
+    action Empty
+        size = 0
+    end
+
+    /*
+        Returns how many numbers were added.
+
+        Attribute: Returns The number of numbers.
+    */
+    action GetSize returns integer
+        return size
+    end
+
+    /*
+        Returns whether nothing was added.
+
+        Attribute: Returns True if there are no numbers.
+    */
+    action IsEmpty returns boolean
+        return size = 0
+    end
+
+    /*
+        Adds a number at the end.
+
+        Attribute: Parameter value The number.
+    */
+    action Add(number value)
+        if size = buffer:GetSize()
+            Grow(size * 2)
+        end
+        buffer:Set(size, value)
+        size = size + 1
+    end
+
+    /*
+        Inserts a number at an index, from 0 to GetSize(), moving the
+        numbers after it up by one.
+
+        Attribute: Parameter index Where the number goes.
+        Attribute: Parameter value The number.
+    */
+    action Add(integer index, number value)
+        if index < 0 or index > size
+            alert("The index " + index + " is outside 0 to " + size + ".")
+        end
+        if size = buffer:GetSize()
+            Grow(size * 2)
+        end
+        integer i = size
+        repeat while i > index
+            buffer:Set(i, buffer:Get(i - 1))
+            i = i - 1
+        end
+        buffer:Set(index, value)
+        size = size + 1
+    end
+
+    /*
+        Returns the number at an index, from 0 to GetSize() - 1.
+
+        Attribute: Parameter index The index.
+        Attribute: Returns The number.
+    */
+    action Get(integer index) returns number
+        if index < 0 or index >= size
+            alert("The index " + index + " is outside 0 to " + (size - 1) + ".")
+        end
+        return buffer:Get(index)
+    end
+
+    /*
+        Replaces the number at an index, from 0 to GetSize() - 1.
+
+        Attribute: Parameter index The index.
+        Attribute: Parameter value The new number.
+    */
+    action Set(integer index, number value)
+        if index < 0 or index >= size
+            alert("The index " + index + " is outside 0 to " + (size - 1) + ".")
+        end
+        buffer:Set(index, value)
+    end
+
+    /*
+        Returns the last number added.
+
+        Attribute: Returns The last number.
+    */
+    action GetLast returns number
+        return Get(size - 1)
+    end
+
+    /*
+        Removes the last number added and returns it.
+
+        Attribute: Returns The number removed.
+    */
+    action RemoveLast returns number
+        number value = Get(size - 1)
+        size = size - 1
+        return value
+    end
+
+    /*
+        Returns whether a number was added.
+
+        Attribute: Parameter value The number to look for.
+        Attribute: Returns True if it is there.
+    */
+    action Has(number value) returns boolean
+        integer i = 0
+        repeat while i < size
+            if buffer:Get(i) = value
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        Returns the numbers in a Number64BitArray of exactly the right size.
+
+        Attribute: Returns The numbers.
+    */
+    action ToNumber64BitArray returns Number64BitArray
+        Number64BitArray result
+        result:SetSize(size)
+        integer i = 0
+        repeat while i < size
+            result:Set(i, buffer:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Copies the numbers added so far into a larger array.
+
+        Attribute: Parameter capacity The new array's size.
+    */
+    private action Grow(integer capacity)
+        Number64BitArray larger
+        larger:SetSize(capacity)
+        integer i = 0
+        repeat while i < size
+            larger:Set(i, buffer:Get(i))
+            i = i + 1
+        end
+        buffer = larger
+    end
+end

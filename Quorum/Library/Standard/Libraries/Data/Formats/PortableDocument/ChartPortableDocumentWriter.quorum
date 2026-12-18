@@ -1,0 +1,302 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.System.File
+use Libraries.Data.Documents.Document
+use Libraries.Data.Documents.Paragraph
+use Libraries.Data.Documents.Image
+use Libraries.Data.Documents.DocumentProblem
+use Libraries.Data.Formats.Vector.ChartDrawingReader
+use Libraries.Data.Formats.Vector.VectorDrawing
+use Libraries.Interface.Controls.Charts.Chart
+
+/*
+    ChartPortableDocumentWriter saves a chart as a tagged PDF file of its
+    own, whose page is the chart's size with no margin. The file can be
+    read with a screen reader and included in other documents, such as
+    LaTeX or Word files.
+
+    The chart is drawn as vector shapes and text, not as a picture, so it
+    stays sharp at any size. It is tagged with what the chart says about
+    itself through ChartDrawingReader: the title, the summary, the axes,
+    the legend, and each group and item with its name and description.
+    The file is PDF 2.0 and meets PDF/UA-2 and PDF/A-4, as
+    PortableDocumentWriter's files do.
+
+    Chart:Save writes Scalable Vector Graphics (SVG). This class is kept
+    apart from Chart, so the chart classes don't depend on the PDF classes.
+
+    A chart has its sizes and places only once it has been drawn, so call
+    Write after a game has drawn the chart for a few frames, as in the
+    example.
+
+    Attribute: Example
+    use Libraries.Game.Game
+    use Libraries.Compute.Statistics.DataFrame
+    use Libraries.Interface.Controls.Charts.BarChart
+    use Libraries.Data.Formats.PortableDocument.ChartPortableDocumentWriter
+
+    class Main is Game
+        BarChart chart = undefined
+        integer frames = 0
+
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            DataFrame frame
+            frame:Load("Data.csv")
+            frame:AddSelectedColumn(1)
+            chart = frame:BarChart()
+            chart:SetTitle("Rainfall")
+            Add(chart)
+        end
+
+        action Update(number seconds)
+            frames = frames + 1
+            // Wait until the chart has been drawn, so it is laid out.
+            if frames = 3
+                ChartPortableDocumentWriter writer
+                writer:SetLanguage("en-US")
+                writer:Write(chart, "rainfall.pdf")
+            end
+        end
+    end
+*/
+class ChartPortableDocumentWriter
+    /* The language used until SetLanguage is called. */
+    public constant text DEFAULT_LANGUAGE = "en"
+
+    // The structure tag of the chart's drawing as a whole: a section.
+    constant text CHART_TAG = "Sect"
+
+    // Put before the chart's title to name the section.
+    constant text SECTION_TITLE_START = "Chart: "
+
+    text language = DEFAULT_LANGUAGE
+    integer nesting = 0
+    Array<DocumentProblem> problems
+
+    on create
+        ChartDrawingReader reader
+        nesting = reader:GetNesting()
+    end
+
+    /*
+        Sets the language of the files written, such as "en-US". Screen
+        readers use it to choose a voice, and PDF/UA asks for one.
+
+        Attribute: Parameter value A language tag, such as "en" or "de-DE".
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.ChartPortableDocumentWriter
+
+        ChartPortableDocumentWriter writer
+        writer:SetLanguage("de-DE")
+    */
+    action SetLanguage(text value)
+        language = value
+    end
+
+    /*
+        Returns the language of the files written.
+
+        Attribute: Returns A language tag, such as "en".
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.ChartPortableDocumentWriter
+
+        ChartPortableDocumentWriter writer
+        text language = writer:GetLanguage()
+    */
+    action GetLanguage returns text
+        return language
+    end
+
+    /*
+        Sets how the chart's groups and items are nested in the tags, as
+        ChartDrawingReader:SetNesting does. ChartDrawingReader's default is
+        used if this is never called.
+
+        Attribute: Parameter value One of ChartDrawingReader's NESTING_ constants.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.ChartPortableDocumentWriter
+        use Libraries.Data.Formats.Vector.ChartDrawingReader
+
+        ChartDrawingReader reader
+        ChartPortableDocumentWriter writer
+        writer:SetNesting(reader:NESTING_SECTIONS)
+    */
+    action SetNesting(integer value)
+        nesting = value
+    end
+
+    /*
+        Returns how the chart's groups and items are nested in the tags.
+
+        Attribute: Returns One of ChartDrawingReader's NESTING_ constants.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.ChartPortableDocumentWriter
+
+        ChartPortableDocumentWriter writer
+        integer nesting = writer:GetNesting()
+    */
+    action GetNesting returns integer
+        return nesting
+    end
+
+    /*
+        Writes a chart as a PDF file. The chart must have been drawn.
+
+        Attribute: Parameter chart The chart, already drawn.
+        Attribute: Parameter file The file to write.
+        Attribute: Returns True if the file was written.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.ChartPortableDocumentWriter
+        use Libraries.Interface.Controls.Charts.BarChart
+        use Libraries.System.File
+
+        // chart is a BarChart a game has already drawn
+        BarChart chart
+        ChartPortableDocumentWriter writer
+        File file
+        file:SetPath("rainfall.pdf")
+        boolean written = writer:Write(chart, file)
+    */
+    action Write(Chart chart, File file) returns boolean
+        PortableDocumentWriter writer
+        Document document = Prepare(chart, writer)
+        boolean written = writer:Write(document, file)
+        problems = writer:GetProblems()
+        return written
+    end
+
+    /*
+        Writes a chart as a PDF file at a path relative to the working
+        directory. The chart must have been drawn.
+
+        Attribute: Parameter chart The chart, already drawn.
+        Attribute: Parameter path The file's path, such as "rainfall.pdf".
+        Attribute: Returns True if the file was written.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.ChartPortableDocumentWriter
+        use Libraries.Interface.Controls.Charts.BarChart
+
+        // chart is a BarChart a game has already drawn
+        BarChart chart
+        ChartPortableDocumentWriter writer
+        boolean written = writer:Write(chart, "rainfall.pdf")
+    */
+    action Write(Chart chart, text path) returns boolean
+        File file
+        file:SetPath(path)
+        return Write(chart, file)
+    end
+
+    /*
+        Returns the bytes of a PDF file holding a chart, for saving or
+        sending without a file. The chart must have been drawn.
+
+        Attribute: Parameter chart The chart, already drawn.
+        Attribute: Returns The file's bytes, or undefined if no font could be found.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.ChartPortableDocumentWriter
+        use Libraries.Interface.Controls.Charts.BarChart
+        use Libraries.Containers.ByteArray
+
+        // chart is a BarChart a game has already drawn
+        BarChart chart
+        ChartPortableDocumentWriter writer
+        ByteArray bytes = writer:GetBytes(chart)
+    */
+    action GetBytes(Chart chart) returns ByteArray
+        PortableDocumentWriter writer
+        Document document = Prepare(chart, writer)
+        ByteArray bytes = writer:GetBytes(document)
+        problems = writer:GetProblems()
+        return bytes
+    end
+
+    /*
+        Returns the problems found by the last Write or GetBytes, such as
+        a font that could not be found.
+
+        Attribute: Returns The problems, empty if there were none.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.ChartPortableDocumentWriter
+        use Libraries.Data.Documents.DocumentProblem
+        use Libraries.Containers.Array
+
+        ChartPortableDocumentWriter writer
+        Array<DocumentProblem> problems = writer:GetProblems()
+    */
+    action GetProblems returns Array<DocumentProblem>
+        return problems
+    end
+
+    /*
+        Reads a chart as a tagged drawing whose root is a section (Sect)
+        titled "Chart: " and the chart's title. Write uses it; it is also
+        for putting a chart in a longer document with
+        PortableDocumentWriter:SetDrawing. The chart must have been drawn.
+
+        Attribute: Parameter chart The chart, already drawn.
+        Attribute: Returns The drawing, in the chart's own units (pixels), y down from its top.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.ChartPortableDocumentWriter
+        use Libraries.Data.Formats.Vector.VectorDrawing
+        use Libraries.Interface.Controls.Charts.BarChart
+
+        // chart is a BarChart a game has already drawn
+        BarChart chart
+        ChartPortableDocumentWriter writer
+        VectorDrawing drawing = writer:ReadChart(chart)
+    */
+    action ReadChart(Chart chart) returns VectorDrawing
+        ChartDrawingReader reader
+        reader:SetNesting(nesting)
+        VectorDrawing drawing = reader:Read(chart)
+        drawing:GetStructure():SetTag(CHART_TAG)
+        drawing:GetStructure():SetTitle(SECTION_TITLE_START + chart:GetTitle())
+        return drawing
+    end
+
+    /*
+        Makes the document for one chart, a paragraph holding a picture the
+        drawing's size described by the chart's title, and sets up the
+        writer: the language, a page the drawing's size, no margin, and the
+        drawing for the picture.
+
+        Attribute: Parameter chart The chart, already drawn.
+        Attribute: Parameter writer The writer to set up.
+        Attribute: Returns The document to write.
+    */
+    private action Prepare(Chart chart, PortableDocumentWriter writer) returns Document
+        VectorDrawing drawing = ReadChart(chart)
+        Document document
+        document:SetTitle(chart:GetTitle())
+        document:SetLanguage(language)
+        Paragraph paragraph
+        Image picture
+        picture:SetDescription(chart:GetTitle())
+        picture:SetWidth(drawing:GetWidth())
+        picture:SetHeight(drawing:GetHeight())
+        paragraph:Add(picture)
+        document:Add(paragraph)
+
+        writer:SetLanguage(language)
+        writer:SetPageSize(drawing:GetWidth(), drawing:GetHeight())
+        writer:SetMargin(0)
+        writer:SetDrawing(picture, drawing)
+        return document
+    end
+end

@@ -1,0 +1,417 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.Integer32BitArray
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.HexadecimalDigits
+use Libraries.Containers.ByteArray
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Formats.ByteArrayBuilder
+use Libraries.Data.Formats.TextEncoding
+
+/*
+    PortableDocumentTextString turns the bytes of a PDF text string, such as
+    an /Alt or /Title value, into text, and text back into bytes. A text
+    string is UTF-16 (big-endian, starting with the bytes 254 255), UTF-8
+    (starting with 239 187 191, from PDF 2.0 on), or PDFDocEncoding, which
+    is mostly Latin-1 with some typographic characters in place of control
+    codes.
+
+    Ported from Apache PDFBox: org.apache.pdfbox.cos.PDFDocEncoding and the
+    decoding in COSString.getString. Changed: translated to Quorum. The
+    ported parts are licensed under the Apache License, Version 2.0; see
+    ThirdParty/PDFBox/LICENSE.txt and NOTICE.txt.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentTextString
+    use Libraries.Containers.ByteArray
+
+    PortableDocumentTextString strings
+    ByteArray bytes = strings:Encode("A red square")
+    output strings:Decode(bytes)
+*/
+class PortableDocumentTextString
+    RichTextConstants characterCodes
+    BinaryConstants binaryConstants
+    TextEncoding encoding
+    /*
+        For each byte of PDFDocEncoding, the Unicode character it stands
+        for; filled in by FillDocumentEncoding.
+    */
+    Integer32BitArray differences
+    boolean ready = false
+
+    /*
+        The byte FillDocumentEncoding sets next, as it walks a run of
+        bytes in order.
+    */
+    integer nextByte = 0
+
+    /*
+        Where the runs of changed PDFDocEncoding bytes start (ISO 32000-1,
+        Annex D, Table D.2): bytes 24 to 31 are spacing accents in place
+        of control codes, and bytes 128 to 160 are typographic characters
+        in place of Latin-1's C1 control codes and its no-break space.
+    */
+    constant integer FIRST_SPACING_ACCENT_BYTE = 24
+    constant integer FIRST_TYPOGRAPHIC_BYTE = 128
+
+    /*
+        Two more bytes that stand for no character in PDFDocEncoding:
+        127, the delete control code in ASCII, and 173, the soft hyphen in
+        Latin-1 (ISO 32000-1, Annex D, Table D.2).
+    */
+    constant integer DELETE_BYTE = 127
+    constant integer SOFT_HYPHEN_BYTE = 173
+
+    /*
+        The Unicode codes of the spacing accents PDFDocEncoding puts at
+        bytes 24 to 31, in byte order: breve (U+02D8), caron (U+02C7),
+        modifier letter circumflex (U+02C6), dot above (U+02D9), double
+        acute accent (U+02DD), ogonek (U+02DB), ring above (U+02DA) and
+        small tilde (U+02DC).
+    */
+    constant integer BREVE = 728
+    constant integer CARON = 711
+    constant integer MODIFIER_CIRCUMFLEX = 710
+    constant integer DOT_ABOVE = 729
+    constant integer DOUBLE_ACUTE = 733
+    constant integer OGONEK = 731
+    constant integer RING_ABOVE = 730
+    constant integer SMALL_TILDE = 732
+
+    /*
+        The Unicode codes of the punctuation PDFDocEncoding puts at bytes
+        128 to 139, in byte order: bullet (U+2022), dagger (U+2020), double
+        dagger (U+2021), horizontal ellipsis (U+2026), em dash (U+2014),
+        en dash (U+2013), florin (U+0192), fraction slash (U+2044), single
+        left and right pointing angle quotation marks (U+2039, U+203A),
+        minus sign (U+2212) and per mille sign (U+2030).
+    */
+    constant integer BULLET = 8226
+    constant integer DAGGER = 8224
+    constant integer DOUBLE_DAGGER = 8225
+    constant integer HORIZONTAL_ELLIPSIS = 8230
+    constant integer EM_DASH = 8212
+    constant integer EN_DASH = 8211
+    constant integer FLORIN = 402
+    constant integer FRACTION_SLASH = 8260
+    constant integer SINGLE_LEFT_ANGLE_QUOTATION_MARK = 8249
+    constant integer SINGLE_RIGHT_ANGLE_QUOTATION_MARK = 8250
+    constant integer MINUS_SIGN = 8722
+    constant integer PER_MILLE_SIGN = 8240
+
+    /*
+        The Unicode codes of the quotation marks PDFDocEncoding puts at
+        bytes 140 to 145, in byte order: double low-9 (U+201E), left and
+        right double (U+201C, U+201D), left and right single (U+2018,
+        U+2019) and single low-9 (U+201A).
+    */
+    constant integer DOUBLE_LOW_QUOTATION_MARK = 8222
+    constant integer LEFT_DOUBLE_QUOTATION_MARK = 8220
+    constant integer RIGHT_DOUBLE_QUOTATION_MARK = 8221
+    constant integer LEFT_SINGLE_QUOTATION_MARK = 8216
+    constant integer RIGHT_SINGLE_QUOTATION_MARK = 8217
+    constant integer SINGLE_LOW_QUOTATION_MARK = 8218
+
+    /*
+        The Unicode codes of the characters PDFDocEncoding puts at bytes
+        146 to 148: the trade mark sign (U+2122) and the fi and fl
+        ligatures (U+FB01, U+FB02).
+    */
+    constant integer TRADE_MARK_SIGN = 8482
+    constant integer FI_LIGATURE = 64257
+    constant integer FL_LIGATURE = 64258
+
+    /*
+        The Unicode codes of the letters PDFDocEncoding puts at bytes 149
+        to 158, in byte order: capital L with stroke (U+0141), capital
+        ligature OE (U+0152), capital S with caron (U+0160), capital Y with
+        diaeresis (U+0178), capital Z with caron (U+017D), dotless i
+        (U+0131), small l with stroke (U+0142), small ligature oe
+        (U+0153), small s with caron (U+0161) and small z with caron
+        (U+017E). Byte 159 stands for no character.
+    */
+    constant integer CAPITAL_L_WITH_STROKE = 321
+    constant integer CAPITAL_OE_LIGATURE = 338
+    constant integer CAPITAL_S_WITH_CARON = 352
+    constant integer CAPITAL_Y_WITH_DIAERESIS = 376
+    constant integer CAPITAL_Z_WITH_CARON = 381
+    constant integer DOTLESS_I = 305
+    constant integer SMALL_L_WITH_STROKE = 322
+    constant integer SMALL_OE_LIGATURE = 339
+    constant integer SMALL_S_WITH_CARON = 353
+    constant integer SMALL_Z_WITH_CARON = 382
+
+    /*
+        The Unicode code of the euro sign (U+20AC), which PDFDocEncoding
+        puts at byte 160, Latin-1's no-break space.
+    */
+    constant integer EURO_SIGN = 8364
+
+    /*
+        The first and last printable ASCII characters, the space and the
+        tilde. Text made only of these is written as it is; anything else
+        is written as UTF-16.
+    */
+    constant integer FIRST_PRINTABLE = 32
+    constant integer LAST_PRINTABLE = 126
+
+    /*
+        The Unicode replacement character, given for the PDFDocEncoding
+        bytes that stand for no character (ISO 32000-1, Annex D, Table D.2).
+    */
+    constant integer REPLACEMENT = 65533
+
+    /*
+        The byte order mark that starts a UTF-16 text string, the bytes 254
+        and 255 (FE FF in hexadecimal), and how many bytes it takes
+        (ISO 32000-1, 7.9.2.2).
+    */
+    constant integer UTF16_FIRST = 254
+    constant integer UTF16_SECOND = 255
+    constant integer UTF16_MARK_SIZE = 2
+
+    /*
+        How many bytes each UTF-16 unit takes; text strings store them with
+        the high byte first.
+    */
+    constant integer BYTES_PER_UTF16_UNIT = 2
+
+    /*
+        The byte order mark that starts a UTF-8 text string, the bytes 239,
+        187 and 191 (EF BB BF in hexadecimal), allowed since PDF 2.0
+        (ISO 32000-2, 7.9.2.2), and how many bytes it takes.
+    */
+    constant integer UTF8_FIRST = 239
+    constant integer UTF8_SECOND = 187
+    constant integer UTF8_THIRD = 191
+    constant integer UTF8_MARK_SIZE = 3
+
+    /*
+        The last ASCII character code. A byte above it can't go in a
+        literal string as it is, so the string is written in hexadecimal.
+    */
+    constant integer LAST_ASCII = 127
+    HexadecimalDigits hexDigits
+
+    /*
+        Returns the text a text string's bytes stand for.
+
+        Attribute: Parameter bytes The string's bytes.
+        Attribute: Returns The text.
+    */
+    action Decode(ByteArray bytes) returns text
+        if bytes = undefined
+            return ""
+        end
+        integer size = bytes:GetSize()
+        if size >= UTF16_MARK_SIZE and bytes:GetUnsigned(0) = UTF16_FIRST and bytes:GetUnsigned(1) = UTF16_SECOND
+            return DecodeUtf16(bytes, UTF16_MARK_SIZE)
+        end
+        if size >= UTF8_MARK_SIZE and bytes:GetUnsigned(0) = UTF8_FIRST and bytes:GetUnsigned(1) = UTF8_SECOND and bytes:GetUnsigned(2) = UTF8_THIRD
+            return encoding:FromUtf8(bytes, UTF8_MARK_SIZE, size)
+        end
+        FillDocumentEncoding()
+        TextBuilder builder
+        integer i = 0
+        repeat while i < size
+            encoding:AppendCode(builder, differences:Get(bytes:GetUnsigned(i)))
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Returns the text that big-endian UTF-16 bytes stand for, such as the
+        bytes of a text string after its byte order mark, or the Unicode
+        values in a font's ToUnicode map.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Parameter start Where the UTF-16 units begin.
+        Attribute: Returns The text.
+    */
+    action DecodeUtf16(ByteArray bytes, integer start) returns text
+        TextBuilder builder
+        integer i = start
+        repeat while i + 1 < bytes:GetSize()
+            integer unit = bytes:GetUnsigned(i) * binaryConstants:BYTE_VALUES + bytes:GetUnsigned(i + 1)
+            encoding:AppendCode(builder, unit)
+            i = i + BYTES_PER_UTF16_UNIT
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Returns the bytes for a text string: the characters themselves if
+        they are all printable ASCII, or else UTF-16 with its byte order
+        mark, which every PDF reader understands.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The bytes.
+    */
+    action Encode(text value) returns ByteArray
+        ByteArrayBuilder out
+        boolean ascii = true
+        integer i = 0
+        repeat while i < value:GetSize()
+            integer code = value:GetUnicodeInteger(i)
+            if code < FIRST_PRINTABLE or code > LAST_PRINTABLE
+                ascii = false
+            end
+            i = i + 1
+        end
+        if ascii
+            out:AddByteText(value)
+            return out:ToByteArray()
+        end
+        out:Add(UTF16_FIRST)
+        out:Add(UTF16_SECOND)
+        i = 0
+        repeat while i < value:GetSize()
+            /*
+                Text holds UTF-16 units already, surrogate pairs included.
+            */
+            integer unit = value:GetUnicodeInteger(i)
+            out:Add(unit / binaryConstants:BYTE_VALUES)
+            out:Add(unit mod binaryConstants:BYTE_VALUES)
+            i = i + 1
+        end
+        return out:ToByteArray()
+    end
+
+    /*
+        Returns a PDF string holding bytes, ready to put in a file (ISO
+        32000-1, section 7.3.4): a literal string in parentheses, with ( )
+        and \ escaped, if every byte is ASCII and none ends a line, or else
+        hexadecimal digits in angle brackets.
+
+        Attribute: Parameter bytes The string's bytes, such as Encode gives.
+        Attribute: Parameter hexadecimal True to write hexadecimal digits even if a literal string would do.
+        Attribute: Returns The string.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentTextString
+
+        PortableDocumentTextString strings
+        output strings:FormatText(strings:Encode("A (note)"), false)
+    */
+    action FormatText(ByteArray bytes, boolean hexadecimal) returns text
+        boolean literal = not hexadecimal
+        integer i = 0
+        repeat while literal and i < bytes:GetSize()
+            integer code = bytes:GetUnsigned(i)
+            if code > LAST_ASCII or code = characterCodes:CODE_CARRIAGE_RETURN or code = characterCodes:CODE_LINE_FEED
+                literal = false
+            end
+            i = i + 1
+        end
+        TextBuilder builder
+        text helper = ""
+        if literal
+            builder:Append("(")
+            i = 0
+            repeat while i < bytes:GetSize()
+                integer code = bytes:GetUnsigned(i)
+                if code = characterCodes:CODE_OPEN_PAREN or code = characterCodes:CODE_CLOSE_PAREN or code = characterCodes:CODE_BACKSLASH
+                    builder:Append(helper:GetUnicodeValue(characterCodes:CODE_BACKSLASH))
+                end
+                builder:Append(helper:GetUnicodeValue(code))
+                i = i + 1
+            end
+            builder:Append(")")
+        else
+            builder:Append("<")
+            i = 0
+            repeat while i < bytes:GetSize()
+                builder:Append(hexDigits:ByteToText(bytes:GetUnsigned(i)))
+                i = i + 1
+            end
+            builder:Append(">")
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Fills in PDFDocEncoding, the one-byte encoding of text strings
+        without a byte order mark: Latin-1, except for the bytes ISO
+        32000-1, Annex D, Table D.2 gives other characters, as in PDFBox's
+        PDFDocEncoding. The changed bytes come in two runs, the spacing
+        accents and the typographic characters, each set in byte order
+        with SetNextCharacter, plus two single bytes that stand for no
+        character. It does its work only the first time.
+    */
+    private action FillDocumentEncoding
+        if ready
+            return now
+        end
+        differences:SetSize(binaryConstants:BYTE_VALUES)
+        integer i = 0
+        repeat while i < binaryConstants:BYTE_VALUES
+            differences:Set(i, i)
+            i = i + 1
+        end
+
+        nextByte = FIRST_SPACING_ACCENT_BYTE
+        SetNextCharacter(BREVE)
+        SetNextCharacter(CARON)
+        SetNextCharacter(MODIFIER_CIRCUMFLEX)
+        SetNextCharacter(DOT_ABOVE)
+        SetNextCharacter(DOUBLE_ACUTE)
+        SetNextCharacter(OGONEK)
+        SetNextCharacter(RING_ABOVE)
+        SetNextCharacter(SMALL_TILDE)
+
+        differences:Set(DELETE_BYTE, REPLACEMENT)
+
+        nextByte = FIRST_TYPOGRAPHIC_BYTE
+        SetNextCharacter(BULLET)
+        SetNextCharacter(DAGGER)
+        SetNextCharacter(DOUBLE_DAGGER)
+        SetNextCharacter(HORIZONTAL_ELLIPSIS)
+        SetNextCharacter(EM_DASH)
+        SetNextCharacter(EN_DASH)
+        SetNextCharacter(FLORIN)
+        SetNextCharacter(FRACTION_SLASH)
+        SetNextCharacter(SINGLE_LEFT_ANGLE_QUOTATION_MARK)
+        SetNextCharacter(SINGLE_RIGHT_ANGLE_QUOTATION_MARK)
+        SetNextCharacter(MINUS_SIGN)
+        SetNextCharacter(PER_MILLE_SIGN)
+        SetNextCharacter(DOUBLE_LOW_QUOTATION_MARK)
+        SetNextCharacter(LEFT_DOUBLE_QUOTATION_MARK)
+        SetNextCharacter(RIGHT_DOUBLE_QUOTATION_MARK)
+        SetNextCharacter(LEFT_SINGLE_QUOTATION_MARK)
+        SetNextCharacter(RIGHT_SINGLE_QUOTATION_MARK)
+        SetNextCharacter(SINGLE_LOW_QUOTATION_MARK)
+        SetNextCharacter(TRADE_MARK_SIGN)
+        SetNextCharacter(FI_LIGATURE)
+        SetNextCharacter(FL_LIGATURE)
+        SetNextCharacter(CAPITAL_L_WITH_STROKE)
+        SetNextCharacter(CAPITAL_OE_LIGATURE)
+        SetNextCharacter(CAPITAL_S_WITH_CARON)
+        SetNextCharacter(CAPITAL_Y_WITH_DIAERESIS)
+        SetNextCharacter(CAPITAL_Z_WITH_CARON)
+        SetNextCharacter(DOTLESS_I)
+        SetNextCharacter(SMALL_L_WITH_STROKE)
+        SetNextCharacter(SMALL_OE_LIGATURE)
+        SetNextCharacter(SMALL_S_WITH_CARON)
+        SetNextCharacter(SMALL_Z_WITH_CARON)
+        SetNextCharacter(REPLACEMENT)
+        SetNextCharacter(EURO_SIGN)
+
+        differences:Set(SOFT_HYPHEN_BYTE, REPLACEMENT)
+        ready = true
+    end
+
+    /*
+        Gives the byte at nextByte a character in the PDFDocEncoding table,
+        then moves nextByte on to the following byte.
+
+        Attribute: Parameter code The Unicode code of the byte's character.
+    */
+    private action SetNextCharacter(integer code)
+        differences:Set(nextByte, code)
+        nextByte = nextByte + 1
+    end
+end

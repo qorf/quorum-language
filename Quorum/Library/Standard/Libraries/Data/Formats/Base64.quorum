@@ -1,0 +1,192 @@
+package Libraries.Data.Formats
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Language.Support.TextBuilder
+
+/*
+    Base64 turns bytes into text and back (RFC 4648, section 4), so bytes
+    can travel where only text can, such as in a web address or a Quorum
+    file. It writes every 3 bytes as 4 characters, each standing for 6
+    bits: A to Z, a to z, 0 to 9, + and /, with = filling out the last
+    group. When reading, characters outside that alphabet, such as line
+    breaks, are skipped, so text split across lines decodes too.
+    ImageAddress uses it for data addresses, and PagesDefaultTemplate for
+    the Pages template it carries.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Formats.Base64
+
+    Base64 base64
+    ByteArray bytes = base64:Decode("TWFu")
+    output base64:Encode(bytes)
+*/
+class Base64
+    BinaryConstants binaryConstants
+
+    /*
+        The 64 digits in order of their values, and the character that pads
+        the last group.
+    */
+    constant text DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    constant text PADDING = "="
+
+    /*
+        Each digit stands for 6 bits, so a group of 4 digits holds 24 bits,
+        3 bytes.
+    */
+    constant integer DIGIT_VALUES = 64
+    constant integer DIGITS_PER_GROUP = 4
+    constant integer BYTES_PER_GROUP = 3
+
+    /*
+        Every digit is an ASCII character, below this code, so a table this
+        long gives each character's value.
+    */
+    constant integer ASCII_CODES = 128
+
+    /*
+        The value of each character code below ASCII_CODES, or -1 for a
+        character that isn't a digit. Made on first use.
+    */
+    Array<integer> values
+
+    /*
+        Returns bytes as Base64 text, in one line, with = padding.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Returns The text.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Base64
+
+        ByteArray bytes
+        bytes:SetSize(3)
+        bytes:Set(0, 77)
+        bytes:Set(1, 97)
+        bytes:Set(2, 110)
+        Base64 base64
+        output base64:Encode(bytes)
+    */
+    action Encode(ByteArray bytes) returns text
+        TextBuilder builder
+        integer size = bytes:GetSize()
+        integer i = 0
+        repeat while i < size
+            integer first = bytes:GetUnsigned(i)
+            integer second = 0
+            integer third = 0
+            if i + 1 < size
+                second = bytes:GetUnsigned(i + 1)
+            end
+            if i + 2 < size
+                third = bytes:GetUnsigned(i + 2)
+            end
+            integer group = (first * binaryConstants:BYTE_VALUES + second) * binaryConstants:BYTE_VALUES + third
+            builder:Append(DIGITS:GetCharacter(group / (DIGIT_VALUES * DIGIT_VALUES * DIGIT_VALUES)))
+            builder:Append(DIGITS:GetCharacter((group / (DIGIT_VALUES * DIGIT_VALUES)) mod DIGIT_VALUES))
+            if i + 1 < size
+                builder:Append(DIGITS:GetCharacter((group / DIGIT_VALUES) mod DIGIT_VALUES))
+            else
+                builder:Append(PADDING)
+            end
+            if i + 2 < size
+                builder:Append(DIGITS:GetCharacter(group mod DIGIT_VALUES))
+            else
+                builder:Append(PADDING)
+            end
+            i = i + BYTES_PER_GROUP
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Returns the bytes that Base64 text stands for.
+
+        Attribute: Parameter value The Base64 text, with or without padding
+        and line breaks.
+        Attribute: Returns The bytes.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Base64
+
+        Base64 base64
+        ByteArray bytes = base64:Decode("SGVsbG8=")
+        output bytes:GetSize()
+    */
+    action Decode(text value) returns ByteArray
+        FillValues()
+        ByteArrayBuilder builder
+        integer group = 0
+        integer digitCount = 0
+        integer size = value:GetSize()
+        integer i = 0
+        boolean finished = false
+        repeat while i < size and not finished
+            integer code = value:GetUnicodeInteger(i)
+            if code < ASCII_CODES and values:Get(code) >= 0
+                group = group * DIGIT_VALUES + values:Get(code)
+                digitCount = digitCount + 1
+                if digitCount = DIGITS_PER_GROUP
+                    AddGroup(builder, group, BYTES_PER_GROUP)
+                    group = 0
+                    digitCount = 0
+                end
+            elseif value:GetCharacter(i) = PADDING
+                finished = true
+            end
+            i = i + 1
+        end
+        /*
+            A last group of 2 or 3 digits holds 1 or 2 bytes: fill it out
+            with zero digits, then keep only the whole bytes.
+        */
+        if digitCount > 1
+            integer kept = digitCount - 1
+            repeat while digitCount < DIGITS_PER_GROUP
+                group = group * DIGIT_VALUES
+                digitCount = digitCount + 1
+            end
+            AddGroup(builder, group, kept)
+        end
+        return builder:ToByteArray()
+    end
+
+    /*
+        Adds the bytes of a group of 4 digits, highest first.
+
+        Attribute: Parameter builder Where the bytes go.
+        Attribute: Parameter group The group's 24 bits.
+        Attribute: Parameter count How many of its 3 bytes to add.
+    */
+    private action AddGroup(ByteArrayBuilder builder, integer group, integer count)
+        integer divisor = binaryConstants:BYTE_VALUES * binaryConstants:BYTE_VALUES
+        integer added = 0
+        repeat while added < count
+            builder:Add((group / divisor) mod binaryConstants:BYTE_VALUES)
+            divisor = divisor / binaryConstants:BYTE_VALUES
+            added = added + 1
+        end
+    end
+
+    /*
+        Makes the table of each character's value, the first time it is
+        needed.
+    */
+    private action FillValues
+        if not values:IsEmpty()
+            return now
+        end
+        integer code = 0
+        repeat while code < ASCII_CODES
+            values:Add(-1)
+            code = code + 1
+        end
+        integer digit = 0
+        repeat while digit < DIGIT_VALUES
+            values:Set(DIGITS:GetUnicodeInteger(digit), digit)
+            digit = digit + 1
+        end
+    end
+end

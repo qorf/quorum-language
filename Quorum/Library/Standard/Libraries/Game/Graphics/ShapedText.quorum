@@ -1,0 +1,123 @@
+package Libraries.Game.Graphics
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.ShapedGlyph
+
+/*
+The ShapedText class is a text shaped by a font: the glyphs the font draws
+for it, in the order they are drawn, and where each one goes. Font's Shape
+action makes one.
+
+Shaping is what makes text in many of the world's writing systems come out
+right: it joins Arabic letters, forms Devanagari conjuncts, places accents
+and other marks on their letters, and puts right-to-left text in the order
+it is drawn. Glyphs come left to right, even for right-to-left text, so
+drawing them is the same for every language: start at the left, draw each
+glyph at its offset, and move by its advance.
+
+Attribute: Example
+
+    use Libraries.Game.Graphics.Font
+    use Libraries.Game.Graphics.ShapedText
+    use Libraries.Game.Graphics.ShapedGlyph
+    use Libraries.Game.Game
+
+    class Main is Game
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            Font font
+            font:LoadFont("Arial")
+            ShapedText shaped = font:Shape("Hello")
+            integer i = 0
+            repeat while i < shaped:GetSize()
+                ShapedGlyph glyph = shaped:GetGlyph(i)
+                output "glyph " + glyph:GetGlyphNumber() + " from character " + glyph:GetCharacterIndex()
+                i = i + 1
+            end
+        end
+    end
+*/
+class ShapedText
+    /* Let the font decide the direction from the text itself. */
+    public constant integer GUESS_DIRECTION = 0
+
+    /* Text read from left to right, such as English or Hindi. */
+    public constant integer LEFT_TO_RIGHT = 1
+
+    /* Text read from right to left, such as Arabic or Hebrew. */
+    public constant integer RIGHT_TO_LEFT = 2
+
+    Array<ShapedGlyph> glyphs
+    text value = ""
+    number length = 0
+
+    /*
+    This action sets the text this was shaped from. Font strategies use it
+    when they shape text.
+
+    Attribute: Parameter value The text that was shaped.
+    */
+    action SetText(text value)
+        me:value = value
+    end
+
+    /*
+    This action returns the text this was shaped from.
+
+    Attribute: Returns The text that was shaped.
+    */
+    action GetText returns text
+        return value
+    end
+
+    /*
+    This action adds a glyph to the end. Font strategies use it when they
+    shape text.
+
+    Attribute: Parameter glyphNumber The font's number for the glyph.
+    Attribute: Parameter characterIndex The index in the text of the first character the glyph came from.
+    Attribute: Parameter horizontalAdvance How far right to move after drawing the glyph, in pixels.
+    Attribute: Parameter verticalAdvance How far up to move after drawing the glyph, in pixels.
+    Attribute: Parameter horizontalOffset How far right of its place to draw the glyph, in pixels.
+    Attribute: Parameter verticalOffset How far above its place to draw the glyph, in pixels.
+    */
+    action AddGlyph(integer glyphNumber, integer characterIndex, number horizontalAdvance, number verticalAdvance, number horizontalOffset, number verticalOffset)
+        ShapedGlyph glyph
+        glyph:Set(glyphNumber, characterIndex, horizontalAdvance, verticalAdvance, horizontalOffset, verticalOffset)
+        glyphs:Add(glyph)
+        length = length + horizontalAdvance
+    end
+
+    /*
+    This action returns how many glyphs there are. It can be more or fewer
+    than the number of characters in the text.
+
+    Attribute: Returns How many glyphs there are.
+    */
+    action GetSize returns integer
+        return glyphs:GetSize()
+    end
+
+    /*
+    This action returns a glyph, counting from 0 at the left.
+
+    Attribute: Parameter index Which glyph, counting from 0 at the left.
+    Attribute: Returns The glyph.
+    */
+    action GetGlyph(integer index) returns ShapedGlyph
+        return glyphs:Get(index)
+    end
+
+    /*
+    This action returns how long the line of glyphs is, in pixels: the sum of
+    their advances.
+
+    Attribute: Returns How long the line of glyphs is, in pixels.
+    */
+    action GetLength returns number
+        return length
+    end
+end

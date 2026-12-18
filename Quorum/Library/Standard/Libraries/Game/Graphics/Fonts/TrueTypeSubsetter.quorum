@@ -1,0 +1,465 @@
+package Libraries.Game.Graphics.Fonts
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Containers.HashTable
+use Libraries.Containers.Integer32BitArray
+use Libraries.Compute.BitwiseOperations
+use Libraries.Game.Graphics.Fonts.FontFileReader
+
+/*
+The TrueTypeSubsetter class makes a copy of a TrueType font that keeps the
+outlines of only some of its glyphs, such as the glyphs a document uses. A
+document that embeds a font, such as a PDF file, can then embed the much
+smaller subset. Glyph numbers stay the same, so text written with the full
+font's glyph numbers works with the subset, and a glyph built from other
+glyphs, such as a letter with an accent, keeps the glyphs it is built from.
+
+The subset keeps the tables a document's reader needs to draw the glyphs:
+the outlines (glyf and loca), the header (head), the horizontal header and
+metrics (hhea, hmtx), the maximum profile (maxp), and the hinting tables
+(cvt, fpgm and prep). Tables are described in Microsoft's OpenType
+specification.
+
+Only fonts with TrueType outlines can be subset (see
+FontFileReader:HasTrueTypeOutlines); for others, Subset returns undefined
+and GetProblem says why.
+
+Attribute: Example
+use Libraries.Game.Graphics.Fonts.FontFileReader
+use Libraries.Game.Graphics.Fonts.TrueTypeSubsetter
+use Libraries.Containers.ByteArray
+use Libraries.Containers.Integer32BitArray
+use Libraries.System.File
+
+File file
+file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+FontFileReader reader
+if reader:Read(file)
+    Integer32BitArray glyphs
+    glyphs:SetSize(2)
+    glyphs:Set(0, reader:GetGlyph(72))
+    glyphs:Set(1, reader:GetGlyph(105))
+    TrueTypeSubsetter subsetter
+    ByteArray subset = subsetter:Subset(reader, glyphs)
+    output subset:GetSize()
+end
+*/
+class TrueTypeSubsetter
+    BitwiseOperations bitwise
+
+    /*
+        A table tag is four ASCII characters, padded with spaces.
+    */
+    constant integer TAG_SIZE = 4
+    /*
+        The tables a subset keeps, besides glyf and loca, which it builds
+        anew: cvt (control values), fpgm (font program) and prep (control
+        value program) are hinting data; head, hhea, hmtx and maxp are
+        copied as they are, except head's loca format and checksum
+        adjustment.
+    */
+    constant text CONTROL_VALUES_TABLE = "cvt "
+    constant text FONT_PROGRAM_TABLE = "fpgm"
+    constant text CONTROL_VALUE_PROGRAM_TABLE = "prep"
+
+    /*
+        A font starts with its version: 1.0, written as the 16.16 number
+        00010000 in hexadecimal, for TrueType outlines.
+    */
+    constant integer TRUE_TYPE_VERSION = 65536
+    /*
+        The table directory: a 12-byte header with the table count at byte
+        4 and three search hints at bytes 6, 8 and 10, then a 16-byte record
+        for each table with its tag, checksum, offset and length (OpenType
+        specification, "Table Directory").
+    */
+    constant integer DIRECTORY_HEADER_SIZE = 12
+    constant integer DIRECTORY_TABLE_COUNT = 4
+    constant integer DIRECTORY_SEARCH_RANGE = 6
+    constant integer DIRECTORY_ENTRY_SELECTOR = 8
+    constant integer DIRECTORY_RANGE_SHIFT = 10
+    constant integer TABLE_RECORD_SIZE = 16
+    constant integer RECORD_CHECKSUM = 4
+    constant integer RECORD_OFFSET = 8
+    constant integer RECORD_LENGTH = 12
+    /*
+        Tables start on 4-byte boundaries, padded with zero bytes, and a
+        checksum adds a table's 4-byte words.
+    */
+    constant integer TABLE_ALIGNMENT = 4
+    /*
+        Positions in the head table (OpenType specification, "head"): the
+        whole font's checksum adjustment, and the format of the loca table.
+        The subset's loca table uses long, 4-byte offsets. The checksum
+        adjustment is set to 0: readers that embed a font, such as PDF
+        readers, don't check it.
+    */
+    constant integer HEAD_CHECKSUM_ADJUSTMENT = 8
+    constant integer HEAD_LOCATION_FORMAT = 50
+    constant integer LONG_LOCATION_SIZE = 4
+
+    /*
+        A glyph in the glyf table: its contour count, negative for a
+        composite glyph, then its bounding box, a 10-byte header. A
+        composite glyph's components follow, each with 2 bytes of flags and
+        a 2-byte glyph number, then its arguments and scale, whose sizes the
+        flags give (OpenType specification, "glyf").
+    */
+    constant integer GLYPH_HEADER_SIZE = 10
+    constant integer COMPONENT_HEADER_SIZE = 4
+    constant integer COMPONENT_GLYPH = 2
+    constant integer ARGUMENTS_ARE_WORDS = 1
+    constant integer HAS_SCALE = 8
+    constant integer MORE_COMPONENTS = 32
+    constant integer HAS_X_AND_Y_SCALE = 64
+    constant integer HAS_TWO_BY_TWO = 128
+    constant integer WORD_ARGUMENTS_SIZE = 4
+    constant integer BYTE_ARGUMENTS_SIZE = 2
+    constant integer SCALE_SIZE = 2
+    constant integer X_AND_Y_SCALE_SIZE = 4
+    constant integer TWO_BY_TWO_SIZE = 8
+
+    /*
+        Checksums are added in two 16-bit halves, so that the sum stays
+        exact on every platform; 65,536 is one more than a half's largest
+        value, and 256 is a byte's.
+    */
+    constant integer HALF_VALUES = 65536
+    constant integer BYTE_VALUES = 256
+    constant integer HALF_BITS = 16
+
+    FontFileReader font = undefined
+    ByteArray data = undefined
+    text problem = ""
+
+    /*
+    This action returns why the last Subset failed, or an empty text if it
+    didn't.
+
+    Attribute: Returns The reason.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.TrueTypeSubsetter
+
+    TrueTypeSubsetter subsetter
+    output subsetter:GetProblem()
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+    This action makes a subset of a font that keeps the outlines of only some
+    glyphs. Glyph 0, the missing glyph, is always kept, and so is every glyph
+    a kept composite glyph is built from. The other glyphs keep their numbers
+    and widths but have no outline.
+
+    Attribute: Parameter reader A reader that has read the font.
+
+    Attribute: Parameter glyphs The numbers of the glyphs to keep.
+
+    Attribute: Returns The subset font's bytes, a .ttf file, or undefined if
+    the font has no TrueType outlines.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.FontFileReader
+    use Libraries.Game.Graphics.Fonts.TrueTypeSubsetter
+    use Libraries.Containers.ByteArray
+    use Libraries.Containers.Integer32BitArray
+    use Libraries.System.File
+
+    File file
+    file:SetAbsolutePath("/System/Library/Fonts/Supplemental/Arial.ttf")
+    FontFileReader reader
+    if reader:Read(file)
+        Integer32BitArray glyphs
+        glyphs:SetSize(1)
+        glyphs:Set(0, reader:GetGlyph(65))
+        TrueTypeSubsetter subsetter
+        ByteArray subset = subsetter:Subset(reader, glyphs)
+    end
+    */
+    action Subset(FontFileReader reader, Integer32BitArray glyphs) returns ByteArray
+        problem = ""
+        font = reader
+        data = reader:GetBytes()
+        if data = undefined or not reader:HasTrueTypeOutlines()
+            problem = "Fonts with PostScript outlines can't be subset yet; choose a TrueType (.ttf) font."
+            return undefined
+        end
+        integer glyphCount = reader:GetFileInformation():GetGlyphCount()
+
+        HashTable<integer, boolean> keep
+        keep:Set(0, true)
+        integer i = 0
+        repeat while i < glyphs:GetSize()
+            integer glyph = glyphs:Get(i)
+            if glyph >= 0 and glyph < glyphCount
+                keep:Set(glyph, true)
+            end
+            i = i + 1
+        end
+        Array<integer> direct = keep:CopyToKeyArray()
+        i = 0
+        repeat while i < direct:GetSize()
+            AddComponents(direct:Get(i), keep)
+            i = i + 1
+        end
+
+        integer outlines = reader:GetTableOffset(reader:GLYPH_OUTLINES_TABLE)
+        integer newOutlinesSize = 0
+        i = 0
+        repeat while i < glyphCount
+            if keep:HasKey(i)
+                integer size = reader:GetGlyphLocation(i + 1) - reader:GetGlyphLocation(i)
+                if size > 0
+                    newOutlinesSize = newOutlinesSize + size + Padding(size)
+                end
+            end
+            i = i + 1
+        end
+        ByteArray newOutlines
+        newOutlines:SetSize(newOutlinesSize)
+        ByteArray newLocations
+        newLocations:SetSize((glyphCount + 1) * LONG_LOCATION_SIZE)
+        integer written = 0
+        i = 0
+        repeat while i < glyphCount
+            newLocations:SetBigEndian32(i * LONG_LOCATION_SIZE, written)
+            if keep:HasKey(i)
+                integer start = reader:GetGlyphLocation(i)
+                integer size = reader:GetGlyphLocation(i + 1) - start
+                if size > 0
+                    CopyInto(newOutlines, written, data, outlines + start, size)
+                    written = written + size + Padding(size)
+                end
+            end
+            i = i + 1
+        end
+        newLocations:SetBigEndian32(glyphCount * LONG_LOCATION_SIZE, written)
+
+        /*
+            The tables kept, in the order of their tags, as the table
+            directory lists them.
+        */
+        Array<text> wanted
+        wanted:Add(CONTROL_VALUES_TABLE)
+        wanted:Add(FONT_PROGRAM_TABLE)
+        wanted:Add(reader:GLYPH_OUTLINES_TABLE)
+        wanted:Add(reader:HEADER_TABLE)
+        wanted:Add(reader:HORIZONTAL_HEADER_TABLE)
+        wanted:Add(reader:HORIZONTAL_METRICS_TABLE)
+        wanted:Add(reader:GLYPH_LOCATIONS_TABLE)
+        wanted:Add(reader:MAXIMUM_PROFILE_TABLE)
+        wanted:Add(CONTROL_VALUE_PROGRAM_TABLE)
+        Array<text> kept
+        i = 0
+        repeat while i < wanted:GetSize()
+            if reader:HasTable(wanted:Get(i))
+                kept:Add(wanted:Get(i))
+            end
+            i = i + 1
+        end
+
+        integer tableCount = kept:GetSize()
+        integer total = DIRECTORY_HEADER_SIZE + tableCount * TABLE_RECORD_SIZE
+        i = 0
+        repeat while i < tableCount
+            integer length = TableLength(kept:Get(i), newOutlines, newLocations)
+            total = total + length + Padding(length)
+            i = i + 1
+        end
+        ByteArray result
+        result:SetSize(total)
+        result:SetBigEndian32(0, TRUE_TYPE_VERSION)
+        result:SetBigEndian16(DIRECTORY_TABLE_COUNT, tableCount)
+        /*
+            The directory's search hints: the largest power of two not above
+            the table count, times the record size; that power's exponent;
+            and the rest of the records' size.
+        */
+        integer power = 1
+        integer exponent = 0
+        repeat while power * 2 <= tableCount
+            power = power * 2
+            exponent = exponent + 1
+        end
+        result:SetBigEndian16(DIRECTORY_SEARCH_RANGE, power * TABLE_RECORD_SIZE)
+        result:SetBigEndian16(DIRECTORY_ENTRY_SELECTOR, exponent)
+        result:SetBigEndian16(DIRECTORY_RANGE_SHIFT, tableCount * TABLE_RECORD_SIZE - power * TABLE_RECORD_SIZE)
+
+        integer offset = DIRECTORY_HEADER_SIZE + tableCount * TABLE_RECORD_SIZE
+        i = 0
+        repeat while i < tableCount
+            text tag = kept:Get(i)
+            integer length = TableLength(tag, newOutlines, newLocations)
+            integer record = DIRECTORY_HEADER_SIZE + i * TABLE_RECORD_SIZE
+            integer c = 0
+            repeat while c < TAG_SIZE
+                result:Set(record + c, tag:GetUnicodeInteger(c))
+                c = c + 1
+            end
+            result:SetBigEndian32(record + RECORD_OFFSET, offset)
+            result:SetBigEndian32(record + RECORD_LENGTH, length)
+            if tag = reader:GLYPH_OUTLINES_TABLE
+                CopyInto(result, offset, newOutlines, 0, length)
+            elseif tag = reader:GLYPH_LOCATIONS_TABLE
+                CopyInto(result, offset, newLocations, 0, length)
+            else
+                CopyInto(result, offset, data, reader:GetTableOffset(tag), length)
+                if tag = reader:HEADER_TABLE
+                    result:SetBigEndian16(offset + HEAD_LOCATION_FORMAT, reader:LONG_LOCATIONS)
+                    result:SetBigEndian32(offset + HEAD_CHECKSUM_ADJUSTMENT, 0)
+                end
+            end
+            result:SetBigEndian32(record + RECORD_CHECKSUM, Checksum(result, offset, length))
+            offset = offset + length + Padding(length)
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+    This action adds the glyphs a composite glyph is built from to the glyphs
+    to keep, and the glyphs those are built from, and so on.
+
+    Attribute: Parameter glyph The glyph number.
+
+    Attribute: Parameter keep The glyphs to keep, which the components are
+    added to.
+    */
+    private action AddComponents(integer glyph, HashTable<integer, boolean> keep)
+        integer start = font:GetGlyphLocation(glyph)
+        integer finish = font:GetGlyphLocation(glyph + 1)
+        if finish <= start
+            return now
+        end
+        integer at = font:GetTableOffset(font:GLYPH_OUTLINES_TABLE) + start
+        if data:GetSignedBigEndian16(at) >= 0
+            return now
+        end
+        at = at + GLYPH_HEADER_SIZE
+        boolean more = true
+        repeat while more
+            integer flags = data:GetBigEndian16(at)
+            integer component = data:GetBigEndian16(at + COMPONENT_GLYPH)
+            if not keep:HasKey(component)
+                keep:Set(component, true)
+                AddComponents(component, keep)
+            end
+            at = at + COMPONENT_HEADER_SIZE
+            if bitwise:And(flags, ARGUMENTS_ARE_WORDS) not= 0
+                at = at + WORD_ARGUMENTS_SIZE
+            else
+                at = at + BYTE_ARGUMENTS_SIZE
+            end
+            if bitwise:And(flags, HAS_SCALE) not= 0
+                at = at + SCALE_SIZE
+            elseif bitwise:And(flags, HAS_X_AND_Y_SCALE) not= 0
+                at = at + X_AND_Y_SCALE_SIZE
+            elseif bitwise:And(flags, HAS_TWO_BY_TWO) not= 0
+                at = at + TWO_BY_TWO_SIZE
+            end
+            more = bitwise:And(flags, MORE_COMPONENTS) not= 0
+        end
+    end
+
+    /*
+    This action says how many zero bytes pad a table to a 4-byte boundary.
+
+    Attribute: Parameter length The table's length in bytes.
+
+    Attribute: Returns The number of padding bytes, from 0 to 3.
+    */
+    private action Padding(integer length) returns integer
+        return (TABLE_ALIGNMENT - length mod TABLE_ALIGNMENT) mod TABLE_ALIGNMENT
+    end
+
+    /*
+    This action returns a table's length in the subset: glyf and loca have
+    their new lengths, and other tables keep the length they have in the
+    font.
+
+    Attribute: Parameter tag The table's tag.
+
+    Attribute: Parameter newOutlines The subset's glyf table.
+
+    Attribute: Parameter newLocations The subset's loca table.
+
+    Attribute: Returns The length in bytes.
+    */
+    private action TableLength(text tag, ByteArray newOutlines, ByteArray newLocations) returns integer
+        if tag = font:GLYPH_OUTLINES_TABLE
+            return newOutlines:GetSize()
+        elseif tag = font:GLYPH_LOCATIONS_TABLE
+            return newLocations:GetSize()
+        end
+        return font:GetTableLength(tag)
+    end
+
+    /*
+    This action copies bytes from one byte array into another.
+
+    Attribute: Parameter target The array the bytes go into.
+
+    Attribute: Parameter at Where the copy starts in the target.
+
+    Attribute: Parameter source The array the bytes come from.
+
+    Attribute: Parameter from Where the copy starts in the source.
+
+    Attribute: Parameter length How many bytes to copy.
+    */
+    private action CopyInto(ByteArray target, integer at, ByteArray source, integer from, integer length)
+        integer i = 0
+        repeat while i < length
+            target:Set(at + i, source:Get(from + i))
+            i = i + 1
+        end
+    end
+
+    /*
+    This action returns a table's checksum: the sum of its 4-byte words,
+    kept to 32 bits (OpenType specification, "Calculating Checksums"). A
+    table whose length is not a multiple of 4 is summed as if it were
+    padded with zero bytes. The sum is added in two 16-bit halves so that it
+    is exact on every platform.
+
+    Attribute: Parameter bytes The bytes that hold the table.
+
+    Attribute: Parameter at Where the table starts.
+
+    Attribute: Parameter length The table's length in bytes.
+
+    Attribute: Returns The checksum's 32 bits, as SetBigEndian32 stores them.
+    */
+    private action Checksum(ByteArray bytes, integer at, integer length) returns integer
+        integer high = 0
+        integer low = 0
+        integer i = 0
+        repeat while i < length
+            integer first = bytes:GetUnsigned(at + i)
+            integer second = 0
+            integer third = 0
+            integer fourth = 0
+            if i + 1 < length
+                second = bytes:GetUnsigned(at + i + 1)
+            end
+            if i + 2 < length
+                third = bytes:GetUnsigned(at + i + 2)
+            end
+            if i + 3 < length
+                fourth = bytes:GetUnsigned(at + i + 3)
+            end
+            high = (high + first * BYTE_VALUES + second) mod HALF_VALUES
+            low = low + third * BYTE_VALUES + fourth
+            if low >= HALF_VALUES
+                high = (high + low / HALF_VALUES) mod HALF_VALUES
+                low = low mod HALF_VALUES
+            end
+            i = i + TABLE_ALIGNMENT
+        end
+        return bitwise:Or(bitwise:ShiftLeft(high, HALF_BITS), low)
+    end
+end

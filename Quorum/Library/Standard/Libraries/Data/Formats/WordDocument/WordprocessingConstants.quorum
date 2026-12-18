@@ -1,0 +1,1176 @@
+package Libraries.Data.Formats.WordDocument
+
+/*
+    WordprocessingConstants names the words and numbers of the Word (.docx)
+    format that more than one class in this package reads or writes, so the
+    reader, the writers and WordOrigin spell each one in one place. Words
+    only one class uses are constants of that class instead.
+
+    A .docx file is a zip archive of XML parts, packaged by the Open
+    Packaging Conventions (ECMA-376 Part 2). Its text is WordprocessingML
+    (ECMA-376 Part 1, chapter 17) and its pictures DrawingML (Part 1,
+    chapter 20). Sections cited are those of ECMA-376 Part 1 unless another
+    part is named; most cite a chapter or a subclause rather than a single
+    element.
+
+    The groups are:
+    - NAMESPACE_ and PREFIX_: the XML namespaces and the prefixes this
+      package gives them. WordDocumentReader maps every namespace to these
+      prefixes as it reads, so a name is always compared in the same form.
+    - ELEMENT_ and ATTRIBUTE_: element and attribute names, with their
+      prefix, as they are written in a part and as MarkupTreeReader reports
+      them, such as w:p. A name used both as an element and as an attribute
+      with different meanings, such as w:sz, has one constant for each.
+    - VALUE_: attribute values, such as page, the type of a page break.
+    - STYLE_: the identifiers of the styles the writer defines and the
+      reader recognizes.
+    - PART_, RELATIONSHIP_, RELATION_TYPE_ and CONTENT_TYPES_: the package:
+      part names, the words of relationship parts, the types of
+      relationships, and the words of [Content_Types].xml.
+    - MEDIA_: picture file extensions and media types.
+    - Units: the numbers that convert Word's units.
+
+    Quorum constants belong to their class, so classes reach these through
+    an instance.
+
+    Attribute: Example
+    use Libraries.Data.Formats.WordDocument.WordprocessingConstants
+
+    WordprocessingConstants word
+    output "<" + word:ELEMENT_PARAGRAPH + ">"
+    output word:PART_DOCUMENT
+*/
+class WordprocessingConstants
+    /* ----- Namespaces (ECMA-376 Parts 1 to 4) ----- */
+
+    /*
+        The namespace of WordprocessingML, the main vocabulary of a Word
+        document's parts (ECMA-376 Part 1, chapter 17), transitional form.
+    */
+    public constant text NAMESPACE_WORDPROCESSING = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+    /*
+        The namespace of relationship references inside a part, such as
+        r:id on a hyperlink or r:embed on a picture (ECMA-376 Part 1),
+        transitional form.
+    */
+    public constant text NAMESPACE_RELATIONSHIP_REFERENCES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    /*
+        The namespace of DrawingML pictures, pic:pic (ECMA-376 Part 1,
+        chapter 20.2).
+    */
+    public constant text NAMESPACE_PICTURE = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+
+    /*
+        The Dublin Core elements namespace, used for the title, author,
+        description and language in docProps/core.xml (ECMA-376 Part 2,
+        core properties; Dublin Core Metadata Initiative).
+    */
+    public constant text NAMESPACE_DUBLIN_CORE = "http://purl.org/dc/elements/1.1/"
+
+    /*
+        The namespace of VML, the older vector drawing format Word still
+        uses for some pictures (ECMA-376 Part 4, transitional migration
+        features).
+    */
+    public constant text NAMESPACE_VECTOR_MARKUP = "urn:schemas-microsoft-com:vml"
+
+    /*
+        The namespace of Office's own VML extensions, such as o:title on a
+        VML picture (ECMA-376 Part 4).
+    */
+    public constant text NAMESPACE_OFFICE_VECTOR_MARKUP = "urn:schemas-microsoft-com:office:office"
+
+    /*
+        The namespace of DrawingML's main vocabulary, such as a:blip and
+        a:graphic (ECMA-376 Part 1, chapter 20.1), transitional form.
+    */
+    public constant text NAMESPACE_DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+    /*
+        The namespace of WordprocessingML drawing placement, such as
+        wp:inline and wp:extent (ECMA-376 Part 1, chapter 20.4),
+        transitional form.
+    */
+    public constant text NAMESPACE_DRAWING_PLACEMENT = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+
+    /*
+        The namespace of Office Math, such as m:oMath (ECMA-376 Part 1,
+        chapter 22.1), transitional form.
+    */
+    public constant text NAMESPACE_MATH = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+
+    /*
+        The namespace of markup compatibility, such as mc:AlternateContent
+        (ECMA-376 Part 3).
+    */
+    public constant text NAMESPACE_MARKUP_COMPATIBILITY = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+
+    /*
+        The namespace of a relationships part's own elements, Relationships
+        and Relationship (ECMA-376 Part 2). It has no prefix.
+    */
+    public constant text NAMESPACE_PACKAGE_RELATIONSHIPS = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+    /*
+        The namespace of the core properties part, docProps/core.xml, whose
+        root is cp:coreProperties (ECMA-376 Part 2).
+    */
+    public constant text NAMESPACE_CORE_PROPERTIES = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+
+    /* ----- Namespace prefixes ----- */
+
+    /*
+        The prefix of WordprocessingML names, as in w:p.
+    */
+    public constant text PREFIX_WORDPROCESSING = "w"
+
+    /*
+        The prefix of relationship references, as in r:id.
+    */
+    public constant text PREFIX_RELATIONSHIP_REFERENCES = "r"
+
+    /*
+        The prefix of DrawingML's main vocabulary, as in a:blip.
+    */
+    public constant text PREFIX_DRAWING = "a"
+
+    /*
+        The prefix of DrawingML pictures, as in pic:pic.
+    */
+    public constant text PREFIX_PICTURE = "pic"
+
+    /*
+        The prefix of WordprocessingML drawing placement, as in wp:inline
+        (ECMA-376 Part 1, chapter 20.4).
+    */
+    public constant text PREFIX_DRAWING_PLACEMENT = "wp"
+
+    /*
+        The prefix of Office Math, as in m:oMath (ECMA-376 Part 1,
+        chapter 22.1).
+    */
+    public constant text PREFIX_MATH = "m"
+
+    /*
+        The prefix of markup compatibility, as in mc:AlternateContent
+        (ECMA-376 Part 3).
+    */
+    public constant text PREFIX_MARKUP_COMPATIBILITY = "mc"
+
+    /*
+        The prefix of VML, as in v:shape.
+    */
+    public constant text PREFIX_VECTOR_MARKUP = "v"
+
+    /*
+        The prefix of Office's VML extensions, as in o:title.
+    */
+    public constant text PREFIX_OFFICE_VECTOR_MARKUP = "o"
+
+    /*
+        The prefix of the core properties part's own elements, as in
+        cp:coreProperties.
+    */
+    public constant text PREFIX_CORE_PROPERTIES = "cp"
+
+    /*
+        The prefix of the Dublin Core elements, as in dc:title.
+    */
+    public constant text PREFIX_DUBLIN_CORE = "dc"
+
+    /* ----- Document structure (ECMA-376 Part 1, 17.2) ----- */
+
+    /*
+        The document's body, holding its paragraphs and tables
+        (ECMA-376 Part 1, 17.2.2).
+    */
+    public constant text ELEMENT_BODY = "w:body"
+
+    /*
+        The page size, margins and other settings of a section, the last
+        child of the body (ECMA-376 Part 1, 17.6).
+    */
+    public constant text ELEMENT_SECTION_PROPERTIES = "w:sectPr"
+
+    /* ----- Paragraphs and runs (ECMA-376 Part 1, 17.3) ----- */
+
+    /*
+        A paragraph (ECMA-376 Part 1, 17.3.1.22).
+    */
+    public constant text ELEMENT_PARAGRAPH = "w:p"
+
+    /*
+        A paragraph's properties, its first child (ECMA-376 Part 1, 17.3.1).
+    */
+    public constant text ELEMENT_PARAGRAPH_PROPERTIES = "w:pPr"
+
+    /*
+        The style a paragraph uses, by identifier in w:val (ECMA-376 Part 1,
+        17.3.1).
+    */
+    public constant text ELEMENT_PARAGRAPH_STYLE = "w:pStyle"
+
+    /*
+        A paragraph's alignment, justification, in w:val (ECMA-376 Part 1,
+        17.3.1).
+    */
+    public constant text ELEMENT_JUSTIFICATION = "w:jc"
+
+    /*
+        A paragraph's indentation, with w:left and other attributes, in
+        twips (ECMA-376 Part 1, 17.3.1).
+    */
+    public constant text ELEMENT_INDENTATION = "w:ind"
+
+    /*
+        The space before and after a paragraph and between its lines, in
+        twips (ECMA-376 Part 1, 17.3.1).
+    */
+    public constant text ELEMENT_SPACING = "w:spacing"
+
+    /*
+        A paragraph's borders, such as the bottom border of a divider
+        (ECMA-376 Part 1, 17.3.1).
+    */
+    public constant text ELEMENT_PARAGRAPH_BORDERS = "w:pBdr"
+
+    /*
+        The top border of a paragraph or table, inside w:pBdr or
+        w:tblBorders.
+    */
+    public constant text ELEMENT_TOP_BORDER = "w:top"
+
+    /*
+        The bottom border of a paragraph or table, inside w:pBdr or
+        w:tblBorders.
+    */
+    public constant text ELEMENT_BOTTOM_BORDER = "w:bottom"
+
+    /*
+        A run: a piece of a paragraph's text with one set of character
+        properties (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ELEMENT_RUN = "w:r"
+
+    /*
+        A run's properties, its first child, or a style's character
+        properties (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ELEMENT_RUN_PROPERTIES = "w:rPr"
+
+    /*
+        The character style a run uses, by identifier in w:val
+        (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ELEMENT_RUN_STYLE = "w:rStyle"
+
+    /*
+        A run's fonts, with w:ascii and w:hAnsi naming the font for each
+        range of characters (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ELEMENT_RUN_FONTS = "w:rFonts"
+
+    /*
+        Bold (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ELEMENT_BOLD = "w:b"
+
+    /*
+        Italic (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ELEMENT_ITALIC = "w:i"
+
+    /*
+        Underline, its kind in w:val (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ELEMENT_UNDERLINE = "w:u"
+
+    /*
+        A single line through the text (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ELEMENT_STRIKETHROUGH = "w:strike"
+
+    /*
+        Small capitals: a run's lowercase letters drawn as smaller capitals
+        (ECMA-376 Part 1, 17.3.2.33).
+    */
+    public constant text ELEMENT_SMALL_CAPS = "w:smallCaps"
+
+    /*
+        A run's font size in half points, in w:val (ECMA-376 Part 1,
+        17.3.2). The same name as an attribute is a border's width: see
+        ATTRIBUTE_BORDER_WIDTH.
+    */
+    public constant text ELEMENT_FONT_SIZE = "w:sz"
+
+    /*
+        A run's font size for complex scripts, in half points
+        (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ELEMENT_COMPLEX_SCRIPT_FONT_SIZE = "w:szCs"
+
+    /*
+        A run's text color, as six hexadecimal digits or auto, in w:val
+        (ECMA-376 Part 1, 17.3.2). The same name as an attribute is a
+        border's or shading's color: see ATTRIBUTE_COLOR.
+    */
+    public constant text ELEMENT_COLOR = "w:color"
+
+    /*
+        A run's highlight, a named color in w:val (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ELEMENT_HIGHLIGHT = "w:highlight"
+
+    /*
+        Shading behind a run or paragraph, its color in w:fill
+        (ECMA-376 Part 1, 17.3).
+    */
+    public constant text ELEMENT_SHADING = "w:shd"
+
+    /*
+        Superscript or subscript, in w:val (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ELEMENT_VERTICAL_ALIGNMENT = "w:vertAlign"
+
+    /*
+        A run's language, such as en-US in w:val (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ELEMENT_LANGUAGE = "w:lang"
+
+    /*
+        A run's text (ECMA-376 Part 1, 17.3.3).
+    */
+    public constant text ELEMENT_TEXT = "w:t"
+
+    /*
+        A break in a run: a line break, or a page or column break by its
+        w:type (ECMA-376 Part 1, 17.3.3).
+    */
+    public constant text ELEMENT_BREAK = "w:br"
+
+    /*
+        A tab character in a run (ECMA-376 Part 1, 17.3.3).
+    */
+    public constant text ELEMENT_TAB = "w:tab"
+
+    /*
+        A hyperlink around runs, its address through r:id or a bookmark in
+        w:anchor (ECMA-376 Part 1, 17.16).
+    */
+    public constant text ELEMENT_HYPERLINK = "w:hyperlink"
+
+    /*
+        A picture or other drawing in a run (ECMA-376 Part 1, 17.3.3).
+    */
+    public constant text ELEMENT_DRAWING = "w:drawing"
+
+    /* ----- Bookmarks (ECMA-376 Part 1, 17.13.6) ----- */
+
+    /*
+        The start of a bookmark, named in w:name, a place links can go to
+        (ECMA-376 Part 1, 17.13.6).
+    */
+    public constant text ELEMENT_BOOKMARK_START = "w:bookmarkStart"
+
+    /* ----- Footnotes and endnotes (ECMA-376 Part 1, 17.11) ----- */
+
+    /*
+        A footnote in footnotes.xml, numbered by w:id (ECMA-376 Part 1,
+        17.11). In settings.xml, it names the separator footnotes.
+    */
+    public constant text ELEMENT_FOOTNOTE = "w:footnote"
+
+    /*
+        A footnote's mark in the text, the footnote's w:id (ECMA-376 Part 1,
+        17.11).
+    */
+    public constant text ELEMENT_FOOTNOTE_REFERENCE = "w:footnoteReference"
+
+    /*
+        An endnote's mark in the text, the endnote's w:id (ECMA-376 Part 1,
+        17.11).
+    */
+    public constant text ELEMENT_ENDNOTE_REFERENCE = "w:endnoteReference"
+
+    /*
+        The w:id of the separator footnote, the line between the text and
+        the footnotes, which Word expects in footnotes.xml (ECMA-376 Part 1,
+        17.11).
+    */
+    public constant text FOOTNOTE_SEPARATOR_IDENTIFIER = "-1"
+
+    /*
+        The w:id of the continuation separator footnote, the line shown
+        when a footnote continues onto the next page (ECMA-376 Part 1,
+        17.11).
+    */
+    public constant text FOOTNOTE_CONTINUATION_IDENTIFIER = "0"
+
+    /* ----- Tables (ECMA-376 Part 1, 17.4) ----- */
+
+    /*
+        A table (ECMA-376 Part 1, 17.4).
+    */
+    public constant text ELEMENT_TABLE = "w:tbl"
+
+    /*
+        A table's properties (ECMA-376 Part 1, 17.4).
+    */
+    public constant text ELEMENT_TABLE_PROPERTIES = "w:tblPr"
+
+    /*
+        A table's caption, its accessible name, in w:val (ECMA-376 Part 1,
+        17.4, a later addition from Word 2010).
+    */
+    public constant text ELEMENT_TABLE_CAPTION = "w:tblCaption"
+
+    /*
+        A table row (ECMA-376 Part 1, 17.4).
+    */
+    public constant text ELEMENT_TABLE_ROW = "w:tr"
+
+    /*
+        A table row's properties (ECMA-376 Part 1, 17.4).
+    */
+    public constant text ELEMENT_TABLE_ROW_PROPERTIES = "w:trPr"
+
+    /*
+        Marks a row as a header row, repeated at the top of each page
+        (ECMA-376 Part 1, 17.4).
+    */
+    public constant text ELEMENT_TABLE_HEADER = "w:tblHeader"
+
+    /*
+        A table cell (ECMA-376 Part 1, 17.4).
+    */
+    public constant text ELEMENT_TABLE_CELL = "w:tc"
+
+    /*
+        A table cell's properties (ECMA-376 Part 1, 17.4).
+    */
+    public constant text ELEMENT_TABLE_CELL_PROPERTIES = "w:tcPr"
+
+    /*
+        How many grid columns a cell spans, in w:val (ECMA-376 Part 1, 17.4).
+    */
+    public constant text ELEMENT_GRID_SPAN = "w:gridSpan"
+
+    /*
+        Merges a cell with the one above: restart starts a merged group,
+        and no value continues it (ECMA-376 Part 1, 17.4).
+    */
+    public constant text ELEMENT_VERTICAL_MERGE = "w:vMerge"
+
+    /* ----- Styles (ECMA-376 Part 1, 17.7) ----- */
+
+    /*
+        The root of styles.xml (ECMA-376 Part 1, 17.7).
+    */
+    public constant text ELEMENT_STYLES = "w:styles"
+
+    /*
+        One style, by w:styleId, of a w:type such as paragraph
+        (ECMA-376 Part 1, 17.7.4.17).
+    */
+    public constant text ELEMENT_STYLE = "w:style"
+
+    /*
+        A style's name as Word shows it, in w:val (ECMA-376 Part 1, 17.7).
+        The same name as an attribute is a bookmark's name: see
+        ATTRIBUTE_NAME.
+    */
+    public constant text ELEMENT_STYLE_NAME = "w:name"
+
+    /*
+        The style a style is based on, by identifier in w:val
+        (ECMA-376 Part 1, 17.7).
+    */
+    public constant text ELEMENT_BASED_ON = "w:basedOn"
+
+    /*
+        The document's default paragraph and run properties
+        (ECMA-376 Part 1, 17.7).
+    */
+    public constant text ELEMENT_DOCUMENT_DEFAULTS = "w:docDefaults"
+
+    /*
+        The default run properties, inside w:docDefaults (ECMA-376 Part 1,
+        17.7).
+    */
+    public constant text ELEMENT_RUN_PROPERTIES_DEFAULT = "w:rPrDefault"
+
+    /* ----- Numbering (ECMA-376 Part 1, 17.9) ----- */
+
+    /*
+        A paragraph's list membership, holding w:ilvl and w:numId
+        (ECMA-376 Part 1, 17.9).
+    */
+    public constant text ELEMENT_NUMBERING_PROPERTIES = "w:numPr"
+
+    /*
+        A list paragraph's level, 0 to 8, in w:val (ECMA-376 Part 1, 17.9).
+        As an attribute of w:lvl and w:lvlOverride it numbers the level
+        being defined.
+    */
+    public constant text ELEMENT_LIST_LEVEL = "w:ilvl"
+
+    /*
+        Which numbering instance a list paragraph uses, in w:val; as an
+        attribute of w:num, that instance's number (ECMA-376 Part 1, 17.9).
+    */
+    public constant text ELEMENT_NUMBERING_IDENTIFIER = "w:numId"
+
+    /*
+        An abstract numbering definition: how each level of a kind of list
+        looks (ECMA-376 Part 1, 17.9).
+    */
+    public constant text ELEMENT_ABSTRACT_NUMBERING = "w:abstractNum"
+
+    /*
+        The abstract numbering a numbering instance uses, in w:val; as an
+        attribute of w:abstractNum, its number (ECMA-376 Part 1, 17.9).
+    */
+    public constant text ELEMENT_ABSTRACT_NUMBERING_IDENTIFIER = "w:abstractNumId"
+
+    /*
+        A numbering instance, which lists use by w:numId (ECMA-376 Part 1,
+        17.9).
+    */
+    public constant text ELEMENT_NUMBERING_INSTANCE = "w:num"
+
+    /*
+        One level of an abstract numbering definition (ECMA-376 Part 1,
+        17.9).
+    */
+    public constant text ELEMENT_LEVEL = "w:lvl"
+
+    /*
+        A level's starting number, in w:val (ECMA-376 Part 1, 17.9).
+    */
+    public constant text ELEMENT_START = "w:start"
+
+    /*
+        A level's number format, such as bullet or decimal, in w:val
+        (ECMA-376 Part 1, 17.9).
+    */
+    public constant text ELEMENT_NUMBER_FORMAT = "w:numFmt"
+
+    /*
+        Changes a level of an abstract numbering for one numbering instance
+        (ECMA-376 Part 1, 17.9).
+    */
+    public constant text ELEMENT_LEVEL_OVERRIDE = "w:lvlOverride"
+
+    /*
+        A level override's starting number, in w:val (ECMA-376 Part 1, 17.9).
+    */
+    public constant text ELEMENT_START_OVERRIDE = "w:startOverride"
+
+    /* ----- Drawings (ECMA-376 Part 1, chapter 20) ----- */
+
+    /*
+        A picture placed in the line of text (ECMA-376 Part 1, 20.4).
+    */
+    public constant text ELEMENT_INLINE = "wp:inline"
+
+    /*
+        A drawing's size in English Metric Units, in cx and cy
+        (ECMA-376 Part 1, 20.4).
+    */
+    public constant text ELEMENT_EXTENT = "wp:extent"
+
+    /*
+        A drawing's non-visual properties: its id, name, title and
+        description, the picture's alternative text (ECMA-376 Part 1, 20.4).
+    */
+    public constant text ELEMENT_DRAWING_PROPERTIES = "wp:docPr"
+
+    /*
+        A picture's image data, the image part in r:embed (ECMA-376 Part 1,
+        20.1).
+    */
+    public constant text ELEMENT_BLIP = "a:blip"
+
+    /*
+        A drawing's id on wp:docPr, a number unique in the document
+        (ECMA-376 Part 1, 20.4). It has no prefix.
+    */
+    public constant text ATTRIBUTE_DRAWING_IDENTIFIER = "id"
+
+    /*
+        A drawing's width, in English Metric Units, on wp:extent and a:ext
+        (ECMA-376 Part 1, chapter 20).
+    */
+    public constant text ATTRIBUTE_EXTENT_WIDTH = "cx"
+
+    /*
+        A drawing's height, in English Metric Units, on wp:extent and a:ext
+        (ECMA-376 Part 1, chapter 20).
+    */
+    public constant text ATTRIBUTE_EXTENT_HEIGHT = "cy"
+
+    /* ----- Core properties (ECMA-376 Part 2; Dublin Core) ----- */
+
+    /*
+        The document's title, in docProps/core.xml.
+    */
+    public constant text ELEMENT_CORE_TITLE = "dc:title"
+
+    /*
+        The document's author, in docProps/core.xml.
+    */
+    public constant text ELEMENT_CORE_CREATOR = "dc:creator"
+
+    /*
+        The document's description, in docProps/core.xml.
+    */
+    public constant text ELEMENT_CORE_DESCRIPTION = "dc:description"
+
+    /*
+        The document's language, such as en-US, in docProps/core.xml.
+    */
+    public constant text ELEMENT_CORE_LANGUAGE = "dc:language"
+
+    /* ----- Attributes ----- */
+
+    /*
+        The value of most WordprocessingML properties, such as a style's
+        identifier or a font size (ECMA-376 Part 1, 17.3).
+    */
+    public constant text ATTRIBUTE_VALUE = "w:val"
+
+    /*
+        An identifier: a footnote's number, a bookmark's or a comment's
+        (ECMA-376 Part 1, 17.11 and 17.13).
+    */
+    public constant text ATTRIBUTE_IDENTIFIER = "w:id"
+
+    /*
+        A kind: a break's (page or column), a style's (paragraph, character
+        or table), or a footnote's (separator) (ECMA-376 Part 1).
+    */
+    public constant text ATTRIBUTE_TYPE = "w:type"
+
+    /*
+        A bookmark's name, which links go to (ECMA-376 Part 1, 17.13.6). The
+        same name as an element is a style's name: see ELEMENT_STYLE_NAME.
+    */
+    public constant text ATTRIBUTE_NAME = "w:name"
+
+    /*
+        A style's identifier, which paragraphs and runs use to name it
+        (ECMA-376 Part 1, 17.7).
+    */
+    public constant text ATTRIBUTE_STYLE_IDENTIFIER = "w:styleId"
+
+    /*
+        Marks a style as the default for its type, with 1 or true
+        (ECMA-376 Part 1, 17.7).
+    */
+    public constant text ATTRIBUTE_DEFAULT = "w:default"
+
+    /*
+        The font for ASCII characters, on w:rFonts (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ATTRIBUTE_ASCII_FONT = "w:ascii"
+
+    /*
+        The font for other characters with no special rules, such as most
+        Latin letters with marks, on w:rFonts (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant text ATTRIBUTE_HIGH_ANSI_FONT = "w:hAnsi"
+
+    /*
+        A border's width in eighths of a point (ECMA-376 Part 1, 17.3).
+        The same name as an element is a run's font size: see
+        ELEMENT_FONT_SIZE.
+    */
+    public constant text ATTRIBUTE_BORDER_WIDTH = "w:sz"
+
+    /*
+        A border's or shading's color, as six hexadecimal digits or auto
+        (ECMA-376 Part 1, 17.3). The same name as an element is
+        a run's text color: see ELEMENT_COLOR.
+    */
+    public constant text ATTRIBUTE_COLOR = "w:color"
+
+    /*
+        The space between a border and the text, in points
+        (ECMA-376 Part 1, 17.3).
+    */
+    public constant text ATTRIBUTE_BORDER_SPACE = "w:space"
+
+    /*
+        Shading's fill color, as six hexadecimal digits or auto
+        (ECMA-376 Part 1, 17.3).
+    */
+    public constant text ATTRIBUTE_FILL = "w:fill"
+
+    /*
+        The space after a paragraph, in twips, on w:spacing
+        (ECMA-376 Part 1, 17.3.1).
+    */
+    public constant text ATTRIBUTE_SPACE_AFTER = "w:after"
+
+    /*
+        The space before a paragraph, in twips, on w:spacing
+        (ECMA-376 Part 1, 17.3.1.33).
+    */
+    public constant text ATTRIBUTE_SPACE_BEFORE = "w:before"
+
+    /*
+        The height of a paragraph's lines on w:spacing, and how it is
+        measured: with lineRule auto, in 240ths of a line
+        (ECMA-376 Part 1, 17.3.1.33).
+    */
+    public constant text ATTRIBUTE_LINE = "w:line"
+    public constant text ATTRIBUTE_LINE_RULE = "w:lineRule"
+
+    /*
+        How far a paragraph's first line is indented past its others, in
+        twips, on w:ind (ECMA-376 Part 1, 17.3.1.12).
+    */
+    public constant text ATTRIBUTE_FIRST_LINE = "w:firstLine"
+
+    /*
+        The left indentation or margin, in twips, on w:ind or w:pgMar
+        (ECMA-376 Part 1, 17.3.1 and 17.6).
+    */
+    public constant text ATTRIBUTE_LEFT = "w:left"
+
+    /*
+        The top margin, in twips, on w:pgMar (ECMA-376 Part 1, 17.6). As an
+        element, see ELEMENT_TOP_BORDER.
+    */
+    public constant text ATTRIBUTE_TOP = "w:top"
+
+    /*
+        The bottom margin, in twips, on w:pgMar (ECMA-376 Part 1, 17.6). As
+        an element, see ELEMENT_BOTTOM_BORDER.
+    */
+    public constant text ATTRIBUTE_BOTTOM = "w:bottom"
+
+    /*
+        A width, in twips: a page's on w:pgSz, a grid column's or a table's
+        (ECMA-376 Part 1, 17.4 and 17.6).
+    */
+    public constant text ATTRIBUTE_WIDTH = "w:w"
+
+    /*
+        A hyperlink's place in the same document, a bookmark's name
+        (ECMA-376 Part 1, 17.16).
+    */
+    public constant text ATTRIBUTE_ANCHOR = "w:anchor"
+
+    /*
+        A hyperlink's tooltip text (ECMA-376 Part 1, 17.16).
+    */
+    public constant text ATTRIBUTE_TOOLTIP = "w:tooltip"
+
+    /*
+        Starts the place a link goes to within the document: a hyperlink's
+        w:anchor is a bookmark name, and the document's link address is #
+        followed by it, as in a web address's fragment (RFC 3986, 3.5).
+    */
+    public constant text LINK_ANCHOR_START = "#"
+
+    /*
+        A reference to a relationship of the part, by its Id, such as a
+        hyperlink's address (ECMA-376 Part 1).
+    */
+    public constant text ATTRIBUTE_RELATIONSHIP = "r:id"
+
+    /*
+        A picture's image part, by relationship Id (ECMA-376 Part 1, 20.1).
+    */
+    public constant text ATTRIBUTE_EMBED = "r:embed"
+
+    /*
+        Keeps the spaces at the start and end of a w:t's text, with the value
+        preserve (XML 1.0, 2.10).
+    */
+    public constant text ATTRIBUTE_SPACE = "xml:space"
+
+    /*
+        A drawing's description, its alternative text, on wp:docPr
+        (ECMA-376 Part 1, 20.4).
+    */
+    public constant text ATTRIBUTE_DESCRIPTION = "descr"
+
+    /*
+        A drawing's title, on wp:docPr (ECMA-376 Part 1, 20.4, a later
+        addition).
+    */
+    public constant text ATTRIBUTE_TITLE = "title"
+
+    /* ----- Attribute values ----- */
+
+    /*
+        The w:type of a page break, on w:br (ECMA-376 Part 1, 17.18).
+    */
+    public constant text VALUE_PAGE = "page"
+
+    /*
+        A single line, as a border or underline (ECMA-376 Part 1, 17.18).
+    */
+    public constant text VALUE_SINGLE = "single"
+
+    /*
+        The automatic color, chosen by Word for contrast
+        (ECMA-376 Part 1, 17.18).
+    */
+    public constant text VALUE_AUTOMATIC = "auto"
+
+    /*
+        The xml:space value that keeps spaces (XML 1.0, 2.10).
+    */
+    public constant text VALUE_PRESERVE = "preserve"
+
+    /*
+        Left alignment, in w:jc (ECMA-376 Part 1, 17.18). Strict files write
+        start instead.
+    */
+    public constant text VALUE_LEFT = "left"
+
+    /*
+        Centered alignment, in w:jc (ECMA-376 Part 1, 17.18).
+    */
+    public constant text VALUE_CENTER = "center"
+
+    /*
+        Right alignment, in w:jc (ECMA-376 Part 1, 17.18). Strict files
+        write end instead.
+    */
+    public constant text VALUE_RIGHT = "right"
+
+    /*
+        Justified alignment, both edges straight, in w:jc
+        (ECMA-376 Part 1, 17.18).
+    */
+    public constant text VALUE_JUSTIFIED = "both"
+
+    /*
+        Starts a group of merged cells, in w:vMerge (ECMA-376 Part 1, 17.18).
+    */
+    public constant text VALUE_RESTART = "restart"
+
+    /*
+        Raised text, in w:vertAlign (ECMA-376 Part 1, 17.18).
+    */
+    public constant text VALUE_SUPERSCRIPT = "superscript"
+
+    /*
+        Lowered text, in w:vertAlign (ECMA-376 Part 1, 17.18).
+    */
+    public constant text VALUE_SUBSCRIPT = "subscript"
+
+    /*
+        The number format of a bulleted list level, in w:numFmt
+        (ECMA-376 Part 1, 17.18).
+    */
+    public constant text VALUE_BULLET = "bullet"
+
+    /*
+        The w:type of a paragraph style (ECMA-376 Part 1, 17.18).
+    */
+    public constant text VALUE_PARAGRAPH = "paragraph"
+
+    /*
+        The highlight color the writer uses for highlighted text and the
+        reader takes as plain highlighting, in w:highlight
+        (ECMA-376 Part 1, 17.18).
+    */
+    public constant text VALUE_YELLOW = "yellow"
+
+    /* ----- Style identifiers ----- */
+
+    /*
+        The start of the heading styles' identifiers, followed by the level:
+        Heading1 to Heading9, as Word names its built-in heading styles.
+    */
+    public constant text STYLE_HEADING = "Heading"
+
+    /*
+        Word's built-in style for block quotations.
+    */
+    public constant text STYLE_QUOTE = "Quote"
+
+    /*
+        The paragraph style the writer gives code blocks.
+    */
+    public constant text STYLE_SOURCE_CODE = "SourceCode"
+
+    /*
+        Word's built-in style for list paragraphs.
+    */
+    public constant text STYLE_LIST_PARAGRAPH = "ListParagraph"
+
+    /*
+        Word's built-in paragraph style for a footnote's text.
+    */
+    public constant text STYLE_FOOTNOTE_TEXT = "FootnoteText"
+
+    /*
+        Word's built-in character style for a footnote's mark.
+    */
+    public constant text STYLE_FOOTNOTE_REFERENCE = "FootnoteReference"
+
+    /*
+        Word's built-in character style for hyperlinks.
+    */
+    public constant text STYLE_HYPERLINK = "Hyperlink"
+
+    /*
+        The character style the writer gives code in a line of text, the
+        name Pandoc's Word writer also uses.
+    */
+    public constant text STYLE_VERBATIM_CHARACTER = "VerbatimChar"
+
+    /*
+        Word's built-in table style with a border around every cell.
+    */
+    public constant text STYLE_TABLE_GRID = "TableGrid"
+
+    /* ----- Parts (ECMA-376 Part 1, 11.3; Part 2) ----- */
+
+    /*
+        The main document part (ECMA-376 Part 1, 11.3).
+    */
+    public constant text PART_DOCUMENT = "word/document.xml"
+
+    /*
+        The styles part (ECMA-376 Part 1, 11.3).
+    */
+    public constant text PART_STYLES = "word/styles.xml"
+
+    /*
+        The numbering part, the definitions of lists (ECMA-376 Part 1,
+        11.3).
+    */
+    public constant text PART_NUMBERING = "word/numbering.xml"
+
+    /*
+        The footnotes part (ECMA-376 Part 1, 11.3).
+    */
+    public constant text PART_FOOTNOTES = "word/footnotes.xml"
+
+    /*
+        The document settings part (ECMA-376 Part 1, 11.3).
+    */
+    public constant text PART_SETTINGS = "word/settings.xml"
+
+    /*
+        The core properties part: title, author, description and language
+        (ECMA-376 Part 2, core properties).
+    */
+    public constant text PART_CORE_PROPERTIES = "docProps/core.xml"
+
+    /*
+        The part that gives each part's content type (ECMA-376 Part 2).
+    */
+    public constant text PART_CONTENT_TYPES = "[Content_Types].xml"
+
+    /*
+        The folder of the main document part and the parts it leads to,
+        such as word/styles.xml. Relationship targets of the package's
+        main part are relative to it.
+    */
+    public constant text PART_MAIN_FOLDER = "word/"
+
+    /*
+        The extension of a relationships part, as in _rels/.rels
+        (ECMA-376 Part 2).
+    */
+    public constant text RELATIONSHIPS_EXTENSION = ".rels"
+
+    /*
+        The separator of the folders in a part's name (ECMA-376 Part 2).
+    */
+    public constant text PART_SEPARATOR = "/"
+
+    /* ----- Relationship parts (ECMA-376 Part 2) ----- */
+
+    /*
+        One relationship in a relationships part (ECMA-376 Part 2).
+    */
+    public constant text RELATIONSHIP_ELEMENT = "Relationship"
+
+    /*
+        A relationship's identifier, which r:id and r:embed name
+        (ECMA-376 Part 2).
+    */
+    public constant text RELATIONSHIP_IDENTIFIER = "Id"
+
+    /*
+        A relationship's type, an address ending in a word such as styles
+        (ECMA-376 Part 2).
+    */
+    public constant text RELATIONSHIP_TYPE = "Type"
+
+    /*
+        What a relationship points to: a part's name relative to the source
+        part's folder, or an address (ECMA-376 Part 2).
+    */
+    public constant text RELATIONSHIP_TARGET = "Target"
+
+    /*
+        Says whether a relationship's target is outside the package
+        (ECMA-376 Part 2).
+    */
+    public constant text RELATIONSHIP_TARGET_MODE = "TargetMode"
+
+    /*
+        The TargetMode of a target outside the package, such as a web
+        address (ECMA-376 Part 2).
+    */
+    public constant text RELATIONSHIP_EXTERNAL = "External"
+
+    /* ----- Relationship types (ECMA-376 Part 1, 11.3) ----- */
+
+    /*
+        The end of the styles part's relationship type, after the slash.
+    */
+    public constant text RELATION_TYPE_STYLES = "styles"
+
+    /*
+        The end of the numbering part's relationship type.
+    */
+    public constant text RELATION_TYPE_NUMBERING = "numbering"
+
+    /*
+        The end of the footnotes part's relationship type.
+    */
+    public constant text RELATION_TYPE_FOOTNOTES = "footnotes"
+
+    /*
+        The end of the endnotes part's relationship type.
+    */
+    public constant text RELATION_TYPE_ENDNOTES = "endnotes"
+
+    /*
+        The end of the relationship type of a hyperlink's address
+        (ECMA-376 Part 1).
+    */
+    public constant text RELATION_TYPE_HYPERLINK = "hyperlink"
+
+    /*
+        The end of an image part's relationship type (ECMA-376 Part 1).
+    */
+    public constant text RELATION_TYPE_IMAGE = "image"
+
+    /*
+        The last word of the type of the relationship to the settings part.
+    */
+    public constant text RELATION_TYPE_SETTINGS = "settings"
+
+    /*
+        The last word of the type of the package's relationship to its main
+        part, word/document.xml (ECMA-376 Part 1, 11.3).
+    */
+    public constant text RELATION_TYPE_OFFICE_DOCUMENT = "officeDocument"
+
+    /*
+        The last word of the type of the package's relationship to the core
+        properties part, docProps/core.xml (ECMA-376 Part 2).
+    */
+    public constant text RELATION_TYPE_CORE_PROPERTIES = "core-properties"
+
+    /* ----- [Content_Types].xml (ECMA-376 Part 2) ----- */
+
+    /*
+        The content type attribute of a Default or Override entry.
+    */
+    public constant text CONTENT_TYPES_CONTENT_TYPE = "ContentType"
+
+    /*
+        The file extension a Default entry gives a content type to.
+    */
+    public constant text CONTENT_TYPES_EXTENSION = "Extension"
+
+    /*
+        The part name an Override entry gives a content type to.
+    */
+    public constant text CONTENT_TYPES_PART_NAME = "PartName"
+
+    /*
+        An entry giving one part its content type.
+    */
+    public constant text CONTENT_TYPES_OVERRIDE = "Override"
+
+    /*
+        An element of [Content_Types].xml giving the content type of every
+        part whose name ends in an Extension (ECMA-376 Part 2).
+    */
+    public constant text CONTENT_TYPES_DEFAULT = "Default"
+
+    /*
+        The end tag of the content types part's root element, Types.
+    */
+    public constant text CONTENT_TYPES_END = "</Types>"
+
+    /* ----- Pictures ----- */
+
+    /*
+        The file extension of PNG pictures.
+    */
+    public constant text MEDIA_PNG_EXTENSION = "png"
+
+    /*
+        The file extension the writer gives JPEG pictures.
+    */
+    public constant text MEDIA_JPEG_EXTENSION = "jpeg"
+
+    /*
+        The file extension of GIF pictures.
+    */
+    public constant text MEDIA_GIF_EXTENSION = "gif"
+
+    /*
+        The other usual file name extension of a JPEG picture.
+    */
+    public constant text MEDIA_JPG_EXTENSION = "jpg"
+
+    /*
+        The media type of PNG pictures (RFC 2083).
+    */
+    public constant text MEDIA_PNG_TYPE = "image/png"
+
+    /*
+        The media type of JPEG pictures (RFC 2046).
+    */
+    public constant text MEDIA_JPEG_TYPE = "image/jpeg"
+
+    /*
+        The media type of GIF pictures (RFC 2046).
+    */
+    public constant text MEDIA_GIF_TYPE = "image/gif"
+
+    /* ----- Units ----- */
+
+    /*
+        English Metric Units per pixel: DrawingML measures in EMUs, 914400
+        to the inch (ECMA-376 Part 1, 20.1), and a pixel is a 96th of
+        an inch, so 9525.
+    */
+    public constant integer EMUS_PER_PIXEL = 9525
+
+    /*
+        Half points per point: Word's font sizes are in half points
+        (ECMA-376 Part 1, 17.3.2).
+    */
+    public constant integer HALF_POINTS_PER_POINT = 2
+
+    /*
+        Twips per point: most of Word's lengths are in twentieths of a point
+        (ECMA-376 Part 1, 17.18.105).
+    */
+    public constant integer TWIPS_PER_POINT = 20
+
+    /*
+        A single line in w:spacing's w:line with lineRule auto, which counts
+        240ths of a line (ECMA-376 Part 1, 17.3.1.33).
+    */
+    public constant integer LINE_PARTS = 240
+end

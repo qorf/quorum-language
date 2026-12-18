@@ -1,0 +1,985 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.ByteArray
+use Libraries.Compute.BitwiseOperations
+use Libraries.Compute.Random
+use Libraries.Data.Compression.ZipArchiveReader
+use Libraries.Data.Compression.ZipArchiveWriter
+use Libraries.Data.Formats.HexadecimalDigits
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferField
+use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+/*
+    PagesPackage holds the files of a Pages document while they are being
+    changed: the zip's entries, and every .iwa file read into its objects
+    with PagesArchiveFile. PagesDocumentWriter reads its template into
+    one, changes the body text and adds styles and links, and then writes
+    the package as a new file.
+
+    Everything that isn't changed is written again as it was, byte for
+    byte: pictures, previews, the files in Metadata, and every object no
+    change touched. Files added with AddDataFile, such as new pictures,
+    go in the Data folder, each listed in the package metadata with its
+    SHA-1 digest and the objects that use it. A changed .iwa file is written again from its objects.
+    The one change in Metadata is the document's UUID: each file written
+    gets a new one, so that Pages doesn't take two files made from the
+    same template for the same document.
+
+    Pages keeps a list of its objects in TSP.PackageMetadata (object 2,
+    in Index/Metadata.iwa): the largest identifier given out so far, and
+    for each .iwa file, its component, a UUID for objects such as styles,
+    and the objects of other components that its objects point at. New
+    objects are given identifiers above that largest one, and
+    RegisterUniqueIdentifier and RegisterExternalReference add them to
+    those lists, as python-pages (MIT license, metadata.py and REPORT.md)
+    does. The entries are written when GetBytes is called.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Formats.Pages.PagesPackage
+    use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+    PagesDefaultTemplate template
+    PagesPackage files
+    if files:Read(template:GetBytes())
+        output files:NewIdentifier()
+        ByteArray bytes = files:GetBytes()
+    end
+*/
+class PagesPackage
+    PagesConstants pages
+    BinaryConstants binaryConstants
+    BitwiseOperations bits
+    HexadecimalDigits hexadecimal
+    Random random
+
+    /*
+        The .iwa files are in this folder of the zip.
+    */
+    constant text INDEX_FOLDER = "Index/"
+
+    /*
+        The document's UUID, as text, is the whole of the file
+        DOCUMENT_IDENTIFIER_ENTRY, and Properties.plist repeats it as its
+        documentUUID, shareUUID and stableDocumentUUID. The version UUID in
+        Properties.plist is also in TSP.PackageMetadata, so it is kept.
+    */
+    constant text DOCUMENT_IDENTIFIER_ENTRY = "Metadata/DocumentIdentifier"
+    constant text PROPERTIES_ENTRY = "Metadata/Properties.plist"
+
+    /*
+        A UUID is 16 random bytes, written as text in groups of 4, 2, 2, 2
+        and 6 bytes with a hyphen before the bytes at the GROUP_START
+        positions. Its version, 4 for a random UUID, is in the high 4 bits
+        of byte 6, and its variant, the bits 10, in the high 2 bits of byte
+        8 (RFC 9562, section 5.4). The UUID map stores it as two 64-bit
+        numbers, upper and lower, each written high byte first, so each is
+        4 bytes of high bits and then 4 of low ones.
+    */
+    constant integer UUID_BYTES = 16
+    constant integer SECOND_GROUP_START = 4
+    constant integer THIRD_GROUP_START = 6
+    constant integer FOURTH_GROUP_START = 8
+    constant integer FIFTH_GROUP_START = 10
+    constant integer VERSION_BYTE = 6
+    constant integer VARIANT_BYTE = 8
+    constant integer LOW_FOUR_BITS = 15
+    constant integer VERSION_FOUR = 64
+    constant integer LOW_SIX_BITS = 63
+    constant integer VARIANT_BITS = 128
+    constant integer LOWER_HALF_START = 8
+    constant integer QUARTER_BYTES = 4
+    constant text UUID_SEPARATOR = "-"
+
+    /*
+        The zip entries, in the order of the zip, and the .iwa files read
+        from it.
+    */
+    ZipArchiveReader zip
+    Array<text> entryNames
+    HashTable<text, PagesArchiveFile> archives
+    /*
+        For each object, the name of the .iwa file holding it.
+    */
+    HashTable<integer, text> objectArchives
+    /*
+        The .iwa files that changed, which must be written again.
+    */
+    HashTable<text, boolean> changedArchives
+
+    /*
+        The package metadata object, and the largest identifier given out.
+    */
+    integer metadataIdentifier = -1
+    integer lastIdentifier = 0
+
+    /*
+        Entries to add to the package metadata: objects that get a UUID,
+        and the .iwa files holding them; objects another .iwa file points
+        at, the file pointing at them and the file holding them.
+    */
+    Array<integer> uniqueObjects
+    Array<integer> externalObjects
+    Array<text> externalSources
+
+    /*
+        Files added to the Data folder, such as pictures: each one's name
+        and bytes, its TSP.DataInfo for the package metadata, and the
+        largest data identifier given out. Each use of a file by an object
+        is listed too: the file's identifier, the object, and the .iwa
+        file holding the object.
+    */
+    constant text DATA_FOLDER = "Data/"
+    Array<text> dataNames
+    Array<ByteArray> dataBytes
+    Array<ByteArray> dataInfos
+    integer lastDataIdentifier = 0
+    Array<integer> dataUseFiles
+    Array<integer> dataUseObjects
+    Array<text> dataUseSources
+
+    text problem = ""
+
+    /*
+        Reads a Pages file's bytes. Every .iwa file is read into its
+        objects.
+
+        Attribute: Parameter bytes The .pages file's bytes.
+        Attribute: Returns True if the file and all its .iwa files were
+        read; otherwise GetProblem says why.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+    */
+    action Read(ByteArray bytes) returns boolean
+        entryNames:Empty()
+        archives:Empty()
+        objectArchives:Empty()
+        changedArchives:Empty()
+        uniqueObjects:Empty()
+        externalObjects:Empty()
+        externalSources:Empty()
+        dataNames:Empty()
+        dataBytes:Empty()
+        dataInfos:Empty()
+        dataUseFiles:Empty()
+        dataUseObjects:Empty()
+        dataUseSources:Empty()
+        metadataIdentifier = -1
+        lastIdentifier = 0
+        lastDataIdentifier = 0
+        problem = ""
+        if not zip:Read(bytes)
+            problem = "The template is not a Pages file: " + zip:GetProblem()
+            return false
+        end
+        Array<text> names = zip:GetEntryNames()
+        integer i = 0
+        repeat while i < names:GetSize()
+            text name = names:Get(i)
+            entryNames:Add(name)
+            if name:EndsWith(pages:ARCHIVE_ENDING)
+                PagesArchiveFile archive
+                if not archive:Read(name, zip:GetBytes(name))
+                    problem = "The template can't be read: " + archive:GetProblem()
+                    return false
+                end
+                archives:Set(name, archive)
+                Array<PagesArchiveSegment> segments = archive:GetSegments()
+                integer k = 0
+                repeat while k < segments:GetSize()
+                    integer identifier = segments:Get(k):GetIdentifier()
+                    if not objectArchives:HasKey(identifier)
+                        objectArchives:Set(identifier, name)
+                    end
+                    if identifier > lastIdentifier
+                        lastIdentifier = identifier
+                    end
+                    k = k + 1
+                end
+            end
+            i = i + 1
+        end
+
+        PagesArchiveSegment metadata = GetSegment(pages:METADATA_IDENTIFIER)
+        if metadata = undefined or metadata:GetType(0) not= pages:PACKAGE_METADATA_TYPE
+            metadata = FindFirst(pages:PACKAGE_METADATA_TYPE)
+        end
+        if metadata = undefined
+            problem = "The template has no package metadata, so it isn't a Pages file."
+            return false
+        end
+        metadataIdentifier = metadata:GetIdentifier()
+        ProtocolBufferMessage metadataMessage = metadata:GetMessage()
+        integer listed = metadataMessage:GetInteger(pages:METADATA_LAST_IDENTIFIER, 0)
+        if listed > lastIdentifier
+            lastIdentifier = listed
+        end
+        Array<ProtocolBufferMessage> datas = metadataMessage:GetMessages(pages:METADATA_DATA_FILES)
+        integer d = 0
+        repeat while d < datas:GetSize()
+            integer dataIdentifier = datas:Get(d):GetInteger(pages:DATA_IDENTIFIER, 0)
+            if dataIdentifier > lastDataIdentifier
+                lastDataIdentifier = dataIdentifier
+            end
+            d = d + 1
+        end
+        return true
+    end
+
+    /*
+        Returns why the last Read failed, or an empty text if it didn't.
+
+        Attribute: Returns The reason.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        if not read
+            output files:GetProblem()
+        end
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Returns the object with an identifier, or undefined if there is none.
+
+        Attribute: Parameter identifier The object's identifier.
+        Attribute: Returns The object.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        PagesArchiveSegment root = files:GetSegment(1)
+    */
+    action GetSegment(integer identifier) returns PagesArchiveSegment
+        if not objectArchives:HasKey(identifier)
+            return undefined
+        end
+        PagesArchiveFile archive = archives:GetValue(objectArchives:GetValue(identifier))
+        return archive:GetSegment(identifier)
+    end
+
+    /*
+        Returns the first message of the object with an identifier, or
+        undefined if there is none.
+
+        Attribute: Parameter identifier The object's identifier.
+        Attribute: Returns The message.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        ProtocolBufferMessage root = files:GetMessage(1)
+    */
+    action GetMessage(integer identifier) returns ProtocolBufferMessage
+        PagesArchiveSegment segment = GetSegment(identifier)
+        if segment = undefined or segment:GetMessageCount() = 0
+            return undefined
+        end
+        return segment:GetMessage()
+    end
+
+    /*
+        Returns the message type of the object with an identifier, or -1
+        if there is none.
+
+        Attribute: Parameter identifier The object's identifier.
+        Attribute: Returns The type number.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        output files:GetType(1)
+    */
+    action GetType(integer identifier) returns integer
+        PagesArchiveSegment segment = GetSegment(identifier)
+        if segment = undefined or segment:GetMessageCount() = 0
+            return -1
+        end
+        return segment:GetType(0)
+    end
+
+    /*
+        Returns the name of the .iwa file holding an object, or an empty
+        text if there is none.
+
+        Attribute: Parameter identifier The object's identifier.
+        Attribute: Returns The name, such as Index/Document.iwa.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        output files:GetArchiveName(1)
+    */
+    action GetArchiveName(integer identifier) returns text
+        if objectArchives:HasKey(identifier)
+            return objectArchives:GetValue(identifier)
+        end
+        return ""
+    end
+
+    /*
+        Returns the first object of a message type, in the order of the
+        zip and of each file, or undefined.
+
+        Attribute: Parameter messageType The type number.
+        Attribute: Returns The object.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+        use Libraries.Data.Formats.Pages.PagesArchiveSegment
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        PagesArchiveSegment storage = files:FindFirst(2001)
+    */
+    action FindFirst(integer messageType) returns PagesArchiveSegment
+        integer i = 0
+        repeat while i < entryNames:GetSize()
+            if archives:HasKey(entryNames:Get(i))
+                PagesArchiveFile archive = archives:GetValue(entryNames:Get(i))
+                Array<PagesArchiveSegment> segments = archive:GetSegments()
+                integer k = 0
+                repeat while k < segments:GetSize()
+                    PagesArchiveSegment segment = segments:Get(k)
+                    if segment:GetMessageCount() > 0 and segment:GetType(0) = messageType
+                        return segment
+                    end
+                    k = k + 1
+                end
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Returns a new object identifier, one larger than any given out so
+        far.
+
+        Attribute: Returns The identifier.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        output files:NewIdentifier()
+    */
+    action NewIdentifier returns integer
+        lastIdentifier = lastIdentifier + 1
+        return lastIdentifier
+    end
+
+    /*
+        Gives an object's first message new bytes and references, and
+        marks its file as changed.
+
+        Attribute: Parameter identifier The object's identifier.
+        Attribute: Parameter message The new message's bytes.
+        Attribute: Parameter references Every object the message points at.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+        use Libraries.Containers.Array
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        ProtocolBufferWriter message
+        message:AddInteger(1, 0)
+        Array<integer> none
+        files:Replace(2, message:GetBytes(), none)
+    */
+    action Replace(integer identifier, ByteArray message, Array<integer> references)
+        PagesArchiveSegment segment = GetSegment(identifier)
+        if segment = undefined
+            return now
+        end
+        segment:Replace(message, references)
+        changedArchives:Set(objectArchives:GetValue(identifier), true)
+    end
+
+    /*
+        Adds a new object to the .iwa file holding another object, with
+        that object's format version.
+
+        Attribute: Parameter neighbor An object in the file to add to.
+        Attribute: Parameter identifier The new object's identifier, from
+        NewIdentifier.
+        Attribute: Parameter messageType The new message's type number.
+        Attribute: Parameter message The new message's bytes.
+        Attribute: Parameter references Every object the message points at.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+        use Libraries.Containers.Array
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        ProtocolBufferWriter link
+        link:AddText(2, "https://quorumlanguage.com")
+        Array<integer> none
+        files:AddObject(1, files:NewIdentifier(), 2032, link:GetBytes(), none)
+    */
+    action AddObject(integer neighbor, integer identifier, integer messageType, ByteArray message, Array<integer> references)
+        PagesArchiveSegment model = GetSegment(neighbor)
+        if model = undefined
+            return now
+        end
+        text name = objectArchives:GetValue(neighbor)
+        PagesArchiveSegment segment
+        segment:CreateLike(model, identifier, messageType, message, references)
+        PagesArchiveFile archive = archives:GetValue(name)
+        archive:AddSegment(segment)
+        objectArchives:Set(identifier, name)
+        changedArchives:Set(name, true)
+    end
+
+    /*
+        Adds a new object to the .iwa file holding another object, with a
+        header copied from one Pages wrote for a message like it, as
+        PagesPictureModel keeps them: its type, format version and notes on
+        its fields.
+
+        Attribute: Parameter neighbor An object in the file to add to.
+        Attribute: Parameter identifier The new object's identifier, from
+        NewIdentifier.
+        Attribute: Parameter messageInfo The TSP.MessageInfo to copy.
+        Attribute: Parameter message The new message's bytes.
+        Attribute: Parameter references Every object the message points at.
+        Attribute: Parameter dataReferences The identifiers of the files in
+        the Data folder the message uses, from NewDataIdentifier.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+        use Libraries.Data.Formats.Pages.PagesPictureModel
+        use Libraries.Containers.Array
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        PagesPictureModel model
+        ProtocolBufferMessage placement = model:GetMessage(model:TITLE_PLACEMENT)
+        Array<integer> none
+        files:AddObjectFromInfo(1, files:NewIdentifier(), model:GetMessageInfo(model:TITLE_PLACEMENT), placement:GetData(), none, none)
+    */
+    action AddObjectFromInfo(integer neighbor, integer identifier, ProtocolBufferMessage messageInfo, ByteArray message, Array<integer> references, Array<integer> dataReferences)
+        if GetSegment(neighbor) = undefined
+            return now
+        end
+        text name = objectArchives:GetValue(neighbor)
+        PagesArchiveSegment segment
+        segment:CreateFromInfo(messageInfo, identifier, message, references, dataReferences)
+        PagesArchiveFile archive = archives:GetValue(name)
+        archive:AddSegment(segment)
+        objectArchives:Set(identifier, name)
+        changedArchives:Set(name, true)
+    end
+
+    /*
+        Returns a new identifier for a file in the Data folder, above every
+        one the package metadata lists or this package gave out.
+
+        Attribute: Returns The identifier.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        output files:NewDataIdentifier()
+    */
+    action NewDataIdentifier returns integer
+        lastDataIdentifier = lastDataIdentifier + 1
+        return lastDataIdentifier
+    end
+
+    /*
+        Adds a file to the Data folder, such as a picture, and its
+        TSP.DataInfo to the package metadata: its identifier, its SHA-1
+        digest, the name it was given and the name it is stored under, and
+        its length. A picture's DataInfo also gives its size in pixels, as
+        Pages 14.5 writes it.
+
+        Attribute: Parameter dataIdentifier The file's identifier, from
+        NewDataIdentifier.
+        Attribute: Parameter preferredName The name the file was given,
+        such as bunny.png.
+        Attribute: Parameter storedName The name it is stored under in the
+        Data folder, such as bunny-24.png.
+        Attribute: Parameter bytes The file's bytes.
+        Attribute: Parameter digest The file's SHA-1 digest, from
+        CryptographicHash:SecureHash1.
+        Attribute: Parameter pixelWidth A picture's width in pixels, or 0
+        for a file that isn't a picture.
+        Attribute: Parameter pixelHeight A picture's height in pixels.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.CryptographicHash
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        ByteArray bytes = undefined // a picture's bytes
+        CryptographicHash hash
+        integer identifier = files:NewDataIdentifier()
+        files:AddDataFile(identifier, "chart.png", "chart-" + identifier + ".png", bytes, hash:SecureHash1(bytes), 640, 480)
+    */
+    action AddDataFile(integer dataIdentifier, text preferredName, text storedName, ByteArray bytes, ByteArray digest, integer pixelWidth, integer pixelHeight)
+        ProtocolBufferWriter info
+        info:AddInteger(pages:DATA_IDENTIFIER, dataIdentifier)
+        info:AddBytes(pages:DATA_DIGEST, digest)
+        info:AddText(pages:DATA_OTHER_FILE_NAME, preferredName)
+        info:AddText(pages:DATA_FILE_NAME, storedName)
+        if pixelWidth > 0
+            ProtocolBufferWriter size
+            size:AddFloat(pages:SIZE_WIDTH, pixelWidth)
+            size:AddFloat(pages:SIZE_HEIGHT, pixelHeight)
+            ProtocolBufferWriter picture
+            picture:AddMessage(pages:PICTURE_ATTRIBUTE_SIZE, size)
+            picture:AddInteger(pages:PICTURE_ATTRIBUTE_OTHER, 0)
+            ProtocolBufferWriter attributes
+            attributes:AddMessage(pages:DATA_PICTURE_ATTRIBUTES, picture)
+            info:AddMessage(pages:DATA_ATTRIBUTES, attributes)
+        end
+        info:AddInteger(pages:DATA_LENGTH, bytes:GetSize())
+        dataInfos:Add(info:GetBytes())
+        dataNames:Add(DATA_FOLDER + storedName)
+        dataBytes:Add(bytes)
+    end
+
+    /*
+        Records that an object uses a file in the Data folder, in the list
+        of the component holding the object, so Pages keeps the file. The
+        object must be added first, so its .iwa file is known.
+
+        Attribute: Parameter dataIdentifier The file's identifier.
+        Attribute: Parameter identifier The object using it.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        files:RegisterDataUse(files:NewDataIdentifier(), 1)
+    */
+    action RegisterDataUse(integer dataIdentifier, integer identifier)
+        dataUseFiles:Add(dataIdentifier)
+        dataUseObjects:Add(identifier)
+        dataUseSources:Add(GetArchiveName(identifier))
+    end
+
+    /*
+        Gives a new object a UUID in its component's list, as Pages does
+        for styles.
+
+        Attribute: Parameter identifier The object's identifier.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        files:RegisterUniqueIdentifier(files:NewIdentifier())
+    */
+    action RegisterUniqueIdentifier(integer identifier)
+        uniqueObjects:Add(identifier)
+    end
+
+    /*
+        Records that objects of one .iwa file point at an object of
+        another, so Pages keeps the object.
+
+        Attribute: Parameter sourceObject An object in the file that points.
+        Attribute: Parameter identifier The object pointed at.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        files:RegisterExternalReference(1, files:NewIdentifier())
+    */
+    action RegisterExternalReference(integer sourceObject, integer identifier)
+        externalSources:Add(GetArchiveName(sourceObject))
+        externalObjects:Add(identifier)
+    end
+
+    /*
+        Returns a new random UUID as text, such as
+        0F3D6C2A-8B1E-4C7D-9A2B-3E4F5A6B7C8D, the form Pages gives links.
+
+        Attribute: Returns The UUID.
+        Attribute: Example
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        boolean read = files:Read(template:GetBytes())
+        output files:NewUniqueIdentifierText()
+    */
+    action NewUniqueIdentifierText returns text
+        Array<integer> bytes = NewUniqueIdentifierBytes()
+        text result = ""
+        integer i = 0
+        repeat while i < UUID_BYTES
+            if i = SECOND_GROUP_START or i = THIRD_GROUP_START or i = FOURTH_GROUP_START or i = FIFTH_GROUP_START
+                result = result + UUID_SEPARATOR
+            end
+            result = result + hexadecimal:ByteToText(bytes:Get(i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns 16 random bytes marked as a version 4 UUID.
+
+        Attribute: Returns The bytes, each from 0 to 255.
+    */
+    private action NewUniqueIdentifierBytes returns Array<integer>
+        Array<integer> bytes
+        integer i = 0
+        repeat while i < UUID_BYTES
+            bytes:Add(random:RandomInteger(binaryConstants:BYTE_MASK))
+            i = i + 1
+        end
+        bytes:Set(VERSION_BYTE, bits:Or(bits:And(bytes:Get(VERSION_BYTE), LOW_FOUR_BITS), VERSION_FOUR))
+        bytes:Set(VARIANT_BYTE, bits:Or(bits:And(bytes:Get(VARIANT_BYTE), LOW_SIX_BITS), VARIANT_BITS))
+        return bytes
+    end
+
+    /*
+        Returns 4 bytes, high byte first, as one 32-bit integer.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Parameter start The first of the 4.
+        Attribute: Returns The integer.
+    */
+    private action Join(Array<integer> bytes, integer start) returns integer
+        integer result = 0
+        integer i = 0
+        repeat while i < QUARTER_BYTES
+            result = bits:Or(bits:ShiftLeft(result, binaryConstants:BITS_PER_BYTE), bytes:Get(start + i))
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns the package as a .pages file: every entry in its order,
+        with the changed .iwa files written again and the package metadata
+        brought up to date and a new document UUID. Unchanged entries are
+        stored as Pages stores them, without compression. The changed .iwa files are compressed
+        with Deflate instead, since their Snappy blocks hold literals only
+        and are several times larger than Pages' own; python-pages
+        compresses every entry this way, and Pages opens its files.
+
+        Attribute: Returns The file's bytes.
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Pages.PagesPackage
+        use Libraries.Data.Formats.Pages.PagesDefaultTemplate
+
+        PagesDefaultTemplate template
+        PagesPackage files
+        if files:Read(template:GetBytes())
+            ByteArray bytes = files:GetBytes()
+        end
+    */
+    action GetBytes returns ByteArray
+        UpdateMetadata()
+        text oldIdentifier = ""
+        if zip:HasEntry(DOCUMENT_IDENTIFIER_ENTRY)
+            oldIdentifier = zip:GetText(DOCUMENT_IDENTIFIER_ENTRY)
+            oldIdentifier = oldIdentifier:Trim()
+        end
+        text newIdentifier = NewUniqueIdentifierText()
+        ZipArchiveWriter writer
+        integer i = 0
+        repeat while i < entryNames:GetSize()
+            text name = entryNames:Get(i)
+            if changedArchives:HasKey(name)
+                PagesArchiveFile archive = archives:GetValue(name)
+                writer:AddBytes(name, archive:GetBytes())
+            elseif name = DOCUMENT_IDENTIFIER_ENTRY and not oldIdentifier:IsEmpty()
+                writer:AddText(name, newIdentifier)
+            elseif name = PROPERTIES_ENTRY and not oldIdentifier:IsEmpty()
+                text properties = zip:GetText(name)
+                writer:AddText(name, properties:Replace(oldIdentifier, newIdentifier))
+            else
+                writer:AddStored(name, zip:GetBytes(name))
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < dataNames:GetSize()
+            writer:AddStored(dataNames:Get(i), dataBytes:Get(i))
+            i = i + 1
+        end
+        return writer:GetBytes()
+    end
+
+    /*
+        Writes the package metadata again with the largest identifier given
+        out, and with the new UUIDs and external references added to their
+        components. Nothing is written if no object was added.
+    */
+    private action UpdateMetadata
+        PagesArchiveSegment segment = GetSegment(metadataIdentifier)
+        ProtocolBufferMessage metadata = segment:GetMessage()
+        if metadata:GetInteger(pages:METADATA_LAST_IDENTIFIER, 0) = lastIdentifier and uniqueObjects:IsEmpty() and externalObjects:IsEmpty() and dataInfos:IsEmpty() and dataUseFiles:IsEmpty()
+            return now
+        end
+        ProtocolBufferWriter result
+        boolean identifierWritten = false
+        Array<ProtocolBufferField> fields = metadata:GetFields()
+        integer lastData = LastFieldOf(metadata, pages:METADATA_DATA_FILES)
+        integer i = 0
+        repeat while i < fields:GetSize()
+            ProtocolBufferField field = fields:Get(i)
+            if field:GetNumber() = pages:METADATA_LAST_IDENTIFIER
+                result:AddInteger(pages:METADATA_LAST_IDENTIFIER, lastIdentifier)
+                identifierWritten = true
+            elseif field:GetNumber() = pages:METADATA_COMPONENTS
+                result:AddMessage(pages:METADATA_COMPONENTS, UpdateComponent(metadata:GetMessage(field)))
+            else
+                result:CopyField(metadata, field)
+            end
+            if i = lastData
+                AddAll(result, pages:METADATA_DATA_FILES, dataInfos)
+            end
+            i = i + 1
+        end
+        if lastData < 0
+            AddAll(result, pages:METADATA_DATA_FILES, dataInfos)
+        end
+        if not identifierWritten
+            result:AddInteger(pages:METADATA_LAST_IDENTIFIER, lastIdentifier)
+        end
+        Replace(metadataIdentifier, result:GetBytes(), segment:GetReferences())
+        /*
+            The entries are written now, so a second GetBytes doesn't add
+            them again.
+        */
+        uniqueObjects:Empty()
+        externalObjects:Empty()
+        externalSources:Empty()
+        dataInfos:Empty()
+        dataUseFiles:Empty()
+        dataUseObjects:Empty()
+        dataUseSources:Empty()
+    end
+
+    /*
+        Writes a component again with the UUIDs, external references and
+        uses of Data files that belong to it added after its own. An
+        external reference the component already lists isn't added again.
+
+        Attribute: Parameter component The TSP.ComponentInfo.
+        Attribute: Returns The component, changed or not.
+    */
+    private action UpdateComponent(ProtocolBufferMessage component) returns ProtocolBufferWriter
+        text locator = component:GetText(pages:COMPONENT_LOCATOR)
+        if locator:IsEmpty()
+            locator = component:GetText(pages:COMPONENT_PREFERRED_LOCATOR)
+        end
+        text archiveName = INDEX_FOLDER + locator + pages:ARCHIVE_ENDING
+        integer componentIdentifier = component:GetInteger(pages:COMPONENT_IDENTIFIER, 0)
+
+        Array<integer> listed
+        Array<ProtocolBufferMessage> existing = component:GetMessages(pages:COMPONENT_EXTERNAL_REFERENCES)
+        integer e = 0
+        repeat while e < existing:GetSize()
+            listed:Add(existing:Get(e):GetInteger(pages:EXTERNAL_OBJECT, -1))
+            e = e + 1
+        end
+        Array<ByteArray> references
+        integer i = 0
+        repeat while i < externalObjects:GetSize()
+            if externalSources:Get(i) = archiveName and not listed:Has(externalObjects:Get(i))
+                integer target = externalObjects:Get(i)
+                listed:Add(target)
+                ProtocolBufferWriter entry
+                entry:AddInteger(pages:EXTERNAL_COMPONENT, ComponentOf(target))
+                entry:AddInteger(pages:EXTERNAL_OBJECT, target)
+                references:Add(entry:GetBytes())
+            end
+            i = i + 1
+        end
+
+        Array<ByteArray> uniques
+        i = 0
+        repeat while i < uniqueObjects:GetSize()
+            integer target = uniqueObjects:Get(i)
+            if GetArchiveName(target) = archiveName
+                Array<integer> bytes = NewUniqueIdentifierBytes()
+                ProtocolBufferWriter value
+                value:AddLongInteger(pages:UUID_UPPER, Join(bytes, QUARTER_BYTES), Join(bytes, 0))
+                value:AddLongInteger(pages:UUID_LOWER, Join(bytes, LOWER_HALF_START + QUARTER_BYTES), Join(bytes, LOWER_HALF_START))
+                ProtocolBufferWriter entry
+                entry:AddInteger(pages:UUID_OBJECT, target)
+                entry:AddMessage(pages:UUID_VALUE, value)
+                uniques:Add(entry:GetBytes())
+            end
+            i = i + 1
+        end
+
+        Array<ByteArray> uses
+        Array<integer> usedFiles
+        i = 0
+        repeat while i < dataUseFiles:GetSize()
+            integer file = dataUseFiles:Get(i)
+            if dataUseSources:Get(i) = archiveName and not usedFiles:Has(file)
+                usedFiles:Add(file)
+                ProtocolBufferWriter entry
+                entry:AddInteger(pages:DATA_USE_FILE, file)
+                integer k = i
+                repeat while k < dataUseFiles:GetSize()
+                    if dataUseFiles:Get(k) = file and dataUseSources:Get(k) = archiveName
+                        ProtocolBufferWriter user
+                        user:AddInteger(pages:DATA_USE_OBJECT, dataUseObjects:Get(k))
+                        user:AddInteger(pages:DATA_USE_COUNT, 1)
+                        entry:AddMessage(pages:DATA_USE_OBJECTS, user)
+                    end
+                    k = k + 1
+                end
+                uses:Add(entry:GetBytes())
+            end
+            i = i + 1
+        end
+
+        ProtocolBufferWriter result
+        integer lastReference = LastFieldOf(component, pages:COMPONENT_EXTERNAL_REFERENCES)
+        integer lastUse = LastFieldOf(component, pages:COMPONENT_DATA_REFERENCES)
+        integer lastUnique = LastFieldOf(component, pages:COMPONENT_OBJECT_UUIDS)
+        Array<ProtocolBufferField> fields = component:GetFields()
+        i = 0
+        repeat while i < fields:GetSize()
+            result:CopyField(component, fields:Get(i))
+            if i = lastReference
+                AddAll(result, pages:COMPONENT_EXTERNAL_REFERENCES, references)
+            end
+            if i = lastUse
+                AddAll(result, pages:COMPONENT_DATA_REFERENCES, uses)
+            end
+            if i = lastUnique
+                AddAll(result, pages:COMPONENT_OBJECT_UUIDS, uniques)
+            end
+            i = i + 1
+        end
+        if lastReference < 0
+            AddAll(result, pages:COMPONENT_EXTERNAL_REFERENCES, references)
+        end
+        if lastUse < 0
+            AddAll(result, pages:COMPONENT_DATA_REFERENCES, uses)
+        end
+        if lastUnique < 0
+            AddAll(result, pages:COMPONENT_OBJECT_UUIDS, uniques)
+        end
+        return result
+    end
+
+    /*
+        Returns the identifier of the component holding an object: the
+        identifier the package metadata gives the object's .iwa file.
+
+        Attribute: Parameter identifier The object's identifier.
+        Attribute: Returns The component's identifier, or 0 if it isn't
+        found.
+    */
+    private action ComponentOf(integer identifier) returns integer
+        text archiveName = GetArchiveName(identifier)
+        Array<ProtocolBufferMessage> components = GetMessage(metadataIdentifier):GetMessages(pages:METADATA_COMPONENTS)
+        integer i = 0
+        repeat while i < components:GetSize()
+            ProtocolBufferMessage component = components:Get(i)
+            text locator = component:GetText(pages:COMPONENT_LOCATOR)
+            if locator:IsEmpty()
+                locator = component:GetText(pages:COMPONENT_PREFERRED_LOCATOR)
+            end
+            if INDEX_FOLDER + locator + pages:ARCHIVE_ENDING = archiveName
+                return component:GetInteger(pages:COMPONENT_IDENTIFIER, 0)
+            end
+            i = i + 1
+        end
+        return 0
+    end
+
+    /*
+        Returns the position of the last field with a number in a message's
+        list of fields, or -1 if it has none.
+
+        Attribute: Parameter message The message.
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Returns The position.
+    */
+    private action LastFieldOf(ProtocolBufferMessage message, integer fieldNumber) returns integer
+        Array<ProtocolBufferField> fields = message:GetFields()
+        integer i = fields:GetSize() - 1
+        repeat while i >= 0
+            if fields:Get(i):GetNumber() = fieldNumber
+                return i
+            end
+            i = i - 1
+        end
+        return -1
+    end
+
+    /*
+        Adds each of a list of messages as a field.
+
+        Attribute: Parameter writer The message being written.
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter values The messages' bytes.
+    */
+    private action AddAll(ProtocolBufferWriter writer, integer fieldNumber, Array<ByteArray> values)
+        integer i = 0
+        repeat while i < values:GetSize()
+            writer:AddBytes(fieldNumber, values:Get(i))
+            i = i + 1
+        end
+    end
+end

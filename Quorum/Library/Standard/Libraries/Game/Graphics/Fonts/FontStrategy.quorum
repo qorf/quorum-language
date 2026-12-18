@@ -4,6 +4,7 @@ use Libraries.System.File
 use Libraries.Containers.HashTable
 use Libraries.Containers.Array
 use Libraries.Game.Graphics.Glyph
+use Libraries.Game.Graphics.ShapedText
 use Libraries.Game.Graphics.Color
 use Libraries.System.Properties
 use Libraries.Containers.Iterator
@@ -509,4 +510,61 @@ class FontStrategy
 
     blueprint action GetUnderlineThickness returns integer
 
+    /*
+    This action shapes a text: it finds the glyphs the font draws for it, and
+    where each one goes. It shapes the whole text with the Shape action
+    for part of a text, which font strategies that can shape text replace;
+    without that, it stops with an error.
+
+    Attribute: Parameter value The text to shape.
+    Attribute: Parameter direction ShapedText's GUESS_DIRECTION, LEFT_TO_RIGHT or RIGHT_TO_LEFT.
+    Attribute: Parameter language A language tag such as "ar" or "hi", or "" to guess from the text.
+    Attribute: Parameter features Font features such as "-liga,-calt", or "" for the font's defaults.
+    Attribute: Returns The shaped text.
+    */
+    action Shape(text value, integer direction, text language, text features) returns ShapedText
+        return Shape(value, 0, value:GetSize(), direction, language, features)
+    end
+
+    /*
+    This action shapes part of a text, using the text around it as context,
+    so letters at its edges take the forms their neighbors give them. The
+    glyphs' character positions count from the start of the whole text.
+    Font strategies that can shape text replace this action; this one stops
+    with an error.
+
+    Attribute: Parameter value The whole text.
+    Attribute: Parameter start Where the part to shape starts.
+    Attribute: Parameter length How many characters to shape.
+    Attribute: Parameter direction ShapedText's GUESS_DIRECTION, LEFT_TO_RIGHT or RIGHT_TO_LEFT.
+    Attribute: Parameter language A language tag such as "ar" or "hi", or "" to guess from the text.
+    Attribute: Parameter features Font features such as "-liga,-calt", or "" for the font's defaults.
+    Attribute: Returns The shaped part.
+    */
+    action Shape(text value, integer start, integer length, integer direction, text language, text features) returns ShapedText
+        alert("This font system can't shape text.")
+    end
+
+    /*
+    This action returns true if this font system can shape text, with Shape
+    and GetGlyphByNumber. Font strategies that can shape text replace this
+    action; this one returns false.
+
+    Attribute: Returns True if the font system can shape text.
+    */
+    action CanShape returns boolean
+        return false
+    end
+
+    /*
+    This action returns a glyph by the font's number for it, from a
+    ShapedText. Font strategies that can shape text replace this action;
+    this one stops with an error.
+
+    Attribute: Parameter glyphNumber The font's number for the glyph.
+    Attribute: Returns The glyph.
+    */
+    action GetGlyphByNumber(integer glyphNumber) returns Glyph
+        alert("This font system can't load glyphs by number.")
+    end
 end

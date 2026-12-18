@@ -1,0 +1,795 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Number64BitArray
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.ByteArrayBuilder
+use Libraries.Data.Formats.Images.PortableNetworkGraphicsEncoder
+use Libraries.Compute.Math
+
+/*
+    PortableDocumentImageDecoder turns a PDF image XObject into a picture
+    file a document can hold: a JPEG image (/DCTDecode) is passed through as
+    it is, and any other image is decoded to pixels and written as PNG.
+
+    It reads the color spaces DeviceGray, DeviceRGB, DeviceCMYK, CalGray,
+    CalRGB, ICCBased (by its number of components), Indexed and Separation
+    (shown as gray), 1, 2, 4, 8 and 16 bits a component, the /Decode array,
+    stencil masks (/ImageMask), and soft masks (/SMask) for transparency.
+    JPEG 2000 (/JPXDecode), Lab and DeviceN are not read, and GetProblem
+    says so.
+
+    The color spaces follow Apache PDFBox's
+    org.apache.pdfbox.pdmodel.graphics.color and
+    org.apache.pdfbox.pdmodel.graphics.image.SampledImageReader, and the
+    PDF specification (ISO 32000-1, 8.6 and 8.9). Changed: translated to
+    Quorum, with simple color conversions in place of ICC profiles. The
+    ported parts are licensed under the Apache License, Version 2.0; see
+    ThirdParty/PDFBox/LICENSE.txt and NOTICE.txt.
+
+    In the example, image would be an image XObject read from the file.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentImageDecoder
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentValue
+    use Libraries.Containers.ByteArray
+
+    PortableDocumentReader reader
+    PortableDocumentValue image = undefined
+    PortableDocumentImageDecoder decoder
+    if decoder:Decode(reader, image)
+        ByteArray picture = decoder:GetPictureBytes()
+        output decoder:GetMediaType()
+    else
+        output decoder:GetProblem()
+    end
+*/
+class PortableDocumentImageDecoder
+    BinaryConstants binaryConstants
+    PortableDocumentReader reader = undefined
+    integer width = 0
+    integer height = 0
+    ByteArray pixels = undefined
+    boolean hasAlpha = false
+    ByteArray pictureBytes = undefined
+    text mediaType = ""
+    text problem = ""
+
+    /*
+        The color space: its kind, its number of components, and for an
+        indexed space, its base and lookup table.
+    */
+    text spaceKind = ""
+    integer components = 0
+    text baseKind = ""
+    integer baseComponents = 0
+    ByteArray lookup = undefined
+    integer highestIndex = 0
+
+    /*
+        One pixel's colors in the base space of an indexed image, and one
+        gray level for a separation. They are made once and reused for every
+        pixel, as unboxed numbers, since an image has many pixels.
+    */
+    Number64BitArray baseValues
+    Number64BitArray grayValues
+
+    /*
+        Deeper color space nesting than this is taken as damage.
+    */
+    constant integer MAXIMUM_DEPTH = 8
+    /*
+        A decoded pixel is four bytes, red, green, blue and alpha, each
+        from 0 to BYTE_MAXIMUM.
+    */
+    constant integer RGBA_SIZE = 4
+    constant integer BYTE_MAXIMUM = 255
+    /*
+        Alpha for a pixel that shows fully, and for one that doesn't show.
+    */
+    constant integer OPAQUE = 255
+    constant integer TRANSPARENT = 0
+
+    /*
+        The bits a component an image may have: 1, 2, 4, 8 or 16
+        (ISO 32000-1, 8.9.5, BitsPerComponent). A stencil mask always has
+        one bit a pixel (8.9.6.2).
+    */
+    constant integer ONE_BIT = 1
+    constant integer TWO_BITS = 2
+    constant integer FOUR_BITS = 4
+    constant integer EIGHT_BITS = 8
+    constant integer SIXTEEN_BITS = 16
+
+    /*
+        Each bit doubles how many values a sample can have: n bits give 2
+        to the power n values.
+    */
+    constant integer VALUES_PER_BIT = 2
+
+    /*
+        A stencil mask's sample, after its /Decode range, paints below this
+        middle value and leaves the page alone above it (ISO 32000-1,
+        8.9.6.2): with the default range, sample 0 paints.
+    */
+    constant number STENCIL_MIDDLE = 0.5
+
+    /*
+        /Decode gives a low and a high for each component, in order
+        (ISO 32000-1, 8.9.5.2, Table 89).
+    */
+    constant integer NUMBERS_PER_RANGE = 2
+    constant integer RANGE_LOW = 0
+    constant integer RANGE_HIGH = 1
+
+    /*
+        Where each part is in a color space array (ISO 32000-1, 8.6.3):
+        the family's name first; for ICCBased, the profile stream next
+        (8.6.5.5); for Indexed, the base space, the highest index and the
+        palette (8.6.6.3).
+    */
+    constant integer SPACE_FAMILY = 0
+    constant integer ICC_PROFILE = 1
+    constant integer ICC_SPACE_ITEMS = 2
+    constant integer INDEXED_BASE = 1
+    constant integer INDEXED_HIGHEST = 2
+    constant integer INDEXED_PALETTE = 3
+    constant integer INDEXED_SPACE_ITEMS = 4
+
+    /*
+        Where each component is in one pixel's values: the gray level, an
+        index, a tint, or red, green and blue, or cyan, magenta, yellow and
+        black, in that order.
+    */
+    constant integer FIRST_COMPONENT = 0
+    constant integer RED = 0
+    constant integer GREEN = 1
+    constant integer BLUE = 2
+    constant integer CYAN = 0
+    constant integer MAGENTA = 1
+    constant integer YELLOW = 2
+    constant integer BLACK = 3
+    /*
+        The kinds of color this decoder reads, its own words for the PDF
+        color space families it handles: gray, RGB, CMYK, indexed (a
+        palette) and separation (one colorant, shown as gray).
+    */
+    constant text GRAY = "gray"
+    constant text RGB = "rgb"
+    constant text CMYK = "cmyk"
+    constant text INDEXED = "indexed"
+    constant text SEPARATION = "separation"
+
+    /*
+        How many components a pixel has in a gray, RGB and CMYK color space
+        (ISO 32000-1, 8.6.4).
+    */
+    constant integer GRAY_COMPONENTS = 1
+    constant integer RGB_COMPONENTS = 3
+    constant integer CMYK_COMPONENTS = 4
+
+    /*
+        The media types of the pictures made: JPEG data is passed on as it
+        is, and every other image becomes a PNG.
+    */
+    constant text JPEG_MEDIA_TYPE = "image/jpeg"
+    constant text PNG_MEDIA_TYPE = "image/png"
+
+    /*
+        The abbreviation of DCTDecode an inline image may use
+        (ISO 32000-1, 8.9.7).
+    */
+    constant text DCT_DECODE_SHORT = "DCT"
+
+    /*
+        The filter of JPEG 2000 data (ISO 32000-1, 7.4.9), which is not read.
+    */
+    constant text JPX_DECODE = "JPXDecode"
+
+    /*
+        The key saying an image is a stencil mask, one bit a pixel that
+        paints the current color (ISO 32000-1, 8.9.6.2).
+    */
+    constant text KEY_IMAGE_MASK = "ImageMask"
+
+    /*
+        Color space families (ISO 32000-1, 8.6): ICCBased (an ICC profile,
+        8.6.5.5), Indexed (a palette, 8.6.6.3), Separation (one colorant,
+        8.6.6.4) and the CIE-based CalGray and CalRGB (8.6.5.2 and
+        8.6.5.3). CalCMYK came from PDF 1.1 and is read as DeviceCMYK
+        (ISO 32000-1, 8.6.5.1).
+    */
+    constant text NAME_ICC_BASED = "ICCBased"
+    constant text NAME_INDEXED = "Indexed"
+    constant text NAME_SEPARATION = "Separation"
+    constant text NAME_CALIBRATED_GRAY = "CalGray"
+    constant text NAME_CALIBRATED_RGB = "CalRGB"
+    constant text NAME_CALIBRATED_CMYK = "CalCMYK"
+
+    /*
+        The short color space names an inline image may use for DeviceGray,
+        DeviceRGB and DeviceCMYK (ISO 32000-1, 8.9.7).
+    */
+    constant text NAME_GRAY_SHORT = "G"
+    constant text NAME_RGB_SHORT = "RGB"
+    constant text NAME_CMYK_SHORT = "CMYK"
+
+    PortableDocumentConstants pdf
+    Math math
+
+    /*
+        Reads an image XObject.
+
+        Attribute: Parameter fileReader The reader holding the file's objects.
+        Attribute: Parameter image The image XObject.
+        Attribute: Returns Whether a picture could be made; if not, GetProblem says why.
+    */
+    action Decode(PortableDocumentReader fileReader, PortableDocumentValue image) returns boolean
+        reader = fileReader
+        pixels = undefined
+        pictureBytes = undefined
+        hasAlpha = false
+        mediaType = ""
+        problem = ""
+        if image = undefined or not image:IsStream()
+            problem = "The image is not a stream."
+            return false
+        end
+        width = IntegerOf(image, pdf:KEY_WIDTH)
+        height = IntegerOf(image, pdf:KEY_HEIGHT)
+        if width <= 0 or height <= 0
+            problem = "The image has no size."
+            return false
+        end
+        text filter = LastFilter(image)
+        if filter = pdf:NAME_DCT_DECODE or filter = DCT_DECODE_SHORT
+            /*
+                JPEG data under no other filter is already a JPEG file.
+            */
+            if FilterCount(image) = 1
+                pictureBytes = reader:GetRawStreamBytes(image)
+                mediaType = JPEG_MEDIA_TYPE
+                return pictureBytes not= undefined
+            end
+            problem = "JPEG images under another filter are not read."
+            return false
+        elseif filter = JPX_DECODE
+            problem = "JPEG 2000 images are not read."
+            return false
+        end
+        if not DecodePixels(image)
+            return false
+        end
+        PortableNetworkGraphicsEncoder encoder
+        pictureBytes = encoder:Encode(width, height, pixels, hasAlpha)
+        mediaType = PNG_MEDIA_TYPE
+        return true
+    end
+
+    /*
+        Returns why the last Decode failed, or an empty text.
+
+        Attribute: Returns The problem.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Returns the picture file: JPEG or PNG.
+
+        Attribute: Returns The bytes.
+    */
+    action GetPictureBytes returns ByteArray
+        return pictureBytes
+    end
+
+    /*
+        Returns the picture's media type: image/jpeg or image/png.
+
+        Attribute: Returns The media type.
+    */
+    action GetMediaType returns text
+        return mediaType
+    end
+
+    /*
+        Returns the image's width in pixels.
+
+        Attribute: Returns The width.
+    */
+    action GetWidth returns integer
+        return width
+    end
+
+    /*
+        Returns the image's height in pixels.
+
+        Attribute: Returns The height.
+    */
+    action GetHeight returns integer
+        return height
+    end
+
+    /*
+        An integer entry of a dictionary, following a reference to it.
+
+        Attribute: Parameter dictionary The dictionary, such as an image's.
+        Attribute: Parameter key The entry's key, without the slash.
+        Attribute: Returns The integer, or 0 if the entry is missing or is
+            not a number.
+    */
+    private action IntegerOf(PortableDocumentValue dictionary, text key) returns integer
+        PortableDocumentValue value = reader:Resolve(dictionary:Get(key))
+        if value = undefined or not value:IsNumber()
+            return 0
+        end
+        return value:GetInteger()
+    end
+
+    /*
+        How many filters an image's data passes through: its /Filter is one
+        name or an array of them.
+
+        Attribute: Parameter image The image XObject.
+        Attribute: Returns The number of filters, or 0 if it has none.
+    */
+    private action FilterCount(PortableDocumentValue image) returns integer
+        PortableDocumentValue filter = reader:Resolve(image:Get(pdf:KEY_FILTER))
+        if filter = undefined
+            return 0
+        elseif filter:IsArray()
+            return filter:GetItemCount()
+        end
+        return 1
+    end
+
+    /*
+        The name of the last filter an image's data passes through, such as
+        DCTDecode for a JPEG image.
+
+        Attribute: Parameter image The image XObject.
+        Attribute: Returns The filter's name, or an empty text if there is none.
+    */
+    private action LastFilter(PortableDocumentValue image) returns text
+        PortableDocumentValue filter = reader:Resolve(image:Get(pdf:KEY_FILTER))
+        if filter = undefined
+            return ""
+        elseif filter:IsArray()
+            if filter:GetItemCount() = 0
+                return ""
+            end
+            filter = reader:Resolve(filter:GetItem(filter:GetItemCount() - 1))
+        end
+        if filter not= undefined and filter:IsName()
+            return filter:GetNameText()
+        end
+        return ""
+    end
+
+    /*
+        Fills pixels with four bytes a pixel, from the top row: red, green,
+        blue and alpha. It reads the color space, the bits a component, the
+        /Decode ranges and any soft mask (/SMask), or treats the image as a
+        stencil mask if /ImageMask is true.
+
+        Attribute: Parameter image The image XObject.
+        Attribute: Returns True if the pixels were decoded; if not, the
+            problem says why.
+    */
+    private action DecodePixels(PortableDocumentValue image) returns boolean
+        ByteArray data = reader:DecodeStream(image)
+        if data = undefined
+            problem = "The image's data could not be decoded."
+            return false
+        end
+        boolean stencil = false
+        PortableDocumentValue maskFlag = reader:Resolve(image:Get(KEY_IMAGE_MASK))
+        if maskFlag not= undefined and maskFlag:GetKind() = maskFlag:BOOLEAN_VALUE and maskFlag:GetBoolean()
+            stencil = true
+            spaceKind = GRAY
+            components = GRAY_COMPONENTS
+        elseif not ReadColorSpace(reader:Resolve(image:Get(pdf:KEY_COLOR_SPACE)), 0)
+            return false
+        end
+        integer bits = IntegerOf(image, pdf:KEY_BITS_PER_COMPONENT)
+        if stencil
+            bits = ONE_BIT
+        end
+        if bits not= ONE_BIT and bits not= TWO_BITS and bits not= FOUR_BITS and bits not= EIGHT_BITS and bits not= SIXTEEN_BITS
+            problem = "Images with " + bits + " bits a component are not read."
+            return false
+        end
+        integer rowBytes = (width * components * bits + binaryConstants:BITS_PER_BYTE - 1) / binaryConstants:BITS_PER_BYTE
+        if data:GetSize() < rowBytes * height
+            problem = "The image's data is shorter than its size."
+            return false
+        end
+        Number64BitArray ranges = DecodeRanges(image, bits)
+        integer maximum = LargestSample(bits)
+
+        /*
+            A soft mask is a gray image giving each pixel's alpha.
+        */
+        PortableDocumentImageDecoder mask = undefined
+        PortableDocumentValue softMask = reader:Resolve(image:Get(pdf:KEY_SOFT_MASK))
+        if softMask not= undefined and softMask:IsStream()
+            PortableDocumentImageDecoder maskDecoder
+            if maskDecoder:DecodeGray(reader, softMask)
+                mask = maskDecoder
+                hasAlpha = true
+            end
+        end
+        if stencil
+            hasAlpha = true
+        end
+
+        ByteArrayBuilder out
+        /*
+            One pixel's components, reused for every pixel.
+        */
+        Number64BitArray values
+        values:SetSize(components)
+        baseValues:SetSize(baseComponents)
+        grayValues:SetSize(GRAY_COMPONENTS)
+        integer y = 0
+        repeat while y < height
+            integer x = 0
+            repeat while x < width
+                integer c = 0
+                repeat while c < components
+                    integer sample = Sample(data, y * rowBytes, (x * components + c) * bits, bits)
+                    number low = ranges:Get(c * NUMBERS_PER_RANGE + RANGE_LOW)
+                    number high = ranges:Get(c * NUMBERS_PER_RANGE + RANGE_HIGH)
+                    values:Set(c, low + sample * (high - low) / maximum)
+                    c = c + 1
+                end
+                if stencil
+                    /*
+                        Sample 0 paints black, unless /Decode is [1 0].
+                    */
+                    if values:Get(FIRST_COMPONENT) < STENCIL_MIDDLE
+                        AddPixel(out, 0, 0, 0, OPAQUE)
+                    else
+                        AddPixel(out, 0, 0, 0, TRANSPARENT)
+                    end
+                else
+                    integer alpha = OPAQUE
+                    if mask not= undefined
+                        alpha = mask:GrayAt(x * mask:GetWidth() / width, y * mask:GetHeight() / height)
+                    end
+                    AddColor(out, values, alpha)
+                end
+                x = x + 1
+            end
+            y = y + 1
+        end
+        pixels = out:ToByteArray()
+        return true
+    end
+
+    /*
+        Reads an image as gray levels, such as a soft mask. GrayAt then
+        returns each pixel's level. PortableDocumentImageDecoder calls this
+        for an image's /SMask.
+
+        Attribute: Parameter fileReader The reader holding the file's objects.
+        Attribute: Parameter image The image XObject.
+        Attribute: Returns Whether it could be read.
+    */
+    action DecodeGray(PortableDocumentReader fileReader, PortableDocumentValue image) returns boolean
+        reader = fileReader
+        hasAlpha = false
+        width = IntegerOf(image, pdf:KEY_WIDTH)
+        height = IntegerOf(image, pdf:KEY_HEIGHT)
+        if width <= 0 or height <= 0
+            return false
+        end
+        return DecodePixels(image)
+    end
+
+    /*
+        Returns a decoded pixel's gray level: its red part, which equals
+        the others in a gray image.
+
+        Attribute: Parameter x The column, from 0.
+        Attribute: Parameter y The row, from 0 at the top.
+        Attribute: Returns The level, from 0 to 255.
+    */
+    action GrayAt(integer x, integer y) returns integer
+        return pixels:GetUnsigned((y * width + x) * RGBA_SIZE)
+    end
+
+    /*
+        One component's sample, from 0 to 2^bits - 1; 16-bit samples keep
+        their high byte.
+
+        Attribute: Parameter data The image's decoded data.
+        Attribute: Parameter rowStart Where the row starts in the data, in bytes.
+        Attribute: Parameter bitOffset Where the sample starts in the row, in bits.
+        Attribute: Parameter bits The bits a component: 1, 2, 4, 8 or 16.
+        Attribute: Returns The sample.
+    */
+    private action Sample(ByteArray data, integer rowStart, integer bitOffset, integer bits) returns integer
+        integer value = data:GetUnsigned(rowStart + bitOffset / binaryConstants:BITS_PER_BYTE)
+        if bits >= binaryConstants:BITS_PER_BYTE
+            return value
+        end
+        integer shift = binaryConstants:BITS_PER_BYTE - bits - (bitOffset mod binaryConstants:BITS_PER_BYTE)
+        return (value / PowerOfTwo(shift)) mod PowerOfTwo(bits)
+    end
+
+    /*
+        Returns the largest sample Sample gives for a bit depth: 2 to the
+        power of the bits, less 1. A 16-bit sample keeps only its high
+        byte, so its largest is a byte's.
+
+        Attribute: Parameter bits The bits a component: 1, 2, 4, 8 or 16.
+        Attribute: Returns The largest sample.
+    */
+    private action LargestSample(integer bits) returns integer
+        integer kept = bits
+        if kept > binaryConstants:BITS_PER_BYTE
+            kept = binaryConstants:BITS_PER_BYTE
+        end
+        return PowerOfTwo(kept) - 1
+    end
+
+    /*
+        Returns 2 to a power: how many values that many bits can hold.
+
+        Attribute: Parameter exponent The power, 0 or more.
+        Attribute: Returns The result.
+    */
+    private action PowerOfTwo(integer exponent) returns integer
+        integer result = 1
+        integer i = 0
+        repeat while i < exponent
+            result = result * VALUES_PER_BIT
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        /Decode, or the default: 0 to 1 for colors, and 0 to the largest
+        index for an indexed image.
+
+        Attribute: Parameter image The image XObject.
+        Attribute: Parameter bits The bits a component.
+        Attribute: Returns A low and a high for each component, in order.
+    */
+    private action DecodeRanges(PortableDocumentValue image, integer bits) returns Number64BitArray
+        /*
+            A low and a high for each component.
+        */
+        Number64BitArray ranges
+        ranges:SetSize(components * NUMBERS_PER_RANGE)
+        PortableDocumentValue given = reader:Resolve(image:Get(pdf:KEY_DECODE))
+        integer c = 0
+        repeat while c < components
+            integer low = c * NUMBERS_PER_RANGE + RANGE_LOW
+            integer high = c * NUMBERS_PER_RANGE + RANGE_HIGH
+            if given not= undefined and given:IsArray() and given:GetItemCount() > high and given:GetItem(low):IsNumber() and given:GetItem(high):IsNumber()
+                ranges:Set(low, given:GetItem(low):GetNumber())
+                ranges:Set(high, given:GetItem(high):GetNumber())
+            elseif spaceKind = INDEXED
+                ranges:Set(low, 0)
+                ranges:Set(high, LargestSample(bits))
+            else
+                ranges:Set(low, 0)
+                ranges:Set(high, 1)
+            end
+            c = c + 1
+        end
+        return ranges
+    end
+
+    /*
+        Reads an image's color space and sets the kind of color and how many
+        components a pixel has. It reads the device spaces by name, ICCBased
+        spaces as gray, RGB or CMYK by their number of components, Indexed
+        spaces with their base space and palette, Separation spaces as gray
+        ink, and the calibrated (Cal) spaces as their device spaces.
+
+        Attribute: Parameter space The /ColorSpace value.
+        Attribute: Parameter depth How many color spaces this one is inside,
+            to stop on spaces that loop.
+        Attribute: Returns True if the space can be read; if not, the problem
+            says why.
+    */
+    private action ReadColorSpace(PortableDocumentValue space, integer depth) returns boolean
+        if space = undefined or depth > MAXIMUM_DEPTH
+            problem = "The image has no color space."
+            return false
+        end
+        if space:IsName()
+            return ReadNamedSpace(space:GetNameText())
+        end
+        if not space:IsArray() or space:GetItemCount() = 0
+            problem = "The image's color space is damaged."
+            return false
+        end
+        PortableDocumentValue family = reader:Resolve(space:GetItem(SPACE_FAMILY))
+        if family = undefined or not family:IsName()
+            problem = "The image's color space is damaged."
+            return false
+        end
+        text name = family:GetNameText()
+        if name = NAME_ICC_BASED and space:GetItemCount() >= ICC_SPACE_ITEMS
+            PortableDocumentValue profile = reader:Resolve(space:GetItem(ICC_PROFILE))
+            integer count = RGB_COMPONENTS
+            if profile not= undefined and profile:IsStream()
+                count = IntegerOf(profile, pdf:KEY_COLOR_COMPONENTS)
+            end
+            if count = GRAY_COMPONENTS
+                return ReadNamedSpace(pdf:NAME_DEVICE_GRAY)
+            elseif count = CMYK_COMPONENTS
+                return ReadNamedSpace(pdf:NAME_DEVICE_CMYK)
+            end
+            return ReadNamedSpace(pdf:NAME_DEVICE_RGB)
+        elseif name = NAME_INDEXED and space:GetItemCount() >= INDEXED_SPACE_ITEMS
+            if not ReadColorSpace(reader:Resolve(space:GetItem(INDEXED_BASE)), depth + 1)
+                return false
+            end
+            baseKind = spaceKind
+            baseComponents = components
+            spaceKind = INDEXED
+            /*
+                An indexed pixel is one component, its index.
+            */
+            components = GRAY_COMPONENTS
+            PortableDocumentValue highest = reader:Resolve(space:GetItem(INDEXED_HIGHEST))
+            highestIndex = 0
+            if highest not= undefined and highest:IsNumber()
+                highestIndex = highest:GetInteger()
+            end
+            PortableDocumentValue table = reader:Resolve(space:GetItem(INDEXED_PALETTE))
+            if table not= undefined and table:IsString()
+                lookup = table:GetStringBytes()
+            elseif table not= undefined and table:IsStream()
+                lookup = reader:DecodeStream(table)
+            end
+            if lookup = undefined
+                problem = "The image's palette could not be read."
+                return false
+            end
+            return true
+        elseif name = NAME_SEPARATION
+            spaceKind = SEPARATION
+            /*
+                A separation pixel is one component, its tint.
+            */
+            components = GRAY_COMPONENTS
+            return true
+        elseif name = NAME_CALIBRATED_GRAY or name = NAME_CALIBRATED_RGB or name = NAME_CALIBRATED_CMYK
+            return ReadNamedSpace(name)
+        end
+        problem = "Images in the " + name + " color space are not read."
+        return false
+    end
+
+    /*
+        Sets the kind of color and how many components a pixel has for a
+        color space given by name, including the short names inline images
+        use.
+
+        Attribute: Parameter name The color space's name.
+        Attribute: Returns True for a gray, RGB or CMYK space; if not, the
+            problem says why.
+    */
+    private action ReadNamedSpace(text name) returns boolean
+        if name = pdf:NAME_DEVICE_GRAY or name = NAME_GRAY_SHORT or name = NAME_CALIBRATED_GRAY
+            spaceKind = GRAY
+            components = GRAY_COMPONENTS
+        elseif name = pdf:NAME_DEVICE_RGB or name = NAME_RGB_SHORT or name = NAME_CALIBRATED_RGB
+            spaceKind = RGB
+            components = RGB_COMPONENTS
+        elseif name = pdf:NAME_DEVICE_CMYK or name = NAME_CMYK_SHORT or name = NAME_CALIBRATED_CMYK
+            spaceKind = CMYK
+            components = CMYK_COMPONENTS
+        else
+            problem = "Images in the " + name + " color space are not read."
+            return false
+        end
+        return true
+    end
+
+    /*
+        Converts one pixel's component values, from 0 to 1 (or an index),
+        to red, green and blue.
+
+        Attribute: Parameter out Where the pixel's bytes go.
+        Attribute: Parameter values The pixel's component values.
+        Attribute: Parameter alpha The pixel's alpha, from 0 to 255.
+    */
+    private action AddColor(ByteArrayBuilder out, Number64BitArray values, integer alpha)
+        if spaceKind = INDEXED
+            integer index = cast(integer, math:Round(values:Get(FIRST_COMPONENT)))
+            if index > highestIndex
+                index = highestIndex
+            elseif index < 0
+                index = 0
+            end
+            integer k = 0
+            repeat while k < baseComponents
+                integer at = index * baseComponents + k
+                number part = 0
+                if at < lookup:GetSize()
+                    part = cast(number, lookup:GetUnsigned(at)) / BYTE_MAXIMUM
+                end
+                baseValues:Set(k, part)
+                k = k + 1
+            end
+            AddDeviceColor(out, baseKind, baseValues, alpha)
+        elseif spaceKind = SEPARATION
+            /*
+                A tint of 1 is full ink, shown as black.
+            */
+            grayValues:Set(FIRST_COMPONENT, 1 - values:Get(FIRST_COMPONENT))
+            AddDeviceColor(out, GRAY, grayValues, alpha)
+        else
+            AddDeviceColor(out, spaceKind, values, alpha)
+        end
+    end
+
+    /*
+        Adds a gray, RGB or CMYK color as a red, green, blue and alpha pixel.
+        CMYK is converted simply, without a color profile.
+
+        Attribute: Parameter out Where the pixel's bytes go.
+        Attribute: Parameter kind The kind of color: gray, RGB or CMYK.
+        Attribute: Parameter values The color's components, each from 0 to 1.
+        Attribute: Parameter alpha The pixel's alpha, from 0 to 255.
+    */
+    private action AddDeviceColor(ByteArrayBuilder out, text kind, Number64BitArray values, integer alpha)
+        if kind = GRAY
+            integer level = Level(values:Get(FIRST_COMPONENT))
+            AddPixel(out, level, level, level, alpha)
+        elseif kind = RGB
+            AddPixel(out, Level(values:Get(RED)), Level(values:Get(GREEN)), Level(values:Get(BLUE)), alpha)
+        else
+            /*
+                The simple conversion of ISO 32000-1, 10.3.5: each of red,
+                green and blue is 1 minus its opposite ink, times 1 minus
+                black.
+            */
+            number black = 1 - values:Get(BLACK)
+            AddPixel(out, Level((1 - values:Get(CYAN)) * black), Level((1 - values:Get(MAGENTA)) * black), Level((1 - values:Get(YELLOW)) * black), alpha)
+        end
+    end
+
+    /*
+        Converts a component from 0 to 1 to a byte, rounding and keeping it
+        between 0 and 255.
+
+        Attribute: Parameter value The component.
+        Attribute: Returns The byte's value.
+    */
+    private action Level(number value) returns integer
+        integer level = cast(integer, math:Round(value * BYTE_MAXIMUM))
+        if level < 0
+            return 0
+        elseif level > BYTE_MAXIMUM
+            return BYTE_MAXIMUM
+        end
+        return level
+    end
+
+    /*
+        Adds one pixel's four bytes.
+
+        Attribute: Parameter out Where the bytes go.
+        Attribute: Parameter red The red, from 0 to 255.
+        Attribute: Parameter green The green, from 0 to 255.
+        Attribute: Parameter blue The blue, from 0 to 255.
+        Attribute: Parameter alpha The alpha, from 0 to 255.
+    */
+    private action AddPixel(ByteArrayBuilder out, integer red, integer green, integer blue, integer alpha)
+        out:Add(red)
+        out:Add(green)
+        out:Add(blue)
+        out:Add(alpha)
+    end
+end

@@ -1,0 +1,431 @@
+package Libraries.Interface.Controls.Support
+
+use Libraries.Containers.Array
+use Libraries.Data.Documents.DocumentNode
+
+/*
+    TextLayoutBlock is one paragraph-like block for TextLayout: a heading,
+    paragraph, list item, line of code or table cell. Its role names what
+    it is, such as H2, P, LI, Code or TD, which tagged PDF uses too.
+
+    A block sits Left units in from its column and may have a marker, such
+    as a bullet, drawn in the space before it. Table cells set a column
+    left and width; cells of one row share a row number, start at the same
+    height, and the row is as tall as its tallest cell.
+
+    A block's lines can be lined up on the left (the default), centered, on
+    the right or justified, using the alignments in RichTextConstants. Its
+    first line can be indented past the others, and its lines can be a set
+    multiple of their font size apart (SetLineHeight) rather than of their
+    natural height (SetLineSpacing).
+*/
+class TextLayoutBlock
+    Array<TextLayoutRun> runs
+    text role = "P"
+    DocumentNode node = undefined
+    number indent = 0
+    text marker = ""
+    TextLayoutFont markerFont
+    number spaceBefore = 0
+    number spaceAfter = 0
+    number columnLeft = 0
+    number columnWidth = -1
+    integer row = -1
+    text backgroundColor = ""
+    boolean boxed = false
+    boolean divider = false
+    number lineSpacing = 1.2
+    number lineHeight = 0
+    integer alignment = 0
+    number firstLineIndent = 0
+    integer textStart = 0
+    number top = 0
+    number bottom = 0
+
+    /*
+        Returns the block's runs, in order.
+
+        Attribute: Returns The runs.
+    */
+    action GetRuns returns Array<TextLayoutRun>
+        return runs
+    end
+
+    /*
+        Adds a run to the end of the block.
+
+        Attribute: Parameter run The run.
+    */
+    action AddRun(TextLayoutRun run)
+        runs:Add(run)
+    end
+
+    /*
+        Returns the block's role, such as H2, P, LI, Code or TD. The default
+        is P.
+
+        Attribute: Returns The role.
+    */
+    action GetRole returns text
+        return role
+    end
+
+    /*
+        Sets the block's role, such as H2, P, LI, Code or TD.
+
+        Attribute: Parameter newValue The role.
+    */
+    action SetRole(text newValue)
+        role = newValue
+    end
+
+    /*
+        Returns the document node the block was made from, or undefined.
+
+        Attribute: Returns The node.
+    */
+    action GetNode returns DocumentNode
+        return node
+    end
+
+    /*
+        Sets the document node the block was made from.
+
+        Attribute: Parameter newValue The node.
+    */
+    action SetNode(DocumentNode newValue)
+        node = newValue
+    end
+
+    /*
+        Returns how far the block sits in from the left of its column.
+
+        Attribute: Returns The indent.
+    */
+    action GetIndent returns number
+        return indent
+    end
+
+    /*
+        Sets how far the block sits in from the left of its column.
+
+        Attribute: Parameter newValue The indent.
+    */
+    action SetIndent(number newValue)
+        indent = newValue
+    end
+
+    /*
+        Returns the marker drawn before the block, such as a bullet, or an
+        empty text for none.
+
+        Attribute: Returns The marker.
+    */
+    action GetMarker returns text
+        return marker
+    end
+
+    /*
+        Sets the marker drawn before the block, such as a bullet, and its font.
+
+        Attribute: Parameter newValue The marker.
+        Attribute: Parameter font The font to draw the marker in.
+    */
+    action SetMarker(text newValue, TextLayoutFont font)
+        marker = newValue
+        markerFont = font
+    end
+
+    /*
+        Returns the font the marker is drawn in.
+
+        Attribute: Returns The font.
+    */
+    action GetMarkerFont returns TextLayoutFont
+        return markerFont
+    end
+
+    /*
+        Returns the space above the block.
+
+        Attribute: Returns The space.
+    */
+    action GetSpaceBefore returns number
+        return spaceBefore
+    end
+
+    /*
+        Sets the space above the block.
+
+        Attribute: Parameter newValue The space.
+    */
+    action SetSpaceBefore(number newValue)
+        spaceBefore = newValue
+    end
+
+    /*
+        Returns the space below the block.
+
+        Attribute: Returns The space.
+    */
+    action GetSpaceAfter returns number
+        return spaceAfter
+    end
+
+    /*
+        Sets the space below the block.
+
+        Attribute: Parameter newValue The space.
+    */
+    action SetSpaceAfter(number newValue)
+        spaceAfter = newValue
+    end
+
+    /*
+        Returns the left edge of the block's column. It is 0 unless the block
+        is a table cell.
+
+        Attribute: Returns The left edge.
+    */
+    action GetColumnLeft returns number
+        return columnLeft
+    end
+
+    /*
+        Returns the width of the block's column, or -1 if the block is not a
+        table cell and uses the whole layout width.
+
+        Attribute: Returns The width.
+    */
+    action GetColumnWidth returns number
+        return columnWidth
+    end
+
+    /*
+        Sets the left edge and width of the block's column, for a table cell.
+
+        Attribute: Parameter left The left edge.
+        Attribute: Parameter width The width.
+    */
+    action SetColumn(number left, number width)
+        columnLeft = left
+        columnWidth = width
+    end
+
+    /*
+        Returns the table row the block is in, or -1 if it is not a table cell.
+
+        Attribute: Returns The row number.
+    */
+    action GetRow returns integer
+        return row
+    end
+
+    /*
+        Sets the table row the block is in; cells of one row share a number.
+
+        Attribute: Parameter newValue The row number.
+    */
+    action SetRow(integer newValue)
+        row = newValue
+    end
+
+    /*
+        Returns the color behind the block as #RRGGBB, or an empty text for
+        none.
+
+        Attribute: Returns The color.
+    */
+    action GetBackgroundColor returns text
+        return backgroundColor
+    end
+
+    /*
+        Sets the color behind the block as #RRGGBB; an empty text means none.
+
+        Attribute: Parameter newValue The color.
+    */
+    action SetBackgroundColor(text newValue)
+        backgroundColor = newValue
+    end
+
+    /*
+        Returns whether the block is drawn with a border, as table cells are.
+
+        Attribute: Returns True if the block has a border.
+    */
+    action IsBoxed returns boolean
+        return boxed
+    end
+
+    /*
+        Sets whether the block is drawn with a border, as table cells are.
+
+        Attribute: Parameter newValue True for a border.
+    */
+    action SetBoxed(boolean newValue)
+        boxed = newValue
+    end
+
+    /*
+        Returns whether the block is a divider: a horizontal line with no text.
+
+        Attribute: Returns True if the block is a divider.
+    */
+    action IsDivider returns boolean
+        return divider
+    end
+
+    /*
+        Sets whether the block is a divider: a horizontal line with no text.
+
+        Attribute: Parameter newValue True for a divider.
+    */
+    action SetDivider(boolean newValue)
+        divider = newValue
+    end
+
+    /*
+        Returns how many times their natural height the block's lines are.
+        The default is 1.2.
+
+        Attribute: Returns The line spacing.
+    */
+    action GetLineSpacing returns number
+        return lineSpacing
+    end
+
+    /*
+        Sets how many times their natural height the block's lines are.
+
+        Attribute: Parameter newValue The line spacing.
+    */
+    action SetLineSpacing(number newValue)
+        lineSpacing = newValue
+    end
+
+    /*
+        Returns how far apart the block's lines are as a multiple of their
+        largest font size, or 0, the default, to use the line spacing
+        instead. A line is never shorter than its natural height.
+
+        Attribute: Returns The line height.
+    */
+    action GetLineHeight returns number
+        return lineHeight
+    end
+
+    /*
+        Sets how far apart the block's lines are as a multiple of their
+        largest font size, such as 1.8 for one and a half times single
+        spacing, or 0 to use the line spacing instead.
+
+        Attribute: Parameter newValue The line height.
+    */
+    action SetLineHeight(number newValue)
+        lineHeight = newValue
+    end
+
+    /*
+        Returns how the block's lines line up: a value from
+        RichTextConstants, ALIGN_NONE or ALIGN_LEFT (the left edge),
+        ALIGN_CENTER, ALIGN_RIGHT or ALIGN_JUSTIFY. A justified block's
+        lines reach both edges, except a line that ends the block or a line
+        break.
+
+        Attribute: Returns The alignment.
+    */
+    action GetAlignment returns integer
+        return alignment
+    end
+
+    /*
+        Sets how the block's lines line up: a value from RichTextConstants,
+        ALIGN_NONE, ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT or ALIGN_JUSTIFY.
+
+        Attribute: Parameter newValue The alignment.
+    */
+    action SetAlignment(integer newValue)
+        alignment = newValue
+    end
+
+    /*
+        Returns how far the block's first line starts past its other lines.
+        The default is 0.
+
+        Attribute: Returns The indent.
+    */
+    action GetFirstLineIndent returns number
+        return firstLineIndent
+    end
+
+    /*
+        Sets how far the block's first line starts past its other lines.
+
+        Attribute: Parameter newValue The indent.
+    */
+    action SetFirstLineIndent(number newValue)
+        firstLineIndent = newValue
+    end
+
+    /*
+        Returns where the block's text begins in the whole text, even if the
+        block is empty.
+
+        Attribute: Returns The index of the block's first character.
+    */
+    action GetTextStart returns integer
+        return textStart
+    end
+
+    /*
+        Sets where the block's text begins in the whole text.
+
+        Attribute: Parameter newValue The index.
+    */
+    action SetTextStart(integer newValue)
+        textStart = newValue
+    end
+
+    /*
+        Returns the top of the block after layout. The top and bottom are used
+        for drawing backgrounds and borders.
+
+        Attribute: Returns The top.
+    */
+    action GetTop returns number
+        return top
+    end
+
+    /*
+        Returns the bottom of the block after layout.
+
+        Attribute: Returns The bottom.
+    */
+    action GetBottom returns number
+        return bottom
+    end
+
+    /*
+        Sets the block's top and bottom; TextLayout calls this during layout.
+
+        Attribute: Parameter newTop The top.
+        Attribute: Parameter newBottom The bottom.
+    */
+    action SetBounds(number newTop, number newBottom)
+        top = newTop
+        bottom = newBottom
+    end
+
+    /*
+        Returns the index of the block's first run's first character.
+
+        Attribute: Returns The index, or -1 if the block has no runs.
+    */
+    action GetStart returns integer
+        if runs:IsEmpty()
+            return -1
+        end
+        return runs:Get(0):GetStart()
+    end
+end

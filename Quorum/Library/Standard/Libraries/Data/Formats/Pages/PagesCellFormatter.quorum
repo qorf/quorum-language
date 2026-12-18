@@ -1,0 +1,107 @@
+package Libraries.Data.Formats.Pages
+
+use Libraries.Language.Support.TextBuilder
+use Libraries.System.DateTime
+
+/*
+    PagesCellFormatter turns the values stored in iWork table cells into
+    text: floating point numbers, dates and durations. It writes them
+    plainly, without the cell's own number format, such as a currency
+    symbol or a date style. Decimal numbers are read with ByteArray's
+    GetLittleEndianDecimal.
+
+    The cell layout follows the MIT-licensed Rust reader "pages"
+    (https://github.com/crsves/pages, src/table.rs).
+
+    Attribute: Example
+    use Libraries.Data.Formats.Pages.PagesCellFormatter
+
+    PagesCellFormatter formatter
+    output formatter:Date(0)
+    output formatter:Duration(185)
+*/
+class PagesCellFormatter
+    TextBuilder textRuns
+
+    /*
+        Floating point numbers with no fraction are written as whole numbers
+        while they are smaller than this either side of zero, so they fit an
+        integer, whose largest value is 2,147,483,647.
+    */
+    constant integer WHOLE_NUMBER_LIMIT = 2000000000
+    /*
+        iWork stores dates as seconds since the start of 2001 (UTC), as
+        Apple's Core Foundation does. DateTime counts from the start of
+        1970, which is this many seconds earlier: 11,323 days of 86,400
+        seconds.
+    */
+    constant number SECONDS_FROM_1970_TO_2001 = 978307200.0
+    /*
+        DateTime counts milliseconds.
+    */
+    constant number MILLISECONDS_PER_SECOND = 1000.0
+    /*
+        Years are written with at least 4 digits, and months, days, hours
+        and minutes with 2, as ISO 8601 dates are.
+    */
+    constant integer YEAR_DIGITS = 4
+    constant integer PART_DIGITS = 2
+    constant integer SECONDS_PER_HOUR = 3600
+    constant integer SECONDS_PER_MINUTE = 60
+    /*
+        Added to a duration before it is cut to whole seconds, to round it.
+    */
+    constant number ROUNDING = 0.5
+
+    /*
+        Writes a floating point number, without a fraction when it is a
+        whole number.
+
+        Attribute: Parameter value The number.
+        Attribute: Returns The number as text.
+    */
+    action FloatingPoint(number value) returns text
+        integer whole = cast(integer, value)
+        if whole = value and value < WHOLE_NUMBER_LIMIT and value > -WHOLE_NUMBER_LIMIT
+            return "" + whole
+        end
+        return "" + value
+    end
+
+    /*
+        Writes a date stored as seconds since the start of 2001 (UTC), as
+        "2002-01-01" or, with a time of day, "2002-01-01 13:30".
+
+        Attribute: Parameter seconds The seconds since 2001-01-01 00:00 UTC.
+        Attribute: Returns The date.
+    */
+    action Date(number seconds) returns text
+        DateTime date
+        date:SetTimeZone(0)
+        date:SetEpochTime((seconds + SECONDS_FROM_1970_TO_2001) * MILLISECONDS_PER_SECOND)
+        text result = textRuns:PadWithZeros(date:GetYear(), YEAR_DIGITS) + "-" + textRuns:PadWithZeros(date:GetMonth(), PART_DIGITS) + "-" + textRuns:PadWithZeros(date:GetDayOfMonth(), PART_DIGITS)
+        if date:GetHour() not= 0 or date:GetMinute() not= 0 or date:GetSecond() not= 0
+            result = result + " " + textRuns:PadWithZeros(date:GetHour(), PART_DIGITS) + ":" + textRuns:PadWithZeros(date:GetMinute(), PART_DIGITS)
+        end
+        return result
+    end
+
+    /*
+        Writes a duration in seconds as "45s", "3m 5s" or "2h 3m 5s".
+
+        Attribute: Parameter seconds The duration.
+        Attribute: Returns The duration as text.
+    */
+    action Duration(number seconds) returns text
+        integer total = cast(integer, seconds + ROUNDING)
+        integer hours = total / SECONDS_PER_HOUR
+        integer minutes = (total mod SECONDS_PER_HOUR) / SECONDS_PER_MINUTE
+        integer rest = total mod SECONDS_PER_MINUTE
+        if hours = 0 and minutes = 0
+            return rest + "s"
+        elseif hours = 0
+            return minutes + "m " + rest + "s"
+        end
+        return hours + "h " + minutes + "m " + rest + "s"
+    end
+end

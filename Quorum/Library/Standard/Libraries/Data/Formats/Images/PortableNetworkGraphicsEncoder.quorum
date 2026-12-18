@@ -1,0 +1,123 @@
+package Libraries.Data.Formats.Images
+
+use Libraries.Containers.ByteArray
+use Libraries.Data.Compression.DeflateStreamCompressor
+use Libraries.Data.Compression.CyclicRedundancyCheck
+use Libraries.Data.Formats.ByteArrayBuilder
+
+/*
+    PortableNetworkGraphicsEncoder writes pixels as a PNG picture, 8 bits
+    for each of red, green, blue and, if asked for, alpha. The reverse of
+    PortableNetworkGraphicsDecoder. Rows are stored with no filter and
+    compressed with DeflateStreamCompressor.
+
+    The format is described in the PNG specification (W3C, third edition),
+    and the zlib wrapper around the compressed data in RFC 1950.
+
+    The example encodes a picture of one red pixel.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Formats.ByteArrayBuilder
+    use Libraries.Data.Formats.Images.PortableNetworkGraphicsEncoder
+
+    ByteArrayBuilder pixels
+    pixels:Add(255)
+    pixels:Add(0)
+    pixels:Add(0)
+    pixels:Add(255)
+    PortableNetworkGraphicsEncoder encoder
+    ByteArray picture = encoder:Encode(1, 1, pixels:ToByteArray(), false)
+*/
+class PortableNetworkGraphicsEncoder
+    DeflateStreamCompressor compressor
+    CyclicRedundancyCheck crc
+
+    /*
+        Numbers from the PNG specification (W3C, third edition).
+    */
+    constant integer BIT_DEPTH = 8
+    constant integer COLOR_TYPE_RGB = 2
+    constant integer COLOR_TYPE_RGBA = 6
+    constant integer FILTER_NONE = 0
+    constant integer RGBA_SIZE = 4
+
+    /*
+        Returns a PNG picture of pixels given as red, green, blue and alpha
+        bytes, row by row from the top.
+
+        Attribute: Parameter width The width in pixels.
+        Attribute: Parameter height The height in pixels.
+        Attribute: Parameter rgba Four bytes for each pixel.
+        Attribute: Parameter keepAlpha True to keep the alpha bytes, or false to leave them out of the picture.
+        Attribute: Returns The PNG file's bytes.
+    */
+    action Encode(integer width, integer height, ByteArray rgba, boolean keepAlpha) returns ByteArray
+        ByteArrayBuilder rows
+        integer y = 0
+        repeat while y < height
+            rows:Add(FILTER_NONE)
+            integer at = y * width * RGBA_SIZE
+            integer x = 0
+            repeat while x < width
+                rows:Add(rgba:GetUnsigned(at))
+                rows:Add(rgba:GetUnsigned(at + 1))
+                rows:Add(rgba:GetUnsigned(at + 2))
+                if keepAlpha
+                    rows:Add(rgba:GetUnsigned(at + 3))
+                end
+                at = at + RGBA_SIZE
+                x = x + 1
+            end
+            y = y + 1
+        end
+        ByteArray raw = rows:ToByteArray()
+
+        ByteArrayBuilder out
+        ImageHeader signature
+        out:AddBytes(signature:GetPortableNetworkGraphicsSignature())
+
+        ByteArrayBuilder header
+        header:AddBigEndian32(width)
+        header:AddBigEndian32(height)
+        header:Add(BIT_DEPTH)
+        if keepAlpha
+            header:Add(COLOR_TYPE_RGBA)
+        else
+            header:Add(COLOR_TYPE_RGB)
+        end
+        /*
+            Compression, filter and interlace methods: all 0.
+        */
+        header:Add(0)
+        header:Add(0)
+        header:Add(0)
+        AddChunk(out, "IHDR", header:ToByteArray())
+
+        AddChunk(out, "IDAT", compressor:Compress(raw))
+
+        ByteArrayBuilder empty
+        AddChunk(out, "IEND", empty:ToByteArray())
+        return out:ToByteArray()
+    end
+
+    /*
+        Adds a chunk: length, type, data, and the CRC-32 of the type and
+        data. A CRC-32 is a checksum, a number worked out from the bytes,
+        that lets a reader find damage.
+
+        Attribute: Parameter out The file's bytes so far.
+        Attribute: Parameter type The chunk's four letter type, such as
+        IDAT.
+        Attribute: Parameter data The chunk's data.
+    */
+    private action AddChunk(ByteArrayBuilder out, text type, ByteArray data)
+        ByteArrayBuilder checked
+        checked:AddByteText(type)
+        checked:AddBytes(data)
+        out:AddBigEndian32(data:GetSize())
+        ByteArray typeAndData = checked:ToByteArray()
+        out:AddBytes(typeAndData)
+        out:AddBigEndian32(crc:Compute(typeAndData))
+    end
+end

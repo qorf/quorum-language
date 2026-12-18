@@ -33,6 +33,8 @@ import quorum.Libraries.Interface.Controls.Spreadsheet_;
 import quorum.Libraries.Interface.Controls.TabPane_;
 import quorum.Libraries.Interface.Controls.Tab_;
 import quorum.Libraries.Interface.Controls.TextField_;
+import quorum.Libraries.Interface.Controls.TextRange_;
+import quorum.Libraries.Interface.Controls.TextStructure_;
 import quorum.Libraries.Interface.Controls.TextStyles.TextHighlight_;
 import quorum.Libraries.Interface.Controls.TextStyles.TextStyle_;
 import quorum.Libraries.Interface.Controls.ToggleButton_;
@@ -828,6 +830,22 @@ public class AccessibilityManager
         TextBoxTextChangedNative(nativePointer);
     }
     
+    /*
+        A rich text box rebuilt its structure (headings, links, styles) for
+        part of its text. The Windows text providers read the structure from
+        Java each time a screen reader asks, with nothing kept, so all this
+        has to do is tell UI Automation the text changed so screen readers
+        ask again. The range is not needed for that.
+    */
+    public void NativeStructureChanged(TextBox_ box, int startIndex, int endIndex)
+    {
+        if (ITEM_MAP.containsKey(box) == false)
+            return;
+
+        long nativePointer = ITEM_MAP.get((Item_)box);
+        TextBoxTextChangedNative(nativePointer);
+    }
+
     public void NativeTextChanged(TextField_ textField, TextChangeEvent_ event)
     {
         if (ITEM_MAP.containsKey(textField) == false)
@@ -1835,5 +1853,289 @@ public class AccessibilityManager
         String separator = textBox.GetLineSeparator();
         
         return lineIndex == (text.length() - separator.length()) && text.endsWith(separator);
+    }
+
+
+    /*
+        Rich text, for the Windows text providers (TextRangeProvider.cpp).
+        These read the structure a TextBox gives in GetAccessibleStructure:
+        a plain TextBox gives none, and the native side then behaves as it
+        always has. The kind numbers are the constants in
+        Libraries.Interface.Accessibility.TextRange, and the style bits are
+        the TextStyleFlags in TextControlBase.h; both sides must match.
+    */
+    private static final int KIND_HEADING = 0;
+    private static final int KIND_PARAGRAPH = 1;
+    private static final int KIND_QUOTE = 2;
+    private static final int KIND_CODE_BLOCK = 3;
+    private static final int KIND_LIST_ITEM = 5;
+    private static final int KIND_LINK = 6;
+    private static final int KIND_STRONG = 7;
+    private static final int KIND_EMPHASIS = 8;
+    private static final int KIND_UNDERLINE = 9;
+    private static final int KIND_STRIKE_THROUGH = 10;
+    private static final int KIND_CODE = 11;
+    private static final int KIND_SUPERSCRIPT = 12;
+    private static final int KIND_SUBSCRIPT = 13;
+    private static final int KIND_PICTURE = 14;
+    private static final int KIND_LANGUAGE = 15;
+    private static final int KIND_CELL = 18;
+    private static final int KIND_HEADER_CELL = 19;
+
+    private static final int STYLE_STRONG = 1;
+    private static final int STYLE_EMPHASIS = 2;
+    private static final int STYLE_UNDERLINE = 4;
+    private static final int STYLE_STRIKE_THROUGH = 8;
+    private static final int STYLE_SUPERSCRIPT = 16;
+    private static final int STYLE_SUBSCRIPT = 32;
+    private static final int STYLE_CODE = 64;
+    private static final int STYLE_LINK = 128;
+    private static final int STYLE_QUOTE = 256;
+    private static final int STYLE_CODE_BLOCK = 512;
+    private static final int STYLE_LIST_ITEM = 1024;
+    private static final int STYLE_ORDERED_LIST_ITEM = 2048;
+    private static final int STYLE_PICTURE = 4096;
+    private static final int STYLE_HEADER_CELL = 8192;
+
+    /*
+        Ranges are only read this far when finding the rectangles a range
+        of text is drawn in, so a screen reader asking for the whole of a
+        long document doesn't stall the game.
+    */
+    private static final int MAXIMUM_BOUNDS_CHARACTERS = 10000;
+
+    /*
+        Returns the ranges that hold a character, outermost first, or an
+        empty array when the box has no structure.
+    */
+    private static TextRange_[] GetTextBoxRangesAt(TextBox_ box, int index)
+    {
+        TextStructure_ structure = box.GetAccessibleStructure();
+        if (structure == null)
+            return new TextRange_[0];
+
+        Array_ array = structure.GetRangesAt(index);
+        if (array == null)
+            return new TextRange_[0];
+
+        TextRange_[] ranges = new TextRange_[array.GetSize()];
+        for (int i = 0; i < ranges.length; i++)
+            ranges[i] = (TextRange_)array.Get(i);
+        return ranges;
+    }
+
+    public static boolean HasTextBoxStructure(TextBox_ box)
+    {
+        return box.GetAccessibleStructure() != null;
+    }
+
+    /*
+        Returns the style bits (TextStyleFlags) of the ranges that hold a
+        character.
+    */
+    public static int GetTextBoxStyleFlags(TextBox_ box, int index)
+    {
+        int flags = 0;
+        for (TextRange_ range : GetTextBoxRangesAt(box, index))
+        {
+            switch (range.GetKind())
+            {
+                case KIND_STRONG: flags |= STYLE_STRONG; break;
+                case KIND_EMPHASIS: flags |= STYLE_EMPHASIS; break;
+                case KIND_UNDERLINE: flags |= STYLE_UNDERLINE; break;
+                case KIND_STRIKE_THROUGH: flags |= STYLE_STRIKE_THROUGH; break;
+                case KIND_SUPERSCRIPT: flags |= STYLE_SUPERSCRIPT; break;
+                case KIND_SUBSCRIPT: flags |= STYLE_SUBSCRIPT; break;
+                case KIND_CODE: flags |= STYLE_CODE; break;
+                case KIND_LINK: flags |= STYLE_LINK; break;
+                case KIND_QUOTE: flags |= STYLE_QUOTE; break;
+                case KIND_CODE_BLOCK: flags |= STYLE_CODE_BLOCK; break;
+                case KIND_PICTURE: flags |= STYLE_PICTURE; break;
+                case KIND_HEADER_CELL: flags |= STYLE_HEADER_CELL; break;
+                case KIND_LIST_ITEM:
+                    flags |= STYLE_LIST_ITEM;
+                    if (range.IsOrdered())
+                        flags |= STYLE_ORDERED_LIST_ITEM;
+                    break;
+                default: break;
+            }
+        }
+        return flags;
+    }
+
+    /*
+        Returns the level, 1 to 6, of the heading that holds a character, or
+        0 if it isn't in a heading.
+    */
+    public static int GetTextBoxHeadingLevel(TextBox_ box, int index)
+    {
+        int level = 0;
+        for (TextRange_ range : GetTextBoxRangesAt(box, index))
+        {
+            if (range.GetKind() == KIND_HEADING)
+                level = range.GetLevel();
+        }
+        return level;
+    }
+
+    /*
+        Returns the language tag, such as "fr" or "en-US", of the innermost
+        language range that holds a character, or "" if there is none.
+    */
+    public static String GetTextBoxLanguage(TextBox_ box, int index)
+    {
+        String language = "";
+        for (TextRange_ range : GetTextBoxRangesAt(box, index))
+        {
+            if (range.GetKind() == KIND_LANGUAGE && range.GetLanguage() != null)
+                language = range.GetLanguage();
+        }
+        return language;
+    }
+
+    public static int GetTextBoxBoundaryAfter(TextBox_ box, int index)
+    {
+        TextStructure_ structure = box.GetAccessibleStructure();
+        if (structure == null)
+            return -1;
+        return structure.GetBoundaryAfter(index);
+    }
+
+    public static int GetTextBoxBoundaryBefore(TextBox_ box, int index)
+    {
+        TextStructure_ structure = box.GetAccessibleStructure();
+        if (structure == null)
+            return -1;
+        return structure.GetBoundaryBefore(index);
+    }
+
+    /*
+        Returns 1 if a block (a heading, paragraph, quote, code block, list
+        item or table cell) starts at a character, 0 if not, and -1 if the
+        box has no structure, so the native side uses its lines instead.
+    */
+    public static int IsTextBoxBlockStart(TextBox_ box, int index)
+    {
+        if (box.GetAccessibleStructure() == null)
+            return -1;
+        if (index <= 0)
+            return 1;
+
+        for (TextRange_ range : GetTextBoxRangesAt(box, index))
+        {
+            int kind = range.GetKind();
+            boolean block = kind == KIND_HEADING || kind == KIND_PARAGRAPH || kind == KIND_QUOTE
+                || kind == KIND_CODE_BLOCK || kind == KIND_LIST_ITEM || kind == KIND_CELL
+                || kind == KIND_HEADER_CELL;
+            if (block && range.GetStart() == index)
+                return 1;
+        }
+        return 0;
+    }
+
+    /*
+        Returns 1 if a character is the first on a line as drawn, 0 if not,
+        and -1 if the box has no structure. A rich text box wraps its own
+        text, and the lines a TextBox knows about are its blocks, so the
+        lines on screen are found from where the characters are drawn.
+    */
+    public static int IsTextBoxLineStart(TextBox_ box, int index)
+    {
+        if (box.GetAccessibleStructure() == null)
+            return -1;
+        if (index <= 0)
+            return 1;
+        return box.GetCharacterY(index) != box.GetCharacterY(index - 1) ? 1 : 0;
+    }
+
+    /*
+        Returns the start and end of the innermost link that holds a
+        character, or null if it isn't in a link.
+    */
+    public static int[] GetTextBoxLinkRange(TextBox_ box, int index)
+    {
+        int[] result = null;
+        for (TextRange_ range : GetTextBoxRangesAt(box, index))
+        {
+            if (range.GetKind() == KIND_LINK)
+                result = new int[] {range.GetStart(), range.GetEnd()};
+        }
+        return result;
+    }
+
+    public static boolean IsTextBoxReadOnly(TextBox_ box)
+    {
+        return box.IsEditable() == false;
+    }
+
+    /*
+        Returns the rectangles a range of text is drawn in on the screen,
+        one for each line it is drawn on that shows in the box: four numbers
+        each, left, top, width and height, in screen pixels as in
+        GetBoundingRectangle. A line is the characters that share a y
+        position. Each line is as tall as the box's line height, which is
+        exact for plain text and close for rich text, whose lines can be
+        taller.
+    */
+    public static double[] GetTextBoxRangeBounds(TextBox_ box, int start, int end)
+    {
+        DesktopDisplay_ display = (DesktopDisplay_)GameStateManager.display;
+        if (display == null || start < 0 || end <= start)
+            return new double[0];
+
+        int size = box.GetSize();
+        if (end > size)
+            end = size;
+        if (end - start > MAXIMUM_BOUNDS_CHARACTERS)
+            end = start + MAXIMUM_BOUNDS_CHARACTERS;
+        if (end <= start)
+            return new double[0];
+
+        double windowX = display.GetDisplayX();
+        double windowY = display.GetDisplayY();
+        double windowHeight = display.GetHeight();
+        double boxX = box.GetScreenX();
+        double boxY = box.GetScreenY();
+        double boxHeight = box.GetHeight();
+        double lineHeight = box.GetLineHeight();
+
+        java.util.ArrayList<Double> values = new java.util.ArrayList<>();
+        int lineStart = start;
+        double lineY = box.GetCharacterY(start);
+        for (int i = start + 1; i <= end; i++)
+        {
+            double y = i < end ? box.GetCharacterY(i) : Double.NaN;
+            if (i < end && y == lineY)
+                continue;
+
+            // The line is lineStart to i. Its right edge is where the next
+            // character starts if that is on the same line. Otherwise the
+            // last character's width isn't known, and half the line height
+            // stands in for it.
+            double left = box.GetCharacterX(lineStart);
+            double right;
+            if (i == end && i < size && box.GetCharacterY(i) == lineY)
+                right = box.GetCharacterX(i);
+            else
+                right = box.GetCharacterX(i - 1) + lineHeight / 2;
+
+            // Only the part shown in the box.
+            if (lineY >= 0 && lineY <= boxHeight)
+            {
+                double bottom = boxY + lineY;
+                values.add(windowX + boxX + left);
+                values.add(windowY + (windowHeight - (bottom + lineHeight)));
+                values.add(Math.max(right - left, 1));
+                values.add(lineHeight);
+            }
+
+            lineStart = i;
+            lineY = y;
+        }
+
+        double[] bounds = new double[values.size()];
+        for (int i = 0; i < bounds.length; i++)
+            bounds[i] = values.get(i);
+        return bounds;
     }
 }

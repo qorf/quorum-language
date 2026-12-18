@@ -1,0 +1,143 @@
+package Libraries.Data.Formats.Vector
+
+/*
+    VectorItem is one thing a VectorDrawing paints: a VectorPath or a
+    VectorText. Besides how it looks, it can belong to an element of the
+    drawing's structure (see VectorStructureElement), which says what it is
+    to a screen reader. An item with no element is decoration, which screen
+    readers skip.
+
+    ChartDrawingReader builds the structure from what a chart says about
+    itself; a program can change it before writing.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Vector.VectorDrawing
+    use Libraries.Data.Formats.Vector.VectorText
+
+    VectorDrawing drawing
+    VectorText title = drawing:FindText("Rainfall by Month")
+    if title not= undefined and title:GetElement() not= undefined
+        title:GetElement():SetTag("H2")
+    end
+*/
+class VectorItem
+    VectorStructureElement element = undefined
+    number fillRed = 0
+    number fillGreen = 0
+    number fillBlue = 0
+    boolean filled = false
+
+    /*
+        Tells a painter about this item. Each kind of item calls the
+        painter's action for its own kind.
+
+        Attribute: Parameter painter The painter.
+    */
+    action Paint(VectorPainter painter)
+    end
+
+    /*
+        Returns true if the item has an outline to draw: a band around it,
+        drawn under it, which is only seen, not read (see
+        VectorText:SetOutline). Most items have none.
+
+        Attribute: Returns Whether the item has an outline that is drawn.
+    */
+    action HasVisibleOutline returns boolean
+        return false
+    end
+
+    /*
+        Tells a painter about this item's outline, if it has one (see
+        HasVisibleOutline). Each kind of item that can have an outline
+        calls the painter's action for its own kind; the others do
+        nothing.
+
+        Attribute: Parameter painter The painter.
+    */
+    action PaintOutline(VectorPainter painter)
+    end
+
+    /*
+        Returns the structure element this item belongs to, or undefined
+        for decoration.
+
+        Attribute: Returns The element.
+    */
+    action GetElement returns VectorStructureElement
+        return element
+    end
+
+    /*
+        Sets the structure element this item belongs to.
+
+        Attribute: Parameter value The element, or undefined for decoration.
+    */
+    action SetElement(VectorStructureElement value)
+        element = value
+    end
+
+    /*
+        Sets the fill color.
+
+        Attribute: Parameter red The red part, from 0 to 1.
+        Attribute: Parameter green The green part, from 0 to 1.
+        Attribute: Parameter blue The blue part, from 0 to 1.
+    */
+    action SetFill(number red, number green, number blue)
+        fillRed = red
+        fillGreen = green
+        fillBlue = blue
+        filled = true
+    end
+
+    /*
+        Removes the fill, so only an outline is drawn, if any.
+    */
+    action RemoveFill
+        filled = false
+    end
+
+    /*
+        Returns true if the item is filled.
+
+        Attribute: Returns Whether it is filled.
+    */
+    action IsFilled returns boolean
+        return filled
+    end
+
+    /*
+        Returns the red part of the fill color.
+
+        Attribute: Returns The red part, from 0 to 1.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorPath
+
+        VectorPath box
+        box:SetFill(0.2, 0.3, 0.75)
+        output box:GetFillRed()
+    */
+    action GetFillRed returns number
+        return fillRed
+    end
+
+    /*
+        Returns the green part of the fill color.
+
+        Attribute: Returns The green part, from 0 to 1.
+    */
+    action GetFillGreen returns number
+        return fillGreen
+    end
+
+    /*
+        Returns the blue part of the fill color.
+
+        Attribute: Returns The blue part, from 0 to 1.
+    */
+    action GetFillBlue returns number
+        return fillBlue
+    end
+end

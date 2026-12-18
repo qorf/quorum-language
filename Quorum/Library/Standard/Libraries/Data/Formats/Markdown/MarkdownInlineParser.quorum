@@ -1,0 +1,1584 @@
+package Libraries.Data.Formats.Markdown
+
+use Libraries.Containers.Array
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Containers.HashTable
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.all
+use Libraries.Data.Formats.TextEncoding
+use Libraries.Data.Formats.CharacterTests
+
+/*
+    MarkdownInlineParser reads the text inside one Markdown paragraph,
+    heading or table cell: emphasis, strong emphasis, code, links, pictures,
+    automatic links, escapes, character references and line breaks. It
+    follows the CommonMark rules for emphasis, including which runs of
+    stars and underscores can open and close it. MarkdownReader uses it;
+    people reading Markdown use MarkdownReader.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Markdown.MarkdownInlineParser
+    use Libraries.Data.Documents.Paragraph
+
+    MarkdownInlineParser parser
+    Paragraph paragraph
+    parser:Parse("Some *rich* text", paragraph)
+    output paragraph:GetText()
+*/
+class MarkdownInlineParser
+    BinaryConstants binaryConstants
+    MarkdownReader reader = undefined
+    HashTable<text, MarkdownLinkReference> references = undefined
+    HashTable<text, text> footnoteLabels
+    /*
+        The names a reference such as &amp;copy; may use, made the first
+        time one is read.
+    */
+    NamedCharacterReferences characterNames = undefined
+    boolean strikeThroughEnabled = true
+    boolean autolinksEnabled = true
+    boolean footnotesEnabled = true
+    TextEncoding encoding
+    MarkdownWebTagFinder htmlMatcher
+
+    /*
+        The text being read and the position in it.
+    */
+    text subject = ""
+    integer length = 0
+    integer position = 0
+    Array<MarkdownOpenMark> pieces
+    boolean reportedHtml = false
+
+    /*
+        The values found by the last ParseDestination, ParseTitle and
+        ReadEntity.
+    */
+    text lastDestination = ""
+    text lastTitle = ""
+    text lastEntity = ""
+
+    text lineFeed = ""
+    text replacement = ""
+    RichTextConstants constants
+    CharacterTests characters
+    /*
+        The longest start of an automatic link: "https://".
+    */
+    constant integer LONGEST_LINK_START = 8
+
+    /*
+        Limits from the CommonMark 0.31.2 specification and the GitHub
+        Flavored Markdown extensions.
+        A hard line break is two or more spaces at the end of a line.
+    */
+    constant integer HARD_BREAK_SPACES = 2
+    /*
+        Two delimiters make strong emphasis; one makes emphasis.
+    */
+    constant integer STRONG_DELIMITERS = 2
+    /*
+        Link labels have fewer than 1000 characters.
+    */
+    constant integer LABEL_SIZE_LIMIT = 1000
+    /*
+        Link destinations may limit how deeply parentheses nest; this is
+        the limit commonmark.js uses.
+    */
+    constant integer PARENTHESES_LIMIT = 32
+    /*
+        An autolink's scheme has 2 to 32 characters.
+    */
+    constant integer SCHEME_MINIMUM = 2
+    constant integer SCHEME_MAXIMUM = 32
+    /*
+        A domain name's labels have at most 63 characters (RFC 1035).
+    */
+    constant integer DOMAIN_LABEL_LIMIT = 63
+    /*
+        An extended automatic link's domain has no underscores in its last
+        two segments (GitHub Flavored Markdown, "Autolinks (extension)").
+    */
+    constant integer SEGMENTS_WITHOUT_UNDERSCORES = 2
+    constant text SECURE_WEB_PREFIX = "https://"
+    constant text WEB_PREFIX = "http://"
+    /*
+        Numeric character references have at most 7 decimal or 6
+        hexadecimal digits. Entity names are short, so the search for one
+        stops after this many characters.
+    */
+    constant integer DECIMAL_REFERENCE_DIGITS = 7
+    constant integer HEXADECIMAL_REFERENCE_DIGITS = 6
+    constant integer ENTITY_NAME_LIMIT = 33
+    constant integer REFERENCE_VALUE_CAP = 2000000
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+        replacement = replacement:GetUnicodeValue(constants:CODE_REPLACEMENT_CHARACTER)
+    end
+
+    /*
+        Sets the reader that problems found in the text are reported to.
+
+        Attribute: Parameter value The reader.
+    */
+    action SetReader(MarkdownReader value)
+        reader = value
+    end
+
+    /*
+        Sets the table of link reference definitions, by normalized label.
+        Definitions the parser finds are added to it, and reference links,
+        which name a label in square brackets, are looked up in it.
+
+        Attribute: Parameter value The link references.
+    */
+    action SetReferences(HashTable<text, MarkdownLinkReference> value)
+        references = value
+    end
+
+    /*
+        Turns strikethrough, marked with two tildes on each side of the
+        text, on or off. It is on by default.
+
+        Attribute: Parameter value Whether to read strikethrough.
+    */
+    action SetStrikeThroughEnabled(boolean value)
+        strikeThroughEnabled = value
+    end
+
+    /*
+        Turns links written as plain web addresses on or off. They are on by
+        default.
+
+        Attribute: Parameter value Whether to read plain web addresses as links.
+    */
+    action SetAutolinksEnabled(boolean value)
+        autolinksEnabled = value
+    end
+
+    /*
+        Turns footnote references, written as a caret and a label inside
+        square brackets, on or off. They are on by default.
+
+        Attribute: Parameter value Whether to read footnote references.
+    */
+    action SetFootnotesEnabled(boolean value)
+        footnotesEnabled = value
+    end
+
+    /*
+        Records that a footnote with this label is defined, so a reference
+        to the label in the text becomes a FootnoteReference.
+
+        Attribute: Parameter label The footnote's label.
+    */
+    action AddFootnoteLabel(text label)
+        footnoteLabels:Set(NormalizeLabel(label), label)
+    end
+
+    /* ----- Characters ----- */
+
+    /*
+        Returns the character code at a position in the text being read, or
+        -1 if the position is outside it.
+
+        Attribute: Parameter at The position.
+        Attribute: Returns The character code, or -1.
+    */
+    private action Peek(integer at) returns integer
+        if at >= 0 and at < length
+            return subject:GetUnicodeInteger(at)
+        end
+        return -1
+    end
+
+    /*
+        Returns the character at a position in the text being read, as text.
+
+        Attribute: Parameter at The position.
+        Attribute: Returns The character.
+    */
+    private action CharacterAt(integer at) returns text
+        return subject:GetSubtext(at, at + 1)
+    end
+
+    /* ----- Parsing ----- */
+
+    /*
+        Reads inline Markdown and adds the nodes it describes to a block.
+
+        Attribute: Parameter content The text of a paragraph, heading or cell.
+        Attribute: Parameter target The block to add the nodes to.
+    */
+    action Parse(text content, DocumentNode target)
+        subject = TrimEnd(content)
+        length = subject:GetSize()
+        position = 0
+        pieces:Empty()
+        reportedHtml = false
+        repeat while position < length
+            ParseOne()
+        end
+        ProcessEmphasis(-1)
+        integer i = 0
+        repeat while i < pieces:GetSize()
+            MarkdownOpenMark piece = pieces:Get(i)
+            target:Add(piece:GetNode())
+            i = i + 1
+        end
+        Clean(target)
+    end
+
+    /*
+        Removes white space from the end of a block's text, and spaces and
+        tabs from its start, before the text is read.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The trimmed text.
+    */
+    private action TrimEnd(text value) returns text
+        integer finish = value:GetSize()
+        repeat while finish > 0 and characters:IsUnicodeWhitespace(value:GetUnicodeInteger(finish - 1))
+            finish = finish - 1
+        end
+        integer start = 0
+        repeat while start < finish and (value:GetUnicodeInteger(start) = constants:CODE_SPACE or value:GetUnicodeInteger(start) = constants:CODE_TAB)
+            start = start + 1
+        end
+        return value:GetSubtext(start, finish)
+    end
+
+    /*
+        Joins neighboring plain text and drops empty text, all the way down.
+
+        Attribute: Parameter node The node whose children are cleaned.
+    */
+    private action Clean(DocumentNode node)
+        integer i = 0
+        repeat while i < node:GetChildCount()
+            DocumentNode child = node:GetChild(i)
+            if child:GetKind() = constants:PLAIN_TEXT
+                PlainText words = cast(PlainText, child)
+                if words:GetValue():IsEmpty()
+                    node:RemoveAt(i)
+                elseif i > 0 and node:GetChild(i - 1):GetKind() = constants:PLAIN_TEXT
+                    PlainText before = cast(PlainText, node:GetChild(i - 1))
+                    before:SetValue(before:GetValue() + words:GetValue())
+                    node:RemoveAt(i)
+                else
+                    i = i + 1
+                end
+            else
+                Clean(child)
+                i = i + 1
+            end
+        end
+    end
+
+    /*
+        Adds a finished node to the pieces, as a piece that is neither a
+        delimiter nor a bracket.
+
+        Attribute: Parameter node The node.
+    */
+    private action AddNode(DocumentNode node)
+        MarkdownOpenMark piece
+        piece:SetNode(node)
+        pieces:Add(piece)
+    end
+
+    /*
+        Adds plain text to the pieces. If the last piece is plain text and
+        not a delimiter or bracket, the text is joined to it; otherwise a
+        new PlainText is added. Empty text adds nothing.
+
+        Attribute: Parameter value The text.
+    */
+    private action AddText(text value)
+        if value:IsEmpty()
+            return now
+        end
+        if not pieces:IsEmpty()
+            MarkdownOpenMark last = pieces:Get(pieces:GetSize() - 1)
+            if not last:IsDelimiter() and not last:IsBracket() and last:GetNode():GetKind() = constants:PLAIN_TEXT
+                PlainText words = cast(PlainText, last:GetNode())
+                words:SetValue(words:GetValue() + value)
+                return now
+            end
+        end
+        PlainText words
+        words:SetValue(value)
+        AddNode(words)
+    end
+
+    /*
+        Reads one piece of inline Markdown at the current position and moves
+        past it. The first character picks how: a line feed, a backslash,
+        backticks, emphasis or strikethrough marks, brackets, an angle
+        bracket, an ampersand, or else plain text.
+
+        An angle bracket that doesn't start an automatic link may start
+        HTML. That HTML is kept as a RawMarkup node in one piece, so nothing
+        inside it is read as Markdown, and the first one reports a problem.
+    */
+    private action ParseOne
+        integer code = Peek(position)
+        if code = constants:CODE_LINE_FEED
+            HandleNewLine()
+        elseif code = constants:CODE_BACKSLASH
+            HandleBackslash()
+        elseif code = constants:CODE_BACKTICK
+            HandleBackticks()
+        elseif code = constants:CODE_STAR or code = constants:CODE_UNDERSCORE or (code = constants:CODE_TILDE and strikeThroughEnabled)
+            HandleDelimiters(code)
+        elseif code = constants:CODE_OPEN_BRACKET
+            if not (footnotesEnabled and Peek(position + 1) = constants:CODE_CARET and HandleFootnoteReference())
+                AddBracket(false)
+            end
+        elseif code = constants:CODE_EXCLAMATION and Peek(position + 1) = constants:CODE_OPEN_BRACKET
+            AddBracket(true)
+        elseif code = constants:CODE_CLOSE_BRACKET
+            HandleCloseBracket()
+        elseif code = constants:CODE_LESS
+            if not HandleAutolink()
+                integer htmlEnd = htmlMatcher:Match(subject, position)
+                if htmlEnd > position
+                    /*
+                        Kept as text, in one piece, so nothing inside it is
+                        read as Markdown.
+                    */
+                    if not reportedHtml
+                        reportedHtml = true
+                        if reader not= undefined
+                            reader:AddProblem("HTML inside a line was kept as plain text.")
+                        end
+                    end
+                    RawMarkup html
+                    html:SetValue(subject:GetSubtext(position, htmlEnd))
+                    AddNode(html)
+                    position = htmlEnd
+                else
+                    AddText("<")
+                    position = position + 1
+                end
+            end
+        elseif code = constants:CODE_AMPERSAND
+            HandleEntity()
+        else
+            HandleText()
+        end
+    end
+
+    /*
+        Returns whether a character may start something other than plain
+        text, so a run of plain text stops before it. Tildes count only when
+        strikethrough is on.
+
+        Attribute: Parameter code The character code.
+        Attribute: Returns True if the character is special.
+    */
+    private action IsSpecial(integer code) returns boolean
+        if code = constants:CODE_LINE_FEED or code = constants:CODE_BACKSLASH or code = constants:CODE_BACKTICK or code = constants:CODE_STAR or code = constants:CODE_UNDERSCORE
+            return true
+        end
+        if code = constants:CODE_OPEN_BRACKET or code = constants:CODE_CLOSE_BRACKET or code = constants:CODE_EXCLAMATION or code = constants:CODE_LESS or code = constants:CODE_AMPERSAND
+            return true
+        end
+        return code = constants:CODE_TILDE and strikeThroughEnabled
+    end
+
+    /*
+        Reads plain text up to the next special character. When automatic
+        links are on, a web address starting with "www.", "http://" or
+        "https://" at the start of the run becomes a Link; one later in the
+        run ends the run, so the next call reads it.
+    */
+    private action HandleText
+        integer start = position
+        boolean going = true
+        repeat while going and position < length
+            if position > start and IsSpecial(Peek(position))
+                going = false
+            elseif autolinksEnabled and IsAutolinkStart(position)
+                if position > start
+                    going = false
+                else
+                    integer finish = FindExtendedAutolinkEnd(position)
+                    if finish > position
+                        AddExtendedAutolink(position, finish)
+                        return now
+                    end
+                    position = position + 1
+                end
+            else
+                position = position + 1
+            end
+        end
+        AddText(subject:GetSubtext(start, position))
+    end
+
+    /*
+        Reads a line feed. If the text before it ends in two or more spaces,
+        it becomes a LineBreak; otherwise it becomes a space. Either way,
+        spaces at the end of the line and spaces and tabs at the start of
+        the next line are removed.
+    */
+    private action HandleNewLine
+        position = position + 1
+        boolean hard = false
+        if not pieces:IsEmpty()
+            MarkdownOpenMark last = pieces:Get(pieces:GetSize() - 1)
+            if not last:IsDelimiter() and not last:IsBracket() and last:GetNode():GetKind() = constants:PLAIN_TEXT
+                PlainText words = cast(PlainText, last:GetNode())
+                text value = words:GetValue()
+                integer finish = value:GetSize()
+                repeat while finish > 0 and value:GetUnicodeInteger(finish - 1) = constants:CODE_SPACE
+                    finish = finish - 1
+                end
+                hard = value:GetSize() - finish >= HARD_BREAK_SPACES
+                words:SetValue(value:GetSubtext(0, finish))
+            end
+        end
+        if hard
+            LineBreak lineBreak
+            AddNode(lineBreak)
+        else
+            AddText(" ")
+        end
+        repeat while Peek(position) = constants:CODE_SPACE or Peek(position) = constants:CODE_TAB
+            position = position + 1
+        end
+    end
+
+    /*
+        Reads a backslash. Before a line feed it makes a LineBreak. Before
+        an ASCII punctuation character it adds that character as plain text,
+        so the character isn't read as Markdown. Anywhere else the backslash
+        is kept as text.
+    */
+    private action HandleBackslash
+        integer next = Peek(position + 1)
+        if next = constants:CODE_LINE_FEED
+            LineBreak lineBreak
+            AddNode(lineBreak)
+            position = position + 2
+            repeat while Peek(position) = constants:CODE_SPACE or Peek(position) = constants:CODE_TAB
+                position = position + 1
+            end
+        elseif characters:IsAsciiPunctuation(next)
+            AddText(CharacterAt(position + 1))
+            position = position + 2
+        else
+            AddText("\")
+            position = position + 1
+        end
+    end
+
+    /*
+        Returns how many times a character repeats, starting at a position.
+
+        Attribute: Parameter at The position.
+        Attribute: Parameter code The character code.
+        Attribute: Returns The length of the run, or 0 if the character
+        isn't there.
+    */
+    private action RunLength(integer at, integer code) returns integer
+        integer count = 0
+        repeat while Peek(at + count) = code
+            count = count + 1
+        end
+        return count
+    end
+
+    /*
+        Reads a code span: a run of backticks, the code, and a closing run
+        of the same length. Line feeds inside become spaces, and if the code
+        starts and ends with a space and isn't only white space, one space
+        is removed from each end. If no closing run matches, the backticks
+        are kept as text.
+    */
+    private action HandleBackticks
+        integer count = RunLength(position, constants:CODE_BACKTICK)
+        integer start = position + count
+        integer search = start
+        repeat while search < length
+            if Peek(search) = constants:CODE_BACKTICK
+                integer closing = RunLength(search, constants:CODE_BACKTICK)
+                if closing = count
+                    text content = subject:GetSubtext(start, search)
+                    content = content:Replace(lineFeed, " ")
+                    if content:GetSize() >= 2 and content:GetUnicodeInteger(0) = constants:CODE_SPACE and content:GetUnicodeInteger(content:GetSize() - 1) = constants:CODE_SPACE and not content:Trim():IsEmpty()
+                        content = content:GetSubtext(1, content:GetSize() - 1)
+                    end
+                    Code code
+                    code:SetValue(content)
+                    AddNode(code)
+                    position = search + closing
+                    return now
+                end
+                search = search + closing
+            else
+                search = search + 1
+            end
+        end
+        AddText(subject:GetSubtext(position, start))
+        position = start
+    end
+
+    /*
+        Reads a run of stars, underscores or tildes and adds it as a
+        delimiter piece. ProcessEmphasis matches the delimiters later.
+
+        Whether a run can open or close follows the CommonMark flanking
+        rules. A run is left-flanking if it isn't followed by white space,
+        and isn't followed by punctuation unless white space or punctuation
+        comes before it. Right-flanking is the same with before and after
+        swapped. Stars and tildes open if left-flanking and close if
+        right-flanking. Underscores have stricter rules, so they don't make
+        emphasis inside words. A run of more than two tildes can neither
+        open nor close.
+
+        Attribute: Parameter code The character of the run.
+    */
+    private action HandleDelimiters(integer code)
+        integer count = RunLength(position, code)
+        integer before = Peek(position - 1)
+        integer after = Peek(position + count)
+        if position = 0
+            before = -1
+        end
+
+        boolean afterWhite = characters:IsUnicodeWhitespace(after)
+        boolean afterPunctuation = characters:IsPunctuation(after)
+        boolean beforeWhite = characters:IsUnicodeWhitespace(before)
+        boolean beforePunctuation = characters:IsPunctuation(before)
+        boolean leftFlanking = not afterWhite and (not afterPunctuation or beforeWhite or beforePunctuation)
+        boolean rightFlanking = not beforeWhite and (not beforePunctuation or afterWhite or afterPunctuation)
+        boolean opens = false
+        boolean closes = false
+        if code = constants:CODE_UNDERSCORE
+            opens = leftFlanking and (not rightFlanking or beforePunctuation)
+            closes = rightFlanking and (not leftFlanking or afterPunctuation)
+        else
+            opens = leftFlanking
+            closes = rightFlanking
+        end
+        if code = constants:CODE_TILDE and count > 2
+            opens = false
+            closes = false
+        end
+
+        PlainText words
+        MarkdownOpenMark piece
+        piece:SetNode(words)
+        piece:SetCharacter(code)
+        piece:SetDelimiter(opens or closes)
+        piece:SetCanOpen(opens)
+        piece:SetCanClose(closes)
+        piece:SetOriginalCount(count)
+        piece:SetCount(count)
+        pieces:Add(piece)
+        position = position + count
+    end
+
+    /*
+        Adds an opening bracket piece: a square bracket, or for a picture an
+        exclamation mark and a square bracket. HandleCloseBracket looks back
+        for it to make a link or picture.
+
+        Attribute: Parameter isImage True for a picture.
+    */
+    private action AddBracket(boolean isImage)
+        PlainText words
+        if isImage
+            words:SetValue("![")
+            position = position + 2
+        else
+            words:SetValue("[")
+            position = position + 1
+        end
+        MarkdownOpenMark piece
+        piece:SetNode(words)
+        piece:SetBracket(true)
+        piece:SetImage(isImage)
+        piece:SetPosition(position)
+        pieces:Add(piece)
+    end
+
+    /*
+        Reads a footnote reference at the current position: a square
+        bracket, a caret, a label without spaces, line feeds or brackets,
+        and a closing square bracket. It counts only if a footnote with that
+        label is defined.
+
+        Attribute: Returns True if a FootnoteReference was added; false
+        leaves the position where it was.
+    */
+    private action HandleFootnoteReference returns boolean
+        integer close = position + 2
+        repeat while close < length and Peek(close) not= constants:CODE_CLOSE_BRACKET
+            integer code = Peek(close)
+            if code = constants:CODE_SPACE or code = constants:CODE_LINE_FEED or code = constants:CODE_OPEN_BRACKET
+                return false
+            end
+            close = close + 1
+        end
+        if close >= length or close = position + 2
+            return false
+        end
+        text label = subject:GetSubtext(position + 2, close)
+        text key = NormalizeLabel(label)
+        if not footnoteLabels:HasKey(key)
+            return false
+        end
+        FootnoteReference reference
+        reference:SetLabel(footnoteLabels:GetValue(key))
+        AddNode(reference)
+        position = close + 1
+        return true
+    end
+
+    /*
+        Reads a closing square bracket and tries to make a link or picture
+        from it and the nearest opening bracket. It first tries an inline
+        link, with the address and an optional title in parentheses right
+        after the bracket. Then it tries a reference link, whose label, in a
+        second pair of square brackets or else the bracketed text itself,
+        names a link reference definition.
+
+        When one matches, emphasis inside the brackets is processed and the
+        pieces after the opening bracket become the link's children, or a
+        picture's description. After a link, earlier opening brackets can no
+        longer make links, since a link can't hold another link. When
+        nothing matches, the bracket is kept as text.
+    */
+    private action HandleCloseBracket
+        integer openerIndex = pieces:GetSize() - 1
+        repeat while openerIndex >= 0 and not pieces:Get(openerIndex):IsBracket()
+            openerIndex = openerIndex - 1
+        end
+        if openerIndex < 0
+            AddText("]")
+            position = position + 1
+            return now
+        end
+        MarkdownOpenMark opener = pieces:Get(openerIndex)
+        if not opener:IsActive()
+            opener:SetBracket(false)
+            AddText("]")
+            position = position + 1
+            return now
+        end
+
+        integer labelStart = opener:GetPosition()
+        integer labelEnd = position
+        integer after = position + 1
+        boolean matched = false
+        text destination = ""
+        text title = ""
+
+        /*
+            An inline link: [words](destination "title")
+        */
+        if Peek(after) = constants:CODE_OPEN_PAREN
+            integer p = SkipWhitespace(after + 1)
+            integer destinationEnd = -1
+            if Peek(p) = constants:CODE_CLOSE_PAREN
+                destinationEnd = p
+                destination = ""
+            else
+                destinationEnd = ParseDestination(p)
+                if destinationEnd >= 0
+                    destination = lastDestination
+                end
+            end
+            if destinationEnd >= 0
+                integer q = SkipWhitespace(destinationEnd)
+                if q > destinationEnd and (Peek(q) = constants:CODE_QUOTE or Peek(q) = constants:CODE_APOSTROPHE or Peek(q) = constants:CODE_OPEN_PAREN)
+                    integer titleEnd = ParseTitle(q)
+                    if titleEnd >= 0
+                        title = lastTitle
+                        q = SkipWhitespace(titleEnd)
+                    end
+                end
+                if Peek(q) = constants:CODE_CLOSE_PAREN
+                    matched = true
+                    after = q + 1
+                end
+            end
+        end
+
+        /*
+            A reference link: [words][label], [label][] or [label]
+        */
+        if not matched
+            text label = ""
+            integer referenceEnd = after
+            boolean explicitLabel = false
+            if Peek(after) = constants:CODE_OPEN_BRACKET
+                integer labelClose = ParseLabelEnd(after)
+                if labelClose > after + 1
+                    label = subject:GetSubtext(after + 1, labelClose)
+                    referenceEnd = labelClose + 1
+                    explicitLabel = true
+                elseif labelClose = after + 1
+                    referenceEnd = labelClose + 1
+                end
+            end
+            if not explicitLabel
+                label = subject:GetSubtext(labelStart, labelEnd)
+            end
+            text key = NormalizeLabel(label)
+            if references not= undefined and not key:IsEmpty() and references:HasKey(key) and label:GetSize() < LABEL_SIZE_LIMIT
+                MarkdownLinkReference reference = references:GetValue(key)
+                destination = reference:GetDestination()
+                title = reference:GetTitle()
+                matched = true
+                after = referenceEnd
+            end
+        end
+
+        if not matched
+            opener:SetBracket(false)
+            AddText("]")
+            position = position + 1
+            return now
+        end
+
+        ProcessEmphasis(openerIndex)
+        DocumentNode container = undefined
+        if opener:IsImage()
+            Image picture
+            picture:SetSource(destination)
+            picture:SetTitle(title)
+            container = picture
+        else
+            Link link
+            link:SetAddress(destination)
+            link:SetTitle(title)
+            container = link
+        end
+        integer k = openerIndex + 1
+        repeat while k < pieces:GetSize()
+            MarkdownOpenMark inner = pieces:RemoveAt(k)
+            container:Add(inner:GetNode())
+        end
+        pieces:RemoveAt(openerIndex)
+        if opener:IsImage()
+            Image finishedPicture = cast(Image, container)
+            TextBuilder description
+            integer d = 0
+            repeat while d < container:GetChildCount()
+                DocumentNode part = container:GetChild(d)
+                part:AppendText(description)
+                d = d + 1
+            end
+            finishedPicture:SetDescription(description:ToText())
+            container:Empty()
+        else
+            Clean(container)
+            /*
+                No links inside links: earlier brackets can no longer make
+                links.
+            */
+            integer b = 0
+            repeat while b < pieces:GetSize()
+                MarkdownOpenMark earlier = pieces:Get(b)
+                if earlier:IsBracket() and not earlier:IsImage()
+                    earlier:SetActive(false)
+                end
+                b = b + 1
+            end
+        end
+        AddNode(container)
+        position = after
+    end
+
+    /*
+        Returns the first position at or after a position that isn't a
+        space, tab or line feed.
+
+        Attribute: Parameter at The position to start from.
+        Attribute: Returns The position after the white space.
+    */
+    private action SkipWhitespace(integer at) returns integer
+        integer p = at
+        repeat while Peek(p) = constants:CODE_SPACE or Peek(p) = constants:CODE_TAB or Peek(p) = constants:CODE_LINE_FEED
+            p = p + 1
+        end
+        return p
+    end
+
+    /*
+        Reads a link destination starting at a position, and returns the
+        position after it, or -1.
+
+        Attribute: Parameter at The position where the destination starts.
+        The destination, with escapes and character references replaced, is
+        kept in lastDestination.
+        Attribute: Returns The position after the destination, or -1 if
+        there isn't a valid one.
+    */
+    private action ParseDestination(integer at) returns integer
+        if Peek(at) = constants:CODE_LESS
+            integer p = at + 1
+            repeat while p < length
+                integer code = Peek(p)
+                if code = constants:CODE_GREATER
+                    lastDestination = Unescape(subject:GetSubtext(at + 1, p))
+                    return p + 1
+                elseif code = constants:CODE_LINE_FEED or code = constants:CODE_LESS
+                    return -1
+                elseif code = constants:CODE_BACKSLASH and characters:IsAsciiPunctuation(Peek(p + 1))
+                    p = p + 2
+                else
+                    p = p + 1
+                end
+            end
+            return -1
+        end
+        integer depth = 0
+        integer p = at
+        boolean going = true
+        repeat while going and p < length
+            integer code = Peek(p)
+            if code = constants:CODE_BACKSLASH and characters:IsAsciiPunctuation(Peek(p + 1))
+                p = p + 2
+            elseif code = constants:CODE_OPEN_PAREN
+                depth = depth + 1
+                if depth > PARENTHESES_LIMIT
+                    return -1
+                end
+                p = p + 1
+            elseif code = constants:CODE_CLOSE_PAREN
+                if depth = 0
+                    going = false
+                else
+                    depth = depth - 1
+                    p = p + 1
+                end
+            elseif code <= constants:CODE_SPACE or code = constants:CODE_DELETE
+                going = false
+            else
+                p = p + 1
+            end
+        end
+        if p = at or depth not= 0
+            return -1
+        end
+        lastDestination = Unescape(subject:GetSubtext(at, p))
+        return p
+    end
+
+    /*
+        Reads a link title starting at its opening quote, and returns the
+        position after it, or -1.
+
+        Attribute: Parameter at The position of the opening quote,
+        apostrophe or parenthesis. The title, with escapes and character
+        references replaced, is kept in lastTitle.
+        Attribute: Returns The position after the closing mark, or -1 if
+        there isn't a valid title.
+    */
+    private action ParseTitle(integer at) returns integer
+        integer open = Peek(at)
+        integer close = open
+        if open = constants:CODE_OPEN_PAREN
+            close = constants:CODE_CLOSE_PAREN
+        end
+        integer p = at + 1
+        repeat while p < length
+            integer code = Peek(p)
+            if code = close
+                lastTitle = Unescape(subject:GetSubtext(at + 1, p))
+                return p + 1
+            elseif code = constants:CODE_BACKSLASH and characters:IsAsciiPunctuation(Peek(p + 1))
+                p = p + 2
+            elseif open = constants:CODE_OPEN_PAREN and code = constants:CODE_OPEN_PAREN
+                return -1
+            elseif code = constants:CODE_LINE_FEED and Peek(p + 1) = constants:CODE_LINE_FEED
+                return -1
+            else
+                p = p + 1
+            end
+        end
+        return -1
+    end
+
+    /*
+        Given the position of a [, returns the position of the ] that closes
+        a link label, or -1.
+
+        Attribute: Parameter at The position of the opening bracket.
+        Attribute: Returns The position of the closing bracket, or -1 if an
+        unescaped opening bracket comes first or the label is too long.
+    */
+    private action ParseLabelEnd(integer at) returns integer
+        integer p = at + 1
+        repeat while p < length and p - at <= LABEL_SIZE_LIMIT
+            integer code = Peek(p)
+            if code = constants:CODE_BACKSLASH and characters:IsAsciiPunctuation(Peek(p + 1))
+                p = p + 2
+            elseif code = constants:CODE_OPEN_BRACKET
+                return -1
+            elseif code = constants:CODE_CLOSE_BRACKET
+                return p
+            else
+                p = p + 1
+            end
+        end
+        return -1
+    end
+
+    /*
+        Returns a link label in the form used to match links to their
+        definitions: trimmed, with runs of white space made one space, and
+        case ignored.
+
+        Attribute: Parameter label The label.
+        Attribute: Returns The label to match by.
+    */
+    action NormalizeLabel(text label) returns text
+        TextBuilder builder
+        boolean space = false
+        boolean started = false
+        integer i = 0
+        repeat while i < label:GetSize()
+            integer code = label:GetUnicodeInteger(i)
+            if code = constants:CODE_SPACE or code = constants:CODE_TAB or code = constants:CODE_LINE_FEED or code = constants:CODE_CARRIAGE_RETURN
+                space = started
+            else
+                if space
+                    builder:Append(" ")
+                    space = false
+                end
+                builder:Append(label:GetSubtext(i, i + 1))
+                started = true
+            end
+            i = i + 1
+        end
+        text result = builder:ToText()
+        result = result:ToUpperCase():ToLowerCase()
+        text sharpS = result:GetUnicodeValue(constants:CODE_SHARP_S)
+        if result:Contains(sharpS)
+            result = result:Replace(sharpS, "ss")
+        end
+        return result
+    end
+
+    /*
+        Reads a link reference definition at the start of a paragraph's
+        text, such as [guide]: https://quorumlanguage.com "The guide", and
+        records it. Returns how many characters it used, or 0 if the text
+        doesn't start with a definition.
+
+        Attribute: Parameter content The paragraph's text.
+        Attribute: Returns How many characters the definition used.
+    */
+    action ParseReference(text content) returns integer
+        subject = content
+        length = content:GetSize()
+        if Peek(0) not= constants:CODE_OPEN_BRACKET
+            return 0
+        end
+        integer labelClose = ParseLabelEnd(0)
+        if labelClose <= 1 or Peek(labelClose + 1) not= constants:CODE_COLON
+            return 0
+        end
+        text label = subject:GetSubtext(1, labelClose)
+        if label:Trim():IsEmpty()
+            return 0
+        end
+        integer p = SkipSpacesAndOneLine(labelClose + 2)
+        integer destinationEnd = ParseDestination(p)
+        if destinationEnd < 0
+            return 0
+        end
+        text destination = lastDestination
+        integer beforeTitle = destinationEnd
+        integer q = SkipSpacesAndOneLine(destinationEnd)
+        text title = ""
+        boolean hasTitle = false
+        integer finish = -1
+        if q > beforeTitle and (Peek(q) = constants:CODE_QUOTE or Peek(q) = constants:CODE_APOSTROPHE or Peek(q) = constants:CODE_OPEN_PAREN)
+            integer titleEnd = ParseTitle(q)
+            if titleEnd >= 0
+                integer e = SkipSpaces(titleEnd)
+                if Peek(e) = constants:CODE_LINE_FEED or Peek(e) = -1
+                    title = lastTitle
+                    hasTitle = true
+                    finish = e
+                end
+            end
+        end
+        if not hasTitle
+            integer e = SkipSpaces(beforeTitle)
+            if Peek(e) not= constants:CODE_LINE_FEED and Peek(e) not= -1
+                return 0
+            end
+            finish = e
+        end
+        if Peek(finish) = constants:CODE_LINE_FEED
+            finish = finish + 1
+        end
+        text key = NormalizeLabel(label)
+        if references not= undefined and not references:HasKey(key)
+            MarkdownLinkReference reference
+            reference:SetDestination(destination)
+            reference:SetTitle(title)
+            references:Set(key, reference)
+        end
+        return finish
+    end
+
+    /*
+        Returns the first position at or after a position that isn't a space
+        or tab.
+
+        Attribute: Parameter at The position to start from.
+        Attribute: Returns The position after the spaces and tabs.
+    */
+    private action SkipSpaces(integer at) returns integer
+        integer p = at
+        repeat while Peek(p) = constants:CODE_SPACE or Peek(p) = constants:CODE_TAB
+            p = p + 1
+        end
+        return p
+    end
+
+    /*
+        Skips spaces and tabs, then at most one line feed and the spaces and
+        tabs after it. The parts of a link reference definition may be on
+        separate lines, but not separated by a blank line.
+
+        Attribute: Parameter at The position to start from.
+        Attribute: Returns The position after what was skipped.
+    */
+    private action SkipSpacesAndOneLine(integer at) returns integer
+        integer p = SkipSpaces(at)
+        if Peek(p) = constants:CODE_LINE_FEED
+            p = SkipSpaces(p + 1)
+        end
+        return p
+    end
+
+    /* ----- Emphasis ----- */
+
+    /*
+        Returns whether CommonMark's "rule of 3" keeps an opener and a
+        closer from matching. If either of them can both open and close,
+        they don't match when the sum of their original run lengths is a
+        multiple of 3, unless both lengths are multiples of 3.
+
+        Attribute: Parameter opener The opening delimiter run.
+        Attribute: Parameter closer The closing delimiter run.
+        Attribute: Returns True if the rule keeps them from matching.
+    */
+    private action IsOddMatch(MarkdownOpenMark opener, MarkdownOpenMark closer) returns boolean
+        if opener:CanClose() or closer:CanOpen()
+            integer sum = opener:GetOriginalCount() + closer:GetOriginalCount()
+            if sum mod 3 = 0
+                return not (opener:GetOriginalCount() mod 3 = 0 and closer:GetOriginalCount() mod 3 = 0)
+            end
+        end
+        return false
+    end
+
+    /*
+        Matches emphasis openers and closers that come after the piece at
+        bottom, following the CommonMark rules.
+
+        Attribute: Parameter bottom The position of the last piece to leave
+        alone, or -1 to process all pieces.
+    */
+    private action ProcessEmphasis(integer bottom)
+        integer closerIndex = bottom + 1
+        repeat while closerIndex < pieces:GetSize()
+            MarkdownOpenMark closer = pieces:Get(closerIndex)
+            if closer:IsDelimiter() and closer:CanClose()
+                integer code = closer:GetCharacter()
+                integer openerIndex = closerIndex - 1
+                boolean found = false
+                repeat while openerIndex > bottom and not found
+                    MarkdownOpenMark candidate = pieces:Get(openerIndex)
+                    if candidate:IsDelimiter() and candidate:CanOpen() and candidate:GetCharacter() = code
+                        if code = constants:CODE_TILDE
+                            found = (candidate:GetCount() = closer:GetCount())
+                        else
+                            found = not IsOddMatch(candidate, closer)
+                        end
+                    end
+                    if not found
+                        openerIndex = openerIndex - 1
+                    end
+                end
+
+                if found
+                    MarkdownOpenMark opener = pieces:Get(openerIndex)
+                    integer amount = 1
+                    DocumentNode wrapper = undefined
+                    if code = constants:CODE_TILDE
+                        amount = closer:GetCount()
+                        StrikeThrough strike
+                        wrapper = strike
+                    elseif closer:GetCount() >= STRONG_DELIMITERS and opener:GetCount() >= STRONG_DELIMITERS
+                        amount = STRONG_DELIMITERS
+                        StrongText strong
+                        wrapper = strong
+                    else
+                        EmphasizedText emphasis
+                        wrapper = emphasis
+                    end
+                    opener:SetCount(opener:GetCount() - amount)
+                    closer:SetCount(closer:GetCount() - amount)
+
+                    integer k = openerIndex + 1
+                    repeat while k < closerIndex
+                        MarkdownOpenMark inner = pieces:RemoveAt(k)
+                        wrapper:Add(inner:GetNode())
+                        closerIndex = closerIndex - 1
+                    end
+                    MarkdownOpenMark wrapped
+                    wrapped:SetNode(wrapper)
+                    pieces:Add(openerIndex + 1, wrapped)
+                    closerIndex = openerIndex + 2
+
+                    if opener:GetCount() = 0
+                        pieces:RemoveAt(openerIndex)
+                        closerIndex = closerIndex - 1
+                    end
+                    if closer:GetCount() = 0
+                        pieces:RemoveAt(closerIndex)
+                    end
+                else
+                    if not closer:CanOpen()
+                        closer:SetDelimiter(false)
+                    end
+                    closerIndex = closerIndex + 1
+                end
+            else
+                closerIndex = closerIndex + 1
+            end
+        end
+        integer i = bottom + 1
+        repeat while i < pieces:GetSize()
+            MarkdownOpenMark piece = pieces:Get(i)
+            piece:SetDelimiter(false)
+            i = i + 1
+        end
+    end
+
+    /* ----- Automatic links ----- */
+
+    /*
+        Reads an automatic link written in angle brackets at the current
+        position, such as <https://quorumlanguage.com> or
+        <someone@example.com>, and adds a Link showing the address as its
+        text. An email address gets "mailto:" in front, so opening the link
+        starts an email.
+
+        Attribute: Returns True if there was an automatic link; false leaves
+        the position where it was.
+    */
+    private action HandleAutolink returns boolean
+        integer close = position + 1
+        repeat while close < length and Peek(close) not= constants:CODE_GREATER
+            integer code = Peek(close)
+            if code = constants:CODE_LESS or code <= constants:CODE_SPACE
+                return false
+            end
+            close = close + 1
+        end
+        if close >= length
+            return false
+        end
+        text content = subject:GetSubtext(position + 1, close)
+        text address = ""
+        if StartsWithScheme(content)
+            address = content
+        elseif IsEmailAddress(content)
+            address = "mailto:" + content
+        else
+            return false
+        end
+        Link link
+        link:SetAddress(address)
+        PlainText words
+        words:SetValue(content)
+        link:Add(words)
+        AddNode(link)
+        position = close + 1
+        return true
+    end
+
+    /*
+        Returns whether a text starts with a scheme, the part of a web
+        address before the colon that says how to reach it, such as "https:"
+        or "ftp:". CommonMark treats the text between angle brackets as a
+        link address only if it does. A scheme is 2 to 32 characters: an
+        ASCII letter, then ASCII letters, digits, plus signs, periods or
+        hyphens. Any scheme counts, not only known ones, so
+        <made-up:thing> is a link too.
+
+        Attribute: Parameter content The text between the angle brackets.
+        Attribute: Returns True if it starts with a scheme and a colon.
+    */
+    private action StartsWithScheme(text content) returns boolean
+        integer colon = content:IndexOf(":")
+        if colon < SCHEME_MINIMUM or colon > SCHEME_MAXIMUM
+            return false
+        end
+        if not characters:IsAsciiLetter(content:GetUnicodeInteger(0))
+            return false
+        end
+        integer i = 1
+        repeat while i < colon
+            integer code = content:GetUnicodeInteger(i)
+            if not (characters:IsAsciiLetter(code) or characters:IsDigit(code) or code = constants:CODE_PLUS or code = constants:CODE_DOT or code = constants:CODE_MINUS)
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        Returns whether a text is an email address as CommonMark accepts one
+        in angle brackets: a name of ASCII letters, digits and the symbols
+        email allows, an @, then a domain of labels separated by periods.
+        Each label is 1 to 63 letters, digits or hyphens, and doesn't start
+        or end with a hyphen.
+
+        Attribute: Parameter content The text between the angle brackets.
+        Attribute: Returns True if it is an email address.
+    */
+    private action IsEmailAddress(text content) returns boolean
+        integer at = content:IndexOf("@")
+        if at < 1 or at = content:GetSize() - 1
+            return false
+        end
+        integer i = 0
+        repeat while i < at
+            integer code = content:GetUnicodeInteger(i)
+            text allowed = ".!#$%&'*+/=?^_`{|}~-"
+            if not (characters:IsAsciiLetter(code) or characters:IsDigit(code) or allowed:Contains(content:GetSubtext(i, i + 1)))
+                return false
+            end
+            i = i + 1
+        end
+        Array<text> labels = content:GetSubtext(at + 1):Split(".")
+        integer k = 0
+        repeat while k < labels:GetSize()
+            text label = labels:Get(k)
+            if label:IsEmpty() or label:GetSize() > DOMAIN_LABEL_LIMIT
+                return false
+            end
+            integer j = 0
+            repeat while j < label:GetSize()
+                integer code = label:GetUnicodeInteger(j)
+                if not (characters:IsAsciiLetter(code) or characters:IsDigit(code) or code = constants:CODE_MINUS)
+                    return false
+                end
+                j = j + 1
+            end
+            if label:GetUnicodeInteger(0) = constants:CODE_MINUS or label:GetUnicodeInteger(label:GetSize() - 1) = constants:CODE_MINUS
+                return false
+            end
+            k = k + 1
+        end
+        return true
+    end
+
+    /*
+        Returns whether an extended automatic link may start at a position.
+        These are GitHub Flavored Markdown links written as a plain web
+        address, without angle brackets. The text there must start with
+        "www.", "http://" or "https://", and the character before it, if
+        any, must be white space, a star, an underscore, a tilde or an
+        opening parenthesis.
+
+        Attribute: Parameter at The position.
+        Attribute: Returns True if a link may start there.
+    */
+    private action IsAutolinkStart(integer at) returns boolean
+        integer code = Peek(at)
+        if code not= constants:CODE_LOWER_W and code not= constants:CODE_LOWER_H
+            return false
+        end
+        if at > 0
+            integer before = Peek(at - 1)
+            if not (characters:IsUnicodeWhitespace(before) or before = constants:CODE_STAR or before = constants:CODE_UNDERSCORE or before = constants:CODE_TILDE or before = constants:CODE_OPEN_PAREN)
+                return false
+            end
+        end
+        text rest = characters:GetSubtextUpTo(subject, at, LONGEST_LINK_START)
+        return rest:StartsWith("www.") or rest:StartsWith("http://") or rest:StartsWith("https://")
+    end
+
+    /*
+        Returns the end of an extended automatic link starting at a
+        position, or the same position if there isn't one.
+
+        The link runs to the next white space or angle bracket, without some
+        characters at its end: question and exclamation marks, periods,
+        commas, colons, stars, underscores, tildes and quotes, a closing
+        parenthesis that has no opening one in the link, and an ampersand,
+        letters and a semicolon that look like a character reference. Its
+        domain, the part before the first slash, must have a period, not
+        end with one, and have no underscores in its last two segments.
+
+        Attribute: Parameter at The position where the link starts.
+        Attribute: Returns The position after the link, or at if there isn't
+        one.
+    */
+    private action FindExtendedAutolinkEnd(integer at) returns integer
+        integer p = at
+        repeat while p < length and not characters:IsUnicodeWhitespace(Peek(p)) and Peek(p) not= constants:CODE_LESS
+            p = p + 1
+        end
+        integer finish = p
+        boolean trimming = true
+        repeat while trimming and finish > at
+            integer last = Peek(finish - 1)
+            if last = constants:CODE_QUESTION or last = constants:CODE_EXCLAMATION or last = constants:CODE_DOT or last = constants:CODE_COMMA or last = constants:CODE_COLON or last = constants:CODE_STAR or last = constants:CODE_UNDERSCORE or last = constants:CODE_TILDE or last = constants:CODE_QUOTE or last = constants:CODE_APOSTROPHE
+                finish = finish - 1
+            elseif last = constants:CODE_CLOSE_PAREN
+                integer opens = 0
+                integer closes = 0
+                integer i = at
+                repeat while i < finish
+                    if Peek(i) = constants:CODE_OPEN_PAREN
+                        opens = opens + 1
+                    elseif Peek(i) = constants:CODE_CLOSE_PAREN
+                        closes = closes + 1
+                    end
+                    i = i + 1
+                end
+                if closes > opens
+                    finish = finish - 1
+                else
+                    trimming = false
+                end
+            elseif last = constants:CODE_SEMICOLON
+                integer amp = finish - 2
+                repeat while amp > at and (characters:IsAsciiLetter(Peek(amp)) or characters:IsDigit(Peek(amp)))
+                    amp = amp - 1
+                end
+                if amp >= at and Peek(amp) = constants:CODE_AMPERSAND and amp < finish - 2
+                    finish = amp
+                else
+                    trimming = false
+                end
+            else
+                trimming = false
+            end
+        end
+        text candidate = subject:GetSubtext(at, finish)
+        integer domainStart = 0
+        if candidate:StartsWith(SECURE_WEB_PREFIX)
+            domainStart = SECURE_WEB_PREFIX:GetSize()
+        elseif candidate:StartsWith(WEB_PREFIX)
+            domainStart = WEB_PREFIX:GetSize()
+        end
+        text domain = candidate:GetSubtext(domainStart)
+        integer slash = domain:IndexOf("/")
+        if slash >= 0
+            domain = domain:GetSubtext(0, slash)
+        end
+        if not domain:Contains(".") or domain:EndsWith(".") or HasUnderscoreInLastSegments(at + domainStart, finish)
+            return at
+        end
+        return finish
+    end
+
+    /*
+        Returns true if an extended automatic link's domain has an
+        underscore in its last two segments, which makes it not a valid
+        domain. Underscores in earlier segments are allowed. As in GitHub
+        Flavored Markdown, the domain ends at the first white space or
+        punctuation other than a period, underscore or hyphen.
+
+        Attribute: Parameter start The position where the domain starts.
+        Attribute: Parameter finish The position after the link.
+        Attribute: Returns Whether the last two segments have an underscore.
+    */
+    private action HasUnderscoreInLastSegments(integer start, integer finish) returns boolean
+        integer domainEnd = start
+        boolean reading = true
+        repeat while reading and domainEnd < finish
+            integer code = Peek(domainEnd)
+            if code = constants:CODE_DOT or code = constants:CODE_UNDERSCORE or code = constants:CODE_MINUS
+                domainEnd = domainEnd + 1
+            elseif characters:IsUnicodeWhitespace(code) or characters:IsPunctuation(code)
+                reading = false
+            else
+                domainEnd = domainEnd + 1
+            end
+        end
+        integer periods = 0
+        integer i = domainEnd - 1
+        repeat while i >= start and periods < SEGMENTS_WITHOUT_UNDERSCORES
+            integer segmentCode = Peek(i)
+            if segmentCode = constants:CODE_UNDERSCORE
+                return true
+            elseif segmentCode = constants:CODE_DOT
+                periods = periods + 1
+            end
+            i = i - 1
+        end
+        return false
+    end
+
+    /*
+        Adds a Link for an extended automatic link, with the address as its
+        text, and moves past it. An address starting with "www." gets
+        "http://" in front.
+
+        Attribute: Parameter start The position where the link starts.
+        Attribute: Parameter finish The position after the link.
+    */
+    private action AddExtendedAutolink(integer start, integer finish)
+        text words = subject:GetSubtext(start, finish)
+        Link link
+        if words:StartsWith("www.")
+            link:SetAddress("http://" + words)
+        else
+            link:SetAddress(words)
+        end
+        PlainText value
+        value:SetValue(words)
+        link:Add(value)
+        AddNode(link)
+        position = finish
+    end
+
+    /* ----- Character references ----- */
+
+    /*
+        Reads a character reference at an ampersand, such as a named one or
+        a number, and adds the character it stands for as text. If there
+        isn't a valid reference, the ampersand is kept as text.
+    */
+    private action HandleEntity
+        integer finish = ReadEntity(subject, position)
+        if finish > position
+            AddText(lastEntity)
+            position = finish
+        else
+            AddText("&")
+            position = position + 1
+        end
+    end
+
+    /*
+        Reads a character reference such as &amp; or &#35; in value at a
+        position. Returns the position after it and sets lastEntity, or
+        returns the same position if there isn't a valid one.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter at The position of the ampersand.
+        Attribute: Returns The position after the reference, or at if there
+        isn't a valid one.
+    */
+    private action ReadEntity(text value, integer at) returns integer
+        integer size = value:GetSize()
+        if at + 2 >= size
+            return at
+        end
+        if value:GetUnicodeInteger(at + 1) = constants:CODE_HASH
+            integer p = at + 2
+            boolean hex = false
+            if p < size and (value:GetUnicodeInteger(p) = constants:CODE_LOWER_X or value:GetUnicodeInteger(p) = constants:CODE_UPPER_X)
+                hex = true
+                p = p + 1
+            end
+            integer start = p
+            integer code = 0
+            repeat while p < size and ((hex and characters:IsHexDigit(value:GetUnicodeInteger(p))) or (not hex and characters:IsDigit(value:GetUnicodeInteger(p))))
+                integer amount = characters:GetDigitValue(value:GetUnicodeInteger(p))
+                /*
+                    Past the largest code point the value no longer matters,
+                    and stopping keeps it from overflowing.
+                */
+                if code < REFERENCE_VALUE_CAP
+                    if hex
+                        code = code * binaryConstants:HEXADECIMAL_BASE + amount
+                    else
+                        code = code * binaryConstants:DECIMAL_BASE + amount
+                    end
+                end
+                p = p + 1
+            end
+            integer digits = p - start
+            if digits = 0 or (hex and digits > HEXADECIMAL_REFERENCE_DIGITS) or (not hex and digits > DECIMAL_REFERENCE_DIGITS)
+                return at
+            end
+            if p >= size or value:GetUnicodeInteger(p) not= constants:CODE_SEMICOLON
+                return at
+            end
+            if code = 0 or not encoding:IsScalarValue(code)
+                lastEntity = replacement
+            else
+                TextBuilder builder
+                encoding:AppendCode(builder, code)
+                lastEntity = builder:ToText()
+            end
+            return p + 1
+        end
+        integer p = at + 1
+        repeat while p < size and p - at <= ENTITY_NAME_LIMIT and (characters:IsAsciiLetter(value:GetUnicodeInteger(p)) or characters:IsDigit(value:GetUnicodeInteger(p)))
+            p = p + 1
+        end
+        if p = at + 1 or p >= size or value:GetUnicodeInteger(p) not= constants:CODE_SEMICOLON
+            return at
+        end
+        if characterNames = undefined
+            NamedCharacterReferences loaded
+            characterNames = loaded
+        end
+        text name = value:GetSubtext(at + 1, p)
+        if not characterNames:Has(name)
+            return at
+        end
+        lastEntity = characterNames:GetCharacters(name)
+        return p + 1
+    end
+
+    /*
+        Removes backslash escapes and replaces character references in a
+        piece of text, as Markdown does in link addresses, titles and code
+        block info strings.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The text with escapes and references replaced.
+    */
+    action Unescape(text value) returns text
+        if not value:Contains("\") and not value:Contains("&")
+            return value
+        end
+        TextBuilder builder
+        integer size = value:GetSize()
+        integer i = 0
+        repeat while i < size
+            integer code = value:GetUnicodeInteger(i)
+            if code = constants:CODE_BACKSLASH and i + 1 < size and characters:IsAsciiPunctuation(value:GetUnicodeInteger(i + 1))
+                builder:Append(value:GetSubtext(i + 1, i + 2))
+                i = i + 2
+            elseif code = constants:CODE_AMPERSAND
+                integer finish = ReadEntity(value, i)
+                if finish > i
+                    builder:Append(lastEntity)
+                    i = finish
+                else
+                    builder:Append("&")
+                    i = i + 1
+                end
+            else
+                builder:Append(value:GetSubtext(i, i + 1))
+                i = i + 1
+            end
+        end
+        return builder:ToText()
+    end
+end

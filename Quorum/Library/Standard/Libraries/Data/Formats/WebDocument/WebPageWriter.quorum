@@ -1,0 +1,374 @@
+package Libraries.Data.Formats.WebDocument
+
+use Libraries.Web.Page.WebPage
+use Libraries.Web.Page.WebTag
+use Libraries.Web.Page.RichText
+use Libraries.Data.Documents.all
+
+/*
+    WebPageWriter walks a document's blocks and writes each into a WebPage
+    with the page's own actions, such as Section, Paragraph and BulletList,
+    so the result takes the site's look. WebDocumentWriter uses it; most
+    programs should use WebDocumentWriter instead.
+
+    A block the page's actions can't write, such as a table or a paragraph
+    with styles inside styles, is written as plain tags by WebBlockWriter
+    and added with page:Include.
+
+    A page has one title, before any section, and each part must go inside
+    the one above it: a subsection inside a section, and so on. A heading
+    that would break these rules, such as a second level 1 heading, is
+    written as a plain heading tag of the same level instead.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+    use Libraries.Data.Formats.WebDocument.all
+    use Libraries.Web.Page.WebPage
+    use Libraries.Web.Styles.StyleOptions
+
+    Document document
+    document:Title("Notes")
+    StyleOptions options
+    WebPage page
+    page:SetStyleOptions(options)
+    ProblemList problems
+    FootnoteNumbering numbering
+    WebInlineWriter inline
+    inline:Begin(problems, numbering)
+    HeadingIdentifiers identifiers
+    WebBlockWriter blocks
+    blocks:Begin(inline, identifiers)
+    WebPageWriter writer
+    writer:Write(document, page, blocks)
+*/
+class WebPageWriter is DocumentBlockListener
+    WebPage page = undefined
+    WebBlockWriter blocks = undefined
+    WebRichTextWriter richText
+
+    /*
+        How deep the page's open parts go: 0 before any section, 1 inside a
+        section, 2 inside a subsection, and so on.
+    */
+    integer openDepth = 0
+    boolean titleWritten = false
+
+    /*
+        The page's parts by depth: a level 2 heading is a section, at depth
+        1, and the deepest part the page has is a subsubsubsection.
+    */
+    constant integer SECTION_LEVEL = 2
+    constant integer DEEPEST_PART_DEPTH = 4
+
+    /*
+        Writes a document's blocks into a page.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter webPage The page.
+        Attribute: Parameter blockWriter The writer for plain tags.
+    */
+    action Write(Document document, WebPage webPage, WebBlockWriter blockWriter)
+        page = webPage
+        blocks = blockWriter
+        openDepth = 0
+        titleWritten = page:GetTitleHeader() not= undefined
+        document:WalkChildren(me)
+    end
+
+    /*
+        Writes a heading with the page's title, section or subsection
+        actions, or as a plain heading tag when its text has styles inside
+        styles, is empty, or its level isn't allowed at that place on the
+        page.
+
+        Attribute: Parameter heading The heading.
+        Attribute: Returns False, since the heading's text is already written.
+    */
+    action EnterHeading(Heading heading) returns boolean
+        RichText writer = HeadingWriter(heading)
+        if writer = undefined
+            Include(heading)
+        else
+            richText:Write(heading, writer)
+        end
+        return false
+    end
+
+    /*
+        Writes a paragraph with the page's Paragraph action, or as plain
+        tags when it holds only a picture or has text the page's actions
+        can't write.
+
+        Attribute: Parameter paragraph The paragraph.
+        Attribute: Returns False, since the paragraph's text is already written.
+    */
+    action EnterParagraph(Paragraph paragraph) returns boolean
+        if paragraph:HoldsOnlyPicture()
+            /*
+                WebPage:Image makes the address relative to the site's top,
+                but a Markdown address is relative to its own file, so the
+                plain tag is kept as written.
+            */
+            Include(paragraph)
+        elseif richText:CanWrite(paragraph)
+            richText:Write(paragraph, page:Paragraph())
+        else
+            Include(paragraph)
+        end
+        return false
+    end
+
+    /*
+        Writes a simple bullet list with the page's BulletList action, or as
+        plain tags when it is not simple, such as a list with task items.
+
+        Attribute: Parameter bulletList The list.
+        Attribute: Returns False, since the list's items are already written.
+    */
+    action EnterBulletList(BulletList bulletList) returns boolean
+        if IsSimple(bulletList)
+            page:BulletList()
+            WriteItems(bulletList)
+        else
+            Include(bulletList)
+        end
+        return false
+    end
+
+    /*
+        Writes a simple numbered list that starts at 1 with the page's
+        NumberedList action, or as plain tags otherwise.
+
+        Attribute: Parameter numberedList The list.
+        Attribute: Returns False, since the list's items are already written.
+    */
+    action EnterNumberedList(NumberedList numberedList) returns boolean
+        if IsSimple(numberedList)
+            page:NumberedList()
+            WriteItems(numberedList)
+        else
+            Include(numberedList)
+        end
+        return false
+    end
+
+    /*
+        Writes a code block with the page's CodeExample action, with its
+        language if it has one.
+
+        Attribute: Parameter codeBlock The code block.
+        Attribute: Returns False, since the code is already written.
+    */
+    action EnterCodeBlock(CodeBlock codeBlock) returns boolean
+        text value = codeBlock:GetValueWithoutFinalLineFeed()
+        if codeBlock:GetLanguage():IsEmpty()
+            page:CodeExample(value)
+        else
+            page:CodeExample(value, codeBlock:GetLanguage())
+        end
+        return false
+    end
+
+    /*
+        Leaves out a page break, since web pages have none. The block writer
+        reports that once.
+
+        Attribute: Parameter pageBreak The page break.
+        Attribute: Returns False, since nothing is written.
+    */
+    action EnterPageBreak(PageBreak pageBreak) returns boolean
+        return blocks:EnterPageBreak(pageBreak)
+    end
+
+    /*
+        Footnotes are listed at the end.
+
+        Attribute: Parameter footnoteDefinition The footnote definition.
+        Attribute: Returns False, so it isn't written here.
+    */
+    action EnterFootnoteDefinition(FootnoteDefinition footnoteDefinition) returns boolean
+        return false
+    end
+
+    /*
+        Writes a quote as plain tags.
+
+        Attribute: Parameter blockQuote The quote.
+        Attribute: Returns False, since the quote is already written.
+    */
+    action EnterBlockQuote(BlockQuote blockQuote) returns boolean
+        Include(blockQuote)
+        return false
+    end
+
+    /*
+        Writes a table as plain tags.
+
+        Attribute: Parameter table The table.
+        Attribute: Returns False, since the table is already written.
+    */
+    action EnterTable(Table table) returns boolean
+        Include(table)
+        return false
+    end
+
+    /*
+        Writes a divider as a plain tag.
+
+        Attribute: Parameter divider The divider.
+        Attribute: Returns False, since dividers have no children.
+    */
+    action EnterDivider(Divider divider) returns boolean
+        Include(divider)
+        return false
+    end
+
+    /*
+        Writes a list item found outside a list as plain tags.
+
+        Attribute: Parameter listItem The item.
+        Attribute: Returns False, since the item is already written.
+    */
+    action EnterListItem(ListItem listItem) returns boolean
+        Include(listItem)
+        return false
+    end
+
+    /*
+        Writes an inline node found among blocks as plain tags.
+
+        Attribute: Parameter node The inline node.
+        Attribute: Returns False, since the node is already written.
+    */
+    action EnterInlineAsBlock(DocumentNode node) returns boolean
+        Include(node)
+        return false
+    end
+
+    /*
+        Writes a node as plain tags with the block writer, and includes them
+        in the page if anything was written.
+
+        Attribute: Parameter node The node.
+    */
+    private action Include(DocumentNode node)
+        WebTag tag = blocks:WriteBlock(node)
+        if tag not= undefined
+            page:Include(tag)
+        end
+    end
+
+    /*
+        Returns the page's writer for a heading, or undefined if the heading
+        must be a plain tag: its text isn't flat or empty, or the page's
+        rules don't allow its level here.
+
+        Attribute: Parameter heading The heading.
+        Attribute: Returns The writer for the heading, or undefined.
+    */
+    private action HeadingWriter(Heading heading) returns RichText
+        if heading:GetText():IsEmpty() or not richText:CanWrite(heading)
+            return undefined
+        end
+        integer level = heading:GetLevel()
+        if level < SECTION_LEVEL
+            if titleWritten or openDepth > 0
+                return undefined
+            end
+            titleWritten = true
+            return page:Title()
+        end
+        integer depth = level - SECTION_LEVEL + 1
+        if depth > DEEPEST_PART_DEPTH
+            depth = DEEPEST_PART_DEPTH
+        end
+        if depth > openDepth + 1
+            return undefined
+        end
+        openDepth = depth
+        if depth = 1
+            return page:Section()
+        elseif depth = 2
+            return page:Subsection()
+        elseif depth = 3
+            return page:Subsubsection()
+        end
+        return page:Subsubsubsection()
+    end
+
+    /*
+        A list a page's actions can write: no tasks, items whose content is
+        one flat paragraph and maybe simple nested lists after it, and
+        numbers that start at 1.
+
+        Attribute: Parameter list The list.
+        Attribute: Returns True if the page's actions can write it.
+    */
+    private action IsSimple(ItemList list) returns boolean
+        if list:GetStart() not= 1
+            return false
+        end
+        integer i = 0
+        repeat while i < list:GetChildCount()
+            DocumentNode item = list:GetChild(i)
+            if not (item is ListItem)
+                return false
+            end
+            ListItem listItem = cast(ListItem, item)
+            if listItem:IsTask()
+                return false
+            end
+            integer k = 0
+            repeat while k < item:GetChildCount()
+                DocumentNode child = item:GetChild(k)
+                if child is Paragraph
+                    if k > 0 or not richText:CanWrite(child)
+                        return false
+                    end
+                elseif child is ItemList
+                    if not IsSimple(cast(ItemList, child))
+                        return false
+                    end
+                else
+                    return false
+                end
+                k = k + 1
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        Writes a list's items with the page's list actions. Each item's
+        paragraph is written to the item, and a nested list is started,
+        written and ended where it appears.
+
+        Attribute: Parameter list The list.
+    */
+    private action WriteItems(ItemList list)
+        integer i = 0
+        repeat while i < list:GetChildCount()
+            DocumentNode item = list:GetChild(i)
+            RichText writer = page:ListItem()
+            integer k = 0
+            repeat while k < item:GetChildCount()
+                DocumentNode child = item:GetChild(k)
+                if child is ItemList
+                    ItemList nested = cast(ItemList, child)
+                    if nested:IsNumbered()
+                        page:NestedNumberedList()
+                    else
+                        page:NestedBulletList()
+                    end
+                    WriteItems(nested)
+                    page:EndNestedList()
+                else
+                    richText:Write(child, writer)
+                end
+                k = k + 1
+            end
+            i = i + 1
+        end
+    end
+end

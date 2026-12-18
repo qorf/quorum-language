@@ -26,6 +26,12 @@ public class AndroidNode {
     public boolean checked = false;
     public boolean selected = false;
     public boolean editable = false;
+    // A text box: its text is its content, it can hold more than one line,
+    // and its selection runs from selectionStart to selectionEnd (both the
+    // caret when nothing is selected), or -1 when it has none.
+    public boolean multiLine = false;
+    public int selectionStart = -1;
+    public int selectionEnd = -1;
     public boolean heading = false;
 
     // A group's title, said when TalkBack enters it; the group itself isn't

@@ -1,0 +1,472 @@
+package Libraries.Data.Formats.WordDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Compression.ZipArchiveWriter
+use Libraries.Data.Documents.all
+use Libraries.Data.Formats.Images.ImageSource
+use Libraries.Data.Formats.Images.ImageHeader
+use Libraries.Data.Formats.Markup.XmlText
+
+/*
+    WordRunWriter writes the inline content of a block as Word runs (w:r):
+    pieces of text that share one set of styles, plus line breaks, footnote
+    marks and pictures. WordBlockWriter uses it for each paragraph.
+
+    The text is first flattened into TextRuns by InlineFlattener, a
+    DocumentListener. A run can stand for a line break, a picture or a
+    footnote mark instead of text.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+    use Libraries.Data.Formats.WordDocument.WordRunWriter
+
+    Paragraph paragraph
+    PlainText words
+    words:SetValue("Hello")
+    paragraph:Add(words)
+    WordRunWriter writer
+    output writer:GetRuns(paragraph)
+*/
+class WordRunWriter
+    XmlText xml
+    WordprocessingConstants word
+    InlineFlattener flattener
+    ProblemList problems = undefined
+    FootnoteNumbering numbering = undefined
+    WordRelations relations = undefined
+    ZipArchiveWriter zip = undefined
+    ImageSource pictures = undefined
+    integer imageCount = 0
+    integer drawingCount = 0
+    text lineFeed = ""
+    text tab = ""
+
+    /*
+        Pictures wider than the page are shrunk to fit: 6.5 inches at 96
+        pixels an inch.
+    */
+    constant integer WIDEST_PICTURE = 624
+
+    /*
+        Added to a size before it is cut to a whole number, so it rounds to
+        the nearest one.
+    */
+    constant number ROUNDING_HALF = 0.5
+    /*
+        The value that turns bold off for a run whose paragraph style is
+        bold, such as a heading's (ECMA-376 Part 1, 17.3.2.1 and 17.17.4).
+    */
+    constant text BOLD_OFF = "0"
+
+    /*
+        Pictures are stored in the media folder inside word/, named image1,
+        image2 and so on with the picture's own extension. This is the
+        layout Word itself uses; the format lets parts go anywhere.
+    */
+    constant text MEDIA_FOLDER = "media/"
+    constant text DEFAULT_MEDIA_NAME = "image"
+    constant text EXTENSION_SEPARATOR = "."
+    text mediaName = DEFAULT_MEDIA_NAME
+
+    /*
+        A drawing's name, which Word shows in its selection pane: Picture
+        and the drawing's number, as Word names inserted pictures.
+    */
+    constant text PICTURE_NAME_PREFIX = "Picture "
+
+    /*
+        Shading with no pattern, only the fill color (ECMA-376 Part 1,
+        17.3.2.32).
+    */
+    constant text VALUE_CLEAR = "clear"
+
+    /*
+        The parts of an inline picture that only this class writes
+        (ECMA-376 Part 1, 20.4 for wp:, 20.1 for a: and 20.2 for pic:): the
+        distances from the text, the frame that keeps the picture's
+        proportions, the graphic and its picture, the picture's own
+        non-visual properties, how its image fills it, and its shape: a
+        rectangle placed at 0, 0 with the picture's size.
+    */
+    constant text ATTRIBUTE_DISTANCE_TOP = "distT"
+    constant text ATTRIBUTE_DISTANCE_BOTTOM = "distB"
+    constant text ATTRIBUTE_DISTANCE_LEFT = "distL"
+    constant text ATTRIBUTE_DISTANCE_RIGHT = "distR"
+    constant integer NO_DISTANCE = 0
+    constant text ATTRIBUTE_DRAWING_NAME = "name"
+    constant text ELEMENT_FRAME_PROPERTIES = "wp:cNvGraphicFramePr"
+    constant text ELEMENT_FRAME_LOCKS = "a:graphicFrameLocks"
+    constant text ATTRIBUTE_NO_CHANGE_ASPECT = "noChangeAspect"
+    constant text VALUE_LOCKED = "1"
+    constant text ELEMENT_GRAPHIC = "a:graphic"
+    constant text ELEMENT_GRAPHIC_DATA = "a:graphicData"
+    constant text ATTRIBUTE_URI = "uri"
+    constant text ELEMENT_PICTURE = "pic:pic"
+    constant text ELEMENT_PICTURE_NONVISUAL = "pic:nvPicPr"
+    constant text ELEMENT_PICTURE_NONVISUAL_DRAWING = "pic:cNvPr"
+    constant text ELEMENT_PICTURE_NONVISUAL_PICTURE = "pic:cNvPicPr"
+    constant integer PICTURE_IDENTIFIER = 0
+    constant text ELEMENT_BLIP_FILL = "pic:blipFill"
+    constant text ELEMENT_STRETCH = "a:stretch"
+    constant text ELEMENT_FILL_RECTANGLE = "a:fillRect"
+    constant text ELEMENT_SHAPE_PROPERTIES = "pic:spPr"
+    constant text ELEMENT_TRANSFORM = "a:xfrm"
+    constant text ELEMENT_OFFSET = "a:off"
+    constant text ATTRIBUTE_X = "x"
+    constant text ATTRIBUTE_Y = "y"
+    constant integer ORIGIN = 0
+    constant text ELEMENT_SHAPE_EXTENTS = "a:ext"
+    constant text ELEMENT_PRESET_GEOMETRY = "a:prstGeom"
+    constant text ATTRIBUTE_PRESET = "prst"
+    constant text VALUE_RECTANGLE = "rect"
+    constant text ELEMENT_ADJUST_VALUES = "a:avLst"
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+        tab = tab:GetTab()
+    end
+
+    /*
+        Starts a new file.
+
+        Attribute: Parameter problemList Where to report problems.
+        Attribute: Parameter footnotes The document's footnote numbers.
+        Attribute: Parameter fileRelations The file's relationships.
+        Attribute: Parameter file The zip file being written, for pictures.
+        Attribute: Parameter source Where pictures' bytes come from.
+    */
+    action Begin(ProblemList problemList, FootnoteNumbering footnotes, WordRelations fileRelations, ZipArchiveWriter file, ImageSource source)
+        problems = problemList
+        numbering = footnotes
+        relations = fileRelations
+        zip = file
+        pictures = source
+        imageCount = 0
+        drawingCount = 0
+        mediaName = DEFAULT_MEDIA_NAME
+    end
+
+    /*
+        Makes the pictures written from now on use names and drawing
+        identifiers that a kept Word file's own XML doesn't use
+        (WordOrigin).
+
+        Attribute: Parameter name The start of each picture's name in word/media, such as image.
+        Attribute: Parameter firstDrawing The first drawing identifier to use.
+    */
+    action AvoidKeptNames(text name, integer firstDrawing)
+        mediaName = name
+        drawingCount = firstDrawing - 1
+    end
+
+    /*
+        Returns the runs for the children of a block.
+
+        Attribute: Parameter container The block, such as a paragraph.
+        Attribute: Returns The runs' XML.
+    */
+    action GetRuns(DocumentNode container) returns text
+        return RunsXml(flattener:GetRuns(container))
+    end
+
+    /*
+        Returns the runs for one inline node, for an inline node found where
+        a block belongs.
+
+        Attribute: Parameter node The node.
+        Attribute: Returns The runs' XML.
+    */
+    action GetRunsOfNode(DocumentNode node) returns text
+        return RunsXml(flattener:GetRunsOfNode(node))
+    end
+
+    /*
+        Returns one run of plain text with no style, or nothing for an
+        empty text.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The run's XML.
+    */
+    action GetTextRun(text value) returns text
+        if value:IsEmpty()
+            return ""
+        end
+        return xml:Element(word:ELEMENT_RUN, Content(value))
+    end
+
+    /*
+        Returns the XML of runs. Neighboring runs with the same link address
+        go in one w:hyperlink: an address starting with # links to a
+        bookmark, and any other gets a relationship.
+
+        Attribute: Parameter runs The runs.
+        Attribute: Returns The XML.
+    */
+    private action RunsXml(Array<TextRun> runs) returns text
+        TextBuilder builder
+        integer i = 0
+        repeat while i < runs:GetSize()
+            TextRun run = runs:Get(i)
+            RunStyle style = run:GetStyle()
+            if style:IsLink()
+                /*
+                    Neighboring runs with the same address share one link.
+                */
+                text address = style:GetLinkAddress()
+                text linkTitle = style:GetLinkTitle()
+                integer j = i
+                TextBuilder inner
+                repeat while j < runs:GetSize() and runs:Get(j):GetStyle():GetLinkAddress() = address
+                    inner:Append(Run(runs:Get(j), true))
+                    j = j + 1
+                end
+                text attributes = ""
+                if address:StartsWith(word:LINK_ANCHOR_START)
+                    attributes = xml:Attribute(word:ATTRIBUTE_ANCHOR, address:GetSubtext(word:LINK_ANCHOR_START:GetSize()))
+                else
+                    attributes = xml:Attribute(word:ATTRIBUTE_RELATIONSHIP, relations:Add(word:RELATION_TYPE_HYPERLINK, address, true))
+                end
+                if not linkTitle:IsEmpty()
+                    attributes = attributes + xml:Attribute(word:ATTRIBUTE_TOOLTIP, linkTitle)
+                end
+                builder:Append(xml:StartTag(word:ELEMENT_HYPERLINK, attributes) + inner:ToText() + xml:EndTag(word:ELEMENT_HYPERLINK))
+                i = j
+            else
+                builder:Append(Run(run, false))
+                i = i + 1
+            end
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Returns one run (w:r): a footnote reference, a line break, a picture
+        or text, with its properties.
+
+        Attribute: Parameter run The run.
+        Attribute: Parameter inLink True if the run is inside a link, so it
+        gets the Hyperlink style.
+        Attribute: Returns The XML.
+    */
+    private action Run(TextRun run, boolean inLink) returns text
+        FootnoteReference reference = run:GetFootnoteReference()
+        if reference not= undefined
+            integer noteNumber = numbering:GetNumber(reference:GetLabel())
+            text markStyle = xml:Element(word:ELEMENT_RUN_PROPERTIES, xml:EmptyTag(word:ELEMENT_RUN_STYLE, word:ATTRIBUTE_VALUE, word:STYLE_FOOTNOTE_REFERENCE))
+            return xml:Element(word:ELEMENT_RUN, markStyle + xml:EmptyTag(word:ELEMENT_FOOTNOTE_REFERENCE, word:ATTRIBUTE_IDENTIFIER, "" + noteNumber))
+        end
+        text properties = RunProperties(run:GetStyle(), inLink)
+        if run:IsLineBreak()
+            return xml:Element(word:ELEMENT_RUN, properties + xml:EmptyTag(word:ELEMENT_BREAK))
+        end
+        Image picture = run:GetPicture()
+        if picture not= undefined
+            return xml:Element(word:ELEMENT_RUN, properties + Picture(picture))
+        end
+        return xml:Element(word:ELEMENT_RUN, properties + Content(run:GetValue()))
+    end
+
+    /*
+        Text content, with tabs and line feeds as Word's own elements.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The w:t, w:tab and w:br elements.
+    */
+    private action Content(text value) returns text
+        TextBuilder builder
+        integer start = 0
+        integer i = 0
+        repeat while i < value:GetSize()
+            text character = value:GetCharacter(i)
+            if character = tab or character = lineFeed
+                if i > start
+                    builder:Append(TextElement(value:GetSubtext(start, i)))
+                end
+                if character = tab
+                    builder:Append(xml:EmptyTag(word:ELEMENT_TAB))
+                else
+                    builder:Append(xml:EmptyTag(word:ELEMENT_BREAK))
+                end
+                start = i + 1
+            end
+            i = i + 1
+        end
+        if start < value:GetSize()
+            builder:Append(TextElement(value:GetSubtext(start)))
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Returns a w:t element holding text, escaped, with its spaces kept
+        (xml:space preserve), since Word otherwise drops spaces at the ends.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The w:t element.
+    */
+    private action TextElement(text value) returns text
+        return xml:StartTag(word:ELEMENT_TEXT, xml:Attribute(word:ATTRIBUTE_SPACE, word:VALUE_PRESERVE)) + xml:Escape(value) + xml:EndTag(word:ELEMENT_TEXT)
+    end
+
+
+    /*
+        Run properties in the order Word's schema requires.
+
+        Attribute: Parameter style The run's style.
+        Attribute: Parameter inLink True if the run is inside a link.
+        Attribute: Returns The w:rPr element, or "" if the run has no
+        properties.
+    */
+    private action RunProperties(RunStyle style, boolean inLink) returns text
+        TextBuilder builder
+        if style:IsCode()
+            builder:Append(xml:EmptyTag(word:ELEMENT_RUN_STYLE, word:ATTRIBUTE_VALUE, word:STYLE_VERBATIM_CHARACTER))
+        elseif inLink
+            builder:Append(xml:EmptyTag(word:ELEMENT_RUN_STYLE, word:ATTRIBUTE_VALUE, word:STYLE_HYPERLINK))
+        end
+        if not style:GetFontFamily():IsEmpty() and not style:IsCode()
+            text fonts = xml:Attribute(word:ATTRIBUTE_ASCII_FONT, style:GetFontFamily()) + xml:Attribute(word:ATTRIBUTE_HIGH_ANSI_FONT, style:GetFontFamily())
+            builder:Append(xml:EmptyTag(word:ELEMENT_RUN_FONTS, fonts))
+        end
+        if style:IsStrong()
+            builder:Append(xml:EmptyTag(word:ELEMENT_BOLD))
+        elseif style:IsRegularWeight()
+            builder:Append(xml:EmptyTag(word:ELEMENT_BOLD, word:ATTRIBUTE_VALUE, BOLD_OFF))
+        end
+        if style:IsEmphasis()
+            builder:Append(xml:EmptyTag(word:ELEMENT_ITALIC))
+        end
+        if style:IsSmallCaps()
+            builder:Append(xml:EmptyTag(word:ELEMENT_SMALL_CAPS))
+        end
+        if style:IsStrikeThrough()
+            builder:Append(xml:EmptyTag(word:ELEMENT_STRIKETHROUGH))
+        end
+        text color = HexColor(style:GetColor())
+        if not color:IsEmpty()
+            builder:Append(xml:EmptyTag(word:ELEMENT_COLOR, word:ATTRIBUTE_VALUE, color))
+        end
+        if style:GetFontSize() > 0
+            integer halfPoints = cast(integer, style:GetFontSize() * word:HALF_POINTS_PER_POINT + ROUNDING_HALF)
+            builder:Append(xml:EmptyTag(word:ELEMENT_FONT_SIZE, word:ATTRIBUTE_VALUE, "" + halfPoints) + xml:EmptyTag(word:ELEMENT_COMPLEX_SCRIPT_FONT_SIZE, word:ATTRIBUTE_VALUE, "" + halfPoints))
+        end
+        if style:IsHighlight()
+            text highlightName = style:GetHighlightColor()
+            if highlightName:IsEmpty()
+                highlightName = word:VALUE_YELLOW
+            end
+            builder:Append(xml:EmptyTag(word:ELEMENT_HIGHLIGHT, word:ATTRIBUTE_VALUE, highlightName))
+        end
+        if style:IsUnderline()
+            builder:Append(xml:EmptyTag(word:ELEMENT_UNDERLINE, word:ATTRIBUTE_VALUE, word:VALUE_SINGLE))
+        end
+        text background = HexColor(style:GetBackgroundColor())
+        if not background:IsEmpty()
+            text shading = xml:Attribute(word:ATTRIBUTE_VALUE, VALUE_CLEAR) + xml:Attribute(word:ATTRIBUTE_COLOR, word:VALUE_AUTOMATIC) + xml:Attribute(word:ATTRIBUTE_FILL, background)
+            builder:Append(xml:EmptyTag(word:ELEMENT_SHADING, shading))
+        end
+        if style:IsSuperscript()
+            builder:Append(xml:EmptyTag(word:ELEMENT_VERTICAL_ALIGNMENT, word:ATTRIBUTE_VALUE, word:VALUE_SUPERSCRIPT))
+        elseif style:IsSubscript()
+            builder:Append(xml:EmptyTag(word:ELEMENT_VERTICAL_ALIGNMENT, word:ATTRIBUTE_VALUE, word:VALUE_SUBSCRIPT))
+        end
+        if not style:GetLanguage():IsEmpty()
+            builder:Append(xml:EmptyTag(word:ELEMENT_LANGUAGE, word:ATTRIBUTE_VALUE, style:GetLanguage()))
+        end
+        text properties = builder:ToText()
+        if properties:IsEmpty()
+            return ""
+        end
+        return xml:Element(word:ELEMENT_RUN_PROPERTIES, properties)
+    end
+
+    /*
+        A color as Word's RRGGBB; anything else is left out and reported.
+
+        Attribute: Parameter value The color, such as #FF0000.
+        Attribute: Returns The color as RRGGBB, or "".
+    */
+    private action HexColor(text value) returns text
+        if value:IsEmpty()
+            return ""
+        end
+        RichTextColor color
+        if not color:Parse(value)
+            problems:AddOnce("color", "Colors other than #RRGGBB, such as " + value + ", were left out.")
+            return ""
+        end
+        return color:ToHexText()
+    end
+
+    /*
+        Returns a picture as an inline w:drawing and adds its bytes to the
+        file with a relationship. Its size is its own, or its pixel size if
+        it has none; a picture wider than the page is shrunk to fit, keeping
+        its proportions. A picture that can't be
+        found, or that isn't PNG, JPEG or GIF, is left out and added to the
+        problems.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Returns The XML, or "" if the picture was left out.
+    */
+    private action Picture(Image picture) returns text
+        ByteArray bytes = pictures:Read(picture)
+        if bytes = undefined
+            problems:Add("The picture " + picture:GetName() + " couldn't be found, so it was left out.")
+            return ""
+        end
+        ImageHeader header
+        if not header:Read(bytes)
+            problems:Add("The picture " + picture:GetName() + " was left out: only PNG, JPEG and GIF pictures can be written to Word files.")
+            return ""
+        end
+        integer pixelWidth = header:GetWidth()
+        integer pixelHeight = header:GetHeight()
+        imageCount = imageCount + 1
+        text entry = MEDIA_FOLDER + mediaName + imageCount + EXTENSION_SEPARATOR + header:GetExtension()
+        zip:AddStored(word:PART_MAIN_FOLDER + entry, bytes)
+        text relation = relations:Add(word:RELATION_TYPE_IMAGE, entry, false)
+
+        number shownWidth = picture:GetWidth()
+        number shownHeight = picture:GetHeight()
+        if shownWidth <= 0 or shownHeight <= 0
+            shownWidth = pixelWidth
+            shownHeight = pixelHeight
+        end
+        if shownWidth > WIDEST_PICTURE
+            shownHeight = shownHeight * WIDEST_PICTURE / shownWidth
+            shownWidth = WIDEST_PICTURE
+        end
+        integer cx = cast(integer, shownWidth * word:EMUS_PER_PIXEL)
+        integer cy = cast(integer, shownHeight * word:EMUS_PER_PIXEL)
+        problems:CheckDescription(picture)
+        drawingCount = drawingCount + 1
+        text identifier = "" + drawingCount
+        text extent = xml:Attribute(word:ATTRIBUTE_EXTENT_WIDTH, "" + cx) + xml:Attribute(word:ATTRIBUTE_EXTENT_HEIGHT, "" + cy)
+        text properties = xml:Attribute(word:ATTRIBUTE_DRAWING_IDENTIFIER, identifier) + xml:Attribute(ATTRIBUTE_DRAWING_NAME, PICTURE_NAME_PREFIX + identifier) + xml:Attribute(word:ATTRIBUTE_DESCRIPTION, picture:GetDescription())
+        if not picture:GetTitle():IsEmpty()
+            properties = properties + xml:Attribute(word:ATTRIBUTE_TITLE, picture:GetTitle())
+        end
+        text distances = xml:Attribute(ATTRIBUTE_DISTANCE_TOP, "" + NO_DISTANCE) + xml:Attribute(ATTRIBUTE_DISTANCE_BOTTOM, "" + NO_DISTANCE)
+        distances = distances + xml:Attribute(ATTRIBUTE_DISTANCE_LEFT, "" + NO_DISTANCE) + xml:Attribute(ATTRIBUTE_DISTANCE_RIGHT, "" + NO_DISTANCE)
+        text frame = xml:Element(ELEMENT_FRAME_PROPERTIES, xml:EmptyTag(ELEMENT_FRAME_LOCKS, ATTRIBUTE_NO_CHANGE_ASPECT, VALUE_LOCKED))
+
+        text pictureName = xml:Attribute(word:ATTRIBUTE_DRAWING_IDENTIFIER, "" + PICTURE_IDENTIFIER) + xml:Attribute(ATTRIBUTE_DRAWING_NAME, entry) + xml:Attribute(word:ATTRIBUTE_DESCRIPTION, picture:GetDescription())
+        text nonvisual = xml:Element(ELEMENT_PICTURE_NONVISUAL, xml:EmptyTag(ELEMENT_PICTURE_NONVISUAL_DRAWING, pictureName) + xml:EmptyTag(ELEMENT_PICTURE_NONVISUAL_PICTURE))
+        text stretch = xml:Element(ELEMENT_STRETCH, xml:EmptyTag(ELEMENT_FILL_RECTANGLE))
+        text fill = xml:Element(ELEMENT_BLIP_FILL, xml:EmptyTag(word:ELEMENT_BLIP, word:ATTRIBUTE_EMBED, relation) + stretch)
+        text offset = xml:EmptyTag(ELEMENT_OFFSET, xml:Attribute(ATTRIBUTE_X, "" + ORIGIN) + xml:Attribute(ATTRIBUTE_Y, "" + ORIGIN))
+        text transform = xml:Element(ELEMENT_TRANSFORM, offset + xml:EmptyTag(ELEMENT_SHAPE_EXTENTS, extent))
+        text geometry = xml:StartTag(ELEMENT_PRESET_GEOMETRY, xml:Attribute(ATTRIBUTE_PRESET, VALUE_RECTANGLE)) + xml:EmptyTag(ELEMENT_ADJUST_VALUES) + xml:EndTag(ELEMENT_PRESET_GEOMETRY)
+        text shape = xml:Element(ELEMENT_SHAPE_PROPERTIES, transform + geometry)
+        text pictureElement = xml:Element(ELEMENT_PICTURE, nonvisual + fill + shape)
+        text graphicData = xml:StartTag(ELEMENT_GRAPHIC_DATA, xml:Attribute(ATTRIBUTE_URI, word:NAMESPACE_PICTURE)) + pictureElement + xml:EndTag(ELEMENT_GRAPHIC_DATA)
+        text graphic = xml:Element(ELEMENT_GRAPHIC, graphicData)
+
+        text inline = xml:EmptyTag(word:ELEMENT_EXTENT, extent) + xml:EmptyTag(word:ELEMENT_DRAWING_PROPERTIES, properties) + frame + graphic
+        text placed = xml:StartTag(word:ELEMENT_INLINE, distances) + inline + xml:EndTag(word:ELEMENT_INLINE)
+        return xml:Element(word:ELEMENT_DRAWING, placed)
+    end
+end

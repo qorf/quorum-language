@@ -1,0 +1,146 @@
+package Libraries.Data.Documents
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+
+/*
+    ProblemList collects the DocumentProblems a reader or writer finds. It
+    can report a kind of problem only once, so a document with a hundred
+    underlined words gets one message about underlines, and it holds the
+    messages every writer shares, so they read the same everywhere.
+
+    Attribute: Example
+    use Libraries.Data.Documents.ProblemList
+
+    ProblemList problems
+    problems:AddOnce("underline", "Markdown has no underline.")
+    problems:AddOnce("underline", "Markdown has no underline.")
+    output problems:GetSize()
+*/
+class ProblemList
+    Array<DocumentProblem> problems
+    HashTable<text, boolean> reported
+
+    /*
+        Removes every problem, to start a new read or write.
+    */
+    action Empty
+        problems:Empty()
+        reported:Empty()
+    end
+
+    /*
+        Adds a problem.
+
+        Attribute: Parameter message What went wrong.
+    */
+    action Add(text message)
+        DocumentProblem problem
+        problem:SetMessage(message)
+        problems:Add(problem)
+    end
+
+    /*
+        Adds a problem that lost content, such as skipped text.
+
+        Attribute: Parameter message What went wrong.
+    */
+    action AddSerious(text message)
+        DocumentProblem problem
+        problem:SetMessage(message)
+        problem:SetSerious(true)
+        problems:Add(problem)
+    end
+
+    /*
+        Adds a problem with where it is, such as a line number.
+
+        Attribute: Parameter message What went wrong.
+        Attribute: Parameter location Where it is.
+    */
+    action Add(text message, text location)
+        DocumentProblem problem
+        problem:SetMessage(message)
+        problem:SetLocation(location)
+        problems:Add(problem)
+    end
+
+    /*
+        Adds a problem unless a problem of the same kind was added already.
+
+        Attribute: Parameter kind A name for this kind of problem.
+        Attribute: Parameter message What went wrong.
+    */
+    action AddOnce(text kind, text message)
+        if reported:HasKey(kind)
+            return now
+        end
+        reported:Add(kind, true)
+        Add(message)
+    end
+
+    /*
+        Reports a picture with no description, if it has none.
+
+        Attribute: Parameter picture The picture.
+    */
+    action CheckDescription(Image picture)
+        if picture:GetDescription():IsEmpty()
+            Add("The picture " + picture:GetName() + " has no description, so people who can't see it won't know what it shows.")
+        end
+    end
+
+    /*
+        Reports footnotes that are referred to but never defined.
+
+        Attribute: Parameter numbering The document's footnote numbering.
+    */
+    action CheckFootnotes(FootnoteNumbering numbering)
+        Array<text> labels = numbering:GetUndefinedLabels()
+        integer i = 0
+        repeat while i < labels:GetSize()
+            Add("The footnote " + labels:Get(i) + " is referred to but never written.")
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns how many problems were added.
+
+        Attribute: Returns The number of problems.
+        Attribute: Example
+        use Libraries.Data.Documents.ProblemList
+
+        ProblemList problems
+        problems:Add("A picture has no description.")
+        output problems:GetSize()
+    */
+    action GetSize returns integer
+        return problems:GetSize()
+    end
+
+    /*
+        Returns true if no problems were added.
+
+        Attribute: Returns Whether the list is empty.
+        Attribute: Example
+        use Libraries.Data.Documents.ProblemList
+
+        ProblemList problems
+        if problems:IsEmpty()
+            output "No problems"
+        end
+    */
+    action IsEmpty returns boolean
+        return problems:IsEmpty()
+    end
+
+    /*
+        Returns the problems, in the order they were found.
+
+        Attribute: Returns The problems.
+    */
+    action GetProblems returns Array<DocumentProblem>
+        return problems
+    end
+end

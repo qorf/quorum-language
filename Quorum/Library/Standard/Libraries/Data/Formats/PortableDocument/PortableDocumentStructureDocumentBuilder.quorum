@@ -1,0 +1,2134 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Data.Documents.Document
+use Libraries.Data.Documents.DocumentNode
+use Libraries.Data.Documents.Heading
+use Libraries.Data.Documents.Paragraph
+use Libraries.Data.Documents.PlainText
+use Libraries.Data.Documents.Code
+use Libraries.Data.Documents.Image
+use Libraries.Data.Documents.ItemList
+use Libraries.Data.Documents.BulletList
+use Libraries.Data.Documents.NumberedList
+use Libraries.Data.Documents.ListItem
+use Libraries.Data.Documents.Table
+use Libraries.Data.Documents.TableRow
+use Libraries.Data.Documents.TableCell
+use Libraries.Data.Documents.BlockQuote
+use Libraries.Data.Documents.CodeBlock
+use Libraries.Data.Documents.EmphasizedText
+use Libraries.Data.Documents.StrongText
+use Libraries.Data.Documents.Link
+use Libraries.Data.Documents.PageBreak
+use Libraries.Data.Documents.BlockFormat
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Data.Documents.StyledSpan
+use Libraries.Data.Documents.LineBreak
+use Libraries.Data.Formats.IntegerArrayBuilder
+use Libraries.Data.Formats.Vector.VectorDrawing
+use Libraries.Data.Formats.Vector.VectorStructureElement
+use Libraries.Data.Formats.Vector.VectorItem
+use Libraries.Data.Formats.Vector.VectorPath
+use Libraries.Containers.HashTable
+use Libraries.Compute.Math
+
+/*
+    PortableDocumentStructureDocumentBuilder turns a tagged PDF file's
+    structure tree into a Document, to show the file's text and its tags
+    together, such as in a RichTextBox.
+
+    Each element that holds text becomes a block: a heading for H1 to H6
+    (and H, as level 1), and a paragraph for the rest. A block begins with
+    its tags in code style: the element's type, after the types of the
+    elements opened since the last block. For example, the first item of a
+    list begins "L LI Lbl", and the paragraph after it "LBody P". Inline
+    elements, such as Link, are labeled where they begin, inside the text.
+    A figure becomes a picture whose description is the figure's alternate
+    description, holding the image the figure draws (as PNG or JPEG), if
+    the tree was read with its content; GetFigure finds the figure for a
+    picture, to change it.
+
+    A grouping element (Sect, Div, Art, Part, Aside or NonStruct) that is
+    drawn rather than written, such as a chart's Sect whose bars are
+    paths, also becomes a picture, at the size of its
+    layout bounding box, if the tree was read with its content: the
+    element's tags begin a block of their own that holds the picture,
+    before the blocks of its children. GetDrawing gives the shapes and text
+    drawn in the box, for a RichTextBox to draw (see
+    RichTextBox:SetDrawing). A figure with no image, drawn with paths,
+    gets its drawing the same way. The drawing's structure is the
+    element's: each element under it, with its type, title, alternate
+    description, actual text and bounding box, and each drawn item
+    belongs to the element whose marked content drew it, as
+    ChartDrawingReader built it before the file was written. An element
+    with no bounding box gets the region its children and paths cover.
+    Without tags shown, the elements under a drawn element don't become
+    blocks of their own as well: their words are in the drawing, either
+    drawn or hidden, as in other PDF readers.
+
+    Without tags shown, the document also takes the file's structure as
+    its own, as far as the tags give it:
+
+    - A list (L) becomes a bulleted list if its labels (Lbl) are bullets
+      or missing, and a numbered list, starting at the first label's
+      number, if they are numbers counting up, such as 3. and 4. Each item
+      (LI) becomes a list item, without its label. A list whose labels are
+      anything else, such as [1], keeps each item as one paragraph that
+      starts with its label, since a document's lists can't show them.
+    - A table (Table) becomes a table: its rows (TR), its cells (TH as
+      header cells, TD), their ColSpan and RowSpan attributes, and its
+      Caption. A row of header cells is a header row.
+    - BlockQuote becomes a block quote, and Code holding text a code
+      block, with a line for each piece of marked content. A Caption
+      outside a table becomes one paragraph, label and text together.
+    - Inside a block, Em and Strong become emphasized and strong text, and
+      Link a link to its annotation's URI. PDF 2.0 makes Em and Strong
+      standard types, so they count even when the role map maps them to
+      Span for older readers. Code inside a block becomes code. Pieces of
+      plain text next to each other join into one. A word broken across
+      two pieces of marked content by a soft hyphen (U+00AD) or a hyphen
+      is joined again, without a space: the soft hyphen, which only
+      marked where the line broke, is left out, and the hyphen stays.
+    - Tags put a document in reading order, but some writers, such as
+      LaTeX, put every figure and its caption at the end of the tree.
+      When a top-level block's content is drawn on an earlier page than
+      text already read, it moves to where it is drawn: after the last
+      block that starts above it on its page, or on an earlier page.
+    - A heading level whose headings, after its first, each start a new
+      page, as chapters do, gets a page break before each heading of
+      that level that starts a page. The smallest such level with at
+      least two headings is used; most documents have none. A block that
+      starts a page the file started on purpose, after a short page or
+      lower than pages usually start, also gets a page break before it
+      (PortableDocumentSpacingReader:FindPageBreaks).
+    - A paragraph's or heading's lines line up as its element's TextAlign
+      layout attribute says, from its own attributes or its classes, or
+      those of the elements around it, as the attribute is inherited
+      (PortableDocumentLayoutAttributeReader). An element with no
+      alignment of its own takes that of the element its text is in, as a
+      LaTeX title's center class is on the text inside its heading. A
+      table cell takes it too, unless it is justified.
+    - A heading's text drawn on a line of its own, well below the text
+      before it (HEADING_LINE_BREAK_SIZES), starts after a line break, as
+      a chapter's title below its label does. Runs of one marked content
+      in different fonts get no space between them: the content's text
+      already has its spaces.
+    - Text keeps the font it is drawn in: each run of text in one font
+      family, size and small capitals goes in a styled span that says
+      so. Text in an italic font becomes emphasized text, and in a bold
+      font strong text, unless it already is, or is in a heading or a
+      table's header cell, which are drawn bold anyway; text in a regular
+      font there gets the regular weight.
+    - Each paragraph and heading takes the space above and below it and
+      its left and first line indents from its layout attributes
+      (SpaceBefore, SpaceAfter, StartIndent and TextIndent), if it has
+      them. Each top-level paragraph and heading then keeps the line
+      spacing, indents and space before it that its lines show, where the
+      attributes didn't give them
+      (PortableDocumentSpacingReader:ReadSpacing), so the document can be
+      written again looking like the file.
+    - A page with no marked content, such as a copyright page a file marks
+      only as an artifact, keeps its text: a paragraph for each line, left
+      out only for page numbers, headers and footers marked as pagination
+      artifacts.
+    - A page break before a block goes before the pictures drawn above it
+      on its page, such as a logo at the top of the page.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentFigureEditor
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureDocumentBuilder
+    use Libraries.Data.Documents.Document
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentFigureEditor editor
+    editor:SetContentRead(true)
+    if editor:Read(file)
+        PortableDocumentStructureDocumentBuilder builder
+        Document document = builder:Build(editor:GetTree(), editor:GetReader())
+        output document:GetText()
+    end
+*/
+class PortableDocumentStructureDocumentBuilder is PortableDocumentStructureListener
+    Document document = undefined
+    DocumentNode block = undefined
+    PortableDocumentStructureElement blockElement = undefined
+    text blockText = ""
+    /*
+        The block the last marked content's text went into, and the page
+        and baseline of its last line, for HeadingLineBreak.
+    */
+    DocumentNode lastTextBlock = undefined
+    integer lastTextPage = 0
+    number lastTextBaseline = 0
+    text openedTypes = ""
+    PortableDocumentConstants pdf
+
+    Array<DocumentNode> pictures
+    Array<PortableDocumentFigure> pictureFigures
+    PortableDocumentReader reader = undefined
+    boolean tagsShown = true
+    PortableDocumentStructureTree structureTree = undefined
+    PortableDocumentTextString strings
+    /*
+        Without tags shown: the nodes blocks are added to, innermost last,
+        starting with the document, and the element that opened each one
+        after the document.
+    */
+    Array<DocumentNode> containers
+    Array<PortableDocumentStructureElement> containerElements
+    /*
+        Inline nodes open in the block, innermost last, such as emphasized
+        text, with the element that opened each and whether each was added
+        to its parent yet. One is added only when text reaches it, so a
+        space before it stays outside it, and one with no text is left out.
+    */
+    Array<DocumentNode> inlines
+    Array<PortableDocumentStructureElement> inlineElements
+    Array<boolean> inlinesAdded
+    /*
+        A code block being filled, and its text so far.
+    */
+    CodeBlock codeBlock = undefined
+    text codeText = ""
+    RichTextConstants documentConstants
+    /*
+        The document's top-level blocks in the order they were read, with
+        the page and height (page coordinates, growing up) where each one's
+        content is first drawn, if known.
+    */
+    Array<DocumentNode> topBlocks
+    Array<integer> topPages
+    Array<number> topHeights
+    Array<boolean> topPlaced
+    /*
+        Where each top-level block's lines were drawn, in the order of
+        topBlocks, when tags are hidden.
+    */
+    Array<PortableDocumentBlockPlacement> topPlacements
+    /*
+        The alignment of each element being walked, innermost last: its own
+        or the one around it, or NOT_GIVEN.
+    */
+    IntegerArrayBuilder alignments
+    PortableDocumentLayoutAttributeReader attributeReader
+    PortableDocumentSpacingReader spacingReader
+    /*
+        Pictures standing for drawn elements, and their drawings.
+    */
+    Array<DocumentNode> drawingPictures
+    Array<VectorDrawing> drawings
+    /*
+        The element whose drawing was taken, so its children don't take
+        parts of it again.
+    */
+    PortableDocumentStructureElement drawnElement = undefined
+    /*
+        While a drawing's structure is rebuilt: the top left of the area it
+        was copied from, in page coordinates, its page, and the element
+        each marked-content identifier on that page belongs to.
+    */
+    number areaLeft = 0
+    number areaTop = 0
+    integer drawingPage = 0
+    HashTable<integer, VectorStructureElement> elementsByIdentifier
+    /*
+        A region being grown from the boxes and paths inside an element.
+    */
+    number boundsLeft = 0
+    number boundsTop = 0
+    number boundsRight = 0
+    number boundsBottom = 0
+    boolean boundsEmpty = true
+    Math math
+    /*
+        A VectorPath keeps its points as one list of numbers, x then y.
+    */
+    constant integer NUMBERS_PER_POINT = 2
+    constant integer Y_AFTER_X = 1
+
+    /*
+        The size of a figure's picture when the file does not say.
+    */
+    constant number PICTURE_WIDTH = 240
+    constant number PICTURE_HEIGHT = 120
+
+    /*
+        Standard structure types (ISO 32000-1, 14.8.4, and ISO 32000-2,
+        14.8.4) that PortableDocumentConstants doesn't name.
+    */
+    constant text LIST_ITEM = "LI"
+    constant text HEADER_CELL = "TH"
+    constant text DATA_CELL = "TD"
+    constant text CAPTION = "Caption"
+    constant text CODE = "Code"
+    constant text EMPHASIS = "Em"
+    constant text STRONG = "Strong"
+
+    /*
+        Labels that mark a bulleted list's items, each between spaces:
+        bullets, circles, squares, a triangle, dashes, a hyphen and an
+        asterisk.
+    */
+    constant text BULLET_LABELS = " • ◦ ▪ ‣ ● ○ ■ □ – — - * "
+    /*
+        What may follow a numbered list's label number, as in 3. or 3).
+    */
+    constant text NUMBER_ENDINGS = ".)"
+    constant text DIGITS = "0123456789"
+    constant integer NOT_A_NUMBER = -1
+    /*
+        The longest label number read, so it fits in an integer.
+    */
+    constant integer MAXIMUM_LABEL_DIGITS = 9
+
+    /*
+        A hyphen, and a soft hyphen (U+00AD), which shows only where a line
+        breaks.
+    */
+    constant text HYPHEN = "-"
+    constant integer SOFT_HYPHEN_CODE = 173
+
+    /*
+        A table cell's span attributes, owned by Table (ISO 32000-1,
+        14.8.5.7), and a link annotation's action and its URI (12.6.4.7).
+    */
+    constant text ATTRIBUTE_OWNER = "O"
+    constant text TABLE_OWNER = "Table"
+    constant text COLUMN_SPAN = "ColSpan"
+    constant text ROW_SPAN = "RowSpan"
+    constant text ANNOTATION_ACTION = "A"
+    constant text ACTION_URI = "URI"
+
+    /*
+        Font sizes are kept to this many decimal places.
+    */
+    constant integer FONT_SIZE_PLACES = 1
+    /*
+        Untagged text starts a new line when its baseline moves more than
+        this share of its font size.
+    */
+    constant number NEW_LINE_SHARE = 0.5
+    /*
+        Untagged lines whose centers are this many points apart or less
+        share a center.
+    */
+    constant number CENTER_TOLERANCE = 2
+    /*
+        A heading's text that starts more than this many times its font
+        size below the heading's text before it is on a line of its own,
+        as a chapter's title below its "Chapter 1" label. Lines of one
+        heading that wraps are about 1.2 to 1.8 times the size apart.
+    */
+    constant number HEADING_LINE_BREAK_SIZES = 2
+
+    /*
+        Sets whether each block begins with its tags in code style. They are
+        shown by default; without them, the document holds only the file's
+        text and pictures.
+
+        Attribute: Parameter value True to show the tags.
+    */
+    action SetTagsShown(boolean value)
+        tagsShown = value
+    end
+
+    /*
+        Returns whether each block begins with its tags in code style.
+
+        Attribute: Returns True if the tags are shown.
+    */
+    action IsTagsShown returns boolean
+        return tagsShown
+    end
+
+    /*
+        Builds a document from a structure tree.
+
+        Attribute: Parameter tree The tree.
+        Attribute: Parameter fileReader The reader the tree was read from, for the figures' images, or undefined to leave them out.
+        Attribute: Returns The document.
+    */
+    action Build(PortableDocumentStructureTree tree, PortableDocumentReader fileReader) returns Document
+        reader = fileReader
+        structureTree = tree
+        drawingPictures:Empty()
+        drawings:Empty()
+        drawnElement = undefined
+        Document fresh
+        document = fresh
+        block = undefined
+        blockElement = undefined
+        blockText = ""
+        openedTypes = ""
+        pictures:Empty()
+        pictureFigures:Empty()
+        containers:Empty()
+        containers:Add(document)
+        containerElements:Empty()
+        inlines:Empty()
+        inlineElements:Empty()
+        inlinesAdded:Empty()
+        codeBlock = undefined
+        topBlocks:Empty()
+        topPages:Empty()
+        topHeights:Empty()
+        topPlaced:Empty()
+        topPlacements:Empty()
+        alignments:Empty()
+        if tree not= undefined
+            attributeReader:SetUp(reader, tree:GetDictionary())
+            tree:Walk(me)
+        end
+        if not tagsShown
+            AddUntaggedPages()
+            PlaceAsDrawn()
+            AddPageBreaks()
+        end
+        return document
+    end
+
+    /*
+        Adds the text of each page that has no marked content with an
+        identifier, such as a copyright page a file marks only as an
+        artifact, so it isn't lost. Page numbers, headers and footers
+        marked as pagination artifacts are left out. Each line becomes a
+        paragraph, centered when the page's lines start at different places
+        but share a center. PlaceAsDrawn then puts them with their page.
+    */
+    private action AddUntaggedPages
+        if structureTree = undefined
+            return now
+        end
+        integer page = 1
+        repeat while page <= structureTree:GetPageCount()
+            PortableDocumentContentReader content = structureTree:GetPageContent(page)
+            if content not= undefined and not content:HasMarkedContent() and not content:GetUntaggedText():IsEmpty()
+                AddUntaggedLines(content, page)
+            end
+            page = page + 1
+        end
+    end
+
+    /*
+        Adds a page's untagged text as one paragraph for each line.
+
+        Attribute: Parameter content The page's content.
+        Attribute: Parameter page The page number.
+    */
+    private action AddUntaggedLines(PortableDocumentContentReader content, integer page)
+        text whole = content:GetUntaggedText()
+        Array<PortableDocumentShownText> shown = content:GetUntaggedShownText()
+        IntegerArrayBuilder lineStarts
+        integer i = 0
+        repeat while i < shown:GetSize()
+            PortableDocumentShownText piece = shown:Get(i)
+            if lineStarts:IsEmpty()
+                lineStarts:Add(i)
+            else
+                PortableDocumentShownText first = shown:Get(lineStarts:GetLast())
+                number distance = math:AbsoluteValue(first:GetBaseline() - piece:GetBaseline())
+                if distance > first:GetSize() * NEW_LINE_SHARE
+                    lineStarts:Add(i)
+                end
+            end
+            i = i + 1
+        end
+        boolean centered = SharesCenter(shown, lineStarts)
+        i = 0
+        repeat while i < lineStarts:GetSize()
+            integer firstPiece = lineStarts:Get(i)
+            integer lastPiece = shown:GetSize() - 1
+            if i + 1 < lineStarts:GetSize()
+                lastPiece = lineStarts:Get(i + 1) - 1
+            end
+            AddUntaggedLine(whole, shown, firstPiece, lastPiece, page, centered)
+            i = i + 1
+        end
+    end
+
+    /*
+        Adds one line of a page's untagged text as a paragraph.
+
+        Attribute: Parameter whole The page's untagged text.
+        Attribute: Parameter shown Its pieces.
+        Attribute: Parameter firstPiece The line's first piece.
+        Attribute: Parameter lastPiece The line's last piece.
+        Attribute: Parameter page The page number.
+        Attribute: Parameter centered Whether the page's lines are centered.
+    */
+    private action AddUntaggedLine(text whole, Array<PortableDocumentShownText> shown, integer firstPiece, integer lastPiece, integer page, boolean centered)
+        integer from = shown:Get(firstPiece):GetStart()
+        integer to = shown:Get(lastPiece):GetFinish()
+        if to <= from
+            return now
+        end
+        text raw = whole:GetSubtext(from, to)
+        text value = raw:Trim()
+        if value:IsEmpty()
+            return now
+        end
+        integer offset = from + raw:IndexOf(value)
+        Array<PortableDocumentShownText> pieces
+        integer i = firstPiece
+        repeat while i <= lastPiece
+            PortableDocumentShownText piece = shown:Get(i)
+            PortableDocumentShownText moved
+            moved:SetFont(piece:GetFamily(), piece:IsBold(), piece:IsItalic(), piece:IsSmallCaps())
+            moved:SetSize(piece:GetSize())
+            moved:SetPlace(piece:GetLeft(), piece:GetBaseline(), piece:GetRight())
+            integer start = piece:GetStart() - offset
+            integer finish = piece:GetFinish() - offset
+            if start < 0
+                start = 0
+            end
+            if finish > value:GetSize()
+                finish = value:GetSize()
+            end
+            if finish > start
+                moved:SetRange(start, finish)
+                pieces:Add(moved)
+            end
+            i = i + 1
+        end
+        PortableDocumentMarkedContent line
+        line:SetPageNumber(page)
+        line:SetContentText(value)
+        line:SetShownText(pieces)
+        line:SetStart(shown:Get(firstPiece):GetLeft(), shown:Get(firstPiece):GetBaseline())
+        Paragraph paragraph
+        if centered
+            paragraph:SetAlignment(documentConstants:ALIGN_CENTER)
+        end
+        block = paragraph
+        blockElement = undefined
+        blockText = ""
+        AddBlock(paragraph)
+        boolean entered = EnterMarkedContent(line)
+        block = undefined
+        blockText = ""
+    end
+
+    /*
+        Whether a page's lines are centered: there are at least two, they
+        start at different places, and their centers are within
+        CENTER_TOLERANCE of each other.
+
+        Attribute: Parameter shown The page's pieces of text.
+        Attribute: Parameter lineStarts The first piece of each line.
+        Attribute: Returns True if they are centered.
+    */
+    private action SharesCenter(Array<PortableDocumentShownText> shown, IntegerArrayBuilder lineStarts) returns boolean
+        if lineStarts:GetSize() < 2
+            return false
+        end
+        number firstCenter = 0
+        number firstLeft = 0
+        boolean differentLefts = false
+        integer i = 0
+        repeat while i < lineStarts:GetSize()
+            integer lastPiece = shown:GetSize() - 1
+            if i + 1 < lineStarts:GetSize()
+                lastPiece = lineStarts:Get(i + 1) - 1
+            end
+            number left = shown:Get(lineStarts:Get(i)):GetLeft()
+            number right = shown:Get(lastPiece):GetRight()
+            number center = (left + right) / 2
+            if i = 0
+                firstCenter = center
+                firstLeft = left
+            else
+                if math:AbsoluteValue(center - firstCenter) > CENTER_TOLERANCE
+                    return false
+                end
+                if math:AbsoluteValue(left - firstLeft) > CENTER_TOLERANCE
+                    differentLefts = true
+                end
+            end
+            i = i + 1
+        end
+        return differentLefts
+    end
+
+    /*
+        Returns the figure a picture in the last document stands for, or
+        undefined if it is not one of them.
+
+        Attribute: Parameter picture A picture.
+        Attribute: Returns The figure.
+    */
+    action GetFigure(DocumentNode picture) returns PortableDocumentFigure
+        integer i = 0
+        repeat while i < pictures:GetSize()
+            if pictures:Get(i) = picture
+                return pictureFigures:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Returns the drawing a picture in the last document stands for: the
+        shapes and text an element draws, such as a chart.
+
+        Attribute: Parameter picture A picture.
+        Attribute: Returns The drawing, or undefined if the picture has none.
+    */
+    action GetDrawing(DocumentNode picture) returns VectorDrawing
+        integer i = 0
+        repeat while i < drawingPictures:GetSize()
+            if drawingPictures:Get(i) = picture
+                return drawings:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+        Labels an element inside an open block with its type. Otherwise starts
+        a block for a heading or an element that holds text, or notes the type
+        to begin the next block. A grouping element that is drawn becomes a
+        picture of its drawing.
+
+        An Artifact element (PDF 2.0) is skipped with all it holds, since its
+        content isn't part of the document's text.
+
+        Attribute: Parameter element The element.
+        Attribute: Returns True to walk the element's children: always, unless
+            it is an Artifact element, or it became a drawing and tags aren't
+            shown.
+    */
+    action EnterElement(PortableDocumentStructureElement element) returns boolean
+        PushAlignment(element)
+        if element:GetStandardType() = pdf:NAME_ARTIFACT
+            return false
+        end
+        if not tagsShown
+            return EnterStructure(element)
+        end
+        if block not= undefined
+            AddLabel(element:GetType())
+        elseif element:IsHeading() or HoldsText(element)
+            StartBlock(element)
+        elseif drawnElement = undefined and element:HasBoundingBox() and IsGrouping(element)
+            return EnterDrawn(element)
+        else
+            openedTypes = openedTypes + element:GetType() + " "
+        end
+        return true
+    end
+
+    /*
+        Makes a picture of a grouping element's drawing, in a block of its
+        own, or notes its type to begin the next block if it draws nothing.
+
+        Attribute: Parameter element The element, which has a bounding box.
+        Attribute: Returns True to walk the element's children: when it draws
+            nothing, or tags are shown.
+    */
+    private action EnterDrawn(PortableDocumentStructureElement element) returns boolean
+            VectorDrawing drawing = DrawingOf(element)
+            if drawing = undefined
+                openedTypes = openedTypes + element:GetType() + " "
+            else
+                /*
+                    A block of its own: the tags, then the picture.
+                */
+                StartBlock(element)
+                Image picture
+                picture:SetDescription(element:GetTitle())
+                AddDrawing(picture, drawing)
+                block:Add(picture)
+                block = undefined
+                blockElement = undefined
+                drawnElement = element
+                /*
+                    Its words are in the drawing, drawn or hidden, so
+                    without tags they aren't repeated as blocks.
+                */
+                return tagsShown
+            end
+        return true
+    end
+
+    /*
+        Without tags shown: starts the document's own structure for an
+        element, such as a list, a table or a block, or an inline style
+        inside a block.
+
+        Attribute: Parameter element The element.
+        Attribute: Returns True to walk the element's children.
+    */
+    private action EnterStructure(PortableDocumentStructureElement element) returns boolean
+        if block not= undefined
+            return EnterInline(element)
+        end
+        text kind = element:GetStandardType()
+        DocumentNode container = containers:Get(containers:GetSize() - 1)
+        if kind = pdf:NAME_LIST
+            ItemList list = NewList(element)
+            if list not= undefined
+                PushContainer(list, element)
+            end
+        elseif kind = LIST_ITEM
+            if container is ItemList
+                ListItem item
+                PushContainer(item, element)
+                StartBlockIfText(element)
+            else
+                /*
+                    An item of a list whose labels are kept: one paragraph.
+                */
+                StartBlock(element)
+            end
+        elseif kind = pdf:NAME_LABEL and container is ListItem
+            return false
+        elseif kind = pdf:NAME_TABLE
+            Table table
+            PushContainer(table, element)
+        elseif kind = CAPTION and container is Table
+            Table captioned = cast(Table, container)
+            captioned:SetCaption(element:GetText())
+            return false
+        elseif kind = pdf:NAME_TABLE_ROW and container is Table
+            TableRow row
+            PushContainer(row, element)
+        elseif (kind = HEADER_CELL or kind = DATA_CELL) and container is TableRow
+            TableCell cell
+            cell:SetHeader(kind = HEADER_CELL)
+            integer alignment = CurrentAlignment()
+            if alignment not= attributeReader:NOT_GIVEN and alignment not= documentConstants:ALIGN_JUSTIFY
+                cell:SetAlignment(alignment)
+            end
+            cell:SetColumnSpan(TableSpan(element, COLUMN_SPAN))
+            cell:SetRowSpan(TableSpan(element, ROW_SPAN))
+            PushContainer(cell, element)
+            StartBlockIfText(element)
+        elseif kind = pdf:NAME_BLOCK_QUOTE
+            BlockQuote quote
+            PushContainer(quote, element)
+            StartBlockIfText(element)
+        elseif kind = CAPTION
+            /*
+                A caption's label and text, often in elements of their
+                own, make one paragraph.
+            */
+            StartBlock(element)
+        elseif kind = CODE and HoldsText(element)
+            CodeBlock code
+            AddBlock(code)
+            codeBlock = code
+            codeText = ""
+            block = code
+            blockElement = element
+        elseif element:IsHeading() or HoldsText(element)
+            StartBlock(element)
+        elseif drawnElement = undefined and element:HasBoundingBox() and IsGrouping(element)
+            return EnterDrawn(element)
+        end
+        return true
+    end
+
+    /*
+        Without tags shown: opens an inline style for an element inside a
+        block, or adds code. Other elements only pass their text on.
+
+        Attribute: Parameter element The element.
+        Attribute: Returns True to walk the element's children; false for
+            code, whose text is added at once.
+    */
+    private action EnterInline(PortableDocumentStructureElement element) returns boolean
+        if codeBlock not= undefined
+            return true
+        end
+        text type = element:GetType()
+        text kind = element:GetStandardType()
+        if type = EMPHASIS or kind = EMPHASIS
+            EmphasizedText emphasized
+            OpenInline(emphasized, element)
+        elseif type = STRONG or kind = STRONG
+            StrongText strong
+            OpenInline(strong, element)
+        elseif kind = pdf:NAME_LINK
+            Link link
+            OpenInline(link, element)
+        elseif kind = CODE
+            text value = element:GetText()
+            if not value:IsEmpty()
+                if NeedsSpace(blockText, value)
+                    AddPlain(" ")
+                end
+                AddOpenInlines()
+                Code code
+                code:SetValue(value)
+                InnermostNode():Add(code)
+                blockText = blockText + value
+            end
+            return false
+        end
+        return true
+    end
+
+    /*
+        Starts a paragraph inside a container just opened for an element,
+        such as a table cell, if the element holds its text itself rather
+        than in paragraphs.
+
+        Attribute: Parameter element The element the container is for.
+    */
+    private action StartBlockIfText(PortableDocumentStructureElement element)
+        if HoldsText(element)
+            StartBlock(element)
+        end
+    end
+
+    /*
+        Opens an inline node, added to its parent when text reaches it.
+
+        Attribute: Parameter node The node, such as emphasized text.
+        Attribute: Parameter element The element it is for.
+    */
+    private action OpenInline(DocumentNode node, PortableDocumentStructureElement element)
+        inlines:Add(node)
+        inlineElements:Add(element)
+        inlinesAdded:Add(false)
+    end
+
+    /*
+        Adds each open inline node that isn't yet in its parent: the block,
+        or the inline node outside it.
+    */
+    private action AddOpenInlines
+        integer i = 0
+        repeat while i < inlines:GetSize()
+            if not inlinesAdded:Get(i)
+                DocumentNode parentNode = block
+                if i > 0
+                    parentNode = inlines:Get(i - 1)
+                end
+                parentNode:Add(inlines:Get(i))
+                inlinesAdded:Set(i, true)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        The node text goes into: the innermost open inline node already
+        added, or the block.
+
+        Attribute: Returns The node.
+    */
+    private action InnermostNode returns DocumentNode
+        integer i = inlines:GetSize() - 1
+        repeat while i >= 0
+            if inlinesAdded:Get(i)
+                return inlines:Get(i)
+            end
+            i = i - 1
+        end
+        return block
+    end
+
+    /*
+        Adds a node to the innermost container and makes it the container.
+
+        Attribute: Parameter node The node, such as a list or a table.
+        Attribute: Parameter element The element it is for.
+    */
+    private action PushContainer(DocumentNode node, PortableDocumentStructureElement element)
+        AddBlock(node)
+        containers:Add(node)
+        containerElements:Add(element)
+    end
+
+    /*
+        Adds a block to the innermost container, the document unless tags
+        are hidden and a list, table or block quote is open, and notes it if
+        it is a top-level block.
+
+        Attribute: Parameter node The block.
+    */
+    private action AddBlock(DocumentNode node)
+        DocumentNode container = containers:Get(containers:GetSize() - 1)
+        container:Add(node)
+        if containers:GetSize() = 1
+            topBlocks:Add(node)
+            topPages:Add(0)
+            topHeights:Add(0)
+            topPlaced:Add(false)
+            PortableDocumentBlockPlacement placement
+            topPlacements:Add(placement)
+        end
+    end
+
+    /*
+        Notes an element's alignment, or the one around it if it gives none,
+        as the alignment of the elements inside it.
+
+        Attribute: Parameter element The element.
+    */
+    private action PushAlignment(PortableDocumentStructureElement element)
+        integer alignment = attributeReader:GetAlignment(element)
+        if alignment = attributeReader:NOT_GIVEN
+            alignment = CurrentAlignment()
+        end
+        alignments:Add(alignment)
+    end
+
+    /*
+        The alignment of the innermost element being walked.
+
+        Attribute: Returns A RichTextConstants alignment, or
+        PortableDocumentLayoutAttributeReader:NOT_GIVEN.
+    */
+    private action CurrentAlignment returns integer
+        if alignments:IsEmpty()
+            return attributeReader:NOT_GIVEN
+        end
+        return alignments:GetLast()
+    end
+
+    /*
+        A new list for a list element: bulleted if its items' labels are
+        bullets or missing, numbered if they are numbers counting up, or
+        undefined if they are anything else, so they are kept as text.
+
+        Attribute: Parameter element The list element.
+        Attribute: Returns The list, or undefined.
+    */
+    private action NewList(PortableDocumentStructureElement element) returns ItemList
+        boolean bullets = true
+        boolean numbers = true
+        integer first = NOT_A_NUMBER
+        integer count = 0
+        integer i = 0
+        repeat while i < element:GetChildCount()
+            PortableDocumentStructureNode child = element:GetChild(i)
+            if child is PortableDocumentStructureElement
+                PortableDocumentStructureElement item = cast(PortableDocumentStructureElement, child)
+                if item:GetStandardType() = LIST_ITEM
+                    text label = ItemLabel(item)
+                    text spaced = " " + label + " "
+                    if not label:IsEmpty() and not BULLET_LABELS:Contains(spaced)
+                        bullets = false
+                    end
+                    integer labelNumber = LabelNumber(label)
+                    if labelNumber = NOT_A_NUMBER or (count > 0 and labelNumber not= first + count)
+                        numbers = false
+                    elseif count = 0
+                        first = labelNumber
+                    end
+                    count = count + 1
+                end
+            end
+            i = i + 1
+        end
+        if bullets
+            BulletList bulleted
+            return bulleted
+        elseif numbers and count > 0
+            NumberedList numbered
+            numbered:SetStart(first)
+            return numbered
+        end
+        return undefined
+    end
+
+    /*
+        The text of a list item's label (its first Lbl child), trimmed.
+
+        Attribute: Parameter item The list item element.
+        Attribute: Returns The label, or an empty text if it has none.
+    */
+    private action ItemLabel(PortableDocumentStructureElement item) returns text
+        integer i = 0
+        repeat while i < item:GetChildCount()
+            PortableDocumentStructureNode child = item:GetChild(i)
+            if child is PortableDocumentStructureElement
+                PortableDocumentStructureElement label = cast(PortableDocumentStructureElement, child)
+                if label:GetStandardType() = pdf:NAME_LABEL
+                    text value = label:GetText()
+                    return value:Trim()
+                end
+            end
+            i = i + 1
+        end
+        return ""
+    end
+
+    /*
+        The number a numbered list's label gives, such as 3 for 3. or 3).
+
+        Attribute: Parameter label The label.
+        Attribute: Returns The number, or NOT_A_NUMBER if it isn't digits
+            followed by a period or a parenthesis.
+    */
+    private action LabelNumber(text label) returns integer
+        integer size = label:GetSize()
+        if size < 2 or size - 1 > MAXIMUM_LABEL_DIGITS
+            return NOT_A_NUMBER
+        end
+        text ending = label:GetCharacter(size - 1)
+        if not NUMBER_ENDINGS:Contains(ending)
+            return NOT_A_NUMBER
+        end
+        text digits = label:GetSubtext(0, size - 1)
+        integer i = 0
+        repeat while i < digits:GetSize()
+            if not DIGITS:Contains(digits:GetCharacter(i))
+                return NOT_A_NUMBER
+            end
+            i = i + 1
+        end
+        return digits:ParseInteger()
+    end
+
+    /*
+        A table cell's ColSpan or RowSpan: a Table attribute in the
+        element's /A, a dictionary or an array of them (ISO 32000-1,
+        14.7.5 and 14.8.5.7).
+
+        Attribute: Parameter element The cell element.
+        Attribute: Parameter key ColSpan or RowSpan.
+        Attribute: Returns The span, or 1 if the attributes don't give one.
+    */
+    private action TableSpan(PortableDocumentStructureElement element, text key) returns integer
+        if reader = undefined
+            return 1
+        end
+        PortableDocumentValue dictionary = element:GetDictionary()
+        if dictionary = undefined or not dictionary:IsDictionary()
+            return 1
+        end
+        PortableDocumentValue attributes = reader:Resolve(dictionary:Get(pdf:KEY_ATTRIBUTES))
+        if attributes = undefined
+            return 1
+        end
+        if attributes:IsDictionary()
+            return SpanFrom(attributes, key)
+        elseif attributes:IsArray()
+            integer i = 0
+            repeat while i < attributes:GetItemCount()
+                PortableDocumentValue item = reader:Resolve(attributes:GetItem(i))
+                if item not= undefined and item:IsDictionary()
+                    integer span = SpanFrom(item, key)
+                    if span > 1
+                        return span
+                    end
+                end
+                i = i + 1
+            end
+        end
+        return 1
+    end
+
+    /*
+        A span from one attribute dictionary, if Table owns it.
+
+        Attribute: Parameter attributes The attribute dictionary.
+        Attribute: Parameter key ColSpan or RowSpan.
+        Attribute: Returns The span, or 1.
+    */
+    private action SpanFrom(PortableDocumentValue attributes, text key) returns integer
+        if attributes:GetName(ATTRIBUTE_OWNER) not= TABLE_OWNER or not attributes:Has(key)
+            return 1
+        end
+        PortableDocumentValue value = reader:Resolve(attributes:Get(key))
+        if value = undefined or not value:IsNumber() or value:GetInteger() < 1
+            return 1
+        end
+        return value:GetInteger()
+    end
+
+    /*
+        Ends the open block if this element started it.
+
+        Attribute: Parameter element The element.
+    */
+    action ExitElement(PortableDocumentStructureElement element)
+        if not alignments:IsEmpty()
+            integer removed = alignments:RemoveLast()
+        end
+        if not inlineElements:IsEmpty() and inlineElements:Get(inlineElements:GetSize() - 1) = element
+            inlines:RemoveFromEnd()
+            inlineElements:RemoveFromEnd()
+            inlinesAdded:RemoveFromEnd()
+        end
+        if element = blockElement
+            if codeBlock not= undefined
+                codeBlock:SetValue(codeText)
+                codeBlock = undefined
+            end
+            block = undefined
+            blockElement = undefined
+            inlines:Empty()
+            inlineElements:Empty()
+            inlinesAdded:Empty()
+        end
+        if not containerElements:IsEmpty() and containerElements:Get(containerElements:GetSize() - 1) = element
+            DocumentNode closed = containers:RemoveFromEnd()
+            containerElements:RemoveFromEnd()
+            if closed is TableRow
+                TableRow row = cast(TableRow, closed)
+                row:SetHeader(IsHeaderRow(row))
+            end
+        end
+        if element = drawnElement
+            drawnElement = undefined
+        end
+    end
+
+    /*
+        A row is a header row if it has cells and all are header cells.
+
+        Attribute: Parameter row The row.
+        Attribute: Returns Whether it is a header row.
+    */
+    private action IsHeaderRow(TableRow row) returns boolean
+        if row:GetChildCount() = 0
+            return false
+        end
+        integer i = 0
+        repeat while i < row:GetChildCount()
+            DocumentNode child = row:GetChild(i)
+            if not (child is TableCell)
+                return false
+            end
+            TableCell cell = cast(TableCell, child)
+            if not cell:IsHeader()
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        Without tags shown, a link element's annotation gives the link its
+        address: the URI of the annotation's action (ISO 32000-1, 12.6.4.7).
+
+        Attribute: Parameter reference The object reference.
+        Attribute: Returns Always true.
+    */
+    action EnterObjectReference(PortableDocumentObjectReference reference) returns boolean
+        if tagsShown or reader = undefined or inlines:IsEmpty()
+            return true
+        end
+        DocumentNode innermost = inlines:Get(inlines:GetSize() - 1)
+        if not (innermost is Link)
+            return true
+        end
+        Link link = cast(Link, innermost)
+        PortableDocumentValue annotation = reader:GetObject(reference:GetObjectNumber())
+        if annotation = undefined or not annotation:IsDictionary()
+            return true
+        end
+        PortableDocumentValue linkAction = reader:Resolve(annotation:Get(ANNOTATION_ACTION))
+        if linkAction = undefined or not linkAction:IsDictionary()
+            return true
+        end
+        PortableDocumentValue address = reader:Resolve(linkAction:Get(ACTION_URI))
+        if address not= undefined and address:IsString()
+            link:SetAddress(strings:Decode(address:GetStringBytes()))
+        end
+        return true
+    end
+
+    /*
+        Adds a picture for the figure, described by its alternate description,
+        starting a block if none is open.
+
+        Attribute: Parameter figure The figure.
+        Attribute: Returns Always true, to walk the figure's children.
+    */
+    action EnterFigure(PortableDocumentFigure figure) returns boolean
+        PushAlignment(figure)
+        if block = undefined
+            StartBlock(figure)
+        else
+            AddLabel(figure:GetType())
+        end
+        Image picture
+        picture:SetDescription(figure:GetAlternateDescription())
+        picture:SetWidth(PICTURE_WIDTH)
+        picture:SetHeight(PICTURE_HEIGHT)
+        AddImage(picture, figure)
+        block:Add(picture)
+        pictures:Add(picture)
+        pictureFigures:Add(figure)
+        return true
+    end
+
+    /*
+        Adds the content's text to the open block, if there is one.
+
+        Attribute: Parameter content The marked content.
+        Attribute: Returns Always true.
+    */
+    action EnterMarkedContent(PortableDocumentMarkedContent content) returns boolean
+        if tagsShown
+            if block not= undefined
+                AddText(content:GetContentText())
+            end
+            return true
+        end
+        if content:HasStart()
+            NotePlace(content:GetPageNumber(), content:GetStartY())
+        end
+        if not topPlacements:IsEmpty()
+            PortableDocumentBlockPlacement placement = topPlacements:Get(topPlacements:GetSize() - 1)
+            Array<PortableDocumentShownText> shown = content:GetShownText()
+            integer i = 0
+            repeat while i < shown:GetSize()
+                placement:Add(shown:Get(i), content:GetPageNumber())
+                i = i + 1
+            end
+        end
+        if block not= undefined
+            TakeTextAlignment()
+            HeadingLineBreak(content)
+            AddContentText(content)
+            Array<PortableDocumentShownText> drawn = content:GetShownText()
+            if not drawn:IsEmpty()
+                lastTextBlock = block
+                lastTextPage = content:GetPageNumber()
+                lastTextBaseline = drawn:Get(drawn:GetSize() - 1):GetBaseline()
+            end
+        end
+        return true
+    end
+
+    /*
+        Starts a new line in the open heading when a marked content's text
+        is drawn on a line of its own, more than HEADING_LINE_BREAK_SIZES
+        times its font size below the heading's text before it on the same
+        page, as LaTeX draws a chapter's title below its label.
+
+        Attribute: Parameter content The marked content about to be added.
+    */
+    private action HeadingLineBreak(PortableDocumentMarkedContent content)
+        if not (block is Heading) or lastTextBlock not= block or lastTextPage not= content:GetPageNumber()
+            return now
+        end
+        Array<PortableDocumentShownText> drawn = content:GetShownText()
+        if drawn:IsEmpty()
+            return now
+        end
+        PortableDocumentShownText first = drawn:Get(0)
+        if lastTextBaseline - first:GetBaseline() > first:GetSize() * HEADING_LINE_BREAK_SIZES
+            LineBreak lineBreak
+            block:Add(lineBreak)
+            blockText = blockText + " "
+        end
+    end
+
+    /*
+        Gives the open heading or paragraph the alignment of the element
+        its text is in, when the block has none of its own: LaTeX's files
+        put a title's center class on the text element inside its heading.
+    */
+    private action TakeTextAlignment
+        integer alignment = CurrentAlignment()
+        if alignment = attributeReader:NOT_GIVEN
+            return now
+        end
+        BlockFormat format = undefined
+        if block is Heading
+            Heading heading = cast(Heading, block)
+            format = heading:GetFormat()
+        elseif block is Paragraph
+            Paragraph paragraph = cast(Paragraph, block)
+            format = paragraph:GetFormat()
+        end
+        if format not= undefined and format:GetAlignment() = documentConstants:ALIGN_NONE
+            format:SetAlignment(alignment)
+        end
+    end
+
+    /*
+        Adds a piece of marked content's text to the open block, each run of
+        it shown in one font in that font (AddStyledText). Text with no
+        font, such as code, is added as it is.
+
+        Attribute: Parameter content The marked content.
+    */
+    private action AddContentText(PortableDocumentMarkedContent content)
+        text whole = content:GetContentText()
+        Array<PortableDocumentShownText> shown = content:GetShownText()
+        if shown:IsEmpty() or codeBlock not= undefined
+            AddText(whole)
+            return now
+        end
+        integer runStart = 0
+        PortableDocumentShownText runFont = shown:Get(0)
+        integer i = 1
+        repeat while i < shown:GetSize()
+            PortableDocumentShownText piece = shown:Get(i)
+            if not IsSameFont(runFont, piece) and piece:GetStart() > runStart
+                AddStyledText(whole:GetSubtext(runStart, piece:GetStart()), runFont, runStart > 0)
+                runStart = piece:GetStart()
+                runFont = piece
+            end
+            i = i + 1
+        end
+        AddStyledText(whole:GetSubtext(runStart), runFont, runStart > 0)
+    end
+
+    /*
+        Whether two pieces of shown text look the same: the same font
+        family, boldness, slant, small capitals and size, as kept.
+
+        Attribute: Parameter first One piece.
+        Attribute: Parameter second The other.
+        Attribute: Returns True if they look the same.
+    */
+    private action IsSameFont(PortableDocumentShownText first, PortableDocumentShownText second) returns boolean
+        return first:GetFamily() = second:GetFamily() and first:IsBold() = second:IsBold() and first:IsItalic() = second:IsItalic() and first:IsSmallCaps() = second:IsSmallCaps() and KeptSize(first) = KeptSize(second)
+    end
+
+    /*
+        A piece's font size as the document keeps it, rounded to
+        FONT_SIZE_PLACES decimal places.
+
+        Attribute: Parameter piece The piece.
+        Attribute: Returns The size, in points.
+    */
+    private action KeptSize(PortableDocumentShownText piece) returns number
+        return math:Round(piece:GetSize(), FONT_SIZE_PLACES)
+    end
+
+    /*
+        Adds text shown in one font to the open block, as AddText does, in a
+        styled span with the font's family, size and small capitals, and in
+        emphasized or strong text for an italic or bold font, unless the
+        text already is, or is in a heading or a header cell (IsDrawnBold).
+        A span or style that ends the
+        block's text so far, in the same font, takes the text too.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter font The piece whose font the text is in.
+        Attribute: Parameter continues True if the text follows text of
+        the same marked content, whose own text already holds the spaces
+        between them, so none is added; false for the start of a marked
+        content's text, which may need one after the text before it.
+    */
+    private action AddStyledText(text value, PortableDocumentShownText font, boolean continues)
+        if value:IsEmpty()
+            return now
+        end
+        boolean space = false
+        text softHyphen = blockText:GetUnicodeValue(SOFT_HYPHEN_CODE)
+        if not continues
+            if blockText:EndsWith(softHyphen)
+                RemoveSoftHyphen(softHyphen)
+            elseif not blockText:EndsWith(HYPHEN) and NeedsSpace(blockText, value)
+                space = true
+            end
+        end
+        if space
+            AddPlainTo(SpaceTarget(InnermostNode(), font), " ")
+        end
+        AddOpenInlines()
+        DocumentNode target = SpanFor(InnermostNode(), font)
+        if font:IsItalic() and not IsOpen(EMPHASIS)
+            target = StyleFor(target, true)
+        end
+        if font:IsBold() and not IsDrawnBold() and not IsOpen(STRONG)
+            target = StyleFor(target, false)
+        end
+        AddPlainTo(target, value)
+    end
+
+    /*
+        Returns whether the open block is one drawn in bold whatever its
+        text's importance: a heading, or a paragraph in a table's header
+        cell.
+
+        Attribute: Returns True if bold text in it isn't strong text.
+    */
+    private action IsDrawnBold returns boolean
+        if block is Heading
+            return true
+        end
+        DocumentNode container = containers:Get(containers:GetSize() - 1)
+        if container is TableCell
+            TableCell cell = cast(TableCell, container)
+            return cell:IsHeader()
+        end
+        return false
+    end
+
+    /*
+        Returns where the space between two words goes: the text before it,
+        if that is in a span, so the space stays outside emphasis, strong
+        text and links that start with the next word.
+
+        Attribute: Parameter node The node the text before is in.
+        Attribute: Parameter font The piece whose font the next word is in.
+        Attribute: Returns The node the space goes into.
+    */
+    private action SpaceTarget(DocumentNode node, PortableDocumentShownText font) returns DocumentNode
+        if node:GetChildCount() > 0
+            DocumentNode last = node:GetChild(node:GetChildCount() - 1)
+            if last is StyledSpan
+                return last
+            end
+        end
+        return SpanFor(node, font)
+    end
+
+    /*
+        Returns the styled span text in a font goes into: the last child of a
+        node if it is a span for the same font, or else a new one added to
+        the node. Text in a regular weight font in a block drawn bold
+        (IsDrawnBold), such as a title drawn in a regular font, gets the
+        regular weight.
+
+        Attribute: Parameter node The node the text goes into.
+        Attribute: Parameter font The piece whose font the text is in.
+        Attribute: Returns The span.
+    */
+    private action SpanFor(DocumentNode node, PortableDocumentShownText font) returns DocumentNode
+        number size = KeptSize(font)
+        boolean regular = not font:IsBold() and IsDrawnBold()
+        if node:GetChildCount() > 0
+            DocumentNode last = node:GetChild(node:GetChildCount() - 1)
+            if last is StyledSpan
+                StyledSpan existing = cast(StyledSpan, last)
+                if existing:GetFontFamily() = font:GetFamily() and existing:GetFontSize() = size and existing:IsSmallCaps() = font:IsSmallCaps() and existing:IsRegularWeight() = regular
+                    return existing
+                end
+            end
+        end
+        StyledSpan span
+        span:SetFontFamily(font:GetFamily())
+        span:SetFontSize(size)
+        span:SetSmallCaps(font:IsSmallCaps())
+        span:SetRegularWeight(regular)
+        node:Add(span)
+        return span
+    end
+
+    /*
+        Returns the emphasized or strong text that text goes into: the last
+        child of a node if it is one, or else a new one added to the node.
+
+        Attribute: Parameter node The node the text goes into.
+        Attribute: Parameter emphasized True for emphasized text, false for
+        strong text.
+        Attribute: Returns The node.
+    */
+    private action StyleFor(DocumentNode node, boolean emphasized) returns DocumentNode
+        if node:GetChildCount() > 0
+            DocumentNode last = node:GetChild(node:GetChildCount() - 1)
+            if (emphasized and last is EmphasizedText) or (not emphasized and last is StrongText)
+                return last
+            end
+        end
+        if emphasized
+            EmphasizedText emphasis
+            node:Add(emphasis)
+            return emphasis
+        end
+        StrongText strong
+        node:Add(strong)
+        return strong
+    end
+
+    /*
+        Whether an inline style of a kind, Em or Strong, is open around the
+        text being added, from the file's tags.
+
+        Attribute: Parameter kind EMPHASIS or STRONG.
+        Attribute: Returns True if one is open.
+    */
+    private action IsOpen(text kind) returns boolean
+        integer i = 0
+        repeat while i < inlines:GetSize()
+            DocumentNode node = inlines:Get(i)
+            if (kind = EMPHASIS and node is EmphasizedText) or (kind = STRONG and node is StrongText)
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        Notes where the latest top-level block is first drawn, if it isn't
+        known yet.
+
+        Attribute: Parameter page The page number.
+        Attribute: Parameter height The height on the page, growing up.
+    */
+    private action NotePlace(integer page, number height)
+        if topBlocks:IsEmpty()
+            return now
+        end
+        integer last = topBlocks:GetSize() - 1
+        if not topPlaced:Get(last)
+            topPages:Set(last, page)
+            topHeights:Set(last, height)
+            topPlaced:Set(last, true)
+        end
+    end
+
+    /*
+        Moves each top-level block drawn on an earlier page than text
+        already read to where it is drawn: after the last block that is
+        first drawn above it on its page, or on an earlier page. Others
+        keep the order of the tags.
+    */
+    private action PlaceAsDrawn
+        Array<integer> order
+        integer furthestPage = 0
+        boolean moved = false
+        integer i = 0
+        repeat while i < topBlocks:GetSize()
+            if topPlaced:Get(i) and topPages:Get(i) < furthestPage
+                integer after = -1
+                integer k = 0
+                repeat while k < order:GetSize()
+                    integer other = order:Get(k)
+                    if topPlaced:Get(other) and IsDrawnBefore(other, i)
+                        after = k
+                    end
+                    k = k + 1
+                end
+                order:Add(after + 1, i)
+                moved = true
+            else
+                order:Add(i)
+                if topPlaced:Get(i) and topPages:Get(i) > furthestPage
+                    furthestPage = topPages:Get(i)
+                end
+            end
+            i = i + 1
+        end
+        if not moved
+            return now
+        end
+        Array<DocumentNode> blocks
+        Array<integer> pages
+        Array<number> heights
+        Array<boolean> placed
+        Array<PortableDocumentBlockPlacement> placements
+        i = 0
+        repeat while i < order:GetSize()
+            integer index = order:Get(i)
+            blocks:Add(topBlocks:Get(index))
+            pages:Add(topPages:Get(index))
+            heights:Add(topHeights:Get(index))
+            placed:Add(topPlaced:Get(index))
+            placements:Add(topPlacements:Get(index))
+            boolean removed = document:Remove(topBlocks:Get(index))
+            i = i + 1
+        end
+        i = 0
+        repeat while i < blocks:GetSize()
+            document:Add(blocks:Get(i))
+            i = i + 1
+        end
+        topBlocks = blocks
+        topPages = pages
+        topHeights = heights
+        topPlaced = placed
+        topPlacements = placements
+    end
+
+    /*
+        Whether one top-level block is first drawn at or before another:
+        on an earlier page, or higher on the same page.
+
+        Attribute: Parameter first The first block's index.
+        Attribute: Parameter second The second block's index.
+        Attribute: Returns True if the first is drawn at or before the second.
+    */
+    private action IsDrawnBefore(integer first, integer second) returns boolean
+        if topPages:Get(first) not= topPages:Get(second)
+            return topPages:Get(first) < topPages:Get(second)
+        end
+        return topHeights:Get(first) >= topHeights:Get(second)
+    end
+
+    /*
+        Adds a page break before each heading of the smallest level whose
+        headings, after its first, each start a page, if one has at least
+        two headings, and before each block that starts a page the file
+        started on purpose (PortableDocumentSpacingReader:FindPageBreaks),
+        moved before any pictures that start that page.
+        Then gives the top-level paragraphs and headings the spacing their
+        lines show (PortableDocumentSpacingReader:ReadSpacing).
+    */
+    private action AddPageBreaks
+        if topBlocks:IsEmpty()
+            return now
+        end
+        Array<boolean> breaks = spacingReader:FindPageBreaks(topBlocks, topPlacements)
+        integer level = PageStartingLevel()
+        integer i = 1
+        repeat while i < topBlocks:GetSize()
+            if level > 0 and HeadingLevel(i) = level and StartsPage(i)
+                breaks:Set(i, true)
+            end
+            i = i + 1
+        end
+        breaks:Set(0, false)
+        spacingReader:ReadSpacing(topBlocks, topPlacements, breaks)
+        MoveBreaksBeforePictures(breaks)
+        i = topBlocks:GetSize() - 1
+        repeat while i > 0
+            if breaks:Get(i)
+                PageBreak pageBreak
+                document:Add(i, pageBreak)
+            end
+            i = i - 1
+        end
+    end
+
+    /*
+        Moves each page break back over the pictures drawn above the block
+        it was before, on the same page, when they start that page: a logo
+        at the top of a page goes on the new page, not at the end of the
+        one before.
+
+        Attribute: Parameter breaks For each top-level block, whether a
+        page break goes before it.
+    */
+    private action MoveBreaksBeforePictures(Array<boolean> breaks)
+        integer i = 1
+        repeat while i < topBlocks:GetSize()
+            if breaks:Get(i) and topPlaced:Get(i)
+                integer page = topPages:Get(i)
+                integer first = i
+                boolean searching = true
+                repeat while searching and first - 1 > 0
+                    integer before = first - 1
+                    if IsPlacedPicture(before) and topPages:Get(before) = page and not breaks:Get(before)
+                        first = before
+                    else
+                        searching = false
+                    end
+                end
+                boolean startsPage = first < i
+                if startsPage and topPlaced:Get(first - 1) and topPages:Get(first - 1) >= page
+                    startsPage = false
+                end
+                if startsPage
+                    breaks:Set(i, false)
+                    breaks:Set(first, true)
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Whether a top-level block is a paragraph holding only a picture, with
+        a known place.
+
+        Attribute: Parameter index The block's index.
+        Attribute: Returns True if it is a placed picture.
+    */
+    private action IsPlacedPicture(integer index) returns boolean
+        DocumentNode node = topBlocks:Get(index)
+        if topPlaced:Get(index) and node is Paragraph
+            Paragraph paragraph = cast(Paragraph, node)
+            return paragraph:HoldsOnlyPicture()
+        end
+        return false
+    end
+
+    /*
+        The smallest heading level with at least two headings, each of
+        which after the first starts a page.
+
+        Attribute: Returns The level, or 0 if there is none.
+    */
+    private action PageStartingLevel returns integer
+        integer level = 1
+        repeat while level <= documentConstants:MAXIMUM_HEADING_LEVEL
+            integer count = 0
+            boolean starting = true
+            integer i = 0
+            repeat while i < topBlocks:GetSize() and starting
+                if HeadingLevel(i) = level
+                    if count > 0 and not StartsPage(i)
+                        starting = false
+                    end
+                    count = count + 1
+                end
+                i = i + 1
+            end
+            if starting and count >= 2
+                return level
+            end
+            level = level + 1
+        end
+        return 0
+    end
+
+    /*
+        A top-level block's heading level.
+
+        Attribute: Parameter index The block's index.
+        Attribute: Returns The level, or 0 if it isn't a heading.
+    */
+    private action HeadingLevel(integer index) returns integer
+        DocumentNode node = topBlocks:Get(index)
+        if node is Heading
+            Heading heading = cast(Heading, node)
+            return heading:GetLevel()
+        end
+        return 0
+    end
+
+    /*
+        Whether a top-level block is the first drawn on its page: the block
+        drawn before it, if any, is on an earlier page.
+
+        Attribute: Parameter index The block's index.
+        Attribute: Returns True if it starts a page.
+    */
+    private action StartsPage(integer index) returns boolean
+        if not topPlaced:Get(index)
+            return false
+        end
+        integer i = index - 1
+        repeat while i >= 0
+            if topPlaced:Get(i)
+                return topPages:Get(i) < topPages:Get(index)
+            end
+            i = i - 1
+        end
+        return false
+    end
+
+    /*
+        Gives a picture the first image its figure draws, at the size it is
+        drawn. A figure that draws no image but has a bounding box gets the
+        shapes and text drawn in that box instead. Without a file reader the
+        picture is left as it is.
+
+        Attribute: Parameter picture The picture for the figure.
+        Attribute: Parameter figure The figure.
+    */
+    private action AddImage(Image picture, PortableDocumentFigure figure)
+        if reader = undefined
+            return now
+        end
+        Array<PortableDocumentPlacedImage> images = figure:GetImages()
+        if images:IsEmpty()
+            if figure:HasBoundingBox()
+                VectorDrawing drawing = DrawingOf(figure)
+                if drawing not= undefined
+                    AddDrawing(picture, drawing)
+                end
+            end
+            return now
+        end
+        PortableDocumentPlacedImage placed = images:Get(0)
+        PortableDocumentImageDecoder decoder
+        if decoder:Decode(reader, placed:GetImage())
+            picture:SetData(decoder:GetPictureBytes())
+            picture:SetMediaType(decoder:GetMediaType())
+        end
+        if placed:GetWidth() >= 1 and placed:GetHeight() >= 1
+            picture:SetWidth(placed:GetWidth())
+            picture:SetHeight(placed:GetHeight())
+        end
+    end
+
+    /*
+        The shapes and text drawn in an element's bounding box, or undefined
+        if the page's content wasn't read or draws nothing there.
+
+        Attribute: Parameter element The element, which has a bounding box.
+        Attribute: Returns The drawing, or undefined.
+    */
+    private action DrawingOf(PortableDocumentStructureElement element) returns VectorDrawing
+        if structureTree = undefined
+            return undefined
+        end
+        PortableDocumentContentReader content = structureTree:GetPageContent(element:GetPageNumber())
+        if content = undefined
+            return undefined
+        end
+        PortableDocumentDrawingCopier copier = content:CopyArea(element:GetBoxLeft(), element:GetBoxBottom(), element:GetBoxRight(), element:GetBoxTop())
+        VectorDrawing drawing = copier:GetDrawing()
+        if drawing:GetItemCount() = 0
+            return undefined
+        end
+        RebuildStructure(element, copier)
+        return drawing
+    end
+
+    /*
+        Gives a copied drawing the structure of the element it was copied
+        from: the element becomes the drawing's root, each element under it
+        an element of the drawing, and each item belongs to the element
+        whose marked content drew it. Items drawn outside the element's
+        marked content stay decoration.
+
+        Attribute: Parameter element The element, which has a bounding box.
+        Attribute: Parameter copier The copier holding the drawing.
+    */
+    private action RebuildStructure(PortableDocumentStructureElement element, PortableDocumentDrawingCopier copier)
+        VectorDrawing drawing = copier:GetDrawing()
+        areaLeft = element:GetBoxLeft()
+        areaTop = element:GetBoxTop()
+        drawingPage = element:GetPageNumber()
+        elementsByIdentifier:Empty()
+        CopyElement(element, drawing:GetStructure())
+        integer i = 0
+        repeat while i < drawing:GetItemCount()
+            integer identifier = copier:GetIdentifier(i)
+            if elementsByIdentifier:HasKey(identifier)
+                drawing:GetItem(i):SetElement(elementsByIdentifier:GetValue(identifier))
+            end
+            i = i + 1
+        end
+        FillBox(drawing:GetStructure(), drawing)
+    end
+
+    /*
+        Copies a PDF element into a drawing's element: its standard type as
+        the tag, its title, alternate description, actual text and bounding
+        box (moved into the drawing, y down from the area's top), and its
+        children. Its marked content on the drawing's page is noted, so the
+        items it drew can join it.
+
+        Attribute: Parameter source The PDF element.
+        Attribute: Parameter target The drawing's element.
+    */
+    private action CopyElement(PortableDocumentStructureElement source, VectorStructureElement target)
+        target:SetTag(source:GetStandardType())
+        target:SetTitle(source:GetTitle())
+        if source:HasAlternateDescription()
+            target:SetAlternateDescription(source:GetAlternateDescription())
+        end
+        if source:HasActualText()
+            target:SetActualText(source:GetActualText())
+        end
+        if source:HasBoundingBox()
+            target:SetBox(source:GetBoxLeft() - areaLeft, areaTop - source:GetBoxTop(), source:GetBoxRight() - source:GetBoxLeft(), source:GetBoxTop() - source:GetBoxBottom())
+        end
+        integer i = 0
+        repeat while i < source:GetChildCount()
+            PortableDocumentStructureNode child = source:GetChild(i)
+            if child:IsMarkedContent()
+                if child:GetPageNumber() = drawingPage
+                    PortableDocumentMarkedContent content = cast(PortableDocumentMarkedContent, child)
+                    elementsByIdentifier:Set(content:GetIdentifier(), target)
+                end
+            elseif child is PortableDocumentStructureElement
+                PortableDocumentStructureElement inner = cast(PortableDocumentStructureElement, child)
+                VectorStructureElement copy = target:AddElement(inner:GetStandardType())
+                CopyElement(inner, copy)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Gives each element with no box of its own the region its children's
+        boxes and its own paths cover, children first. Text doesn't count:
+        the file doesn't say how wide it is drawn. An element that covers
+        nothing is left with no box.
+
+        Attribute: Parameter element The element.
+        Attribute: Parameter drawing The drawing it belongs to.
+    */
+    private action FillBox(VectorStructureElement element, VectorDrawing drawing)
+        integer i = 0
+        repeat while i < element:GetChildCount()
+            FillBox(element:GetChild(i), drawing)
+            i = i + 1
+        end
+        if element:HasBox()
+            return now
+        end
+        boundsEmpty = true
+        i = 0
+        repeat while i < element:GetChildCount()
+            VectorStructureElement child = element:GetChild(i)
+            if child:HasBox()
+                Grow(child:GetBoxLeft(), child:GetBoxTop())
+                Grow(child:GetBoxLeft() + child:GetBoxWidth(), child:GetBoxTop() + child:GetBoxHeight())
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < drawing:GetItemCount()
+            VectorItem item = drawing:GetItem(i)
+            if item:GetElement() = element and item is VectorPath
+                VectorPath path = cast(VectorPath, item)
+                Array<number> points = path:GetPoints()
+                integer p = 0
+                repeat while p + Y_AFTER_X < points:GetSize()
+                    Grow(points:Get(p), points:Get(p + Y_AFTER_X))
+                    p = p + NUMBERS_PER_POINT
+                end
+            end
+            i = i + 1
+        end
+        if not boundsEmpty
+            element:SetBox(boundsLeft, boundsTop, boundsRight - boundsLeft, boundsBottom - boundsTop)
+        end
+    end
+
+    /*
+        Grows the region being built to hold a point.
+
+        Attribute: Parameter x The point's x.
+        Attribute: Parameter y The point's y.
+    */
+    private action Grow(number x, number y)
+        if boundsEmpty
+            boundsLeft = x
+            boundsRight = x
+            boundsTop = y
+            boundsBottom = y
+            boundsEmpty = false
+        else
+            boundsLeft = math:MinimumOf(boundsLeft, x)
+            boundsRight = math:MaximumOf(boundsRight, x)
+            boundsTop = math:MinimumOf(boundsTop, y)
+            boundsBottom = math:MaximumOf(boundsBottom, y)
+        end
+    end
+
+    /*
+        Grouping elements may stand for a drawing; tables and lists with a
+        bounding box are left as text, since their lines are only borders.
+
+        Attribute: Parameter element The element.
+        Attribute: Returns True for Sect, Div, Art, Part, Aside,
+            DocumentFragment and NonStruct elements.
+    */
+    private action IsGrouping(PortableDocumentStructureElement element) returns boolean
+        text kind = element:GetStandardType()
+        return kind = pdf:NAME_SECTION or kind = pdf:NAME_DIVISION or kind = pdf:NAME_ARTICLE or kind = pdf:NAME_PART or kind = pdf:NAME_ASIDE or kind = pdf:NAME_DOCUMENT_FRAGMENT or kind = pdf:NAME_NONSTRUCTURAL
+    end
+
+    /*
+        Gives a picture a drawing's size and keeps the drawing for it.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Parameter drawing The drawing it shows.
+    */
+    private action AddDrawing(Image picture, VectorDrawing drawing)
+        picture:SetWidth(drawing:GetWidth())
+        picture:SetHeight(drawing:GetHeight())
+        drawingPictures:Add(picture)
+        drawings:Add(drawing)
+    end
+
+    /*
+        An element is a block of text if it has marked content of its own,
+        or if all its children are inline and some hold text, such as a P
+        holding only a Link.
+
+        Attribute: Parameter node The element or other node.
+        Attribute: Returns True if it is a block of text.
+    */
+    private action HoldsText(PortableDocumentStructureNode node) returns boolean
+        integer i = 0
+        repeat while i < node:GetChildCount()
+            if node:GetChild(i):IsMarkedContent()
+                return true
+            end
+            i = i + 1
+        end
+        boolean inlineText = false
+        i = 0
+        repeat while i < node:GetChildCount()
+            PortableDocumentStructureNode child = node:GetChild(i)
+            if not child:IsInline()
+                return false
+            elseif HoldsText(child)
+                inlineText = true
+            end
+            i = i + 1
+        end
+        return inlineText
+    end
+
+    /*
+        Starts a block for an element and adds it to the document: a heading
+        for a heading element, at level 1 if it has none, or else a
+        paragraph. Without tags shown, it lines up as the element does. The block begins with the element's type, after the types
+        of the elements noted as opened above it.
+
+        Attribute: Parameter element The element the block is for.
+    */
+    private action StartBlock(PortableDocumentStructureElement element)
+        integer alignment = CurrentAlignment()
+        boolean aligned = not tagsShown and alignment not= attributeReader:NOT_GIVEN
+        if element:IsHeading()
+            Heading heading
+            integer level = element:GetHeadingLevel()
+            if level = 0
+                level = 1
+            end
+            heading:SetLevel(level)
+            if aligned
+                heading:GetFormat():SetAlignment(alignment)
+            end
+            if not tagsShown
+                attributeReader:ReadSpacing(element, heading:GetFormat())
+            end
+            block = heading
+        else
+            Paragraph paragraph
+            if aligned
+                paragraph:SetAlignment(alignment)
+            end
+            if not tagsShown
+                attributeReader:ReadSpacing(element, paragraph:GetFormat())
+            end
+            block = paragraph
+        end
+        blockElement = element
+        blockText = ""
+        AddBlock(block)
+        AddLabel(openedTypes + element:GetType())
+        openedTypes = ""
+    end
+
+    /*
+        Adds tags to the open block in code style, with a space before them
+        if needed. Nothing is added if tags are not shown.
+
+        Attribute: Parameter tags The tags, such as P or Sect Div P.
+    */
+    private action AddLabel(text tags)
+        if not tagsShown
+            return now
+        end
+        if NeedsSpace(blockText, tags)
+            AddPlain(" ")
+        end
+        Code label
+        label:SetValue(tags)
+        block:Add(label)
+        blockText = blockText + tags
+    end
+
+    /*
+        Adds text to the open block, with a space before it if needed.
+
+        Attribute: Parameter value The text; nothing is added if it is empty.
+    */
+    private action AddText(text value)
+        if value:IsEmpty()
+            return now
+        end
+        if codeBlock not= undefined
+            if not codeText:IsEmpty()
+                codeText = codeText + codeText:GetLineFeed()
+            end
+            codeText = codeText + value
+            return now
+        end
+        text softHyphen = blockText:GetUnicodeValue(SOFT_HYPHEN_CODE)
+        if blockText:EndsWith(softHyphen)
+            RemoveSoftHyphen(softHyphen)
+        elseif not blockText:EndsWith(HYPHEN) and NeedsSpace(blockText, value)
+            AddPlain(" ")
+        end
+        AddOpenInlines()
+        AddPlain(value)
+    end
+
+    /*
+        Leaves out the soft hyphen that ends the block's text so far, where
+        a word was broken across lines, so the word joins again.
+
+        Attribute: Parameter softHyphen The soft hyphen character.
+    */
+    private action RemoveSoftHyphen(text softHyphen)
+        blockText = blockText:GetSubtext(0, blockText:GetSize() - 1)
+        PlainText plain = LastPlainText(InnermostNode())
+        if plain = undefined
+            return now
+        end
+        text value = plain:GetValue()
+        if value:EndsWith(softHyphen)
+            plain:SetValue(value:GetSubtext(0, value:GetSize() - 1))
+        end
+    end
+
+    /*
+        The plain text that ends a node's text: its last child, or the last
+        child of the styled span, emphasized or strong text that ends it.
+
+        Attribute: Parameter node The node.
+        Attribute: Returns The plain text, or undefined if the node's text
+        doesn't end in plain text.
+    */
+    private action LastPlainText(DocumentNode node) returns PlainText
+        DocumentNode current = node
+        repeat while current:GetChildCount() > 0
+            DocumentNode last = current:GetChild(current:GetChildCount() - 1)
+            if last is PlainText
+                PlainText plain = cast(PlainText, last)
+                return plain
+            elseif last is StyledSpan or last is EmphasizedText or last is StrongText
+                current = last
+            else
+                return undefined
+            end
+        end
+        return undefined
+    end
+
+    /*
+        Adds plain text to the open block as it is.
+
+        Attribute: Parameter value The text.
+    */
+    private action AddPlain(text value)
+        AddPlainTo(InnermostNode(), value)
+    end
+
+    /*
+        Adds plain text as it is to a node in the open block. Without tags
+        shown, it joins the node's last child if that is plain text.
+
+        Attribute: Parameter target The node, such as the block or a styled
+        span in it.
+        Attribute: Parameter value The text.
+    */
+    private action AddPlainTo(DocumentNode target, text value)
+        blockText = blockText + value
+        if not tagsShown and target:GetChildCount() > 0
+            DocumentNode last = target:GetChild(target:GetChildCount() - 1)
+            if last is PlainText
+                PlainText joined = cast(PlainText, last)
+                joined:SetValue(joined:GetValue() + value)
+                return now
+            end
+        end
+        PlainText plain
+        plain:SetValue(value)
+        target:Add(plain)
+    end
+
+    /*
+        The same spacing rule as the tree's own text.
+
+        Attribute: Parameter before The block's text so far.
+        Attribute: Parameter piece The text to add.
+        Attribute: Returns True if a space goes between them.
+    */
+    private action NeedsSpace(text before, text piece) returns boolean
+        PortableDocumentStructureNode rule
+        return rule:NeedsSpace(before, piece)
+    end
+end

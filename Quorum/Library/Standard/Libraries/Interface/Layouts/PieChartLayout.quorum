@@ -14,6 +14,7 @@ use Libraries.Compute.Math
 use Libraries.Containers.Array
 use Libraries.Interface.Controls.Charts.Comparisons.PieSliceComparison
 use Libraries.Compute.Random
+use Libraries.Interface.Controls.Charts.PatternOptionConstants
 
 /*
     This class determines the visual layout for a pie chart.
@@ -50,6 +51,12 @@ use Libraries.Compute.Random
 */
 
 class PieChartLayout is ChartLayout
+    /* The smallest font size a label inside a slice shrinks to before it goes outside the pie. */
+    constant integer MINIMUM_INSIDE_LABEL_FONT_SIZE = 10
+
+    /* How many corners a label has: PlaceInsideSlice checks each is inside the slice. */
+    constant integer LABEL_CORNERS = 4
+
     Color transparent
     Math math
 
@@ -157,6 +164,8 @@ maxRadialOffset = slice:GetRadialOffset() + chart:GetDefaultRadialOffset()
                         slice:SetUnitX(math:Cosine(math:DegreesToRadians(currentTheta)))
                         slice:SetUnitY(math:Sine(math:DegreesToRadians(currentTheta)))
 
+                        number clearArea = GetLabelClearAreaWidth(chart, slice, label)
+
                         // Inside a slice, measure from the slice as drawn: its outer radius 
                         // leaves room for the offsets, and it is pushed out by its own offset.
                         // The label shrinks until its corners all sit inside the slice; if it 
@@ -171,16 +180,25 @@ maxRadialOffset = slice:GetRadialOffset() + chart:GetDefaultRadialOffset()
                             end
                             number halfSpan = percent * 180
                             integer startingSize = label:GetFontSize()
-                            boolean fits = PlaceInsideSlice(label, middleX, middleY, anchor + shift, innerRadius + shift, outerRadius + shift, currentTheta, halfSpan, slice:GetUnitX(), slice:GetUnitY())
-                            repeat while not fits and label:GetFontSize() > 10
+                            boolean fits = PlaceInsideSlice(label, middleX, middleY, anchor + shift, innerRadius + shift, outerRadius + shift, currentTheta, halfSpan, slice:GetUnitX(), slice:GetUnitY(), clearArea)
+                            repeat while not fits and label:GetFontSize() > MINIMUM_INSIDE_LABEL_FONT_SIZE
                                 label:SetFontSize(label:GetFontSize() - 1)
-                                fits = PlaceInsideSlice(label, middleX, middleY, anchor + shift, innerRadius + shift, outerRadius + shift, currentTheta, halfSpan, slice:GetUnitX(), slice:GetUnitY())
+                                fits = PlaceInsideSlice(label, middleX, middleY, anchor + shift, innerRadius + shift, outerRadius + shift, currentTheta, halfSpan, slice:GetUnitX(), slice:GetUnitY(), clearArea)
                             end
                             if not fits
                                 label:SetFontSize(startingSize)
                                 label:SetFontColor(color:Black())
                                 annotationPlacement = "OUTSIDE"
                             end
+                        end
+
+                        // A label over a pattern gets a clear area in the slice's color, 
+                        // shaped like its letters, so the pattern's marks don't cross them.
+                        if annotationPlacement = "INSIDE_SLICE" and clearArea > 0
+                            label:SetFontOutlineColor(color)
+                            label:SetFontOutlineThickness(clearArea)
+                        elseif label:GetFontOutlineThickness() > 0
+                            label:SetFontOutlineThickness(0)
                         end
 
                         if annotationPlacement not= "INSIDE_SLICE"
@@ -237,26 +255,60 @@ maxRadialOffset = slice:GetRadialOffset() + chart:GetDefaultRadialOffset()
     end
 
     /*
+        This action returns the width of the clear area around a label inside a
+        slice, in pixels: PatternOptionConstants:LABEL_CLEAR_AREA_WIDTH times the
+        interface scale when the chart shows patterns and the slice has one, 
+        and 0 otherwise. The clear area is drawn as an outline of the letters 
+        in the slice's color, so the pattern's marks stay away from them.
+
+        Attribute: Parameter chart The pie chart being laid out.
+        Attribute: Parameter slice The slice the label is in.
+        Attribute: Parameter label The slice's label.
+        Attribute: Returns The clear area's width in pixels, or 0.
+    */
+    private action GetLabelClearAreaWidth(PieChart chart, PieSlice slice, ControlLabel label) returns number
+        if not chart:IsShowingPatterns() or not slice:HasPattern()
+            return 0
+        end
+        PatternOptionConstants patternOptions
+        return patternOptions:LABEL_CLEAR_AREA_WIDTH * label:GetInterfaceScale()
+    end
+
+    /*
         This action centers a slice's label at a distance from the pie's center, 
         along the slice's middle direction, and reports whether all four corners 
-        of the label land inside the slice: between its inner and outer radius, 
-        and within half the slice's angle of its middle direction.
+        of the label, grown by its clear area on each side, land inside the 
+        slice: between its inner and outer radius, and within half the slice's 
+        angle of its middle direction.
+
+        Attribute: Parameter label The slice's label.
+        Attribute: Parameter centerX The horizontal position of the pie's center.
+        Attribute: Parameter centerY The vertical position of the pie's center.
+        Attribute: Parameter distance How far from the center the label's center goes.
+        Attribute: Parameter innerRadius The slice's inner radius.
+        Attribute: Parameter outerRadius The slice's outer radius.
+        Attribute: Parameter middleDegrees The direction of the slice's middle, in degrees.
+        Attribute: Parameter halfSpan Half the slice's angle, in degrees.
+        Attribute: Parameter unitX The horizontal part of the slice's middle direction.
+        Attribute: Parameter unitY The vertical part of the slice's middle direction.
+        Attribute: Parameter clearArea The clear area around the label, in pixels, or 0.
+        Attribute: Returns Whether the label and its clear area fit inside the slice.
     */
-    private action PlaceInsideSlice(ControlLabel label, number centerX, number centerY, number distance, number innerRadius, number outerRadius, number middleDegrees, number halfSpan, number unitX, number unitY) returns boolean
+    private action PlaceInsideSlice(ControlLabel label, number centerX, number centerY, number distance, number innerRadius, number outerRadius, number middleDegrees, number halfSpan, number unitX, number unitY, number clearArea) returns boolean
         number labelX = centerX + distance * unitX - label:GetWidth() / 2
         number labelY = centerY + distance * unitY - label:GetHeight() / 2
         label:SetPosition(labelX, labelY)
 
         Math trig
         integer corner = 0
-        repeat while corner < 4
-            number cornerX = labelX
-            number cornerY = labelY
+        repeat while corner < LABEL_CORNERS
+            number cornerX = labelX - clearArea
+            number cornerY = labelY - clearArea
             if corner = 1 or corner = 2
-                cornerX = labelX + label:GetWidth()
+                cornerX = labelX + label:GetWidth() + clearArea
             end
             if corner >= 2
-                cornerY = labelY + label:GetHeight()
+                cornerY = labelY + label:GetHeight() + clearArea
             end
             number dx = cornerX - centerX
             number dy = cornerY - centerY

@@ -1,0 +1,616 @@
+package Libraries.Data.Formats.WebDocument
+
+use Libraries.Containers.Array
+use Libraries.Web.Page.RichText
+use Libraries.Web.Page.WebPage
+use Libraries.Web.Page.WebTag
+
+/*
+    QuorumPageSourceWriter is a web page that also writes the Quorum source
+    code that would build it. Give it to WebDocumentWriter (or
+    WebPageWriter) in place of a WebPage: each page action they call, such
+    as Section, Paragraph or BulletList, is recorded as a line of source in
+    the style of the Quorum website's pages, such as
+    Paragraph("A "):Code("text"):Text(" variable."), and then made on the
+    page as usual. A block the writers add as tags with Include, such as a
+    table, is recorded as the code that builds those tags (see
+    WebTagSourceWriter). So the page and its source come from the same
+    calls: there is one path deciding what a document becomes, and running
+    the source builds the same tags.
+
+    GetSource returns a whole class, which is a WebPage unless SetBaseClass
+    names another, such as the website's QuorumPage. Its Setup action makes
+    the calls, split into one private action for each part of the page (the
+    title and each section), so long documents give actions of a
+    reasonable size. The site sets the page's style options, as for any
+    page; this class sets none.
+
+    WebDocumentWriter:WriteQuorumSource is the usual way to use it.
+
+    Attribute: Example
+    use Libraries.Data.Formats.WebDocument.QuorumPageSourceWriter
+    use Libraries.Web.Styles.StyleOptions
+
+    StyleOptions options
+    QuorumPageSourceWriter page
+    page:SetStyleOptions(options)
+    page:Section():Text("Overview")
+    page:Paragraph():Text("Hello"):Code("x")
+    output page:GetSource("Overview")
+*/
+class QuorumPageSourceWriter is WebPage
+    WebTagSourceWriter source
+    Array<QuorumSourceStatement> statements
+
+    /*
+        How many of this page's own actions are running: an action such as
+        Paragraph calls others, such as Include, which must not be recorded
+        a second time.
+    */
+    integer busy = 0
+
+    /*
+        The class the generated page inherits from, by its full name.
+    */
+    constant text DEFAULT_BASE_CLASS = "Libraries.Web.Page.WebPage"
+    text baseClass = DEFAULT_BASE_CLASS
+
+    /*
+        The names of the page actions recorded, as they appear in the
+        source.
+    */
+    constant text SET_WEB_PAGE_TITLE = "SetWebPageTitle"
+    constant text TITLE = "Title"
+    constant text SECTION = "Section"
+    constant text SUBSECTION = "Subsection"
+    constant text SUBSUBSECTION = "Subsubsection"
+    constant text SUBSUBSUBSECTION = "Subsubsubsection"
+    constant text PARAGRAPH = "Paragraph"
+    constant text BULLET_LIST = "BulletList"
+    constant text NUMBERED_LIST = "NumberedList"
+    constant text LIST_ITEM = "ListItem"
+    constant text NESTED_BULLET_LIST = "NestedBulletList"
+    constant text NESTED_NUMBERED_LIST = "NestedNumberedList"
+    constant text END_NESTED_LIST = "EndNestedList"
+    constant text CODE_EXAMPLE = "CodeExample"
+    constant text INCLUDE = "Include"
+    constant text TEXT = "Text"
+    constant text SETUP = "Setup"
+
+    /*
+        The private actions holding the page's parts are named with this
+        word and a number, such as Part1.
+    */
+    constant text PART = "Part"
+
+    /*
+        A part of the page is ended early, at the next statement, once it
+        has this many lines, so no generated action grows too long for the
+        Java virtual machine's limit on the size of one method.
+    */
+    constant integer MAXIMUM_PART_LINES = 200
+
+    /*
+        The pieces of Quorum code the class is written with.
+    */
+    constant text INDENT = "    "
+    constant text CALL = ":"
+    constant text OPEN = "("
+    constant text CLOSE = ")"
+    constant text NO_ARGUMENTS = "()"
+    constant text ARGUMENT_SEPARATOR = ", "
+    constant text PACKAGE_SEPARATOR = "."
+    constant text USE = "use "
+    constant text CLASS_START = "class "
+    constant text INHERITS = " is "
+    constant text ACTION_START = "action "
+    constant text PRIVATE_ACTION_START = "private action "
+    constant text END = "end"
+    constant text FIELD_TYPE = "text "
+    constant text ASSIGN = " = "
+    constant text GET_DOUBLE_QUOTE = "GetDoubleQuote()"
+    constant text GET_LINE_FEED = "GetLineFeed()"
+    constant text GET_CARRIAGE_RETURN = "GetCarriageReturn()"
+    constant text DOUBLE_QUOTE_FIELD = "dq"
+    constant text LINE_FEED_FIELD = "lf"
+    constant text CARRIAGE_RETURN_FIELD = "cr"
+
+    text lineFeed = ""
+    text doubleQuote = ""
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+        doubleQuote = doubleQuote:GetDoubleQuote()
+    end
+
+    /*
+        Sets the class the generated page inherits from, such as
+        Libraries.Web.Page.QuorumPage for a page of the Quorum website. It
+        must be a WebPage. The default is Libraries.Web.Page.WebPage.
+
+        Attribute: Parameter fullName The class's full name.
+    */
+    action SetBaseClass(text fullName)
+        baseClass = fullName
+    end
+
+    /*
+        Returns the class the generated page inherits from.
+
+        Attribute: Returns The class's full name.
+    */
+    action GetBaseClass returns text
+        return baseClass
+    end
+
+    /*
+        Returns the problems found while recording, such as an included tag
+        of a class the source writer doesn't know.
+
+        Attribute: Returns The problems.
+    */
+    action GetProblems returns Array<text>
+        return source:GetProblems()
+    end
+
+    /*
+        Sets the browser tab's title, and records it.
+
+        Attribute: Parameter value The title.
+    */
+    action SetWebPageTitle(text value)
+        if busy = 0
+            AddStatement(SET_WEB_PAGE_TITLE + OPEN + source:Literal(value) + CLOSE, false, false)
+        end
+        busy = busy + 1
+        parent:WebPage:SetWebPageTitle(value)
+        busy = busy - 1
+    end
+
+    /*
+        Adds the page's title, records it, and returns a writer that
+        records what goes in it.
+
+        Attribute: Returns A writer for the title's heading.
+    */
+    action Title returns RichText
+        if busy > 0
+            return parent:WebPage:Title()
+        end
+        busy = busy + 1
+        RichText pageWriter = parent:WebPage:Title()
+        busy = busy - 1
+        return Recorder(pageWriter, AddStatement(TITLE + NO_ARGUMENTS, true, false))
+    end
+
+    /*
+        Starts a section, records it, and returns a writer that records
+        what goes in its heading. A section starts a new part of the
+        source.
+
+        Attribute: Returns A writer for the section's heading.
+    */
+    action Section returns RichText
+        if busy > 0
+            return parent:WebPage:Section()
+        end
+        busy = busy + 1
+        RichText pageWriter = parent:WebPage:Section()
+        busy = busy - 1
+        return Recorder(pageWriter, AddStatement(SECTION + NO_ARGUMENTS, true, false))
+    end
+
+    /*
+        Starts a subsection, records it, and returns a writer that records
+        what goes in its heading.
+
+        Attribute: Returns A writer for the subsection's heading.
+    */
+    action Subsection returns RichText
+        if busy > 0
+            return parent:WebPage:Subsection()
+        end
+        busy = busy + 1
+        RichText pageWriter = parent:WebPage:Subsection()
+        busy = busy - 1
+        return Recorder(pageWriter, AddStatement(SUBSECTION + NO_ARGUMENTS, false, false))
+    end
+
+    /*
+        Starts a subsubsection, records it, and returns a writer that
+        records what goes in its heading.
+
+        Attribute: Returns A writer for the subsubsection's heading.
+    */
+    action Subsubsection returns RichText
+        if busy > 0
+            return parent:WebPage:Subsubsection()
+        end
+        busy = busy + 1
+        RichText pageWriter = parent:WebPage:Subsubsection()
+        busy = busy - 1
+        return Recorder(pageWriter, AddStatement(SUBSUBSECTION + NO_ARGUMENTS, false, false))
+    end
+
+    /*
+        Starts a subsubsubsection, records it, and returns a writer that
+        records what goes in its heading.
+
+        Attribute: Returns A writer for the subsubsubsection's heading.
+    */
+    action Subsubsubsection returns RichText
+        if busy > 0
+            return parent:WebPage:Subsubsubsection()
+        end
+        busy = busy + 1
+        RichText pageWriter = parent:WebPage:Subsubsubsection()
+        busy = busy - 1
+        return Recorder(pageWriter, AddStatement(SUBSUBSUBSECTION + NO_ARGUMENTS, false, false))
+    end
+
+    /*
+        Adds a paragraph, records it, and returns a writer that records what
+        goes in it.
+
+        Attribute: Returns A writer for the paragraph.
+    */
+    action Paragraph returns RichText
+        if busy > 0
+            return parent:WebPage:Paragraph()
+        end
+        busy = busy + 1
+        RichText pageWriter = parent:WebPage:Paragraph()
+        busy = busy - 1
+        return Recorder(pageWriter, AddStatement(PARAGRAPH + NO_ARGUMENTS, false, true))
+    end
+
+    /*
+        Adds an item to the current list, records it, and returns a writer
+        that records what goes in it.
+
+        Attribute: Returns A writer for the item.
+    */
+    action ListItem returns RichText
+        if busy > 0
+            return parent:WebPage:ListItem()
+        end
+        busy = busy + 1
+        RichText pageWriter = parent:WebPage:ListItem()
+        busy = busy - 1
+        return Recorder(pageWriter, AddStatement(LIST_ITEM + NO_ARGUMENTS, false, true))
+    end
+
+    /*
+        Starts a bulleted list, and records it.
+    */
+    action BulletList
+        if busy = 0
+            AddStatement(BULLET_LIST + NO_ARGUMENTS, false, false)
+        end
+        busy = busy + 1
+        parent:WebPage:BulletList()
+        busy = busy - 1
+    end
+
+    /*
+        Starts a numbered list, and records it.
+    */
+    action NumberedList
+        if busy = 0
+            AddStatement(NUMBERED_LIST + NO_ARGUMENTS, false, false)
+        end
+        busy = busy + 1
+        parent:WebPage:NumberedList()
+        busy = busy - 1
+    end
+
+    /*
+        Starts a bulleted list inside the current list item, and records
+        it.
+    */
+    action NestedBulletList
+        if busy = 0
+            AddStatement(NESTED_BULLET_LIST + NO_ARGUMENTS, false, false)
+        end
+        busy = busy + 1
+        parent:WebPage:NestedBulletList()
+        busy = busy - 1
+    end
+
+    /*
+        Starts a numbered list inside the current list item, and records
+        it.
+    */
+    action NestedNumberedList
+        if busy = 0
+            AddStatement(NESTED_NUMBERED_LIST + NO_ARGUMENTS, false, false)
+        end
+        busy = busy + 1
+        parent:WebPage:NestedNumberedList()
+        busy = busy - 1
+    end
+
+    /*
+        Ends the nested list, and records it.
+    */
+    action EndNestedList
+        if busy = 0
+            AddStatement(END_NESTED_LIST + NO_ARGUMENTS, false, false)
+        end
+        busy = busy + 1
+        parent:WebPage:EndNestedList()
+        busy = busy - 1
+    end
+
+    /*
+        Adds a code example, and records it.
+
+        Attribute: Parameter code The code.
+    */
+    action CodeExample(text code)
+        if busy = 0
+            AddStatement(CODE_EXAMPLE + OPEN + source:Literal(code) + CLOSE, false, false)
+        end
+        busy = busy + 1
+        parent:WebPage:CodeExample(code)
+        busy = busy - 1
+    end
+
+    /*
+        Adds a code example in a language, and records it.
+
+        Attribute: Parameter code The code.
+        Attribute: Parameter language The language, such as quorum.
+    */
+    action CodeExample(text code, text language)
+        if busy = 0
+            AddStatement(CODE_EXAMPLE + OPEN + source:Literal(code) + ARGUMENT_SEPARATOR + source:Literal(language) + CLOSE, false, false)
+        end
+        busy = busy + 1
+        parent:WebPage:CodeExample(code, language)
+        busy = busy - 1
+    end
+
+    /*
+        Adds a tag to the current part of the page, and records the code
+        that builds the tag and includes it.
+
+        Attribute: Parameter element The tag.
+    */
+    action Include(WebTag element)
+        if busy = 0
+            Array<text> lines
+            text name = source:WriteTag(element, lines)
+            if not name:IsEmpty()
+                QuorumSourceStatement statement
+                integer i = 0
+                repeat while i < lines:GetSize()
+                    statement:AddLine(lines:Get(i))
+                    i = i + 1
+                end
+                statement:AddLine(INCLUDE + OPEN + name + CLOSE)
+                statements:Add(statement)
+            end
+        end
+        busy = busy + 1
+        parent:WebPage:Include(element)
+        busy = busy - 1
+    end
+
+    /*
+        Adds a call chained onto a recorded statement, such as :Code("x").
+        The first Text call on a paragraph or list item moves into the page
+        call instead, so Paragraph():Text("Hello") is written
+        Paragraph("Hello"), which does the same. QuorumRichTextSourceWriter
+        calls this.
+
+        Attribute: Parameter statementNumber The statement, by its position.
+        Attribute: Parameter actionName The action called, such as Code.
+        Attribute: Parameter arguments The arguments, as Quorum code.
+    */
+    action AddCall(integer statementNumber, text actionName, text arguments)
+        QuorumSourceStatement statement = statements:Get(statementNumber)
+        text line = statement:GetLine(statement:GetLineCount() - 1)
+        if actionName = TEXT and statement:CanFoldText() and line:EndsWith(NO_ARGUMENTS)
+            statement:SetLastLine(line:GetSubtext(0, line:GetSize() - NO_ARGUMENTS:GetSize()) + OPEN + arguments + CLOSE)
+        else
+            statement:AddToLastLine(CALL + actionName + OPEN + arguments + CLOSE)
+        end
+        statement:CountCall()
+    end
+
+    /*
+        Returns the Quorum source of a class that builds this page: its use
+        lines, the fields its literals need, a Setup action that makes the
+        page's calls, and one private action for each part of the page.
+
+        Attribute: Parameter className The class's name, such as Notes.
+        Attribute: Returns The source.
+    */
+    action GetSource(text className) returns text
+        Array<Array<QuorumSourceStatement>> parts = Parts()
+        text result = USE + baseClass + lineFeed
+        Array<text> uses = source:GetUseLines()
+        integer i = 0
+        repeat while i < uses:GetSize()
+            result = result + uses:Get(i) + lineFeed
+            i = i + 1
+        end
+        result = result + lineFeed
+        result = result + "/*" + lineFeed
+        result = result + INDENT + className + " is a web page written from a document by" + lineFeed
+        result = result + INDENT + "QuorumPageSourceWriter." + lineFeed
+        result = result + "*/" + lineFeed
+        result = result + CLASS_START + className + INHERITS + ShortName(baseClass) + lineFeed
+        result = result + Fields()
+        result = result + INDENT + ACTION_START + SETUP + lineFeed
+        result = result + FieldSetup()
+        i = 0
+        repeat while i < parts:GetSize()
+            result = result + INDENT + INDENT + PART + (i + 1) + NO_ARGUMENTS + lineFeed
+            i = i + 1
+        end
+        result = result + INDENT + END + lineFeed
+        i = 0
+        repeat while i < parts:GetSize()
+            result = result + lineFeed + INDENT + PRIVATE_ACTION_START + PART + (i + 1) + lineFeed
+            Array<QuorumSourceStatement> part = parts:Get(i)
+            integer k = 0
+            repeat while k < part:GetSize()
+                QuorumSourceStatement statement = part:Get(k)
+                integer line = 0
+                repeat while line < statement:GetLineCount()
+                    result = result + INDENT + INDENT + statement:GetLine(line) + lineFeed
+                    line = line + 1
+                end
+                k = k + 1
+            end
+            result = result + INDENT + END + lineFeed
+            i = i + 1
+        end
+        return result + END + lineFeed
+    end
+
+    /*
+        Splits the statements into the page's parts: a new part starts at
+        the title and at each section, and once a part has
+        MAXIMUM_PART_LINES lines.
+
+        Attribute: Returns The parts, each a list of statements.
+    */
+    private action Parts returns Array<Array<QuorumSourceStatement>>
+        Array<Array<QuorumSourceStatement>> parts
+        Array<QuorumSourceStatement> current = undefined
+        integer lines = 0
+        integer i = 0
+        repeat while i < statements:GetSize()
+            QuorumSourceStatement statement = statements:Get(i)
+            if current = undefined or statement:StartsPart() or lines >= MAXIMUM_PART_LINES
+                Array<QuorumSourceStatement> part
+                current = part
+                parts:Add(current)
+                lines = 0
+            end
+            current:Add(statement)
+            lines = lines + statement:GetLineCount()
+            i = i + 1
+        end
+        return parts
+    end
+
+    /*
+        Returns the field lines for the characters the literals need, such
+        as text dq = "".
+
+        Attribute: Returns The lines, indented for the class.
+    */
+    private action Fields returns text
+        text result = ""
+        if source:UsesDoubleQuote()
+            result = result + Field(DOUBLE_QUOTE_FIELD)
+        end
+        if source:UsesLineFeed()
+            result = result + Field(LINE_FEED_FIELD)
+        end
+        if source:UsesCarriageReturn()
+            result = result + Field(CARRIAGE_RETURN_FIELD)
+        end
+        if not result:IsEmpty()
+            result = result + lineFeed
+        end
+        return result
+    end
+
+    /*
+        Returns a field line holding an empty text, such as text dq = "".
+
+        Attribute: Parameter name The field's name.
+        Attribute: Returns The line, indented for the class.
+    */
+    private action Field(text name) returns text
+        return INDENT + FIELD_TYPE + name + ASSIGN + doubleQuote + doubleQuote + lineFeed
+    end
+
+    /*
+        Returns the lines at the start of Setup that fill the fields, such
+        as dq = dq:GetDoubleQuote().
+
+        Attribute: Returns The lines, indented for an action.
+    */
+    private action FieldSetup returns text
+        text result = ""
+        if source:UsesDoubleQuote()
+            result = result + FieldAssignment(DOUBLE_QUOTE_FIELD, GET_DOUBLE_QUOTE)
+        end
+        if source:UsesLineFeed()
+            result = result + FieldAssignment(LINE_FEED_FIELD, GET_LINE_FEED)
+        end
+        if source:UsesCarriageReturn()
+            result = result + FieldAssignment(CARRIAGE_RETURN_FIELD, GET_CARRIAGE_RETURN)
+        end
+        return result
+    end
+
+    /*
+        Returns a line filling a field, such as dq = dq:GetDoubleQuote().
+
+        Attribute: Parameter name The field's name.
+        Attribute: Parameter getter The text action that gives its
+        character, such as GetDoubleQuote().
+        Attribute: Returns The line, indented for an action.
+    */
+    private action FieldAssignment(text name, text getter) returns text
+        return INDENT + INDENT + name + ASSIGN + name + CALL + getter + lineFeed
+    end
+
+    /*
+        Returns a class's name without its package, such as WebPage for
+        Libraries.Web.Page.WebPage.
+
+        Attribute: Parameter fullName The class's full name.
+        Attribute: Returns The name after the last dot.
+    */
+    private action ShortName(text fullName) returns text
+        integer last = -1
+        integer i = 0
+        repeat while i < fullName:GetSize()
+            if fullName:GetCharacter(i) = PACKAGE_SEPARATOR
+                last = i
+            end
+            i = i + 1
+        end
+        return fullName:GetSubtext(last + 1)
+    end
+
+    /*
+        Adds a statement of one line.
+
+        Attribute: Parameter line The line.
+        Attribute: Parameter startsPart True if it starts a part of the page.
+        Attribute: Parameter foldsFirstText True if a first Text call on it
+        moves into the call (see AddCall).
+        Attribute: Returns The statement's position.
+    */
+    private action AddStatement(text line, boolean startsPart, boolean foldsFirstText) returns integer
+        QuorumSourceStatement statement
+        statement:AddLine(line)
+        statement:SetStartsPart(startsPart)
+        statement:SetFoldsFirstText(foldsFirstText)
+        statements:Add(statement)
+        return statements:GetSize() - 1
+    end
+
+    /*
+        Returns a writer that records into a statement and forwards to the
+        page's own writer.
+
+        Attribute: Parameter pageWriter The page's own writer.
+        Attribute: Parameter statementNumber The statement to record into.
+        Attribute: Returns The recording writer.
+    */
+    private action Recorder(RichText pageWriter, integer statementNumber) returns RichText
+        QuorumRichTextSourceWriter recorder
+        recorder:Forward(pageWriter, me, source, statementNumber)
+        return recorder
+    end
+end

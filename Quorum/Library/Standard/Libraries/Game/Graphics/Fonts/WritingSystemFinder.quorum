@@ -1,0 +1,969 @@
+package Libraries.Game.Graphics.Fonts
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Fonts.CharacterRange
+use Libraries.Game.Graphics.Fonts.TextRun
+
+/*
+    WritingSystemFinder tells which writing system each character belongs
+    to, for the writing systems that need shaping: those whose letters
+    change with their neighbors, such as Arabic and Devanagari, or that run
+    right to left, such as Hebrew. It also knows which characters belong to
+    no writing system of their own, such as spaces, punctuation, digits and
+    combining marks, and so join the run of whatever writing system they are
+    in. Fonts and Labels use it to split a text into runs, so they shape
+    only the runs that need it.
+
+    GENERATED from the Unicode Character Database's Scripts-18.0.0.txt by
+    GenerateWritingSystemFinder.py, which is kept with the internationalization
+    plans (plans/Plans/Internationalization/LabelShapingCode). Don't edit this
+    file by hand. To regenerate it, download the newest Scripts.txt from
+    https://www.unicode.org/Public/UCD/latest/ucd/ and run
+
+        python3 -I GenerateWritingSystemFinder.py Scripts.txt WritingSystemFinder.quorum
+
+    then copy WritingSystemFinder.quorum here.
+
+    Characters are looked up by the UTF-16 unit at their position, as
+    Quorum's text counts them, so the few shaped characters above U+FFFF
+    are treated as needing no shaping.
+
+    Attribute: Example
+    use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+
+    WritingSystemFinder finder
+    output "Hello needs shaping: " + finder:NeedsShaping("Hello")
+*/
+class WritingSystemFinder
+    /* The script number of a character that needs no shaping, such as a Latin letter. */
+    public constant integer NEEDS_NO_SHAPING = 0
+
+    /*
+        The script number of a space, punctuation mark, digit, symbol or
+        combining mark: a character that joins the run of whatever script
+        it is in (Unicode's Common and Inherited scripts).
+    */
+    public constant integer JOINS_ANY_SCRIPT = -1
+
+    /* The Arabic script, used for Arabic, Persian and Urdu. */
+    public constant integer ARABIC = 1
+
+    /* The Syriac script. */
+    public constant integer SYRIAC = 2
+
+    /* The Thaana script, used for Dhivehi. */
+    public constant integer THAANA = 3
+
+    /* The N'Ko script, used for the Manding languages. */
+    public constant integer NKO = 4
+
+    /* The Hebrew script, used for Hebrew and Yiddish. */
+    public constant integer HEBREW = 5
+
+    /* The Devanagari script, used for Hindi, Marathi, Nepali and Sanskrit. */
+    public constant integer DEVANAGARI = 6
+
+    /* The Bengali script, used for Bengali and Assamese. */
+    public constant integer BENGALI = 7
+
+    /* The Gurmukhi script, used for Punjabi. */
+    public constant integer GURMUKHI = 8
+
+    /* The Gujarati script. */
+    public constant integer GUJARATI = 9
+
+    /* The Oriya script, used for Odia. */
+    public constant integer ORIYA = 10
+
+    /* The Tamil script. */
+    public constant integer TAMIL = 11
+
+    /* The Telugu script. */
+    public constant integer TELUGU = 12
+
+    /* The Kannada script. */
+    public constant integer KANNADA = 13
+
+    /* The Malayalam script. */
+    public constant integer MALAYALAM = 14
+
+    /* The Sinhala script. */
+    public constant integer SINHALA = 15
+
+    /* The Thai script. */
+    public constant integer THAI = 16
+
+    /* The Lao script. */
+    public constant integer LAO = 17
+
+    /* The Tibetan script, used for Tibetan and Dzongkha. */
+    public constant integer TIBETAN = 18
+
+    /* The Myanmar script, used for Burmese. */
+    public constant integer MYANMAR = 19
+
+    /* The Khmer script. */
+    public constant integer KHMER = 20
+
+    /* The Mongolian script. */
+    public constant integer MONGOLIAN = 21
+
+    /*
+        The lowest character in any shaped range, U+0591.
+        No character below it needs shaping, so GetScript decides most Latin
+        text without a search.
+    */
+    constant integer FIRST_SHAPED = 1425
+
+    /* What FindRange returns when no range holds a character. */
+    constant integer NOT_FOUND = -1
+
+    /* The ranges of the scripts that need shaping, sorted by their first character. */
+    Array<CharacterRange> shapedRanges
+
+    /* The ranges of the characters that join any script, sorted by their first character. */
+    Array<CharacterRange> sharedRanges
+
+    /* The script numbers of the scripts that run right to left. */
+    Array<integer> rightToLeftScripts
+
+    on create
+        AddRightToLeftScripts()
+        AddShapedRanges()
+        AddSharedRanges()
+        shapedRanges:Sort()
+        sharedRanges:Sort()
+    end
+
+    /*
+        Adds each script that runs right to left to rightToLeftScripts.
+    */
+    private action AddRightToLeftScripts
+        AddRightToLeftScript(ARABIC)
+        AddRightToLeftScript(SYRIAC)
+        AddRightToLeftScript(THAANA)
+        AddRightToLeftScript(NKO)
+        AddRightToLeftScript(HEBREW)
+    end
+
+    /*
+        Adds the ranges of every script that needs shaping, one script at a
+        time.
+    */
+    private action AddShapedRanges
+        AddArabicRanges()
+        AddSyriacRanges()
+        AddThaanaRanges()
+        AddNkoRanges()
+        AddHebrewRanges()
+        AddDevanagariRanges()
+        AddBengaliRanges()
+        AddGurmukhiRanges()
+        AddGujaratiRanges()
+        AddOriyaRanges()
+        AddTamilRanges()
+        AddTeluguRanges()
+        AddKannadaRanges()
+        AddMalayalamRanges()
+        AddSinhalaRanges()
+        AddThaiRanges()
+        AddLaoRanges()
+        AddTibetanRanges()
+        AddMyanmarRanges()
+        AddKhmerRanges()
+        AddMongolianRanges()
+    end
+
+    /*
+        Adds the ranges of the Arabic script.
+    */
+    private action AddArabicRanges
+        AddShapedRange(1536, 1540, ARABIC)    // U+0600 to U+0604
+        AddShapedRange(1542, 1547, ARABIC)    // U+0606 to U+060B
+        AddShapedRange(1549, 1562, ARABIC)    // U+060D to U+061A
+        AddShapedRange(1564, 1566, ARABIC)    // U+061C to U+061E
+        AddShapedRange(1568, 1599, ARABIC)    // U+0620 to U+063F
+        AddShapedRange(1601, 1610, ARABIC)    // U+0641 to U+064A
+        AddShapedRange(1622, 1647, ARABIC)    // U+0656 to U+066F
+        AddShapedRange(1649, 1756, ARABIC)    // U+0671 to U+06DC
+        AddShapedRange(1758, 1791, ARABIC)    // U+06DE to U+06FF
+        AddShapedRange(1872, 1919, ARABIC)    // U+0750 to U+077F
+        AddShapedRange(2160, 2193, ARABIC)    // U+0870 to U+0891
+        AddShapedRange(2199, 2273, ARABIC)    // U+0897 to U+08E1
+        AddShapedRange(2275, 2303, ARABIC)    // U+08E3 to U+08FF
+        AddShapedRange(64336, 64829, ARABIC)    // U+FB50 to U+FD3D
+        AddShapedRange(64832, 64975, ARABIC)    // U+FD40 to U+FDCF
+        AddShapedRange(65008, 65023, ARABIC)    // U+FDF0 to U+FDFF
+        AddShapedRange(65136, 65140, ARABIC)    // U+FE70 to U+FE74
+        AddShapedRange(65142, 65276, ARABIC)    // U+FE76 to U+FEFC
+        AddShapedRange(69216, 69246, ARABIC)    // U+10E60 to U+10E7E
+        AddShapedRange(69314, 69319, ARABIC)    // U+10EC2 to U+10EC7
+        AddShapedRange(69321, 69358, ARABIC)    // U+10EC9 to U+10EEE
+        AddShapedRange(69360, 69375, ARABIC)    // U+10EF0 to U+10EFF
+        AddShapedRange(126464, 126467, ARABIC)    // U+1EE00 to U+1EE03
+        AddShapedRange(126469, 126495, ARABIC)    // U+1EE05 to U+1EE1F
+        AddShapedRange(126497, 126498, ARABIC)    // U+1EE21 to U+1EE22
+        AddShapedRange(126500, 126500, ARABIC)    // U+1EE24 to U+1EE24
+        AddShapedRange(126503, 126503, ARABIC)    // U+1EE27 to U+1EE27
+        AddShapedRange(126505, 126514, ARABIC)    // U+1EE29 to U+1EE32
+        AddShapedRange(126516, 126519, ARABIC)    // U+1EE34 to U+1EE37
+        AddShapedRange(126521, 126521, ARABIC)    // U+1EE39 to U+1EE39
+        AddShapedRange(126523, 126523, ARABIC)    // U+1EE3B to U+1EE3B
+        AddShapedRange(126530, 126530, ARABIC)    // U+1EE42 to U+1EE42
+        AddShapedRange(126535, 126535, ARABIC)    // U+1EE47 to U+1EE47
+        AddShapedRange(126537, 126537, ARABIC)    // U+1EE49 to U+1EE49
+        AddShapedRange(126539, 126539, ARABIC)    // U+1EE4B to U+1EE4B
+        AddShapedRange(126541, 126543, ARABIC)    // U+1EE4D to U+1EE4F
+        AddShapedRange(126545, 126546, ARABIC)    // U+1EE51 to U+1EE52
+        AddShapedRange(126548, 126548, ARABIC)    // U+1EE54 to U+1EE54
+        AddShapedRange(126551, 126551, ARABIC)    // U+1EE57 to U+1EE57
+        AddShapedRange(126553, 126553, ARABIC)    // U+1EE59 to U+1EE59
+        AddShapedRange(126555, 126555, ARABIC)    // U+1EE5B to U+1EE5B
+        AddShapedRange(126557, 126557, ARABIC)    // U+1EE5D to U+1EE5D
+        AddShapedRange(126559, 126559, ARABIC)    // U+1EE5F to U+1EE5F
+        AddShapedRange(126561, 126562, ARABIC)    // U+1EE61 to U+1EE62
+        AddShapedRange(126564, 126564, ARABIC)    // U+1EE64 to U+1EE64
+        AddShapedRange(126567, 126570, ARABIC)    // U+1EE67 to U+1EE6A
+        AddShapedRange(126572, 126578, ARABIC)    // U+1EE6C to U+1EE72
+        AddShapedRange(126580, 126583, ARABIC)    // U+1EE74 to U+1EE77
+        AddShapedRange(126585, 126588, ARABIC)    // U+1EE79 to U+1EE7C
+        AddShapedRange(126590, 126590, ARABIC)    // U+1EE7E to U+1EE7E
+        AddShapedRange(126592, 126601, ARABIC)    // U+1EE80 to U+1EE89
+        AddShapedRange(126603, 126619, ARABIC)    // U+1EE8B to U+1EE9B
+        AddShapedRange(126625, 126627, ARABIC)    // U+1EEA1 to U+1EEA3
+        AddShapedRange(126629, 126633, ARABIC)    // U+1EEA5 to U+1EEA9
+        AddShapedRange(126635, 126651, ARABIC)    // U+1EEAB to U+1EEBB
+        AddShapedRange(126704, 126705, ARABIC)    // U+1EEF0 to U+1EEF1
+    end
+
+    /*
+        Adds the ranges of the Syriac script.
+    */
+    private action AddSyriacRanges
+        AddShapedRange(1792, 1805, SYRIAC)    // U+0700 to U+070D
+        AddShapedRange(1807, 1866, SYRIAC)    // U+070F to U+074A
+        AddShapedRange(1869, 1871, SYRIAC)    // U+074D to U+074F
+        AddShapedRange(2144, 2154, SYRIAC)    // U+0860 to U+086A
+    end
+
+    /*
+        Adds the ranges of the Thaana script.
+    */
+    private action AddThaanaRanges
+        AddShapedRange(1920, 1969, THAANA)    // U+0780 to U+07B1
+    end
+
+    /*
+        Adds the ranges of the Nko script.
+    */
+    private action AddNkoRanges
+        AddShapedRange(1984, 2042, NKO)    // U+07C0 to U+07FA
+        AddShapedRange(2045, 2047, NKO)    // U+07FD to U+07FF
+    end
+
+    /*
+        Adds the ranges of the Hebrew script.
+    */
+    private action AddHebrewRanges
+        AddShapedRange(1425, 1481, HEBREW)    // U+0591 to U+05C9
+        AddShapedRange(1488, 1514, HEBREW)    // U+05D0 to U+05EA
+        AddShapedRange(1519, 1524, HEBREW)    // U+05EF to U+05F4
+        AddShapedRange(64285, 64310, HEBREW)    // U+FB1D to U+FB36
+        AddShapedRange(64312, 64316, HEBREW)    // U+FB38 to U+FB3C
+        AddShapedRange(64318, 64318, HEBREW)    // U+FB3E to U+FB3E
+        AddShapedRange(64320, 64321, HEBREW)    // U+FB40 to U+FB41
+        AddShapedRange(64323, 64324, HEBREW)    // U+FB43 to U+FB44
+        AddShapedRange(64326, 64335, HEBREW)    // U+FB46 to U+FB4F
+    end
+
+    /*
+        Adds the ranges of the Devanagari script.
+    */
+    private action AddDevanagariRanges
+        AddShapedRange(2304, 2384, DEVANAGARI)    // U+0900 to U+0950
+        AddShapedRange(2389, 2403, DEVANAGARI)    // U+0955 to U+0963
+        AddShapedRange(2406, 2431, DEVANAGARI)    // U+0966 to U+097F
+        AddShapedRange(43232, 43263, DEVANAGARI)    // U+A8E0 to U+A8FF
+        AddShapedRange(72448, 72458, DEVANAGARI)    // U+11B00 to U+11B0A
+    end
+
+    /*
+        Adds the ranges of the Bengali script.
+    */
+    private action AddBengaliRanges
+        AddShapedRange(2432, 2435, BENGALI)    // U+0980 to U+0983
+        AddShapedRange(2437, 2444, BENGALI)    // U+0985 to U+098C
+        AddShapedRange(2447, 2448, BENGALI)    // U+098F to U+0990
+        AddShapedRange(2451, 2472, BENGALI)    // U+0993 to U+09A8
+        AddShapedRange(2474, 2480, BENGALI)    // U+09AA to U+09B0
+        AddShapedRange(2482, 2482, BENGALI)    // U+09B2 to U+09B2
+        AddShapedRange(2486, 2489, BENGALI)    // U+09B6 to U+09B9
+        AddShapedRange(2492, 2500, BENGALI)    // U+09BC to U+09C4
+        AddShapedRange(2503, 2504, BENGALI)    // U+09C7 to U+09C8
+        AddShapedRange(2507, 2510, BENGALI)    // U+09CB to U+09CE
+        AddShapedRange(2519, 2519, BENGALI)    // U+09D7 to U+09D7
+        AddShapedRange(2524, 2525, BENGALI)    // U+09DC to U+09DD
+        AddShapedRange(2527, 2531, BENGALI)    // U+09DF to U+09E3
+        AddShapedRange(2534, 2558, BENGALI)    // U+09E6 to U+09FE
+        AddShapedRange(73200, 73201, BENGALI)    // U+11DF0 to U+11DF1
+    end
+
+    /*
+        Adds the ranges of the Gurmukhi script.
+    */
+    private action AddGurmukhiRanges
+        AddShapedRange(2561, 2563, GURMUKHI)    // U+0A01 to U+0A03
+        AddShapedRange(2565, 2570, GURMUKHI)    // U+0A05 to U+0A0A
+        AddShapedRange(2575, 2576, GURMUKHI)    // U+0A0F to U+0A10
+        AddShapedRange(2579, 2600, GURMUKHI)    // U+0A13 to U+0A28
+        AddShapedRange(2602, 2608, GURMUKHI)    // U+0A2A to U+0A30
+        AddShapedRange(2610, 2611, GURMUKHI)    // U+0A32 to U+0A33
+        AddShapedRange(2613, 2614, GURMUKHI)    // U+0A35 to U+0A36
+        AddShapedRange(2616, 2617, GURMUKHI)    // U+0A38 to U+0A39
+        AddShapedRange(2620, 2620, GURMUKHI)    // U+0A3C to U+0A3C
+        AddShapedRange(2622, 2626, GURMUKHI)    // U+0A3E to U+0A42
+        AddShapedRange(2631, 2632, GURMUKHI)    // U+0A47 to U+0A48
+        AddShapedRange(2635, 2637, GURMUKHI)    // U+0A4B to U+0A4D
+        AddShapedRange(2641, 2641, GURMUKHI)    // U+0A51 to U+0A51
+        AddShapedRange(2649, 2652, GURMUKHI)    // U+0A59 to U+0A5C
+        AddShapedRange(2654, 2654, GURMUKHI)    // U+0A5E to U+0A5E
+        AddShapedRange(2662, 2678, GURMUKHI)    // U+0A66 to U+0A76
+    end
+
+    /*
+        Adds the ranges of the Gujarati script.
+    */
+    private action AddGujaratiRanges
+        AddShapedRange(2689, 2691, GUJARATI)    // U+0A81 to U+0A83
+        AddShapedRange(2693, 2701, GUJARATI)    // U+0A85 to U+0A8D
+        AddShapedRange(2703, 2705, GUJARATI)    // U+0A8F to U+0A91
+        AddShapedRange(2707, 2728, GUJARATI)    // U+0A93 to U+0AA8
+        AddShapedRange(2730, 2736, GUJARATI)    // U+0AAA to U+0AB0
+        AddShapedRange(2738, 2739, GUJARATI)    // U+0AB2 to U+0AB3
+        AddShapedRange(2741, 2745, GUJARATI)    // U+0AB5 to U+0AB9
+        AddShapedRange(2748, 2757, GUJARATI)    // U+0ABC to U+0AC5
+        AddShapedRange(2759, 2761, GUJARATI)    // U+0AC7 to U+0AC9
+        AddShapedRange(2763, 2765, GUJARATI)    // U+0ACB to U+0ACD
+        AddShapedRange(2768, 2768, GUJARATI)    // U+0AD0 to U+0AD0
+        AddShapedRange(2784, 2787, GUJARATI)    // U+0AE0 to U+0AE3
+        AddShapedRange(2790, 2801, GUJARATI)    // U+0AE6 to U+0AF1
+        AddShapedRange(2809, 2815, GUJARATI)    // U+0AF9 to U+0AFF
+    end
+
+    /*
+        Adds the ranges of the Oriya script.
+    */
+    private action AddOriyaRanges
+        AddShapedRange(2817, 2819, ORIYA)    // U+0B01 to U+0B03
+        AddShapedRange(2821, 2828, ORIYA)    // U+0B05 to U+0B0C
+        AddShapedRange(2831, 2832, ORIYA)    // U+0B0F to U+0B10
+        AddShapedRange(2835, 2856, ORIYA)    // U+0B13 to U+0B28
+        AddShapedRange(2858, 2864, ORIYA)    // U+0B2A to U+0B30
+        AddShapedRange(2866, 2867, ORIYA)    // U+0B32 to U+0B33
+        AddShapedRange(2869, 2873, ORIYA)    // U+0B35 to U+0B39
+        AddShapedRange(2876, 2884, ORIYA)    // U+0B3C to U+0B44
+        AddShapedRange(2887, 2888, ORIYA)    // U+0B47 to U+0B48
+        AddShapedRange(2891, 2893, ORIYA)    // U+0B4B to U+0B4D
+        AddShapedRange(2899, 2903, ORIYA)    // U+0B53 to U+0B57
+        AddShapedRange(2908, 2909, ORIYA)    // U+0B5C to U+0B5D
+        AddShapedRange(2911, 2915, ORIYA)    // U+0B5F to U+0B63
+        AddShapedRange(2918, 2935, ORIYA)    // U+0B66 to U+0B77
+    end
+
+    /*
+        Adds the ranges of the Tamil script.
+    */
+    private action AddTamilRanges
+        AddShapedRange(2946, 2947, TAMIL)    // U+0B82 to U+0B83
+        AddShapedRange(2949, 2954, TAMIL)    // U+0B85 to U+0B8A
+        AddShapedRange(2958, 2960, TAMIL)    // U+0B8E to U+0B90
+        AddShapedRange(2962, 2965, TAMIL)    // U+0B92 to U+0B95
+        AddShapedRange(2969, 2970, TAMIL)    // U+0B99 to U+0B9A
+        AddShapedRange(2972, 2972, TAMIL)    // U+0B9C to U+0B9C
+        AddShapedRange(2974, 2975, TAMIL)    // U+0B9E to U+0B9F
+        AddShapedRange(2979, 2980, TAMIL)    // U+0BA3 to U+0BA4
+        AddShapedRange(2984, 2986, TAMIL)    // U+0BA8 to U+0BAA
+        AddShapedRange(2990, 3001, TAMIL)    // U+0BAE to U+0BB9
+        AddShapedRange(3006, 3010, TAMIL)    // U+0BBE to U+0BC2
+        AddShapedRange(3014, 3016, TAMIL)    // U+0BC6 to U+0BC8
+        AddShapedRange(3018, 3021, TAMIL)    // U+0BCA to U+0BCD
+        AddShapedRange(3024, 3024, TAMIL)    // U+0BD0 to U+0BD0
+        AddShapedRange(3031, 3031, TAMIL)    // U+0BD7 to U+0BD7
+        AddShapedRange(3046, 3066, TAMIL)    // U+0BE6 to U+0BFA
+        AddShapedRange(73664, 73713, TAMIL)    // U+11FC0 to U+11FF1
+        AddShapedRange(73727, 73727, TAMIL)    // U+11FFF to U+11FFF
+    end
+
+    /*
+        Adds the ranges of the Telugu script.
+    */
+    private action AddTeluguRanges
+        AddShapedRange(3072, 3084, TELUGU)    // U+0C00 to U+0C0C
+        AddShapedRange(3086, 3088, TELUGU)    // U+0C0E to U+0C10
+        AddShapedRange(3090, 3112, TELUGU)    // U+0C12 to U+0C28
+        AddShapedRange(3114, 3129, TELUGU)    // U+0C2A to U+0C39
+        AddShapedRange(3132, 3140, TELUGU)    // U+0C3C to U+0C44
+        AddShapedRange(3142, 3144, TELUGU)    // U+0C46 to U+0C48
+        AddShapedRange(3146, 3149, TELUGU)    // U+0C4A to U+0C4D
+        AddShapedRange(3157, 3158, TELUGU)    // U+0C55 to U+0C56
+        AddShapedRange(3160, 3162, TELUGU)    // U+0C58 to U+0C5A
+        AddShapedRange(3164, 3165, TELUGU)    // U+0C5C to U+0C5D
+        AddShapedRange(3168, 3171, TELUGU)    // U+0C60 to U+0C63
+        AddShapedRange(3174, 3183, TELUGU)    // U+0C66 to U+0C6F
+        AddShapedRange(3191, 3199, TELUGU)    // U+0C77 to U+0C7F
+    end
+
+    /*
+        Adds the ranges of the Kannada script.
+    */
+    private action AddKannadaRanges
+        AddShapedRange(3200, 3212, KANNADA)    // U+0C80 to U+0C8C
+        AddShapedRange(3214, 3216, KANNADA)    // U+0C8E to U+0C90
+        AddShapedRange(3218, 3240, KANNADA)    // U+0C92 to U+0CA8
+        AddShapedRange(3242, 3251, KANNADA)    // U+0CAA to U+0CB3
+        AddShapedRange(3253, 3257, KANNADA)    // U+0CB5 to U+0CB9
+        AddShapedRange(3260, 3268, KANNADA)    // U+0CBC to U+0CC4
+        AddShapedRange(3270, 3272, KANNADA)    // U+0CC6 to U+0CC8
+        AddShapedRange(3274, 3277, KANNADA)    // U+0CCA to U+0CCD
+        AddShapedRange(3285, 3286, KANNADA)    // U+0CD5 to U+0CD6
+        AddShapedRange(3292, 3294, KANNADA)    // U+0CDC to U+0CDE
+        AddShapedRange(3296, 3299, KANNADA)    // U+0CE0 to U+0CE3
+        AddShapedRange(3302, 3311, KANNADA)    // U+0CE6 to U+0CEF
+        AddShapedRange(3313, 3315, KANNADA)    // U+0CF1 to U+0CF3
+    end
+
+    /*
+        Adds the ranges of the Malayalam script.
+    */
+    private action AddMalayalamRanges
+        AddShapedRange(3328, 3340, MALAYALAM)    // U+0D00 to U+0D0C
+        AddShapedRange(3342, 3344, MALAYALAM)    // U+0D0E to U+0D10
+        AddShapedRange(3346, 3396, MALAYALAM)    // U+0D12 to U+0D44
+        AddShapedRange(3398, 3400, MALAYALAM)    // U+0D46 to U+0D48
+        AddShapedRange(3402, 3407, MALAYALAM)    // U+0D4A to U+0D4F
+        AddShapedRange(3412, 3427, MALAYALAM)    // U+0D54 to U+0D63
+        AddShapedRange(3430, 3455, MALAYALAM)    // U+0D66 to U+0D7F
+    end
+
+    /*
+        Adds the ranges of the Sinhala script.
+    */
+    private action AddSinhalaRanges
+        AddShapedRange(3457, 3459, SINHALA)    // U+0D81 to U+0D83
+        AddShapedRange(3461, 3478, SINHALA)    // U+0D85 to U+0D96
+        AddShapedRange(3482, 3505, SINHALA)    // U+0D9A to U+0DB1
+        AddShapedRange(3507, 3515, SINHALA)    // U+0DB3 to U+0DBB
+        AddShapedRange(3517, 3517, SINHALA)    // U+0DBD to U+0DBD
+        AddShapedRange(3520, 3526, SINHALA)    // U+0DC0 to U+0DC6
+        AddShapedRange(3530, 3530, SINHALA)    // U+0DCA to U+0DCA
+        AddShapedRange(3535, 3540, SINHALA)    // U+0DCF to U+0DD4
+        AddShapedRange(3542, 3542, SINHALA)    // U+0DD6 to U+0DD6
+        AddShapedRange(3544, 3551, SINHALA)    // U+0DD8 to U+0DDF
+        AddShapedRange(3558, 3567, SINHALA)    // U+0DE6 to U+0DEF
+        AddShapedRange(3570, 3572, SINHALA)    // U+0DF2 to U+0DF4
+        AddShapedRange(70113, 70132, SINHALA)    // U+111E1 to U+111F4
+    end
+
+    /*
+        Adds the ranges of the Thai script.
+    */
+    private action AddThaiRanges
+        AddShapedRange(3585, 3642, THAI)    // U+0E01 to U+0E3A
+        AddShapedRange(3648, 3675, THAI)    // U+0E40 to U+0E5B
+    end
+
+    /*
+        Adds the ranges of the Lao script.
+    */
+    private action AddLaoRanges
+        AddShapedRange(3713, 3714, LAO)    // U+0E81 to U+0E82
+        AddShapedRange(3716, 3716, LAO)    // U+0E84 to U+0E84
+        AddShapedRange(3718, 3722, LAO)    // U+0E86 to U+0E8A
+        AddShapedRange(3724, 3747, LAO)    // U+0E8C to U+0EA3
+        AddShapedRange(3749, 3749, LAO)    // U+0EA5 to U+0EA5
+        AddShapedRange(3751, 3773, LAO)    // U+0EA7 to U+0EBD
+        AddShapedRange(3776, 3780, LAO)    // U+0EC0 to U+0EC4
+        AddShapedRange(3782, 3782, LAO)    // U+0EC6 to U+0EC6
+        AddShapedRange(3784, 3790, LAO)    // U+0EC8 to U+0ECE
+        AddShapedRange(3792, 3801, LAO)    // U+0ED0 to U+0ED9
+        AddShapedRange(3804, 3807, LAO)    // U+0EDC to U+0EDF
+    end
+
+    /*
+        Adds the ranges of the Tibetan script.
+    */
+    private action AddTibetanRanges
+        AddShapedRange(3840, 3911, TIBETAN)    // U+0F00 to U+0F47
+        AddShapedRange(3913, 3948, TIBETAN)    // U+0F49 to U+0F6C
+        AddShapedRange(3953, 3991, TIBETAN)    // U+0F71 to U+0F97
+        AddShapedRange(3993, 4028, TIBETAN)    // U+0F99 to U+0FBC
+        AddShapedRange(4030, 4044, TIBETAN)    // U+0FBE to U+0FCC
+        AddShapedRange(4046, 4052, TIBETAN)    // U+0FCE to U+0FD4
+        AddShapedRange(4057, 4058, TIBETAN)    // U+0FD9 to U+0FDA
+    end
+
+    /*
+        Adds the ranges of the Myanmar script.
+    */
+    private action AddMyanmarRanges
+        AddShapedRange(4096, 4255, MYANMAR)    // U+1000 to U+109F
+        AddShapedRange(43488, 43518, MYANMAR)    // U+A9E0 to U+A9FE
+        AddShapedRange(43616, 43647, MYANMAR)    // U+AA60 to U+AA7F
+        AddShapedRange(71376, 71395, MYANMAR)    // U+116D0 to U+116E3
+    end
+
+    /*
+        Adds the ranges of the Khmer script.
+    */
+    private action AddKhmerRanges
+        AddShapedRange(6016, 6109, KHMER)    // U+1780 to U+17DD
+        AddShapedRange(6112, 6121, KHMER)    // U+17E0 to U+17E9
+        AddShapedRange(6128, 6137, KHMER)    // U+17F0 to U+17F9
+        AddShapedRange(6624, 6655, KHMER)    // U+19E0 to U+19FF
+    end
+
+    /*
+        Adds the ranges of the Mongolian script.
+    */
+    private action AddMongolianRanges
+        AddShapedRange(6144, 6145, MONGOLIAN)    // U+1800 to U+1801
+        AddShapedRange(6148, 6148, MONGOLIAN)    // U+1804 to U+1804
+        AddShapedRange(6150, 6169, MONGOLIAN)    // U+1806 to U+1819
+        AddShapedRange(6176, 6264, MONGOLIAN)    // U+1820 to U+1878
+        AddShapedRange(6272, 6314, MONGOLIAN)    // U+1880 to U+18AA
+        AddShapedRange(71264, 71276, MONGOLIAN)    // U+11660 to U+1166C
+    end
+
+    /*
+        Adds the ranges of the characters that join any script, in parts,
+        so no one action grows too large to compile.
+    */
+    private action AddSharedRanges
+        AddSharedRangesFromU0000()
+        AddSharedRangesFromU1133B()
+    end
+
+    /*
+        Adds the ranges of characters that join any script, from U+0000 to U+102FB.
+    */
+    private action AddSharedRangesFromU0000
+        AddSharedRange(0, 64)    // U+0000 to U+0040
+        AddSharedRange(91, 96)    // U+005B to U+0060
+        AddSharedRange(123, 169)    // U+007B to U+00A9
+        AddSharedRange(171, 185)    // U+00AB to U+00B9
+        AddSharedRange(187, 191)    // U+00BB to U+00BF
+        AddSharedRange(215, 215)    // U+00D7 to U+00D7
+        AddSharedRange(247, 247)    // U+00F7 to U+00F7
+        AddSharedRange(697, 735)    // U+02B9 to U+02DF
+        AddSharedRange(741, 745)    // U+02E5 to U+02E9
+        AddSharedRange(748, 879)    // U+02EC to U+036F
+        AddSharedRange(884, 884)    // U+0374 to U+0374
+        AddSharedRange(894, 894)    // U+037E to U+037E
+        AddSharedRange(901, 901)    // U+0385 to U+0385
+        AddSharedRange(903, 903)    // U+0387 to U+0387
+        AddSharedRange(1157, 1158)    // U+0485 to U+0486
+        AddSharedRange(1541, 1541)    // U+0605 to U+0605
+        AddSharedRange(1548, 1548)    // U+060C to U+060C
+        AddSharedRange(1563, 1563)    // U+061B to U+061B
+        AddSharedRange(1567, 1567)    // U+061F to U+061F
+        AddSharedRange(1600, 1600)    // U+0640 to U+0640
+        AddSharedRange(1611, 1621)    // U+064B to U+0655
+        AddSharedRange(1648, 1648)    // U+0670 to U+0670
+        AddSharedRange(1757, 1757)    // U+06DD to U+06DD
+        AddSharedRange(2274, 2274)    // U+08E2 to U+08E2
+        AddSharedRange(2385, 2388)    // U+0951 to U+0954
+        AddSharedRange(2404, 2405)    // U+0964 to U+0965
+        AddSharedRange(3647, 3647)    // U+0E3F to U+0E3F
+        AddSharedRange(4053, 4056)    // U+0FD5 to U+0FD8
+        AddSharedRange(4347, 4347)    // U+10FB to U+10FB
+        AddSharedRange(5867, 5869)    // U+16EB to U+16ED
+        AddSharedRange(5941, 5942)    // U+1735 to U+1736
+        AddSharedRange(6146, 6147)    // U+1802 to U+1803
+        AddSharedRange(6149, 6149)    // U+1805 to U+1805
+        AddSharedRange(6832, 6896)    // U+1AB0 to U+1AF0
+        AddSharedRange(7376, 7418)    // U+1CD0 to U+1CFA
+        AddSharedRange(7616, 7679)    // U+1DC0 to U+1DFF
+        AddSharedRange(8192, 8292)    // U+2000 to U+2064
+        AddSharedRange(8294, 8304)    // U+2066 to U+2070
+        AddSharedRange(8308, 8318)    // U+2074 to U+207E
+        AddSharedRange(8320, 8335)    // U+2080 to U+208F
+        AddSharedRange(8352, 8388)    // U+20A0 to U+20C4
+        AddSharedRange(8400, 8432)    // U+20D0 to U+20F0
+        AddSharedRange(8448, 8485)    // U+2100 to U+2125
+        AddSharedRange(8487, 8489)    // U+2127 to U+2129
+        AddSharedRange(8492, 8497)    // U+212C to U+2131
+        AddSharedRange(8499, 8525)    // U+2133 to U+214D
+        AddSharedRange(8527, 8543)    // U+214F to U+215F
+        AddSharedRange(8585, 8587)    // U+2189 to U+218B
+        AddSharedRange(8592, 9257)    // U+2190 to U+2429
+        AddSharedRange(9280, 9290)    // U+2440 to U+244A
+        AddSharedRange(9312, 10239)    // U+2460 to U+27FF
+        AddSharedRange(10496, 11123)    // U+2900 to U+2B73
+        AddSharedRange(11126, 11263)    // U+2B76 to U+2BFF
+        AddSharedRange(11776, 11869)    // U+2E00 to U+2E5D
+        AddSharedRange(11872, 11875)    // U+2E60 to U+2E63
+        AddSharedRange(12272, 12292)    // U+2FF0 to U+3004
+        AddSharedRange(12294, 12294)    // U+3006 to U+3006
+        AddSharedRange(12296, 12320)    // U+3008 to U+3020
+        AddSharedRange(12330, 12333)    // U+302A to U+302D
+        AddSharedRange(12336, 12343)    // U+3030 to U+3037
+        AddSharedRange(12348, 12351)    // U+303C to U+303F
+        AddSharedRange(12441, 12444)    // U+3099 to U+309C
+        AddSharedRange(12448, 12448)    // U+30A0 to U+30A0
+        AddSharedRange(12539, 12540)    // U+30FB to U+30FC
+        AddSharedRange(12688, 12703)    // U+3190 to U+319F
+        AddSharedRange(12736, 12773)    // U+31C0 to U+31E5
+        AddSharedRange(12783, 12783)    // U+31EF to U+31EF
+        AddSharedRange(12832, 12895)    // U+3220 to U+325F
+        AddSharedRange(12927, 13007)    // U+327F to U+32CF
+        AddSharedRange(13055, 13055)    // U+32FF to U+32FF
+        AddSharedRange(13144, 13311)    // U+3358 to U+33FF
+        AddSharedRange(19904, 19967)    // U+4DC0 to U+4DFF
+        AddSharedRange(42752, 42785)    // U+A700 to U+A721
+        AddSharedRange(42888, 42890)    // U+A788 to U+A78A
+        AddSharedRange(43056, 43065)    // U+A830 to U+A839
+        AddSharedRange(43310, 43310)    // U+A92E to U+A92E
+        AddSharedRange(43471, 43471)    // U+A9CF to U+A9CF
+        AddSharedRange(43867, 43867)    // U+AB5B to U+AB5B
+        AddSharedRange(43882, 43883)    // U+AB6A to U+AB6B
+        AddSharedRange(64830, 64831)    // U+FD3E to U+FD3F
+        AddSharedRange(65024, 65049)    // U+FE00 to U+FE19
+        AddSharedRange(65056, 65069)    // U+FE20 to U+FE2D
+        AddSharedRange(65072, 65106)    // U+FE30 to U+FE52
+        AddSharedRange(65108, 65126)    // U+FE54 to U+FE66
+        AddSharedRange(65128, 65131)    // U+FE68 to U+FE6B
+        AddSharedRange(65279, 65279)    // U+FEFF to U+FEFF
+        AddSharedRange(65281, 65312)    // U+FF01 to U+FF20
+        AddSharedRange(65339, 65344)    // U+FF3B to U+FF40
+        AddSharedRange(65371, 65381)    // U+FF5B to U+FF65
+        AddSharedRange(65392, 65392)    // U+FF70 to U+FF70
+        AddSharedRange(65438, 65439)    // U+FF9E to U+FF9F
+        AddSharedRange(65504, 65510)    // U+FFE0 to U+FFE6
+        AddSharedRange(65512, 65518)    // U+FFE8 to U+FFEE
+        AddSharedRange(65529, 65533)    // U+FFF9 to U+FFFD
+        AddSharedRange(65792, 65794)    // U+10100 to U+10102
+        AddSharedRange(65799, 65843)    // U+10107 to U+10133
+        AddSharedRange(65847, 65855)    // U+10137 to U+1013F
+        AddSharedRange(65936, 65948)    // U+10190 to U+1019C
+        AddSharedRange(66000, 66045)    // U+101D0 to U+101FD
+        AddSharedRange(66272, 66299)    // U+102E0 to U+102FB
+    end
+
+    /*
+        Adds the ranges of characters that join any script, from U+1133B to U+E01EF.
+    */
+    private action AddSharedRangesFromU1133B
+        AddSharedRange(70459, 70459)    // U+1133B to U+1133B
+        AddSharedRange(113824, 113827)    // U+1BCA0 to U+1BCA3
+        AddSharedRange(117760, 118012)    // U+1CC00 to U+1CCFC
+        AddSharedRange(118016, 118451)    // U+1CD00 to U+1CEB3
+        AddSharedRange(118458, 118480)    // U+1CEBA to U+1CED0
+        AddSharedRange(118482, 118484)    // U+1CED2 to U+1CED4
+        AddSharedRange(118493, 118525)    // U+1CEDD to U+1CEFD
+        AddSharedRange(118528, 118573)    // U+1CF00 to U+1CF2D
+        AddSharedRange(118576, 118598)    // U+1CF30 to U+1CF46
+        AddSharedRange(118608, 118723)    // U+1CF50 to U+1CFC3
+        AddSharedRange(118784, 119029)    // U+1D000 to U+1D0F5
+        AddSharedRange(119040, 119295)    // U+1D100 to U+1D1FF
+        AddSharedRange(119376, 119425)    // U+1D250 to U+1D281
+        AddSharedRange(119488, 119507)    // U+1D2C0 to U+1D2D3
+        AddSharedRange(119520, 119539)    // U+1D2E0 to U+1D2F3
+        AddSharedRange(119552, 119638)    // U+1D300 to U+1D356
+        AddSharedRange(119648, 119672)    // U+1D360 to U+1D378
+        AddSharedRange(119808, 119892)    // U+1D400 to U+1D454
+        AddSharedRange(119894, 119964)    // U+1D456 to U+1D49C
+        AddSharedRange(119966, 119967)    // U+1D49E to U+1D49F
+        AddSharedRange(119970, 119970)    // U+1D4A2 to U+1D4A2
+        AddSharedRange(119973, 119974)    // U+1D4A5 to U+1D4A6
+        AddSharedRange(119977, 119980)    // U+1D4A9 to U+1D4AC
+        AddSharedRange(119982, 119993)    // U+1D4AE to U+1D4B9
+        AddSharedRange(119995, 119995)    // U+1D4BB to U+1D4BB
+        AddSharedRange(119997, 120003)    // U+1D4BD to U+1D4C3
+        AddSharedRange(120005, 120069)    // U+1D4C5 to U+1D505
+        AddSharedRange(120071, 120074)    // U+1D507 to U+1D50A
+        AddSharedRange(120077, 120084)    // U+1D50D to U+1D514
+        AddSharedRange(120086, 120092)    // U+1D516 to U+1D51C
+        AddSharedRange(120094, 120121)    // U+1D51E to U+1D539
+        AddSharedRange(120123, 120126)    // U+1D53B to U+1D53E
+        AddSharedRange(120128, 120132)    // U+1D540 to U+1D544
+        AddSharedRange(120134, 120134)    // U+1D546 to U+1D546
+        AddSharedRange(120138, 120144)    // U+1D54A to U+1D550
+        AddSharedRange(120146, 120486)    // U+1D552 to U+1D6A6
+        AddSharedRange(120488, 120779)    // U+1D6A8 to U+1D7CB
+        AddSharedRange(120782, 120831)    // U+1D7CE to U+1D7FF
+        AddSharedRange(121600, 121628)    // U+1DB00 to U+1DB1C
+        AddSharedRange(126065, 126132)    // U+1EC71 to U+1ECB4
+        AddSharedRange(126209, 126269)    // U+1ED01 to U+1ED3D
+        AddSharedRange(126976, 127019)    // U+1F000 to U+1F02B
+        AddSharedRange(127024, 127123)    // U+1F030 to U+1F093
+        AddSharedRange(127136, 127150)    // U+1F0A0 to U+1F0AE
+        AddSharedRange(127153, 127167)    // U+1F0B1 to U+1F0BF
+        AddSharedRange(127169, 127183)    // U+1F0C1 to U+1F0CF
+        AddSharedRange(127185, 127221)    // U+1F0D1 to U+1F0F5
+        AddSharedRange(127232, 127406)    // U+1F100 to U+1F1AE
+        AddSharedRange(127462, 127487)    // U+1F1E6 to U+1F1FF
+        AddSharedRange(127489, 127490)    // U+1F201 to U+1F202
+        AddSharedRange(127504, 127547)    // U+1F210 to U+1F23B
+        AddSharedRange(127552, 127560)    // U+1F240 to U+1F248
+        AddSharedRange(127568, 127569)    // U+1F250 to U+1F251
+        AddSharedRange(127584, 127589)    // U+1F260 to U+1F265
+        AddSharedRange(127744, 128729)    // U+1F300 to U+1F6D9
+        AddSharedRange(128732, 128748)    // U+1F6DC to U+1F6EC
+        AddSharedRange(128752, 128764)    // U+1F6F0 to U+1F6FC
+        AddSharedRange(128768, 128987)    // U+1F700 to U+1F7DB
+        AddSharedRange(128992, 129003)    // U+1F7E0 to U+1F7EB
+        AddSharedRange(129008, 129035)    // U+1F7F0 to U+1F80B
+        AddSharedRange(129040, 129095)    // U+1F810 to U+1F847
+        AddSharedRange(129104, 129113)    // U+1F850 to U+1F859
+        AddSharedRange(129120, 129159)    // U+1F860 to U+1F887
+        AddSharedRange(129168, 129197)    // U+1F890 to U+1F8AD
+        AddSharedRange(129200, 129211)    // U+1F8B0 to U+1F8BB
+        AddSharedRange(129216, 129217)    // U+1F8C0 to U+1F8C1
+        AddSharedRange(129232, 129240)    // U+1F8D0 to U+1F8D8
+        AddSharedRange(129280, 129623)    // U+1F900 to U+1FA57
+        AddSharedRange(129632, 129645)    // U+1FA60 to U+1FA6D
+        AddSharedRange(129648, 129660)    // U+1FA70 to U+1FA7C
+        AddSharedRange(129664, 129734)    // U+1FA80 to U+1FAC6
+        AddSharedRange(129736, 129736)    // U+1FAC8 to U+1FAC8
+        AddSharedRange(129740, 129757)    // U+1FACC to U+1FADD
+        AddSharedRange(129759, 129771)    // U+1FADF to U+1FAEB
+        AddSharedRange(129775, 129786)    // U+1FAEF to U+1FAFA
+        AddSharedRange(129792, 129938)    // U+1FB00 to U+1FB92
+        AddSharedRange(129940, 130042)    // U+1FB94 to U+1FBFA
+        AddSharedRange(917505, 917505)    // U+E0001 to U+E0001
+        AddSharedRange(917536, 917631)    // U+E0020 to U+E007F
+        AddSharedRange(917760, 917999)    // U+E0100 to U+E01EF
+    end
+
+    /*
+        Records that a script runs right to left.
+
+        Attribute: Parameter script The script's number, such as ARABIC.
+    */
+    private action AddRightToLeftScript(integer script)
+        rightToLeftScripts:Add(script)
+    end
+
+    /*
+        Adds a range of characters that belong to a script that needs
+        shaping.
+
+        Attribute: Parameter first The range's first character's Unicode value.
+        Attribute: Parameter last The range's last character's Unicode value.
+        Attribute: Parameter script The script's number, such as ARABIC.
+    */
+    private action AddShapedRange(integer first, integer last, integer script)
+        CharacterRange range
+        range:Set(first, last, script)
+        shapedRanges:Add(range)
+    end
+
+    /*
+        Adds a range of characters that join the run of whatever script
+        they are in.
+
+        Attribute: Parameter first The range's first character's Unicode value.
+        Attribute: Parameter last The range's last character's Unicode value.
+    */
+    private action AddSharedRange(integer first, integer last)
+        CharacterRange range
+        range:Set(first, last, JOINS_ANY_SCRIPT)
+        sharedRanges:Add(range)
+    end
+
+    /*
+        Finds the range that holds a character by halving the sorted
+        ranges.
+
+        Attribute: Parameter character The character's Unicode value.
+        Attribute: Parameter ranges The ranges to search, sorted by their first character.
+        Attribute: Returns The index of the range that holds the character, or NOT_FOUND.
+    */
+    private action FindRange(integer character, Array<CharacterRange> ranges) returns integer
+        integer low = 0
+        integer high = ranges:GetSize() - 1
+        repeat while low <= high
+            integer middle = (low + high) / 2
+            CharacterRange range = ranges:Get(middle)
+            if character < range:GetFirst()
+                high = middle - 1
+            elseif character > range:GetLast()
+                low = middle + 1
+            else
+                return middle
+            end
+        end
+        return NOT_FOUND
+    end
+
+    /*
+        Finds the script that needs shaping that a character belongs to.
+
+        Attribute: Parameter character The character's Unicode value.
+        Attribute: Returns The script's number, such as ARABIC, or NEEDS_NO_SHAPING if the character belongs to none.
+    */
+    private action FindShapedScript(integer character) returns integer
+        if character < FIRST_SHAPED
+            return NEEDS_NO_SHAPING
+        end
+        integer index = FindRange(character, shapedRanges)
+        if index = NOT_FOUND
+            return NEEDS_NO_SHAPING
+        end
+        CharacterRange range = shapedRanges:Get(index)
+        return range:GetScript()
+    end
+
+    /*
+        Returns a character's script number: a script that needs shaping,
+        such as ARABIC, JOINS_ANY_SCRIPT for a space, punctuation mark,
+        digit, symbol or combining mark, or NEEDS_NO_SHAPING for any other.
+
+        Attribute: Parameter character The character's Unicode value.
+        Attribute: Returns The character's script number.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+
+        WritingSystemFinder finder
+        output "Arabic alef is Arabic: " + (finder:GetScript(1575) = finder:ARABIC)
+    */
+    action GetScript(integer character) returns integer
+        integer script = FindShapedScript(character)
+        if script not= NEEDS_NO_SHAPING
+            return script
+        end
+        if FindRange(character, sharedRanges) not= NOT_FOUND
+            return JOINS_ANY_SCRIPT
+        end
+        return NEEDS_NO_SHAPING
+    end
+
+    /*
+        Returns true if any character of a text needs shaping.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns True if part of the text needs shaping.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+
+        WritingSystemFinder finder
+        output "Hello needs shaping: " + finder:NeedsShaping("Hello")
+    */
+    action NeedsShaping(text value) returns boolean
+        if value = undefined
+            return false
+        end
+        integer index = 0
+        repeat while index < value:GetSize()
+            if FindShapedScript(value:GetUnicodeInteger(index)) not= NEEDS_NO_SHAPING
+                return true
+            end
+            index = index + 1
+        end
+        return false
+    end
+
+    /*
+        Returns the script number of the run that starts at a position: the
+        script of its first character that doesn't join any script, or
+        NEEDS_NO_SHAPING if every character from there on joins any script.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter start Where the run starts.
+        Attribute: Returns The run's script number: NEEDS_NO_SHAPING or a script that needs shaping, such as ARABIC.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+
+        WritingSystemFinder finder
+        output "The run is Hebrew: " + (finder:GetRunScript("1 שלום", 0) = finder:HEBREW)
+    */
+    action GetRunScript(text value, integer start) returns integer
+        integer index = start
+        repeat while index < value:GetSize()
+            integer script = GetScript(value:GetUnicodeInteger(index))
+            if script not= JOINS_ANY_SCRIPT
+                return script
+            end
+            index = index + 1
+        end
+        return NEEDS_NO_SHAPING
+    end
+
+    /*
+        Returns where the run that starts at a position ends: the position
+        of the first character, after the run's first one that doesn't join
+        any script, that belongs to another script. Spaces, punctuation,
+        digits and marks stay in the run they follow, so "مرحبا بالعالم" is
+        one run.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter start Where the run starts.
+        Attribute: Returns The position just after the run.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+
+        WritingSystemFinder finder
+        output "The Latin run ends at " + finder:GetRunEnd("Hello مرحبا", 0)
+    */
+    action GetRunEnd(text value, integer start) returns integer
+        integer runScript = GetRunScript(value, start)
+        integer index = start
+        boolean seenOwnScript = false
+        repeat while index < value:GetSize()
+            integer script = GetScript(value:GetUnicodeInteger(index))
+            if script not= JOINS_ANY_SCRIPT
+                if seenOwnScript and script not= runScript
+                    return index
+                end
+                seenOwnScript = true
+            end
+            index = index + 1
+        end
+        return value:GetSize()
+    end
+
+    /*
+        Splits a text into runs, each in one script, as GetRunEnd and
+        GetRunScript find them.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The runs, in the order of the text; none for an empty or undefined text.
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+        use Libraries.Game.Graphics.Fonts.TextRun
+
+        WritingSystemFinder finder
+        Array<TextRun> runs = finder:SplitIntoRuns("Hello مرحبا")
+        output "The text has " + runs:GetSize() + " runs"
+    */
+    action SplitIntoRuns(text value) returns Array<TextRun>
+        Array<TextRun> runs
+        if value = undefined
+            return runs
+        end
+        integer start = 0
+        repeat while start < value:GetSize()
+            TextRun run
+            run:Set(start, GetRunEnd(value, start), GetRunScript(value, start))
+            runs:Add(run)
+            start = run:GetEnd()
+        end
+        return runs
+    end
+
+    /*
+        Returns true if a script runs right to left, as Arabic and Hebrew do.
+
+        Attribute: Parameter script A script number from GetScript or GetRunScript.
+        Attribute: Returns True for a script that runs right to left.
+        Attribute: Example
+        use Libraries.Game.Graphics.Fonts.WritingSystemFinder
+
+        WritingSystemFinder finder
+        output "Hebrew runs right to left: " + finder:IsRightToLeft(finder:HEBREW)
+    */
+    action IsRightToLeft(integer script) returns boolean
+        return rightToLeftScripts:Has(script)
+    end
+end

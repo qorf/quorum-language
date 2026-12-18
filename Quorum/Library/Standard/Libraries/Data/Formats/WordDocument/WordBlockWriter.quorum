@@ -1,0 +1,906 @@
+package Libraries.Data.Formats.WordDocument
+
+use Libraries.Containers.Array
+use Libraries.Containers.Integer32BitArray
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.all
+use Libraries.Data.Formats.Markup.XmlText
+
+/*
+    WordBlockWriter walks a document's blocks and writes each as Word
+    paragraphs (w:p) and tables (w:tbl). WordDocumentWriter uses it for the
+    document's body and its footnotes; most programs should use
+    WordDocumentWriter instead.
+
+    Word has no containers for quotes or lists: a quote's paragraphs get
+    the Quote style, and a list item's first paragraph gets the list's
+    numbering. So entering a quote counts how deep in quotes the writer
+    is, and entering a list pushes a WordListState that its items use.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+    use Libraries.Data.Formats.WordDocument.all
+
+    Document document
+    document:Paragraph("Hello")
+    ProblemList problems
+    WordRunWriter runs
+    WordBlockWriter writer
+    writer:Begin(runs, problems)
+    output writer:Write(document)
+*/
+class WordBlockWriter is DocumentBlockListener
+    XmlText xml
+    WordprocessingConstants word
+    RichTextConstants constants
+    WordFileParts parts
+    WordRunWriter runs = undefined
+    ProblemList problems = undefined
+    TextBuilder builder = undefined
+    Array<WordListState> lists
+    Array<text> numberings
+    integer quoteDepth = 0
+    integer bookmarkCount = 0
+
+    /*
+        A divider is a paragraph with a bottom border: 3/4 point thick
+        (borders are measured in eighths of a point), 1 point below the text.
+    */
+    constant integer DIVIDER_LINE_SIZE = 6
+    constant integer DIVIDER_SPACE = 1
+
+    /*
+        The root element of the footnotes part, which holds every w:footnote
+        (ECMA-376 Part 1, 17.11).
+    */
+    constant text ELEMENT_FOOTNOTES = "w:footnotes"
+
+    /*
+        Word's two special footnotes, which every footnotes part starts
+        with: the line drawn above the footnotes on a page, and the longer
+        line drawn when a footnote continues from the page before. Each is a
+        w:footnote whose w:type names it and whose run holds the matching
+        element (ECMA-376 Part 1, 17.11).
+    */
+    constant text VALUE_SEPARATOR = "separator"
+    constant text VALUE_CONTINUATION_SEPARATOR = "continuationSeparator"
+    constant text ELEMENT_SEPARATOR = "w:separator"
+    constant text ELEMENT_CONTINUATION_SEPARATOR = "w:continuationSeparator"
+
+    /*
+        The separators' paragraphs have no space after them, in twentieths
+        of a point.
+    */
+    constant integer NO_SPACE_AFTER = 0
+
+    /*
+        No left indentation, for a paragraph's w:ind.
+    */
+    constant integer NO_LEFT_INDENT = -1
+
+    /*
+        Added before a length is cut to a whole number, so it rounds.
+    */
+    constant number ROUNDING_HALF = 0.5
+
+    /*
+        Inside a footnote, the element that Word replaces with the
+        footnote's own number (ECMA-376 Part 1, 17.11), and the space
+        written after it, before the footnote's text.
+    */
+    constant text ELEMENT_FOOTNOTE_MARK = "w:footnoteRef"
+    constant text SPACE_AFTER_MARK = " "
+
+    /*
+        Footnotes are numbered from 1; the separators use -1 and 0.
+    */
+    constant integer FIRST_FOOTNOTE_NUMBER = 1
+
+    /*
+        The end of a bookmark, which w:id pairs with its w:bookmarkStart
+        (ECMA-376 Part 1, 17.13.6).
+    */
+    constant text ELEMENT_BOOKMARK_END = "w:bookmarkEnd"
+
+    /*
+        The space between a task's ballot box and its text.
+    */
+    constant text BOX_SPACE = " "
+
+    /*
+        Numbering instances (w:num) written for lists are numbered from 1.
+    */
+    constant integer FIRST_NUMBERING_IDENTIFIER = 1
+
+    /*
+        Table properties (ECMA-376 Part 1, 17.4): the table's style, its
+        width, its look, and the grid of column widths.
+    */
+    constant text ELEMENT_TABLE_STYLE = "w:tblStyle"
+    constant text ELEMENT_TABLE_WIDTH = "w:tblW"
+    constant text ELEMENT_TABLE_LOOK = "w:tblLook"
+    constant text ELEMENT_TABLE_GRID = "w:tblGrid"
+    constant text ELEMENT_GRID_COLUMN = "w:gridCol"
+
+    /*
+        A table width of 0 with the type auto lets Word size the table to
+        its columns.
+    */
+    constant integer AUTOMATIC_TABLE_WIDTH = 0
+
+    /*
+        The table look: which parts of the table style apply. 04A0 is the
+        value Word writes for its default, a header row, a first column
+        and banded rows; the attributes say the same for readers that use
+        them: the first row is formatted, the last row and the first and
+        last columns are not, rows are banded and columns are not.
+    */
+    constant text TABLE_LOOK_VALUE = "04A0"
+    constant text ATTRIBUTE_FIRST_ROW = "w:firstRow"
+    constant text ATTRIBUTE_LAST_ROW = "w:lastRow"
+    constant text ATTRIBUTE_FIRST_COLUMN = "w:firstColumn"
+    constant text ATTRIBUTE_LAST_COLUMN = "w:lastColumn"
+    constant text ATTRIBUTE_NO_HORIZONTAL_BANDS = "w:noHBand"
+    constant text ATTRIBUTE_NO_VERTICAL_BANDS = "w:noVBand"
+
+    /*
+        The on and off values of WordprocessingML's true-or-false
+        attributes (ECMA-376 Part 1, 22.9.2.7).
+    */
+    constant text VALUE_ON = "1"
+    constant text VALUE_OFF = "0"
+
+    /*
+        A cell that covers one column or one row.
+    */
+    constant integer SINGLE_SPAN = 1
+
+    /*
+        Starts a new file.
+
+        Attribute: Parameter runWriter The writer for text inside blocks.
+        Attribute: Parameter problemList Where to report problems.
+    */
+    action Begin(WordRunWriter runWriter, ProblemList problemList)
+        runs = runWriter
+        problems = problemList
+        numberings:Empty()
+        lists:Empty()
+        quoteDepth = 0
+        bookmarkCount = 0
+    end
+
+    /*
+        Makes bookmarks written from now on start at an identifier that a
+        kept Word file's own XML doesn't use (WordOrigin).
+
+        Attribute: Parameter first The first identifier.
+    */
+    action SetFirstBookmark(integer first)
+        bookmarkCount = first
+    end
+
+    /*
+        Returns the XML for one block, such as a paragraph or a list.
+
+        Attribute: Parameter block The block.
+        Attribute: Returns The XML.
+    */
+    action WriteBlock(DocumentNode block) returns text
+        TextBuilder result
+        TextBuilder outer = builder
+        builder = result
+        block:Walk(me)
+        builder = outer
+        return result:ToText()
+    end
+
+    /*
+        Returns the XML for the blocks inside a node.
+
+        Attribute: Parameter node The node, such as a document.
+        Attribute: Returns The XML.
+    */
+    action Write(DocumentNode node) returns text
+        TextBuilder result
+        TextBuilder outer = builder
+        builder = result
+        node:WalkChildren(me)
+        builder = outer
+        return result:ToText()
+    end
+
+    /*
+        Returns word/footnotes.xml: Word's two separators, then each
+        footnote in the order they are numbered. A footnote's first
+        paragraph starts with its mark.
+
+        Attribute: Parameter numbering The document's footnote numbers.
+        Attribute: Returns The XML.
+    */
+    action WriteNotes(FootnoteNumbering numbering) returns text
+        TextBuilder result
+        TextBuilder outer = builder
+        builder = result
+        builder:Append(xml:Declaration())
+        builder:Append(xml:StartTag(ELEMENT_FOOTNOTES, parts:GetNamespaces()))
+        builder:Append(Separator(VALUE_SEPARATOR, word:FOOTNOTE_SEPARATOR_IDENTIFIER, ELEMENT_SEPARATOR))
+        builder:Append(Separator(VALUE_CONTINUATION_SEPARATOR, word:FOOTNOTE_CONTINUATION_IDENTIFIER, ELEMENT_CONTINUATION_SEPARATOR))
+        text noteStyle = StyleProperty(word:STYLE_FOOTNOTE_TEXT)
+        text markStyle = xml:Element(word:ELEMENT_RUN_PROPERTIES, xml:EmptyTag(word:ELEMENT_RUN_STYLE, word:ATTRIBUTE_VALUE, word:STYLE_FOOTNOTE_REFERENCE))
+        text mark = xml:Element(word:ELEMENT_RUN, markStyle + xml:EmptyTag(ELEMENT_FOOTNOTE_MARK)) + runs:GetTextRun(SPACE_AFTER_MARK)
+        integer noteNumber = FIRST_FOOTNOTE_NUMBER
+        repeat while noteNumber <= numbering:GetCount()
+            builder:Append(xml:StartTag(word:ELEMENT_FOOTNOTE, xml:Attribute(word:ATTRIBUTE_IDENTIFIER, "" + noteNumber)))
+            FootnoteDefinition definition = numbering:GetDefinition(numbering:GetLabel(noteNumber))
+            if definition = undefined or definition:GetChildCount() = 0
+                builder:Append(ParagraphXml(noteStyle, mark))
+            else
+                integer k = 0
+                repeat while k < definition:GetChildCount()
+                    DocumentNode block = definition:GetChild(k)
+                    if k = 0 and block is Paragraph
+                        builder:Append(ParagraphXml(noteStyle, mark + runs:GetRuns(block)))
+                    else
+                        if k = 0
+                            builder:Append(ParagraphXml(noteStyle, mark))
+                        end
+                        block:Walk(me)
+                    end
+                    k = k + 1
+                end
+            end
+            builder:Append(xml:EndTag(word:ELEMENT_FOOTNOTE))
+            noteNumber = noteNumber + 1
+        end
+        builder:Append(xml:EndTag(ELEMENT_FOOTNOTES))
+        builder = outer
+        return result:ToText()
+    end
+
+    /*
+        Returns one of Word's two separator footnotes: a paragraph with no
+        space after it whose run holds the separator's element.
+
+        Attribute: Parameter separatorType The footnote's w:type, separator
+        or continuationSeparator.
+        Attribute: Parameter identifier The footnote's w:id, -1 or 0.
+        Attribute: Parameter separatorElement The element its run holds.
+        Attribute: Returns The w:footnote element.
+    */
+    private action Separator(text separatorType, text identifier, text separatorElement) returns text
+        text attributes = xml:Attribute(word:ATTRIBUTE_TYPE, separatorType) + xml:Attribute(word:ATTRIBUTE_IDENTIFIER, identifier)
+        text spacing = xml:EmptyTag(word:ELEMENT_SPACING, word:ATTRIBUTE_SPACE_AFTER, "" + NO_SPACE_AFTER)
+        text paragraph = ParagraphXml(spacing, xml:Element(word:ELEMENT_RUN, xml:EmptyTag(separatorElement)))
+        return xml:StartTag(word:ELEMENT_FOOTNOTE, attributes) + paragraph + xml:EndTag(word:ELEMENT_FOOTNOTE)
+    end
+
+    /*
+        Returns each list's numbering entry, for word/numbering.xml.
+
+        Attribute: Returns The entries.
+    */
+    action GetNumberings returns Array<text>
+        return numberings
+    end
+
+    /* ----- Paragraphs ----- */
+
+    /*
+        Writes a heading as a paragraph with the Heading style of its level,
+        such as Heading1, its format's spacing, indent and alignment, and its
+        bookmarks.
+
+        Attribute: Parameter heading The heading.
+        Attribute: Returns False, since the heading's text is already written.
+    */
+    action EnterHeading(Heading heading) returns boolean
+        StartItemContent(heading)
+        BlockFormat format = heading:GetFormat()
+        text properties = StyleProperty(word:STYLE_HEADING + heading:GetLevel()) + SpacingXml(format) + IndentationXml(NO_LEFT_INDENT, format) + Justification(format:GetAlignment())
+        builder:Append(ParagraphXml(properties, Bookmarks(heading) + runs:GetRuns(heading)))
+        return false
+    end
+
+    /*
+        Writes a paragraph as a w:p with its format's spacing, indent and alignment, and its bookmarks. The first paragraph of a list item carries the item's number and any task box, a later one is indented without a number, and one inside a quote gets the Quote style.
+
+        Attribute: Parameter paragraph The paragraph.
+        Attribute: Returns False, since the paragraph's text is already written.
+    */
+    action EnterParagraph(Paragraph paragraph) returns boolean
+        WordListState state = ItemStateFor(paragraph)
+        /*
+            In a paragraph's properties, w:numPr comes before w:spacing,
+            w:spacing before w:ind, and w:ind before w:jc.
+        */
+        BlockFormat format = paragraph:GetFormat()
+        text spacing = SpacingXml(format)
+        text layout = spacing + IndentationXml(NO_LEFT_INDENT, format) + Justification(format:GetAlignment())
+        text marks = Bookmarks(paragraph)
+        if state not= undefined and not state:IsNumberWritten()
+            /*
+                An item's first paragraph carries its number.
+            */
+            state:SetNumberWritten(true)
+            builder:Append(ParagraphXml(state:GetNumberingProperties() + layout, marks + runs:GetTextRun(state:GetBox()) + runs:GetRuns(paragraph)))
+        elseif state not= undefined
+            /*
+                A later paragraph of the item: indented, without a number.
+            */
+            text indent = IndentationXml(parts:GetListIndent(state:GetLevel()), format)
+            builder:Append(ParagraphXml(StyleProperty(word:STYLE_LIST_PARAGRAPH) + spacing + indent + Justification(format:GetAlignment()), marks + runs:GetRuns(paragraph)))
+        elseif quoteDepth > 0
+            builder:Append(ParagraphXml(StyleProperty(word:STYLE_QUOTE) + layout, marks + runs:GetRuns(paragraph)))
+        else
+            builder:Append(ParagraphXml(layout, marks + runs:GetRuns(paragraph)))
+        end
+        return false
+    end
+
+    /*
+        A paragraph's w:spacing for the space before and after and the line
+        spacing its format sets, or nothing if it sets none. Line spacing is
+        written in 240ths of a line, so double spacing is 480.
+
+        Attribute: Parameter format The paragraph's or heading's format.
+        Attribute: Returns The XML, or "".
+    */
+    private action SpacingXml(BlockFormat format) returns text
+        text attributes = ""
+        if format:HasSpaceBefore()
+            attributes = attributes + xml:Attribute(word:ATTRIBUTE_SPACE_BEFORE, "" + Twips(format:GetSpaceBefore()))
+        end
+        if format:HasSpaceAfter()
+            attributes = attributes + xml:Attribute(word:ATTRIBUTE_SPACE_AFTER, "" + Twips(format:GetSpaceAfter()))
+        end
+        if format:GetLineSpacing() > 0
+            integer line = cast(integer, format:GetLineSpacing() * word:LINE_PARTS + ROUNDING_HALF)
+            attributes = attributes + xml:Attribute(word:ATTRIBUTE_LINE, "" + line) + xml:Attribute(word:ATTRIBUTE_LINE_RULE, word:VALUE_AUTOMATIC)
+        end
+        if attributes:IsEmpty()
+            return ""
+        end
+        return xml:EmptyTag(word:ELEMENT_SPACING, attributes)
+    end
+
+    /*
+        A paragraph's w:ind with a left indent, its place's (such as a
+        list's) plus its format's own, and its format's first line indent,
+        or nothing if it has none.
+
+        Attribute: Parameter left The left indent in twips, or NO_LEFT_INDENT.
+        Attribute: Parameter format The paragraph's or heading's format.
+        Attribute: Returns The XML, or "".
+    */
+    private action IndentationXml(integer left, BlockFormat format) returns text
+        text attributes = ""
+        integer leftTwips = left
+        if format:GetLeftIndent() not= 0
+            if leftTwips = NO_LEFT_INDENT
+                leftTwips = 0
+            end
+            leftTwips = leftTwips + Twips(format:GetLeftIndent())
+        end
+        if leftTwips not= NO_LEFT_INDENT
+            attributes = attributes + xml:Attribute(word:ATTRIBUTE_LEFT, "" + leftTwips)
+        end
+        if format:GetFirstLineIndent() > 0
+            attributes = attributes + xml:Attribute(word:ATTRIBUTE_FIRST_LINE, "" + Twips(format:GetFirstLineIndent()))
+        end
+        if attributes:IsEmpty()
+            return ""
+        end
+        return xml:EmptyTag(word:ELEMENT_INDENTATION, attributes)
+    end
+
+    /*
+        Returns a length in points as whole twips.
+
+        Attribute: Parameter points The length, in points.
+        Attribute: Returns The length in twips.
+    */
+    private action Twips(number points) returns integer
+        return cast(integer, points * word:TWIPS_PER_POINT + ROUNDING_HALF)
+    end
+
+    /*
+        Writes an inline node found among blocks as a paragraph.
+
+        Attribute: Parameter node The inline node.
+        Attribute: Returns False, since the node is already written.
+    */
+    action EnterInlineAsBlock(DocumentNode node) returns boolean
+        StartItemContent(node)
+        builder:Append(ParagraphXml("", runs:GetRunsOfNode(node)))
+        return false
+    end
+
+    /*
+        Writes a code block as one SourceCode paragraph per line. Word has no place for the language, so it is left out and a problem is reported.
+
+        Attribute: Parameter codeBlock The code block.
+        Attribute: Returns False, since the code is already written.
+    */
+    action EnterCodeBlock(CodeBlock codeBlock) returns boolean
+        StartItemContent(codeBlock)
+        if not codeBlock:GetLanguage():IsEmpty()
+            problems:AddOnce("code language", "Word has no place for a code block's language, so languages such as " + codeBlock:GetLanguage() + " were left out.")
+        end
+        text code = codeBlock:GetValueWithoutFinalLineFeed()
+        Array<text> lines = code:Split(code:GetLineFeed(), true)
+        integer i = 0
+        repeat while i < lines:GetSize()
+            builder:Append(ParagraphXml(StyleProperty(word:STYLE_SOURCE_CODE), runs:GetTextRun(lines:Get(i))))
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        Writes a divider as an empty paragraph with a bottom border.
+
+        Attribute: Parameter divider The divider.
+        Attribute: Returns False, since dividers have no children.
+    */
+    action EnterDivider(Divider divider) returns boolean
+        StartItemContent(divider)
+        text line = xml:Attribute(word:ATTRIBUTE_VALUE, word:VALUE_SINGLE) + xml:Attribute(word:ATTRIBUTE_BORDER_WIDTH, "" + DIVIDER_LINE_SIZE) + xml:Attribute(word:ATTRIBUTE_BORDER_SPACE, "" + DIVIDER_SPACE) + xml:Attribute(word:ATTRIBUTE_COLOR, word:VALUE_AUTOMATIC)
+        builder:Append(ParagraphXml(xml:Element(word:ELEMENT_PARAGRAPH_BORDERS, xml:EmptyTag(word:ELEMENT_BOTTOM_BORDER, line)), ""))
+        return false
+    end
+
+    /*
+        Writes a page break as a paragraph holding a page break.
+
+        Attribute: Parameter pageBreak The page break.
+        Attribute: Returns False, since page breaks have no children.
+    */
+    action EnterPageBreak(PageBreak pageBreak) returns boolean
+        StartItemContent(pageBreak)
+        text pageBreakElement = xml:EmptyTag(word:ELEMENT_BREAK, word:ATTRIBUTE_TYPE, word:VALUE_PAGE)
+        builder:Append(ParagraphXml("", xml:Element(word:ELEMENT_RUN, pageBreakElement)))
+        return false
+    end
+
+    /*
+        Footnotes are written to footnotes.xml by WriteNotes.
+
+        Attribute: Parameter footnoteDefinition The footnote's definition.
+        Attribute: Returns False, so its blocks aren't written in the body.
+    */
+    action EnterFootnoteDefinition(FootnoteDefinition footnoteDefinition) returns boolean
+        return false
+    end
+
+    /*
+        Writes a table as a w:tbl followed by an empty paragraph, since Word joins two tables that touch.
+
+        Attribute: Parameter table The table.
+        Attribute: Returns False, since the table is already written.
+    */
+    action EnterTable(Table table) returns boolean
+        StartItemContent(table)
+        WriteTable(table)
+        /*
+            Word needs a paragraph between two tables, or it joins them.
+        */
+        builder:Append(xml:EmptyTag(word:ELEMENT_PARAGRAPH))
+        return false
+    end
+
+    /* ----- Quotes ----- */
+
+    /*
+        Counts one quote more, so the paragraphs inside get the Quote style.
+
+        Attribute: Parameter blockQuote The quote.
+        Attribute: Returns True, so the quote's blocks are written.
+    */
+    action EnterBlockQuote(BlockQuote blockQuote) returns boolean
+        StartItemContent(blockQuote)
+        quoteDepth = quoteDepth + 1
+        return true
+    end
+
+    /*
+        Counts one quote less, so the paragraphs after it are no longer quoted.
+
+        Attribute: Parameter blockQuote The quote.
+    */
+    action ExitBlockQuote(BlockQuote blockQuote)
+        quoteDepth = quoteDepth - 1
+    end
+
+    /* ----- Lists ----- */
+
+    /*
+        Starts a bullet list: adds its numbering entry, one level deeper if it is inside another list's item.
+
+        Attribute: Parameter bulletList The list.
+        Attribute: Returns True, so the list's items are written.
+    */
+    action EnterBulletList(BulletList bulletList) returns boolean
+        EnterList(bulletList)
+        return true
+    end
+
+    /*
+        Ends the bullet list, so its numbering is no longer used.
+
+        Attribute: Parameter bulletList The list.
+    */
+    action ExitBulletList(BulletList bulletList)
+        lists:RemoveAt(lists:GetSize() - 1)
+    end
+
+    /*
+        Starts a numbered list: adds its numbering entry, one level deeper if it is inside another list's item.
+
+        Attribute: Parameter numberedList The list.
+        Attribute: Returns True, so the list's items are written.
+    */
+    action EnterNumberedList(NumberedList numberedList) returns boolean
+        EnterList(numberedList)
+        return true
+    end
+
+    /*
+        Ends the numbered list, so its numbering is no longer used.
+
+        Attribute: Parameter numberedList The list.
+    */
+    action ExitNumberedList(NumberedList numberedList)
+        lists:RemoveAt(lists:GetSize() - 1)
+    end
+
+    /*
+        Starts a list item. Word has no task lists, so a task's first paragraph starts with a ballot box, checked if it is done. Blocks inside the item are not quoted, even in a quoted list.
+
+        Attribute: Parameter listItem The item.
+        Attribute: Returns True, so the item's blocks are written.
+    */
+    action EnterListItem(ListItem listItem) returns boolean
+        WordListState state = CurrentList()
+        if state = undefined
+            return true
+        end
+        /*
+            Word has no task lists, so a task starts with a ballot box, which
+            WordDocumentReader reads back as a task.
+        */
+        text box = ""
+        if listItem:IsTaskDone()
+            box = box:GetUnicodeValue(constants:CODE_BALLOT_BOX_WITH_X) + BOX_SPACE
+        elseif listItem:IsTask()
+            box = box:GetUnicodeValue(constants:CODE_BALLOT_BOX) + BOX_SPACE
+        end
+        /*
+            Blocks inside an item are not quoted, even in a quoted list.
+        */
+        state:StartItem(listItem, box, quoteDepth)
+        quoteDepth = 0
+        return true
+    end
+
+    /*
+        Ends a list item. An item with nothing in it still gets a paragraph with its number.
+
+        Attribute: Parameter listItem The item.
+    */
+    action ExitListItem(ListItem listItem)
+        WordListState state = CurrentList()
+        DocumentNode item = listItem
+        if state = undefined or state:GetItem() not= item
+            return now
+        end
+        if not state:IsNumberWritten()
+            /*
+                An empty item still gets its number.
+            */
+            state:SetNumberWritten(true)
+            builder:Append(ParagraphXml(state:GetNumberingProperties(), runs:GetTextRun(state:GetBox())))
+        end
+        quoteDepth = state:GetOuterQuoteDepth()
+    end
+
+    /* ----- Helpers ----- */
+
+    /*
+        Starts a bullet or numbered list: adds a numbering entry for it and
+        pushes a WordListState with the paragraph properties its items use.
+        A list directly inside another list's item is one level deeper.
+
+        Attribute: Parameter list The list.
+    */
+    private action EnterList(ItemList list)
+        StartItemContent(list)
+        integer level = 0
+        WordListState outer = ItemStateFor(list)
+        if outer not= undefined
+            level = outer:GetLevel() + 1
+        end
+        text identifier = "" + (numberings:GetSize() + FIRST_NUMBERING_IDENTIFIER)
+        numberings:Add(parts:GetNumberingEntry(identifier, list:IsNumbered(), level, list:GetStart()))
+        WordListState state
+        state:SetLevel(level)
+        text levelElement = xml:EmptyTag(word:ELEMENT_LIST_LEVEL, word:ATTRIBUTE_VALUE, "" + level)
+        text numberElement = xml:EmptyTag(word:ELEMENT_NUMBERING_IDENTIFIER, word:ATTRIBUTE_VALUE, identifier)
+        state:SetNumberingProperties(StyleProperty(word:STYLE_LIST_PARAGRAPH) + xml:Element(word:ELEMENT_NUMBERING_PROPERTIES, levelElement + numberElement))
+        lists:Add(state)
+    end
+
+    /*
+        Returns the state of the innermost list being written.
+
+        Attribute: Returns The state, or undefined outside lists.
+    */
+    private action CurrentList returns WordListState
+        if lists:IsEmpty()
+            return undefined
+        end
+        return lists:Get(lists:GetSize() - 1)
+    end
+
+    /*
+        The state of the list whose current item directly holds this block,
+        or undefined.
+
+        Attribute: Parameter block The block.
+        Attribute: Returns The list's state, or undefined.
+    */
+    private action ItemStateFor(DocumentNode block) returns WordListState
+        WordListState state = CurrentList()
+        if state = undefined or state:GetItem() = undefined or block:GetParentNode() not= state:GetItem()
+            return undefined
+        end
+        return state
+    end
+
+    /*
+        Before a block that isn't a paragraph starts an item, the item's
+        number is written in an empty paragraph of its own.
+
+        Attribute: Parameter block The block about to be written.
+    */
+    private action StartItemContent(DocumentNode block)
+        WordListState state = ItemStateFor(block)
+        if state not= undefined and not state:IsNumberWritten()
+            state:SetNumberWritten(true)
+            builder:Append(ParagraphXml(state:GetNumberingProperties(), runs:GetTextRun(state:GetBox())))
+        end
+    end
+
+    /*
+        Returns a w:p element with paragraph properties and runs.
+
+        Attribute: Parameter properties The XML inside w:pPr, or "" for
+        none.
+        Attribute: Parameter runXml The runs' XML.
+        Attribute: Returns The XML.
+    */
+    private action ParagraphXml(text properties, text runXml) returns text
+        if properties:IsEmpty()
+            return xml:Element(word:ELEMENT_PARAGRAPH, runXml)
+        end
+        return xml:Element(word:ELEMENT_PARAGRAPH, xml:Element(word:ELEMENT_PARAGRAPH_PROPERTIES, properties) + runXml)
+    end
+
+    /*
+        Returns a w:pStyle element, which gives a paragraph a style.
+
+        Attribute: Parameter identifier The style's identifier, such as
+        Quote.
+        Attribute: Returns The XML.
+    */
+    private action StyleProperty(text identifier) returns text
+        return xml:EmptyTag(word:ELEMENT_PARAGRAPH_STYLE, word:ATTRIBUTE_VALUE, identifier)
+    end
+
+    /* ----- Tables ----- */
+
+    /*
+        Writes a table as a w:tbl with the Table Grid style, its caption,
+        and columns of equal width. A cell spanning columns gets w:gridSpan;
+        a cell spanning rows gets w:vMerge, with an empty continuing cell in
+        each row below. Missing cells at the end of a row are written empty.
+        A table with no columns writes nothing.
+
+        Attribute: Parameter table The table.
+    */
+    private action WriteTable(Table table)
+        integer columns = table:GetColumnCount()
+        if columns = 0
+            return now
+        end
+        text style = xml:EmptyTag(ELEMENT_TABLE_STYLE, word:ATTRIBUTE_VALUE, word:STYLE_TABLE_GRID)
+        text width = xml:EmptyTag(ELEMENT_TABLE_WIDTH, xml:Attribute(word:ATTRIBUTE_WIDTH, "" + AUTOMATIC_TABLE_WIDTH) + xml:Attribute(word:ATTRIBUTE_TYPE, word:VALUE_AUTOMATIC))
+        text look = xml:Attribute(word:ATTRIBUTE_VALUE, TABLE_LOOK_VALUE) + xml:Attribute(ATTRIBUTE_FIRST_ROW, VALUE_ON) + xml:Attribute(ATTRIBUTE_LAST_ROW, VALUE_OFF)
+        look = look + xml:Attribute(ATTRIBUTE_FIRST_COLUMN, VALUE_OFF) + xml:Attribute(ATTRIBUTE_LAST_COLUMN, VALUE_OFF)
+        look = look + xml:Attribute(ATTRIBUTE_NO_HORIZONTAL_BANDS, VALUE_OFF) + xml:Attribute(ATTRIBUTE_NO_VERTICAL_BANDS, VALUE_ON)
+        builder:Append(xml:StartTag(word:ELEMENT_TABLE) + xml:StartTag(word:ELEMENT_TABLE_PROPERTIES) + style + width + xml:EmptyTag(ELEMENT_TABLE_LOOK, look))
+        if not table:GetCaption():IsEmpty()
+            builder:Append(xml:EmptyTag(word:ELEMENT_TABLE_CAPTION, word:ATTRIBUTE_VALUE, table:GetCaption()))
+        end
+        builder:Append(xml:EndTag(word:ELEMENT_TABLE_PROPERTIES) + xml:StartTag(ELEMENT_TABLE_GRID))
+        integer columnWidth = parts:GetTextWidth() / columns
+        integer c = 0
+        repeat while c < columns
+            builder:Append(xml:EmptyTag(ELEMENT_GRID_COLUMN, word:ATTRIBUTE_WIDTH, "" + columnWidth))
+            c = c + 1
+        end
+        builder:Append(xml:EndTag(ELEMENT_TABLE_GRID))
+
+        /*
+            Cells merged down from rows above, by column: how many rows are
+            left, and how many columns they cover.
+        */
+        Integer32BitArray remaining
+        remaining:SetSize(columns)
+        remaining:Fill(0)
+        Integer32BitArray spans
+        spans:SetSize(columns)
+        spans:Fill(SINGLE_SPAN)
+        text emptyParagraph = xml:EmptyTag(word:ELEMENT_PARAGRAPH)
+        integer r = 0
+        repeat while r < table:GetChildCount()
+            TableRow row = cast(TableRow, table:GetChild(r))
+            builder:Append(xml:StartTag(word:ELEMENT_TABLE_ROW))
+            if row:IsHeader()
+                builder:Append(xml:Element(word:ELEMENT_TABLE_ROW_PROPERTIES, xml:EmptyTag(word:ELEMENT_TABLE_HEADER)))
+            end
+            integer column = 0
+            integer cellIndex = 0
+            repeat while column < columns
+                if remaining:Get(column) > 0
+                    integer span = spans:Get(column)
+                    remaining:Set(column, remaining:Get(column) - 1)
+                    text continuing = xml:Element(word:ELEMENT_TABLE_CELL_PROPERTIES, SpanProperty(span) + xml:EmptyTag(word:ELEMENT_VERTICAL_MERGE))
+                    builder:Append(xml:Element(word:ELEMENT_TABLE_CELL, continuing + emptyParagraph))
+                    column = column + span
+                elseif cellIndex < row:GetChildCount()
+                    TableCell cell = cast(TableCell, row:GetChild(cellIndex))
+                    cellIndex = cellIndex + 1
+                    integer span = cell:GetColumnSpan()
+                    if span < SINGLE_SPAN
+                        span = SINGLE_SPAN
+                    end
+                    if column + span > columns
+                        span = columns - column
+                    end
+                    text properties = SpanProperty(span)
+                    if cell:GetRowSpan() > SINGLE_SPAN
+                        properties = properties + xml:EmptyTag(word:ELEMENT_VERTICAL_MERGE, word:ATTRIBUTE_VALUE, word:VALUE_RESTART)
+                        remaining:Set(column, cell:GetRowSpan() - SINGLE_SPAN)
+                        spans:Set(column, span)
+                    end
+                    builder:Append(xml:StartTag(word:ELEMENT_TABLE_CELL))
+                    if not properties:IsEmpty()
+                        builder:Append(xml:Element(word:ELEMENT_TABLE_CELL_PROPERTIES, properties))
+                    end
+                    WriteCell(cell)
+                    builder:Append(xml:EndTag(word:ELEMENT_TABLE_CELL))
+                    column = column + span
+                else
+                    builder:Append(xml:Element(word:ELEMENT_TABLE_CELL, emptyParagraph))
+                    column = column + SINGLE_SPAN
+                end
+            end
+            builder:Append(xml:EndTag(word:ELEMENT_TABLE_ROW))
+            r = r + 1
+        end
+        builder:Append(xml:EndTag(word:ELEMENT_TABLE))
+    end
+
+    /*
+        Returns a cell's w:gridSpan, for a cell spanning more than one
+        column.
+
+        Attribute: Parameter span The number of columns.
+        Attribute: Returns The XML, or "" for one column.
+    */
+    private action SpanProperty(integer span) returns text
+        if span > SINGLE_SPAN
+            return xml:EmptyTag(word:ELEMENT_GRID_SPAN, word:ATTRIBUTE_VALUE, "" + span)
+        end
+        return ""
+    end
+
+    /*
+        Word bookmarks for a block's bookmarks, each marking an empty place.
+
+        Attribute: Parameter block The block.
+        Attribute: Returns The XML of a w:bookmarkStart and w:bookmarkEnd
+        for each bookmark, or "".
+    */
+    private action Bookmarks(DocumentNode block) returns text
+        Array<text> names = block:GetBookmarks()
+        text result = ""
+        integer i = 0
+        repeat while i < names:GetSize()
+            text identifier = xml:Attribute(word:ATTRIBUTE_IDENTIFIER, "" + bookmarkCount)
+            result = result + xml:EmptyTag(word:ELEMENT_BOOKMARK_START, identifier + xml:Attribute(word:ATTRIBUTE_NAME, names:Get(i))) + xml:EmptyTag(ELEMENT_BOOKMARK_END, identifier)
+            bookmarkCount = bookmarkCount + 1
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        A paragraph's w:jc for an alignment, or nothing for ALIGN_NONE.
+
+        Attribute: Parameter alignment A RichTextConstants alignment.
+        Attribute: Returns The XML, or "".
+    */
+    private action Justification(integer alignment) returns text
+        text value = ""
+        if alignment = constants:ALIGN_LEFT
+            value = word:VALUE_LEFT
+        elseif alignment = constants:ALIGN_CENTER
+            value = word:VALUE_CENTER
+        elseif alignment = constants:ALIGN_RIGHT
+            value = word:VALUE_RIGHT
+        elseif alignment = constants:ALIGN_JUSTIFY
+            value = word:VALUE_JUSTIFIED
+        end
+        if value:IsEmpty()
+            return ""
+        end
+        return xml:EmptyTag(word:ELEMENT_JUSTIFICATION, word:ATTRIBUTE_VALUE, value)
+    end
+
+    /*
+        Writes a cell's content. A cell with no blocks becomes one paragraph
+        with the cell's alignment. Otherwise each paragraph gets its own
+        alignment or the cell's, other blocks are walked, and a paragraph is
+        added if the cell ends with a table, since every Word cell must end
+        with a paragraph.
+
+        Attribute: Parameter cell The cell.
+    */
+    private action WriteCell(TableCell cell)
+        text justification = Justification(cell:GetAlignment())
+        boolean hasBlocks = false
+        integer i = 0
+        repeat while i < cell:GetChildCount()
+            if cell:GetChild(i):IsBlock()
+                hasBlocks = true
+            end
+            i = i + 1
+        end
+        if not hasBlocks
+            builder:Append(ParagraphXml(justification, runs:GetRuns(cell)))
+            return now
+        end
+        /*
+            Blocks inside a cell are not quoted, even in a quoted table.
+        */
+        integer outerQuoteDepth = quoteDepth
+        quoteDepth = 0
+        i = 0
+        repeat while i < cell:GetChildCount()
+            DocumentNode child = cell:GetChild(i)
+            if child is Paragraph
+                /*
+                    A paragraph's own alignment wins over the cell's.
+                */
+                Paragraph paragraph = cast(Paragraph, child)
+                text own = Justification(paragraph:GetAlignment())
+                if own:IsEmpty()
+                    own = justification
+                end
+                builder:Append(ParagraphXml(own, Bookmarks(paragraph) + runs:GetRuns(paragraph)))
+            else
+                child:Walk(me)
+            end
+            i = i + 1
+        end
+        quoteDepth = outerQuoteDepth
+        /*
+            Every cell must end with a paragraph.
+        */
+        if cell:GetChild(cell:GetChildCount() - 1) is Table
+            builder:Append(xml:EmptyTag(word:ELEMENT_PARAGRAPH))
+        end
+    end
+end

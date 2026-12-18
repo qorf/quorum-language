@@ -1,0 +1,372 @@
+package Libraries.Data.Documents
+
+/*
+    DocumentText writes the text of one paragraph, heading or list item,
+    piece by piece, as RichText does for a web page. Every action returns a
+    DocumentText, so pieces can be chained in one line.
+
+    Actions that take text add a whole styled piece: Strong("three") adds
+    strong text. The same actions with no text start a style and return a
+    writer inside it, so styles can be combined; End returns to the writer
+    outside:
+
+    document:Paragraph("Read "):Link("https://quorumlanguage.com"):Strong("the guide"):End():Text(".")
+
+    A Document gives out these writers from Paragraph, ListItem, Title,
+    Section and its other text actions.
+
+    Attribute: Example
+    use Libraries.Data.Documents.Document
+
+    Document document
+    document:Paragraph("Quorum reads "):Strong("three"):Text(" kinds of files.")
+*/
+class DocumentText
+    DocumentNode target = undefined
+    DocumentText outer = undefined
+
+    /*
+        Sets the node this writer writes into, and the writer to return to
+        from End. Document and DocumentText call this; people writing
+        documents don't.
+
+        Attribute: Parameter node The node to write into.
+        Attribute: Parameter outerWriter The writer End returns, or undefined.
+    */
+    action SetTarget(DocumentNode node, DocumentText outerWriter)
+        target = node
+        outer = outerWriter
+    end
+
+    /*
+        Returns the node this writer writes into.
+
+        Attribute: Returns The node.
+    */
+    action GetTarget returns DocumentNode
+        return target
+    end
+
+    /*
+        Adds a styled piece holding plain words, such as strong text, and
+        stays in this writer.
+
+        Attribute: Parameter wrapper The styled node, such as a StrongText.
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    private action AddWrapped(DocumentNode wrapper, text value) returns DocumentText
+        PlainText words
+        words:SetValue(value)
+        wrapper:Add(words)
+        target:Add(wrapper)
+        return me
+    end
+
+    /*
+        Adds a styled node and returns a new writer inside it. End on the
+        new writer returns to this one.
+
+        Attribute: Parameter wrapper The styled node, such as a StrongText.
+        Attribute: Returns The writer inside the node.
+    */
+    private action Open(DocumentNode wrapper) returns DocumentText
+        target:Add(wrapper)
+        DocumentText inner
+        inner:SetTarget(wrapper, me)
+        return inner
+    end
+
+    /*
+        Adds plain words.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+    */
+    action Text(text value) returns DocumentText
+        PlainText words
+        words:SetValue(value)
+        target:Add(words)
+        return me
+    end
+
+    /*
+        Adds strong text.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Quorum reads "):Strong("three"):Text(" kinds of files.")
+    */
+    action Strong(text value) returns DocumentText
+        StrongText node
+        return AddWrapped(node, value)
+    end
+
+    /*
+        Starts strong text and returns a writer inside it; End returns to
+        this writer.
+
+        Attribute: Returns A writer for the strong text.
+    */
+    action Strong returns DocumentText
+        StrongText node
+        return Open(node)
+    end
+
+    /*
+        Adds emphasized text.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Read it "):Emphasis("carefully"):Text(".")
+    */
+    action Emphasis(text value) returns DocumentText
+        EmphasizedText node
+        return AddWrapped(node, value)
+    end
+
+    /*
+        Starts emphasized text and returns a writer inside it; End returns to
+        this writer.
+
+        Attribute: Returns A writer for the emphasized text.
+    */
+    action Emphasis returns DocumentText
+        EmphasizedText node
+        return Open(node)
+    end
+
+    /*
+        Adds underlined text.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Press "):Underline("Save"):Text(" first.")
+    */
+    action Underline(text value) returns DocumentText
+        UnderlineText node
+        return AddWrapped(node, value)
+    end
+
+    /*
+        Starts underlined text and returns a writer inside it; End returns to
+        this writer.
+
+        Attribute: Returns A writer for the underlined text.
+    */
+    action Underline returns DocumentText
+        UnderlineText node
+        return Open(node)
+    end
+
+    /*
+        Adds struck-through text.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Due "):StrikeThrough("Monday"):Text(" Tuesday")
+    */
+    action StrikeThrough(text value) returns DocumentText
+        StrikeThrough node
+        return AddWrapped(node, value)
+    end
+
+    /*
+        Starts struck-through text and returns a writer inside it; End returns to
+        this writer.
+
+        Attribute: Returns A writer for the struck-through text.
+    */
+    action StrikeThrough returns DocumentText
+        StrikeThrough node
+        return Open(node)
+    end
+
+    /*
+        Adds superscript text.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("E = mc"):Superscript("2")
+    */
+    action Superscript(text value) returns DocumentText
+        SuperscriptText node
+        return AddWrapped(node, value)
+    end
+
+    /*
+        Starts superscript text and returns a writer inside it; End returns to
+        this writer.
+
+        Attribute: Returns A writer for the superscript text.
+    */
+    action Superscript returns DocumentText
+        SuperscriptText node
+        return Open(node)
+    end
+
+    /*
+        Adds subscript text.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Water is H"):Subscript("2"):Text("O.")
+    */
+    action Subscript(text value) returns DocumentText
+        SubscriptText node
+        return AddWrapped(node, value)
+    end
+
+    /*
+        Starts subscript text and returns a writer inside it; End returns to
+        this writer.
+
+        Attribute: Returns A writer for the subscript text.
+    */
+    action Subscript returns DocumentText
+        SubscriptText node
+        return Open(node)
+    end
+
+    /*
+        Adds highlighted text.
+
+        Attribute: Parameter value The words.
+        Attribute: Returns This writer, to add more.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+
+        Document document
+        document:Paragraph("Read the "):Highlight("first page"):Text(" now.")
+    */
+    action Highlight(text value) returns DocumentText
+        Highlight node
+        return AddWrapped(node, value)
+    end
+
+    /*
+        Starts highlighted text and returns a writer inside it; End returns to
+        this writer.
+
+        Attribute: Returns A writer for the highlighted text.
+    */
+    action Highlight returns DocumentText
+        Highlight node
+        return Open(node)
+    end
+
+    /*
+        Adds a short piece of computer code.
+
+        Attribute: Parameter value The code.
+        Attribute: Returns This writer, to add more.
+    */
+    action Code(text value) returns DocumentText
+        Code node
+        node:SetValue(value)
+        target:Add(node)
+        return me
+    end
+
+    /*
+        Adds a link.
+
+        Attribute: Parameter words The words people select.
+        Attribute: Parameter address Where the link goes.
+        Attribute: Returns This writer, to add more.
+    */
+    action Link(text words, text address) returns DocumentText
+        Link node
+        node:SetAddress(address)
+        return AddWrapped(node, words)
+    end
+
+    /*
+        Starts a link and returns a writer inside it, for a link with styled
+        words; End returns to this writer.
+
+        Attribute: Parameter address Where the link goes.
+        Attribute: Returns A writer for the link's words.
+    */
+    action Link(text address) returns DocumentText
+        Link node
+        node:SetAddress(address)
+        return Open(node)
+    end
+
+    /*
+        Ends the line without ending the paragraph.
+
+        Attribute: Returns This writer, to add more.
+    */
+    action LineBreak returns DocumentText
+        LineBreak node
+        target:Add(node)
+        return me
+    end
+
+    /*
+        Adds a picture.
+
+        Attribute: Parameter source The picture's file name or web address.
+        Attribute: Parameter description What the picture shows, for people who can't see it.
+        Attribute: Returns This writer, to add more.
+    */
+    action Image(text source, text description) returns DocumentText
+        Image node
+        node:SetSource(source)
+        node:SetDescription(description)
+        target:Add(node)
+        return me
+    end
+
+    /*
+        Adds a reference to a footnote.
+
+        Attribute: Parameter label The footnote's label.
+        Attribute: Returns This writer, to add more.
+    */
+    action FootnoteReference(text label) returns DocumentText
+        FootnoteReference node
+        node:SetLabel(label)
+        target:Add(node)
+        return me
+    end
+
+    /*
+        Returns the writer outside a style started with Strong(), Link(address)
+        and the like. On a writer that isn't inside a style, returns itself.
+
+        Attribute: Returns The outer writer.
+    */
+    action End returns DocumentText
+        if outer = undefined
+            return me
+        end
+        return outer
+    end
+end

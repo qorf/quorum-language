@@ -1,0 +1,342 @@
+package Libraries.Data.Compression
+
+use Libraries.Containers.Integer32BitArray
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Containers.ByteArray
+use Libraries.Compute.BitwiseOperations
+use Libraries.Data.Formats.ByteArrayBuilder
+
+/*
+    ZipEntryCompressor turns bytes into raw "deflate" data (RFC 1951), the
+    way zip files store most entries. ZipEntryDecompressor turns the data
+    back into the original bytes. It is written entirely in Quorum.
+
+    It writes one block with the fixed codes of RFC 1951, section 3.2.6,
+    and finds repeated runs of bytes (LZ77) with a hash of the next 3
+    bytes, looking back as far as 32768 bytes. This compresses text and
+    markup well; it is simpler than the dynamic codes most zip programs
+    use, so their files are often somewhat smaller.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Compression.ZipEntryCompressor
+    use Libraries.Data.Compression.ZipEntryDecompressor
+
+    ByteArray original
+    original:SetSize(3)
+    original:Set(0, 97)
+    original:Set(1, 98)
+    original:Set(2, 99)
+    ZipEntryCompressor compressor
+    ByteArray compressed = compressor:Compress(original)
+    ZipEntryDecompressor decompressor
+    ByteArray back = decompressor:Decompress(compressed, 0, compressed:GetSize(), 3)
+*/
+class ZipEntryCompressor
+    BinaryConstants binaryConstants
+    BitwiseOperations bits
+    /*
+        The compressed bytes written so far.
+    */
+    ByteArrayBuilder result
+    /*
+        Bits not yet written as a byte, lowest first, and how many there are.
+    */
+    integer bitBuffer = 0
+    integer bitCount = 0
+
+    /*
+        The length and distance codes' bases and extra bits.
+    */
+    DeflateTables tables
+
+    /*
+        The newest position for each hash, and for each position (modulo the
+        window) the position before it with the same hash.
+    */
+    Integer32BitArray head
+    Integer32BitArray previous
+
+    /*
+        Marks a hash or position with no earlier position.
+    */
+    constant integer NONE = -1
+
+    /*
+        RFC 1951, section 3.2.3: each block begins with 1 bit that is 1 for
+        the last block, then 2 bits for its type, 1 for fixed codes. This
+        writes everything as one last block with fixed codes.
+    */
+    constant integer FINAL_BLOCK = 1
+    constant integer FIXED_BLOCK = 1
+    constant integer TYPE_BITS = 2
+
+    /*
+        RFC 1951, section 3.2.5: literal and length symbols 0 to 255 are
+        bytes, 256 ends the block, and 257 to 285 are lengths.
+    */
+    constant integer END_OF_BLOCK = 256
+    constant integer FIRST_LENGTH_SYMBOL = 257
+    /*
+        A repeated run is written as a length and distance only if it is at
+        least 3 bytes long, and is at most 258 bytes long.
+    */
+    constant integer MINIMUM_MATCH = 3
+    constant integer MAXIMUM_MATCH = 258
+    /*
+        A distance reaches back at most 32768 bytes, so positions are
+        remembered modulo 32768: the mask keeps the low 15 bits.
+    */
+    constant integer WINDOW = 32768
+    constant integer WINDOW_MASK = 32767
+
+    /*
+        RFC 1951, section 3.2.6: the fixed literal and length codes. Symbols
+        0 to 143 take 8-bit codes from 48 up; 144 to 255, 9-bit codes from
+        400 up; 256 to 279, 7-bit codes from 0 up; 280 to 287, 8-bit codes
+        from 192 up. Every distance code takes 5 bits.
+    */
+    constant integer FIXED_SECOND_RANGE = 144
+    constant integer FIXED_THIRD_RANGE = 256
+    constant integer FIXED_FOURTH_RANGE = 280
+    constant integer FIXED_FIRST_CODE = 48
+    constant integer FIXED_SECOND_CODE = 400
+    constant integer FIXED_THIRD_CODE = 0
+    constant integer FIXED_FOURTH_CODE = 192
+    constant integer FIXED_FIRST_BITS = 8
+    constant integer FIXED_SECOND_BITS = 9
+    constant integer FIXED_THIRD_BITS = 7
+    constant integer FIXED_FOURTH_BITS = 8
+    constant integer FIXED_DISTANCE_BITS = 5
+
+    /*
+        Runs are found by a hash of their first 3 bytes, kept to 15 bits:
+        the first byte shifted 10 bits, the second 5, and the third, joined
+        by exclusive or. At most 64 earlier positions with the same hash are
+        tried, which keeps long runs of one byte from slowing it down.
+    */
+    constant integer HASH_SIZE = 32768
+    constant integer HASH_MASK = 32767
+    constant integer HASH_FIRST_SHIFT = 10
+    constant integer HASH_SECOND_SHIFT = 5
+    constant integer MAXIMUM_CHAIN = 64
+
+    on create
+        head:SetSize(HASH_SIZE)
+        head:Fill(NONE)
+        previous:SetSize(WINDOW)
+        previous:Fill(NONE)
+    end
+
+    /*
+        Compresses every byte of a ByteArray into raw deflate data, with no
+        zlib header, as a zip entry stores it.
+
+        Attribute: Parameter data The bytes to compress.
+        Attribute: Returns The compressed bytes.
+    */
+    action Compress(ByteArray data) returns ByteArray
+        result:Empty()
+        bitBuffer = 0
+        bitCount = 0
+        head:Fill(NONE)
+
+        WriteBits(FINAL_BLOCK, 1)
+        WriteBits(FIXED_BLOCK, TYPE_BITS)
+
+        integer size = data:GetSize()
+        integer position = 0
+        repeat while position < size
+            integer bestLength = 0
+            integer bestDistance = 0
+            if position + MINIMUM_MATCH <= size
+                integer hash = Hash(data, position)
+                integer candidate = head:Get(hash)
+                integer tries = 0
+                boolean searching = candidate not= NONE
+                repeat while searching
+                    if position - candidate > WINDOW or tries >= MAXIMUM_CHAIN
+                        searching = false
+                    else
+                        integer length = MatchLength(data, candidate, position, size)
+                        if length > bestLength
+                            bestLength = length
+                            bestDistance = position - candidate
+                        end
+                        integer next = previous:Get(bits:And(candidate, WINDOW_MASK))
+                        if bestLength >= MAXIMUM_MATCH or next = NONE or next >= candidate
+                            searching = false
+                        else
+                            candidate = next
+                            tries = tries + 1
+                        end
+                    end
+                end
+                Insert(hash, position)
+            end
+
+            if bestLength >= MINIMUM_MATCH
+                WriteLength(bestLength)
+                WriteDistance(bestDistance)
+                integer k = position + 1
+                repeat while k < position + bestLength
+                    if k + MINIMUM_MATCH <= size
+                        Insert(Hash(data, k), k)
+                    end
+                    k = k + 1
+                end
+                position = position + bestLength
+            else
+                WriteLiteral(bits:And(data:Get(position), binaryConstants:BYTE_MASK))
+                position = position + 1
+            end
+        end
+
+        WriteLiteral(END_OF_BLOCK)
+        if bitCount > 0
+            result:Add(bits:And(bitBuffer, binaryConstants:BYTE_MASK))
+        end
+        bitBuffer = 0
+        bitCount = 0
+        return result:ToByteArray()
+    end
+
+    /*
+        Returns a hash of the 3 bytes starting at a place: a number from 0
+        to 32767 that runs starting with the same 3 bytes share, so earlier
+        places to try can be found quickly.
+
+        Attribute: Parameter data The bytes being compressed.
+        Attribute: Parameter at Where the 3 bytes begin.
+        Attribute: Returns The hash.
+    */
+    private action Hash(ByteArray data, integer at) returns integer
+        integer first = bits:ShiftLeft(bits:And(data:Get(at), binaryConstants:BYTE_MASK), HASH_FIRST_SHIFT)
+        integer second = bits:ShiftLeft(bits:And(data:Get(at + 1), binaryConstants:BYTE_MASK), HASH_SECOND_SHIFT)
+        integer third = bits:And(data:Get(at + 2), binaryConstants:BYTE_MASK)
+        return bits:And(bits:ExclusiveOr(bits:ExclusiveOr(first, second), third), HASH_MASK)
+    end
+
+    /*
+        Remembers a place under its hash. The place that held the hash
+        before is kept in the previous chain, so every earlier place with
+        the same hash can be tried in turn.
+
+        Attribute: Parameter hash The hash of the 3 bytes at the place.
+        Attribute: Parameter position The place in the data.
+    */
+    private action Insert(integer hash, integer position)
+        previous:Set(bits:And(position, WINDOW_MASK), head:Get(hash))
+        head:Set(hash, position)
+    end
+
+    /*
+        Counts how many bytes match between an earlier place and the current
+        place, up to 258 bytes or the end of the data.
+
+        Attribute: Parameter data The bytes being compressed.
+        Attribute: Parameter earlier The earlier place.
+        Attribute: Parameter position The current place.
+        Attribute: Parameter size How many bytes of data there are.
+        Attribute: Returns How many bytes match.
+    */
+    private action MatchLength(ByteArray data, integer earlier, integer position, integer size) returns integer
+        integer limit = size - position
+        if limit > MAXIMUM_MATCH
+            limit = MAXIMUM_MATCH
+        end
+        integer length = 0
+        boolean matching = true
+        repeat while matching and length < limit
+            if data:Get(earlier + length) = data:Get(position + length)
+                length = length + 1
+            else
+                matching = false
+            end
+        end
+        return length
+    end
+
+    /*
+        Writes a literal or length symbol with its fixed code. Symbols 0 to
+        255 are bytes, 256 ends the block, and 257 to 285 are lengths.
+
+        Attribute: Parameter symbol The symbol, from 0 to 287.
+    */
+    private action WriteLiteral(integer symbol)
+        if symbol < FIXED_SECOND_RANGE
+            WriteCode(FIXED_FIRST_CODE + symbol, FIXED_FIRST_BITS)
+        elseif symbol < FIXED_THIRD_RANGE
+            WriteCode(FIXED_SECOND_CODE + symbol - FIXED_SECOND_RANGE, FIXED_SECOND_BITS)
+        elseif symbol < FIXED_FOURTH_RANGE
+            WriteCode(FIXED_THIRD_CODE + symbol - FIXED_THIRD_RANGE, FIXED_THIRD_BITS)
+        else
+            WriteCode(FIXED_FOURTH_CODE + symbol - FIXED_FOURTH_RANGE, FIXED_FOURTH_BITS)
+        end
+    end
+
+    /*
+        Writes the length of a repeated run: its length symbol, then the
+        extra bits that tell the length apart from the others with the same
+        symbol.
+
+        Attribute: Parameter length The length, from 3 to 258.
+    */
+    private action WriteLength(integer length)
+        integer index = tables:FindLengthCode(length)
+        WriteLiteral(FIRST_LENGTH_SYMBOL + index)
+        WriteBits(length - tables:GetLengthBase(index), tables:GetLengthExtraBits(index))
+    end
+
+    /*
+        Writes how far back a repeated run begins: its 5-bit distance code,
+        then the extra bits that tell the distance apart from the others
+        with the same code.
+
+        Attribute: Parameter distance The distance, from 1 to 32768.
+    */
+    private action WriteDistance(integer distance)
+        integer index = tables:FindDistanceCode(distance)
+        WriteCode(index, FIXED_DISTANCE_BITS)
+        WriteBits(distance - tables:GetDistanceBase(index), tables:GetDistanceExtraBits(index))
+    end
+
+    /*
+        Writes a Huffman code: a pattern of bits that stands for a symbol.
+        Huffman codes are packed starting with their most significant bit,
+        so the code's bits are reversed before they are written.
+
+        Attribute: Parameter code The code.
+        Attribute: Parameter count How many bits the code takes.
+    */
+    private action WriteCode(integer code, integer count)
+        integer reversed = 0
+        integer i = 0
+        repeat while i < count
+            reversed = bits:Or(bits:ShiftLeft(reversed, 1), bits:And(bits:ShiftRightPositive(code, i), 1))
+            i = i + 1
+        end
+        WriteBits(reversed, count)
+    end
+
+    /*
+        Writes the low bits of a value. Values other than Huffman codes are
+        packed starting with their least significant bit. Each full byte is
+        added to the result, and the bits left over wait for the next value.
+
+        Attribute: Parameter value The value to write.
+        Attribute: Parameter count How many of the value's bits to write.
+    */
+    private action WriteBits(integer value, integer count)
+        if count = 0
+            return now
+        end
+        bitBuffer = bits:Or(bitBuffer, bits:ShiftLeft(value, bitCount))
+        bitCount = bitCount + count
+        repeat while bitCount >= binaryConstants:BITS_PER_BYTE
+            result:Add(bits:And(bitBuffer, binaryConstants:BYTE_MASK))
+            bitBuffer = bits:ShiftRightPositive(bitBuffer, binaryConstants:BITS_PER_BYTE)
+            bitCount = bitCount - binaryConstants:BITS_PER_BYTE
+        end
+    end
+end

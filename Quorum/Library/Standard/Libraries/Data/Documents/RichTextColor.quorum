@@ -1,0 +1,337 @@
+package Libraries.Data.Documents
+
+use Libraries.Game.Graphics.Color
+
+/*
+    RichTextColor reads and writes the colors a document stores as text,
+    such as the color of a StyledSpan. Documents store colors as six hex
+    digits, RRGGBB, with or without a # in front, so every reader and
+    writer understands them the same way.
+
+    Attribute: Example
+    use Libraries.Data.Documents.RichTextColor
+
+    RichTextColor color
+    if color:Parse("#1A73E8")
+        output color:GetRed()
+        output color:ToWebText()
+    end
+*/
+class RichTextColor
+    /*
+        The sixteen hex digits, in order, so a digit's position is its value.
+    */
+    constant text HEX_DIGITS = "0123456789ABCDEF"
+    /*
+        Hex counts in sixteens: the first of a channel's two digits is worth
+        16 times the second.
+    */
+    constant integer HEX_BASE = 16
+    /*
+        RRGGBB: two hex digits for each of red, green and blue.
+    */
+    constant integer HEX_COLOR_SIZE = 6
+    /*
+        Two hex digits hold 16 * 16 = 256 values, 0 to 255, so 255 is a
+        channel at full strength. It is also the largest value one byte
+        holds, which is why most image and document formats use it.
+    */
+    constant integer MAXIMUM_CHANNEL = 255
+    /*
+        Added before cutting a number down to an integer, so 127.6 becomes
+        128, the nearest channel, instead of 127.
+    */
+    constant number ROUNDING = 0.5
+
+    integer red = 0
+    integer green = 0
+    integer blue = 0
+
+    /*
+        Reads a color written as RRGGBB or #RRGGBB, in either case.
+
+        Attribute: Parameter value The color's text.
+        Attribute: Returns True if it was a color; false leaves black.
+    */
+    action Parse(text value) returns boolean
+        red = 0
+        green = 0
+        blue = 0
+        text digits = value
+        if digits:StartsWith("#")
+            digits = digits:GetSubtext(1)
+        end
+        if digits:GetSize() not= HEX_COLOR_SIZE
+            return false
+        end
+        digits = digits:ToUpperCase()
+        integer i = 0
+        repeat while i < HEX_COLOR_SIZE
+            if HEX_DIGITS:IndexOf(digits:GetCharacter(i)) < 0
+                return false
+            end
+            i = i + 1
+        end
+        red = Channel(digits, 0)
+        green = Channel(digits, 2)
+        blue = Channel(digits, 4)
+        return true
+    end
+
+    /*
+        Returns whether a text is a color Parse can read.
+
+        Attribute: Parameter value The color's text.
+        Attribute: Returns Whether it is a color.
+    */
+    action IsColor(text value) returns boolean
+        RichTextColor color
+        return color:Parse(value)
+    end
+
+    /*
+        Sets the color from its parts, each from 0 to 255. Parts outside
+        that range are moved to its nearest end.
+
+        Attribute: Parameter newRed The red part.
+        Attribute: Parameter newGreen The green part.
+        Attribute: Parameter newBlue The blue part.
+    */
+    action SetColor(integer newRed, integer newGreen, integer newBlue)
+        red = Clamp(newRed)
+        green = Clamp(newGreen)
+        blue = Clamp(newBlue)
+    end
+
+    /*
+        Sets the color from parts from 0 to 1, as graphics colors give them.
+
+        Attribute: Parameter redFraction The red part.
+        Attribute: Parameter greenFraction The green part.
+        Attribute: Parameter blueFraction The blue part.
+    */
+    action SetColorFromFractions(number redFraction, number greenFraction, number blueFraction)
+        SetColor(ToChannel(redFraction), ToChannel(greenFraction), ToChannel(blueFraction))
+    end
+
+    /*
+        Returns a color part of the way from this color to another: 0 gives
+        this color and 1 the other.
+
+        Attribute: Parameter other The color to move toward.
+        Attribute: Parameter amount How far to move, from 0 to 1.
+        Attribute: Returns The new color.
+    */
+    action Mix(RichTextColor other, number amount) returns RichTextColor
+        RichTextColor mixed
+        mixed:SetColor(MixChannel(red, other:GetRed(), amount), MixChannel(green, other:GetGreen(), amount), MixChannel(blue, other:GetBlue(), amount))
+        return mixed
+    end
+
+    /*
+        Returns how light the color looks, from 0 for black to 1 for white,
+        as WCAG defines relative luminance.
+
+        Attribute: Returns The relative luminance.
+    */
+    action GetRelativeLuminance returns number
+        Color color = ToGraphicsColor()
+        return color:CalculateLuminance()
+    end
+
+    /*
+        Returns the contrast ratio between this color and another, from 1
+        (the same) to 21 (black and white), as WCAG defines it. Text needs
+        at least 4.5 for level AA, or 3 if it is large.
+
+        Attribute: Parameter other The other color.
+        Attribute: Returns The contrast ratio.
+    */
+    action GetContrastRatio(RichTextColor other) returns number
+        Color mine = ToGraphicsColor()
+        return mine:CalculateContrast(other:ToGraphicsColor())
+    end
+
+    /*
+        Returns this color as the standard library's Color, which games and
+        drawing use, fully opaque. Color does the luminance and contrast
+        math, so this class doesn't repeat it.
+
+        Attribute: Returns The color as a Color.
+        Attribute: Example
+        use Libraries.Data.Documents.RichTextColor
+        use Libraries.Game.Graphics.Color
+
+        RichTextColor color
+        if color:Parse("#1A73E8")
+            Color drawing = color:ToGraphicsColor()
+            output drawing:CalculateLuminance()
+        end
+    */
+    action ToGraphicsColor returns Color
+        Color color
+        color:SetColor(GetRedFraction(), GetGreenFraction(), GetBlueFraction(), 1)
+        return color
+    end
+
+    /*
+        Returns the red part of the color, from 0 to 255.
+
+        Attribute: Returns The red part.
+        Attribute: Example
+        use Libraries.Data.Documents.RichTextColor
+
+        RichTextColor color
+        if color:Parse("1A73E8")
+            output color:GetRed()
+        end
+    */
+    action GetRed returns integer
+        return red
+    end
+
+    /*
+        Returns the green part of the color, from 0 to 255.
+
+        Attribute: Returns The green part.
+        Attribute: Example
+        use Libraries.Data.Documents.RichTextColor
+
+        RichTextColor color
+        if color:Parse("1A73E8")
+            output color:GetGreen()
+        end
+    */
+    action GetGreen returns integer
+        return green
+    end
+
+    /*
+        Returns the blue part of the color, from 0 to 255.
+
+        Attribute: Returns The blue part.
+        Attribute: Example
+        use Libraries.Data.Documents.RichTextColor
+
+        RichTextColor color
+        if color:Parse("1A73E8")
+            output color:GetBlue()
+        end
+    */
+    action GetBlue returns integer
+        return blue
+    end
+
+    /*
+        Returns the red part from 0 to 1, as graphics and PDF colors use.
+
+        Attribute: Returns The red part.
+    */
+    action GetRedFraction returns number
+        return red / (MAXIMUM_CHANNEL * 1.0)
+    end
+
+    /*
+        Returns the green part from 0 to 1, as graphics and PDF colors use.
+
+        Attribute: Returns The green part.
+    */
+    action GetGreenFraction returns number
+        return green / (MAXIMUM_CHANNEL * 1.0)
+    end
+
+    /*
+        Returns the blue part from 0 to 1, as graphics and PDF colors use.
+
+        Attribute: Returns The blue part.
+    */
+    action GetBlueFraction returns number
+        return blue / (MAXIMUM_CHANNEL * 1.0)
+    end
+
+    /*
+        Returns the color as six uppercase hex digits, RRGGBB, as Word
+        files store colors.
+
+        Attribute: Returns The digits.
+    */
+    action ToHexText returns text
+        return Hex(red) + Hex(green) + Hex(blue)
+    end
+
+    /*
+        Returns the color as web pages write it, #RRGGBB.
+
+        Attribute: Returns The color.
+    */
+    action ToWebText returns text
+        return "#" + ToHexText()
+    end
+
+    /*
+        Keeps a channel from 0 to 255: lower values become 0 and higher ones
+        255.
+
+        Attribute: Parameter channel The channel's value.
+        Attribute: Returns The value, kept in range.
+    */
+    private action Clamp(integer channel) returns integer
+        if channel < 0
+            return 0
+        elseif channel > MAXIMUM_CHANNEL
+            return MAXIMUM_CHANNEL
+        end
+        return channel
+    end
+
+    /*
+        Turns a fraction from 0 to 1 into a channel from 0 to 255, rounded
+        to the nearest whole number.
+
+        Attribute: Parameter fraction The fraction.
+        Attribute: Returns The channel's value.
+    */
+    private action ToChannel(number fraction) returns integer
+        return cast(integer, fraction * MAXIMUM_CHANNEL + ROUNDING)
+    end
+
+    /*
+        Returns a channel part of the way from one value to another, rounded
+        to the nearest whole number.
+
+        Attribute: Parameter from The value at 0.
+        Attribute: Parameter to The value at 1.
+        Attribute: Parameter amount How far to go, from 0 to 1.
+        Attribute: Returns The mixed value.
+    */
+    private action MixChannel(integer from, integer to, number amount) returns integer
+        return cast(integer, from + (to - from) * amount + ROUNDING)
+    end
+
+    /*
+        Reads two hexadecimal digits as a channel. Hexadecimal digits count
+        in sixteens, using 0 to 9 and then A to F for 10 to 15. The digits
+        must already be upper case.
+
+        Attribute: Parameter digits The color's digits.
+        Attribute: Parameter start Where the two digits begin.
+        Attribute: Returns The channel, from 0 to 255.
+    */
+    private action Channel(text digits, integer start) returns integer
+        integer high = HEX_DIGITS:IndexOf(digits:GetCharacter(start))
+        integer low = HEX_DIGITS:IndexOf(digits:GetCharacter(start + 1))
+        return high * HEX_BASE + low
+    end
+
+    /*
+        Writes a channel as two upper case hexadecimal digits.
+
+        Attribute: Parameter channel The channel, from 0 to 255.
+        Attribute: Returns The two digits.
+    */
+    private action Hex(integer channel) returns text
+        integer high = channel / HEX_BASE
+        integer low = channel mod HEX_BASE
+        return HEX_DIGITS:GetCharacter(high) + HEX_DIGITS:GetCharacter(low)
+    end
+end

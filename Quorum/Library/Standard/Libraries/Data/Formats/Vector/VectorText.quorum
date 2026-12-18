@@ -1,0 +1,443 @@
+package Libraries.Data.Formats.Vector
+
+/*
+    VectorText is a line of text in a VectorDrawing: where its baseline
+    starts, its size, whether it is bold, the angle it is turned, and how
+    it lines up with its point (ANCHOR_START, ANCHOR_MIDDLE or ANCHOR_END).
+    Hidden text isn't seen but is read: words for screen readers, such as
+    a chart's description of a bar, placed where the bar is.
+    Coordinates are the drawing's: x to the right and y down from the top
+    left corner, and a positive angle turns clockwise, as in SVG.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Vector.VectorText
+
+    VectorText label
+    label:SetValue("Month")
+    label:SetPosition(360, 530)
+    label:SetSize(16)
+    label:SetFill(0, 0, 0)
+*/
+class VectorText is VectorItem
+    /*
+        Where the text sits against its position (see SetAnchor): its start,
+        middle or end is at the position, as SVG's text-anchor start,
+        middle and end place it.
+    */
+    public constant integer ANCHOR_START = 0
+    public constant integer ANCHOR_MIDDLE = 1
+    public constant integer ANCHOR_END = 2
+
+    text value = ""
+    number x = 0
+    number y = 0
+    /*
+        The size text has until SetSize changes it, in the drawing's
+        units.
+    */
+    constant number DEFAULT_SIZE = 12
+    number size = DEFAULT_SIZE
+    boolean bold = false
+    number angle = 0
+    integer anchor = ANCHOR_START
+    boolean hidden = false
+    number fitWidth = 0
+    number fitHeight = 0
+    VectorText matched = undefined
+    number outlineRed = 0
+    number outlineGreen = 0
+    number outlineBlue = 0
+    number outlineWidth = 0
+
+    on create
+        SetFill(0, 0, 0)
+    end
+
+    /*
+        Tells a painter about this text by calling its PaintText action.
+
+        Attribute: Parameter painter The painter.
+    */
+    action Paint(VectorPainter painter)
+        painter:PaintText(me)
+    end
+
+    /*
+        Tells a painter about this text's outline by calling its
+        PaintTextOutline action.
+
+        Attribute: Parameter painter The painter.
+    */
+    action PaintOutline(VectorPainter painter)
+        painter:PaintTextOutline(me)
+    end
+
+    /*
+        Returns true if the text has an outline (see SetOutline) and isn't
+        hidden, as hidden text and its outline aren't drawn.
+
+        Attribute: Returns Whether the text's outline is drawn.
+    */
+    action HasVisibleOutline returns boolean
+        return HasOutline() and not hidden
+    end
+
+    /*
+        Returns the words the text shows.
+
+        Attribute: Returns The words.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText label
+        label:SetValue("Month")
+        output label:GetValue()
+    */
+    action GetValue returns text
+        return value
+    end
+
+    /*
+        Sets the words the text shows.
+
+        Attribute: Parameter newValue The words.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText label
+        label:SetValue("Month")
+    */
+    action SetValue(text newValue)
+        value = newValue
+    end
+
+    /*
+        Sets where the baseline starts, before the anchor is applied.
+
+        Attribute: Parameter newX The X.
+        Attribute: Parameter newY The Y, down from the top.
+    */
+    action SetPosition(number newX, number newY)
+        x = newX
+        y = newY
+    end
+
+    /*
+        Returns the X where the baseline starts, before the anchor is applied.
+
+        Attribute: Returns The X.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText label
+        label:SetPosition(360, 530)
+        output label:GetX()
+    */
+    action GetX returns number
+        return x
+    end
+
+    /*
+        Returns the Y of the baseline, down from the top.
+
+        Attribute: Returns The Y.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText label
+        label:SetPosition(360, 530)
+        output label:GetY()
+    */
+    action GetY returns number
+        return y
+    end
+
+    /*
+        Returns the font size. It is 12 until SetSize changes it.
+
+        Attribute: Returns The size, in the drawing's units.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText label
+        output label:GetSize()
+    */
+    action GetSize returns number
+        return size
+    end
+
+    /*
+        Sets the font size.
+
+        Attribute: Parameter newSize The size, in the drawing's units.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText label
+        label:SetValue("Month")
+        label:SetSize(16)
+    */
+    action SetSize(number newSize)
+        size = newSize
+    end
+
+    /*
+        Returns true if the text is bold.
+
+        Attribute: Returns Whether it is bold.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText label
+        label:SetBold(true)
+        output label:IsBold()
+    */
+    action IsBold returns boolean
+        return bold
+    end
+
+    /*
+        Sets whether the text is bold.
+
+        Attribute: Parameter newBold True for bold.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText title
+        title:SetValue("Rainfall by Month")
+        title:SetBold(true)
+    */
+    action SetBold(boolean newBold)
+        bold = newBold
+    end
+
+    /*
+        Returns the angle the text is turned, in degrees, clockwise.
+
+        Attribute: Returns The angle.
+    */
+    action GetAngle returns number
+        return angle
+    end
+
+    /*
+        Sets the angle the text is turned, in degrees, clockwise.
+
+        Attribute: Parameter degrees The angle in degrees.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText axisTitle
+        axisTitle:SetValue("Inches")
+        axisTitle:SetAngle(-90)
+    */
+    action SetAngle(number degrees)
+        angle = degrees
+    end
+
+    /*
+        Returns true if the text is hidden: read, but not seen.
+
+        Attribute: Returns Whether it is hidden.
+    */
+    action IsHidden returns boolean
+        return hidden
+    end
+
+    /*
+        Sets whether the text is hidden: read by screen readers, but not seen.
+
+        Attribute: Parameter value True to hide the text.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText description
+        description:SetValue("March, 3 inches")
+        description:SetHidden(true)
+    */
+    action SetHidden(boolean value)
+        hidden = value
+    end
+
+    /*
+        Gives the text an outline: a band of a color around each letter,
+        drawn under the letters, as wide as the width on every side. A chart
+        gives a label over a pattern one in the color under it, so the
+        pattern's marks stay clear of the letters. The outline is only seen;
+        it isn't read.
+
+        Attribute: Parameter red The red part, from 0 to 1.
+        Attribute: Parameter green The green part, from 0 to 1.
+        Attribute: Parameter blue The blue part, from 0 to 1.
+        Attribute: Parameter width How far the outline reaches past the letters, in the drawing's units, or 0 for none.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText label
+        label:SetValue("Apples")
+        label:SetOutline(0.2, 0.4, 0.8, 10)
+    */
+    action SetOutline(number red, number green, number blue, number width)
+        outlineRed = red
+        outlineGreen = green
+        outlineBlue = blue
+        outlineWidth = width
+    end
+
+    /*
+        Returns true if the text has an outline (see SetOutline).
+
+        Attribute: Returns Whether the outline's width is more than 0.
+    */
+    action HasOutline returns boolean
+        return outlineWidth > 0
+    end
+
+    /*
+        Returns the red part of the outline's color.
+
+        Attribute: Returns The red part, from 0 to 1.
+    */
+    action GetOutlineRed returns number
+        return outlineRed
+    end
+
+    /*
+        Returns the green part of the outline's color.
+
+        Attribute: Returns The green part, from 0 to 1.
+    */
+    action GetOutlineGreen returns number
+        return outlineGreen
+    end
+
+    /*
+        Returns the blue part of the outline's color.
+
+        Attribute: Returns The blue part, from 0 to 1.
+    */
+    action GetOutlineBlue returns number
+        return outlineBlue
+    end
+
+    /*
+        Returns how far the outline reaches past the letters.
+
+        Attribute: Returns The width in the drawing's units, or 0 for none.
+    */
+    action GetOutlineWidth returns number
+        return outlineWidth
+    end
+
+    /*
+        Fits the text to a box from its baseline start: its size makes its
+        ascent and descent fill the height, and it is stretched or squeezed
+        to fill the width. Hidden text is fitted to the part it describes,
+        as scanned pages fit recognized words to where they were found, so
+        a screen reader outlines the right part while reading it.
+
+        Attribute: Parameter width The length along the text's direction, or 0 to keep its own.
+        Attribute: Parameter height The height across it, or 0 to keep its size.
+    */
+    action SetFit(number width, number height)
+        fitWidth = width
+        fitHeight = height
+    end
+
+    /*
+        Returns true if the text is stretched or squeezed to a length.
+
+        Attribute: Returns Whether its length is fitted.
+    */
+    action IsWidthFitted returns boolean
+        return fitWidth > 0
+    end
+
+    /*
+        Returns true if the text's size is set by a height.
+
+        Attribute: Returns Whether its height is fitted.
+    */
+    action IsHeightFitted returns boolean
+        return fitHeight > 0
+    end
+
+    /*
+        Returns the length the text is fitted to, as given to SetFit.
+
+        Attribute: Returns The length, or 0 if it keeps its own.
+    */
+    action GetFitWidth returns number
+        return fitWidth
+    end
+
+    /*
+        Returns the height the text is fitted to, as given to SetFit.
+
+        Attribute: Returns The height, or 0 if it keeps its size.
+    */
+    action GetFitHeight returns number
+        return fitHeight
+    end
+
+    /*
+        Returns how the text lines up with its position: ANCHOR_START,
+        ANCHOR_MIDDLE or ANCHOR_END.
+
+        Attribute: Returns The anchor.
+    */
+    action GetAnchor returns integer
+        return anchor
+    end
+
+    /*
+        Sets how the text lines up with its position: ANCHOR_START (the
+        default), ANCHOR_MIDDLE or ANCHOR_END.
+
+        Attribute: Parameter newAnchor The anchor.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorText
+
+        VectorText label
+        label:SetValue("Month")
+        label:SetPosition(360, 530)
+        label:SetAnchor(label:ANCHOR_MIDDLE)
+    */
+    action SetAnchor(integer newAnchor)
+        anchor = newAnchor
+    end
+
+    /*
+        Makes this text cover exactly the space another text is drawn in:
+        its size, boldness and anchor, squeezed or stretched to its length.
+        This is for hidden words read in place of a drawn label, such as a
+        sentence about an axis over the axis's title. The position and angle
+        are still this text's own. A matched text isn't fitted (SetFit).
+
+        Attribute: Parameter other The drawn text, or undefined for none.
+    */
+    action SetMatch(VectorText other)
+        matched = other
+    end
+
+    /*
+        Returns the drawn text this text covers, as given to SetMatch.
+
+        Attribute: Returns The drawn text, or undefined for none.
+    */
+    action GetMatch returns VectorText
+        return matched
+    end
+end

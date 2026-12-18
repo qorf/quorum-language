@@ -1,0 +1,1427 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Data.Formats.IntegerArrayBuilder
+use Libraries.Containers.Array
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.Images.PortableNetworkGraphicsRowFilter
+use Libraries.Data.Formats.CharacterTests
+use Libraries.Containers.ByteArray
+use Libraries.Containers.HashTable
+use Libraries.System.File
+use Libraries.System.BinaryFileReader
+use Libraries.Data.Formats.ByteArrayBuilder
+use Libraries.Data.Compression.ZipEntryDecompressor
+
+/*
+    PortableDocumentReader reads a PDF file's objects without changing
+    them. It finds the cross-reference data at the end of the file (tables,
+    streams, or both, following each /Prev to older updates), and then reads
+    any numbered object when asked, including objects packed inside object
+    streams. If the cross-reference data is missing or wrong, it rebuilds it
+    by scanning the whole file for objects.
+
+    Reading never changes the bytes. PortableDocumentIncrementalWriter adds
+    changes to the end of the file, so everything else stays byte for byte
+    the same.
+
+    Encrypted files are decrypted as their objects are read, with
+    PortableDocumentDecrypter, if they use the standard security handler
+    and the password opens them: the empty password, which most encrypted
+    files have, or one given with SetPassword. Otherwise Read returns false
+    and GetProblem says why.
+
+    Ported from Apache PDFBox: org.apache.pdfbox.pdfparser.XrefParser,
+    XrefTrailerResolver, PDFXrefStreamParser, PDFObjectStreamParser,
+    BruteForceParser and the object loading in COSParser. Changed:
+    translated to Quorum, cut down to what reading objects needs, with only
+    the Flate and ASCIIHex filters. Decryption is not ported; it is written
+    from ISO 32000-1 and ISO 32000-2. The ported parts
+    are licensed under the Apache License, Version 2.0; see
+    ThirdParty/PDFBox/LICENSE.txt and NOTICE.txt.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentValue
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentReader reader
+    if reader:Read(file)
+        PortableDocumentValue catalog = reader:GetCatalog()
+        output catalog:GetName("Type")
+    else
+        output reader:GetProblem()
+    end
+*/
+class PortableDocumentReader
+    RichTextConstants characterCodes
+    BinaryConstants binaryConstants
+    CharacterTests characters
+    PortableDocumentConstants pdf
+    ByteArray source = undefined
+    PortableDocumentParser parser
+    text problem = ""
+    PortableDocumentValue trailer = undefined
+    integer startCrossReference = -1
+    boolean crossReferenceStream = false
+    boolean hybrid = false
+    boolean repaired = false
+    /*
+        The password to decrypt with, and the decrypter once Read has
+        worked out the file's key; undefined if the file isn't encrypted.
+        The encryption dictionary's own object, if it has a number, is
+        never decrypted (ISO 32000-1, 7.6.1).
+    */
+    text password = ""
+    PortableDocumentDecrypter decrypter = undefined
+    integer encryptionNumber = -1
+
+    /*
+        For each object number: its entry type, and two fields. Type 1 is
+        (offset, generation); type 2 is (object stream number, index).
+    */
+    IntegerArrayBuilder entryTypes
+    IntegerArrayBuilder entryFirst
+    IntegerArrayBuilder entrySecond
+    /*
+        For each object number: whether a section has given its entry yet.
+        Sections are read newest first, and the newest entry wins, even a
+        free one (ISO 32000-1, 7.5.6), so a decided entry is never replaced.
+    */
+    Array<boolean> entryDecided
+    /*
+        The object numbers a cross-reference table marks free. They are
+        recorded after the table's /XRefStm stream, if it has one, because
+        a hybrid file's table can mark free the objects its stream places in
+        object streams (ISO 32000-1, 7.5.8.4).
+    */
+    IntegerArrayBuilder tableFreeNumbers
+    IntegerArrayBuilder tableFreeNext
+    IntegerArrayBuilder tableFreeGenerations
+    HashTable<integer, PortableDocumentValue> loaded
+    HashTable<integer, ByteArray> objectStreamBytes
+    HashTable<integer, integer> loading
+
+    /*
+        How far from the end startxref is looked for first, as in PDFBox.
+    */
+    constant integer END_SEARCH_RANGE = 2048
+    /*
+        How many bytes at the start may come before %PDF-. ISO 32000-1
+        puts the header first, but readers accept junk before it. Adobe's
+        PDF Reference, sixth edition (PDF 1.7), Appendix H, notes for
+        section 3.4.1, says Acrobat needs the header only somewhere in the
+        first 1024 bytes.
+    */
+    constant integer HEADER_SEARCH_RANGE = 1024
+    /*
+        The largest object number a PDF file may use, from the
+        implementation limits in ISO 32000-1, Annex C, Table C.1. A larger
+        one means the file is damaged.
+    */
+    constant integer MAXIMUM_OBJECT_NUMBER = 8388607
+    /*
+        How many bytes the zlib header takes before the deflate data: a
+        compression method byte and a flags byte (RFC 1950, 2.2).
+    */
+    constant integer ZLIB_HEADER_SIZE = 2
+    /*
+        PNG predictors in /DecodeParms start at this /Predictor value
+        (ISO 32000-1, 7.4.4.4, Table 9: 10 to 15 are the PNG predictors).
+    */
+    constant integer FIRST_PNG_PREDICTOR = 10
+    /*
+        The /Predictor value meaning no prediction, the default
+        (ISO 32000-1, 7.4.4.4, Table 9).
+    */
+    constant integer NO_PREDICTION = 1
+    /*
+        How many references in a row Resolve follows before giving up. A
+        reference that leads to another reference is legal, but a damaged
+        file can make them loop; this reader's own limit stops that.
+    */
+    constant integer MAXIMUM_REFERENCE_CHAIN = 32
+
+    /*
+        The stream key giving the length of the stream's data after all
+        filters are undone, a hint added in PDF 1.5 (ISO 32000-1, 7.3.8.2,
+        Table 5). It belongs to a cross-reference stream's own dictionary,
+        so it is not copied into the trailer.
+    */
+    constant text KEY_DECODED_LENGTH = "DL"
+
+    /*
+        The filter that compresses data with zlib and deflate, the
+        compression of almost every PDF stream (ISO 32000-1, 7.4.4).
+    */
+    constant text NAME_FLATE_DECODE = "FlateDecode"
+
+    /*
+        The short name for FlateDecode, which inline images use and some
+        writers also put on ordinary streams (ISO 32000-1, 8.9.7, Table 94).
+    */
+    constant text NAME_FLATE_DECODE_SHORT = "Fl"
+
+    /*
+        The short name for ASCIIHexDecode, which inline images use and some
+        writers also put on ordinary streams (ISO 32000-1, 8.9.7, Table 94).
+    */
+    constant text NAME_ASCII_HEX_DECODE_SHORT = "AHx"
+
+    /*
+        The FlateDecode parameter choosing a predictor: 1 for none, 2 for
+        the TIFF predictor, 10 and above for the PNG row filters
+        (ISO 32000-1, 7.4.4.4, Tables 8 and 9).
+    */
+    constant text KEY_PREDICTOR = "Predictor"
+
+    /*
+        The FlateDecode parameter giving the number of samples in each row
+        that a predictor works on; the default is 1 (ISO 32000-1, 7.4.4.4,
+        Table 8).
+    */
+    constant text KEY_COLUMNS = "Columns"
+
+    /*
+        The FlateDecode parameter giving the number of color components in
+        each sample that a predictor works on; the default is 1
+        (ISO 32000-1, 7.4.4.4, Table 8).
+    */
+    constant text KEY_COLORS = "Colors"
+
+    /*
+        The type of an object stream, a stream holding many numbered objects
+        packed together, added in PDF 1.5 (ISO 32000-1, 7.5.7, Table 16).
+    */
+    constant text NAME_OBJECT_STREAM = "ObjStm"
+
+    /*
+        An object stream's count of the objects packed inside it
+        (ISO 32000-1, 7.5.7, Table 16). The same letter N means the number
+        of color components in an ICC profile stream, so it has its own
+        constant here.
+    */
+    constant text KEY_OBJECT_COUNT = "N"
+
+    /*
+        In an object stream, the byte offset of the first object's data,
+        counted from the start of the decoded stream; the pairs of object
+        numbers and offsets come before it (ISO 32000-1, 7.5.7, Table 16).
+    */
+    constant text KEY_FIRST_OFFSET = "First"
+
+    /*
+        Reads a PDF file.
+
+        Attribute: Parameter file The file.
+        Attribute: Returns Whether it could be read; if not, GetProblem says why.
+    */
+    action Read(File file) returns boolean
+        if not file:Exists()
+            problem = "The file " + file:GetPath() + " does not exist."
+            return false
+        end
+        BinaryFileReader fileReader
+        ByteArray content = undefined
+        check
+            fileReader:OpenForRead(file)
+            content = fileReader:ReadBytes()
+        detect failure
+            problem = "The file " + file:GetPath() + " could not be read: " + failure:GetErrorMessage()
+            return false
+        end
+        return Read(content)
+    end
+
+    /*
+        Reads a PDF file's bytes. The bytes are kept, not copied, and must
+        not change while the reader is used.
+
+        Attribute: Parameter bytes The file's bytes.
+        Attribute: Returns Whether they could be read; if not, GetProblem says why.
+    */
+    action Read(ByteArray bytes) returns boolean
+        source = bytes
+        parser:SetSource(bytes)
+        parser:SetLengthReader(me)
+        problem = ""
+        trailer = undefined
+        startCrossReference = -1
+        crossReferenceStream = false
+        hybrid = false
+        repaired = false
+        entryTypes:Empty()
+        entryFirst:Empty()
+        entrySecond:Empty()
+        entryDecided:Empty()
+        loaded:Empty()
+        objectStreamBytes:Empty()
+        loading:Empty()
+        decrypter = undefined
+        encryptionNumber = -1
+
+        if not parser:IsAtPlace(FindHeader(), pdf:KEYWORD_HEADER)
+            problem = "This is not a PDF file: it does not start with %PDF-."
+            return false
+        end
+        if not ReadCrossReferences() or not EntriesAreSound()
+            if not Repair()
+                if problem:IsEmpty()
+                    problem = "The file's cross-reference data is damaged, and it could not be rebuilt."
+                end
+                return false
+            end
+        end
+        if IsEncrypted() and not SetUpDecryption()
+            return false
+        end
+        if GetCatalog() = undefined
+            problem = "The file has no document catalog (/Root)."
+            return false
+        end
+        problem = ""
+        return true
+    end
+
+    /*
+        Sets the password that opens an encrypted file, for the files read
+        after this. It may be the user password or the owner password. Most
+        encrypted files open with the empty password, which is used if none
+        is set.
+
+        Attribute: Parameter value The password.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+        use Libraries.System.File
+
+        File file
+        file:SetPath("report.pdf")
+        PortableDocumentReader reader
+        reader:SetPassword("secret")
+        if not reader:Read(file)
+            output reader:GetProblem()
+        end
+    */
+    action SetPassword(text value)
+        password = value
+    end
+
+    /*
+        Returns why the last Read failed, or an empty text.
+
+        Attribute: Returns The problem.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Returns the bytes that were read.
+
+        Attribute: Returns The bytes.
+    */
+    action GetBytes returns ByteArray
+        return source
+    end
+
+    /*
+        Returns the trailer: the newest trailer dictionary, with keys that
+        only older ones have, such as /Info, added.
+
+        Attribute: Returns The trailer.
+    */
+    action GetTrailer returns PortableDocumentValue
+        return trailer
+    end
+
+    /*
+        Returns the document catalog, the trailer's /Root.
+
+        Attribute: Returns The catalog, or undefined.
+    */
+    action GetCatalog returns PortableDocumentValue
+        if trailer = undefined
+            return undefined
+        end
+        PortableDocumentValue root = Resolve(trailer:Get(pdf:KEY_ROOT))
+        if root = undefined or not root:IsDictionary()
+            return undefined
+        end
+        return root
+    end
+
+    /*
+        Returns true if the file is encrypted. If Read returned true, its
+        strings and streams are decrypted as they are read.
+
+        Attribute: Returns Whether it is encrypted.
+    */
+    action IsEncrypted returns boolean
+        return trailer not= undefined and trailer:Has(pdf:KEY_ENCRYPT)
+    end
+
+    /*
+        Reads the encryption dictionary and works out the file's key from
+        the password, so the objects read after are decrypted. Objects read
+        before, while finding the cross-reference data, are read again.
+
+        Attribute: Returns True if the file can be decrypted; if not, the
+            problem says why.
+    */
+    private action SetUpDecryption returns boolean
+        PortableDocumentValue reference = trailer:Get(pdf:KEY_ENCRYPT)
+        if reference not= undefined and reference:IsReference()
+            encryptionNumber = reference:GetObjectNumber()
+        end
+        PortableDocumentValue encryption = Resolve(reference)
+        if encryption = undefined or not encryption:IsDictionary()
+            problem = "The file is encrypted, but its encryption dictionary (/Encrypt) is missing or damaged."
+            return false
+        end
+        PortableDocumentDecrypter handler
+        if not handler:Setup(me, encryption, trailer, password)
+            problem = handler:GetProblem()
+            return false
+        end
+        loaded:Empty()
+        objectStreamBytes:Empty()
+        decrypter = handler
+        return true
+    end
+
+    /*
+        Returns where the newest cross-reference data starts, which an
+        update's /Prev points to.
+
+        Attribute: Returns The byte offset.
+    */
+    action GetStartCrossReference returns integer
+        return startCrossReference
+    end
+
+    /*
+        Returns true if the newest cross-reference data is a stream rather
+        than a table, so an update should use a stream too.
+
+        Attribute: Returns Whether it is a stream.
+    */
+    action UsesCrossReferenceStream returns boolean
+        return crossReferenceStream
+    end
+
+    /*
+        Returns true if the newest cross-reference table also points to a
+        stream (/XRefStm), as files made for both old and new readers do.
+
+        Attribute: Returns Whether it is hybrid.
+    */
+    action IsHybrid returns boolean
+        return hybrid
+    end
+
+    /*
+        Returns true if the cross-reference data was damaged and was rebuilt
+        by scanning the file.
+
+        Attribute: Returns Whether it was rebuilt.
+    */
+    action IsRepaired returns boolean
+        return repaired
+    end
+
+    /*
+        Returns the highest object number in use, from the cross-reference
+        data and the trailer's /Size.
+
+        Attribute: Returns The number.
+    */
+    action GetHighestObjectNumber returns integer
+        integer highest = entryTypes:GetSize() - 1
+        repeat while highest > 0 and entryTypes:Get(highest) = pdf:ENTRY_TYPE_FREE
+            highest = highest - 1
+        end
+        if trailer not= undefined
+            PortableDocumentValue sizeValue = trailer:Get(pdf:KEY_SIZE)
+            if sizeValue not= undefined and sizeValue:IsNumber() and sizeValue:GetInteger() - 1 > highest
+                highest = sizeValue:GetInteger() - 1
+            end
+        end
+        return highest
+    end
+
+    /*
+        Returns the generation of a numbered object, which an update must
+        use when it replaces the object. Objects in object streams have
+        generation 0.
+
+        Attribute: Parameter identifier The object number.
+        Attribute: Returns The generation.
+    */
+    action GetGeneration(integer identifier) returns integer
+        if identifier >= 0 and identifier < entryTypes:GetSize() and entryTypes:Get(identifier) = pdf:ENTRY_TYPE_IN_FILE
+            return entrySecond:Get(identifier)
+        end
+        return 0
+    end
+
+    /*
+        Returns one more than the highest object number the cross-reference
+        data has an entry for.
+
+        Attribute: Returns The count.
+    */
+    action GetEntryCount returns integer
+        return entryTypes:GetSize()
+    end
+
+    /*
+        Returns true if the cross-reference data places an object directly
+        in the file, at GetEntryOffset.
+
+        Attribute: Parameter identifier The object number.
+        Attribute: Returns Whether it is in the file.
+    */
+    action IsInFile(integer identifier) returns boolean
+        return identifier >= 0 and identifier < entryTypes:GetSize() and entryTypes:Get(identifier) = pdf:ENTRY_TYPE_IN_FILE
+    end
+
+    /*
+        Returns true if the cross-reference data places an object inside an
+        object stream.
+
+        Attribute: Parameter identifier The object number.
+        Attribute: Returns Whether it is compressed.
+    */
+    action IsCompressed(integer identifier) returns boolean
+        return identifier >= 0 and identifier < entryTypes:GetSize() and entryTypes:Get(identifier) = pdf:ENTRY_TYPE_COMPRESSED
+    end
+
+    /*
+        Returns where an object in the file begins, or the number of the
+        object stream that holds a compressed object.
+
+        Attribute: Parameter identifier The object number.
+        Attribute: Returns The offset or object stream number.
+    */
+    action GetEntryPlace(integer identifier) returns integer
+        return entryFirst:Get(identifier)
+    end
+
+    /*
+        Returns an object's generation if it is in the file, or its index
+        in its object stream if it is compressed.
+
+        Attribute: Parameter identifier The object number.
+        Attribute: Returns The generation or index.
+    */
+    action GetEntryDetail(integer identifier) returns integer
+        return entrySecond:Get(identifier)
+    end
+
+    /*
+        Returns a numbered object, reading it the first time it is asked
+        for. A stream's bytes are not read until DecodeStream is called.
+
+        Attribute: Parameter identifier The object number.
+        Attribute: Returns The object, or undefined if there is none.
+    */
+    action GetObject(integer identifier) returns PortableDocumentValue
+        if loaded:HasKey(identifier)
+            return loaded:GetValue(identifier)
+        end
+        if identifier < 0 or identifier >= entryTypes:GetSize() or loading:HasKey(identifier)
+            return undefined
+        end
+        loading:Add(identifier, identifier)
+        PortableDocumentValue result = undefined
+        integer type = entryTypes:Get(identifier)
+        if type = pdf:ENTRY_TYPE_IN_FILE
+            integer saved = parser:GetPosition()
+            result = parser:ParseIndirectObject(entryFirst:Get(identifier))
+            parser:SetPosition(saved)
+            if result not= undefined and parser:GetLastObjectNumber() not= identifier
+                result = undefined
+            end
+            /*
+                Only objects in the file are decrypted; those in an object
+                stream were decrypted with it (ISO 32000-1, 7.6.1).
+            */
+            if result not= undefined and decrypter not= undefined and identifier not= encryptionNumber
+                decrypter:DecryptObject(me, result, identifier, entrySecond:Get(identifier))
+            end
+        elseif type = pdf:ENTRY_TYPE_COMPRESSED
+            result = ReadCompressedObject(entryFirst:Get(identifier), entrySecond:Get(identifier))
+        end
+        loading:RemoveKey(identifier)
+        if result not= undefined
+            loaded:Add(identifier, result)
+        end
+        return result
+    end
+
+    /*
+        Follows a reference to the object it points to. Any other value is
+        returned as it is.
+
+        Attribute: Parameter value The value, which may be undefined.
+        Attribute: Returns The value it stands for, or undefined.
+    */
+    action Resolve(PortableDocumentValue value) returns PortableDocumentValue
+        PortableDocumentValue current = value
+        integer steps = 0
+        repeat while current not= undefined and current:IsReference() and steps < MAXIMUM_REFERENCE_CHAIN
+            current = GetObject(current:GetObjectNumber())
+            steps = steps + 1
+        end
+        if current not= undefined and current:IsReference()
+            return undefined
+        end
+        return current
+    end
+
+    /*
+        Returns a stream's bytes as they are in the file, still encoded by
+        its filters. If the file is encrypted, they are already decrypted.
+
+        Attribute: Parameter stream The stream.
+        Attribute: Returns The bytes.
+    */
+    action GetRawStreamBytes(PortableDocumentValue stream) returns ByteArray
+        if stream:GetStreamBytes() not= undefined
+            return stream:GetStreamBytes()
+        end
+        integer start = stream:GetStreamStart()
+        integer finish = start + stream:GetStreamLength()
+        if start < 0 or finish > source:GetSize() or finish < start
+            return undefined
+        end
+        return source:GetSubArray(start, finish)
+    end
+
+    /*
+        Returns a stream's bytes decoded, for the filters this reader knows:
+        none, /FlateDecode (with PNG predictors) and /ASCIIHexDecode.
+
+        Attribute: Parameter stream The stream.
+        Attribute: Returns The decoded bytes, or undefined for other filters or damaged data.
+    */
+    action DecodeStream(PortableDocumentValue stream) returns ByteArray
+        if stream = undefined or not stream:IsStream()
+            return undefined
+        end
+        ByteArray data = GetRawStreamBytes(stream)
+        if data = undefined
+            return undefined
+        end
+        PortableDocumentValue filters = Resolve(stream:Get(pdf:KEY_FILTER))
+        PortableDocumentValue parameters = Resolve(stream:Get(pdf:KEY_DECODE_PARAMETERS))
+        if filters = undefined or filters:IsNull()
+            return data
+        end
+        if filters:IsName()
+            return ApplyFilter(data, filters:GetNameText(), parameters)
+        end
+        if not filters:IsArray()
+            return undefined
+        end
+        integer i = 0
+        repeat while i < filters:GetItemCount() and data not= undefined
+            PortableDocumentValue each = Resolve(filters:GetItem(i))
+            PortableDocumentValue eachParameters = undefined
+            if parameters not= undefined and parameters:IsArray() and i < parameters:GetItemCount()
+                eachParameters = Resolve(parameters:GetItem(i))
+            end
+            if each = undefined or not each:IsName()
+                return undefined
+            end
+            data = ApplyFilter(data, each:GetNameText(), eachParameters)
+            i = i + 1
+        end
+        return data
+    end
+
+    /*
+        Decodes data with one filter. Only FlateDecode and ASCIIHexDecode, and
+        their short names Fl and AHx, are decoded. A Crypt filter leaves the
+        data as it is, since the stream was decrypted when it was read.
+
+        Attribute: Parameter data The encoded data.
+        Attribute: Parameter filter The filter's name.
+        Attribute: Parameter parameters The filter's /DecodeParms dictionary,
+            or undefined.
+        Attribute: Returns The decoded data, or undefined if the filter is not
+            one of these or the data is damaged.
+    */
+    private action ApplyFilter(ByteArray data, text filter, PortableDocumentValue parameters) returns ByteArray
+        if filter = NAME_FLATE_DECODE or filter = NAME_FLATE_DECODE_SHORT
+            return Inflate(data, parameters)
+        elseif filter = pdf:NAME_ASCII_HEX_DECODE or filter = NAME_ASCII_HEX_DECODE_SHORT
+            return HexDecode(data)
+        elseif filter = pdf:NAME_CRYPT
+            return data
+        end
+        return undefined
+    end
+
+    /*
+        Decodes FlateDecode data: zlib data, whose two-byte header is skipped,
+        then undoes any PNG predictor named in the parameters. TIFF predictors
+        are not undone.
+
+        Attribute: Parameter data The encoded data.
+        Attribute: Parameter parameters The /DecodeParms dictionary, or
+            undefined.
+        Attribute: Returns The decoded data, or undefined if it is damaged.
+    */
+    private action Inflate(ByteArray data, PortableDocumentValue parameters) returns ByteArray
+        if data:GetSize() < ZLIB_HEADER_SIZE
+            return undefined
+        end
+        ZipEntryDecompressor inflater
+        ByteArray result = inflater:Decompress(data, ZLIB_HEADER_SIZE, data:GetSize() - ZLIB_HEADER_SIZE, 0)
+        if result = undefined
+            return undefined
+        end
+        if parameters = undefined or not parameters:IsDictionary()
+            return result
+        end
+        integer predictor = NumberOr(parameters, KEY_PREDICTOR, NO_PREDICTION)
+        if predictor < FIRST_PNG_PREDICTOR
+            return result
+        end
+        integer columns = NumberOr(parameters, KEY_COLUMNS, 1)
+        integer colors = NumberOr(parameters, KEY_COLORS, 1)
+        integer bits = NumberOr(parameters, pdf:KEY_BITS_PER_COMPONENT, binaryConstants:BITS_PER_BYTE)
+        /*
+            PNG row filters, as in PDFBox's Predictor class: a row with an
+            unknown filter is kept as it is.
+        */
+        integer pixelBytes = (colors * bits + binaryConstants:BITS_PER_BYTE - 1) / binaryConstants:BITS_PER_BYTE
+        integer rowBytes = (columns * colors * bits + binaryConstants:BITS_PER_BYTE - 1) / binaryConstants:BITS_PER_BYTE
+        PortableNetworkGraphicsRowFilter rowFilter
+        rowFilter:SetUnknownFiltersKept(true)
+        return rowFilter:Unfilter(result, result:GetSize() / (rowBytes + 1), rowBytes, pixelBytes)
+    end
+
+    /*
+        An integer entry of a dictionary, following a reference to it.
+
+        Attribute: Parameter dictionary The dictionary.
+        Attribute: Parameter key The entry's key, without the slash.
+        Attribute: Parameter fallback The value to use if the entry is missing
+            or is not a number.
+        Attribute: Returns The integer, or the fallback.
+    */
+    private action NumberOr(PortableDocumentValue dictionary, text key, integer fallback) returns integer
+        PortableDocumentValue value = Resolve(dictionary:Get(key))
+        if value = undefined or not value:IsNumber()
+            return fallback
+        end
+        return value:GetInteger()
+    end
+
+    /*
+        Decodes ASCIIHexDecode data: two hexadecimal digits a byte, up to the
+        closing greater-than sign. Other bytes, such as white space, are
+        skipped, and an odd last digit is read as if followed by 0.
+
+        Attribute: Parameter data The encoded data.
+        Attribute: Returns The decoded bytes.
+    */
+    private action HexDecode(ByteArray data) returns ByteArray
+        ByteArrayBuilder out
+        integer pending = -1
+        integer i = 0
+        repeat while i < data:GetSize()
+            integer code = data:GetUnsigned(i)
+            if code = characterCodes:CODE_GREATER
+                i = data:GetSize()
+            else
+                integer value = characters:GetDigitValue(code)
+                if value >= 0
+                    if pending < 0
+                        pending = value
+                    else
+                        out:Add(pending * binaryConstants:HEXADECIMAL_BASE + value)
+                        pending = -1
+                    end
+                end
+            end
+            i = i + 1
+        end
+        if pending >= 0
+            out:Add(pending * binaryConstants:HEXADECIMAL_BASE)
+        end
+        return out:ToByteArray()
+    end
+
+    /* ----- Cross-reference data ----- */
+
+    /*
+        The header may follow some junk; PDF readers accept up to 1024 bytes.
+
+        Attribute: Returns Where %PDF- starts, or 0 if it is not found.
+    */
+    private action FindHeader returns integer
+        integer place = 0
+        repeat while place < HEADER_SEARCH_RANGE and place < source:GetSize()
+            if parser:IsAtPlace(place, pdf:KEYWORD_HEADER)
+                return place
+            end
+            place = place + 1
+        end
+        return 0
+    end
+
+    /*
+        Searches backward for a word.
+
+        Attribute: Parameter word The word to find.
+        Attribute: Parameter from The place to start from, in bytes.
+        Attribute: Parameter limit The lowest place to search.
+        Attribute: Returns Where the last copy of the word starts, or -1 if it
+            is not found.
+    */
+    private action FindLast(text word, integer from, integer limit) returns integer
+        integer place = from
+        repeat while place >= limit
+            if parser:IsAtPlace(place, word)
+                return place
+            end
+            place = place - 1
+        end
+        return -1
+    end
+
+    /*
+        Reads the cross-reference data from startxref near the end of the
+        file, following each section's /Prev to older ones. Sections may be
+        cross-reference tables (xref), cross-reference streams, or both in a
+        hybrid file (/XRefStm). The newest section's entries win, and the
+        trailers are merged into one.
+
+        Attribute: Returns True if it could be read; if not, the problem says
+            why.
+    */
+    private action ReadCrossReferences returns boolean
+        integer size = source:GetSize()
+        integer limit = size - END_SEARCH_RANGE
+        if limit < 0
+            limit = 0
+        end
+        text startWord = pdf:KEYWORD_START_CROSS_REFERENCE
+        integer found = FindLast(startWord, size - startWord:GetSize(), limit)
+        if found < 0
+            found = FindLast(pdf:KEYWORD_START_CROSS_REFERENCE, limit, 0)
+        end
+        if found < 0
+            problem = "The file has no startxref."
+            return false
+        end
+        parser:SetPosition(found + startWord:GetSize())
+        parser:SkipSpaces()
+        integer offset = parser:ReadUnsigned()
+        if offset <= 0 or offset >= size
+            problem = "The file's startxref offset is wrong."
+            return false
+        end
+        startCrossReference = offset
+
+        IntegerArrayBuilder visited
+        Array<PortableDocumentValue> trailers
+        integer previous = offset
+        boolean newest = true
+        repeat while previous > 0
+            if Contains(visited, previous)
+                problem = "The file's /Prev offsets loop."
+                return false
+            end
+            visited:Add(previous)
+            parser:SetPosition(previous)
+            parser:SkipSpaces()
+            PortableDocumentValue sectionTrailer = undefined
+            if parser:IsAt(pdf:KEYWORD_CROSS_REFERENCE)
+                sectionTrailer = ReadTable()
+                if sectionTrailer = undefined
+                    return false
+                end
+                PortableDocumentValue streamOffset = sectionTrailer:Get(pdf:KEY_CROSS_REFERENCE_STREAM)
+                if streamOffset not= undefined and streamOffset:IsNumber()
+                    if newest
+                        hybrid = true
+                    end
+                    ReadStreamSection(streamOffset:GetInteger())
+                end
+                RecordTableFreeEntries()
+            else
+                sectionTrailer = ReadStreamSection(previous)
+                if sectionTrailer = undefined
+                    return false
+                end
+                if newest
+                    crossReferenceStream = true
+                end
+            end
+            trailers:Add(sectionTrailer)
+            newest = false
+            previous = 0
+            PortableDocumentValue previousValue = sectionTrailer:Get(pdf:KEY_PREVIOUS)
+            if previousValue not= undefined and previousValue:IsNumber()
+                previous = previousValue:GetInteger()
+            end
+        end
+        trailer = MergeTrailers(trailers)
+        return true
+    end
+
+    /*
+        Whether a list holds a value.
+
+        Attribute: Parameter list The list.
+        Attribute: Parameter value The value.
+        Attribute: Returns True if the list holds it.
+    */
+    private action Contains(IntegerArrayBuilder list, integer value) returns boolean
+        integer i = 0
+        repeat while i < list:GetSize()
+            if list:Get(i) = value
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        The newest trailer, with keys only older ones have added after.
+        /Prev, /XRefStm and the keys only a cross-reference stream has are
+        left out.
+
+        Attribute: Parameter trailers The trailers, from newest to oldest.
+        Attribute: Returns The merged trailer dictionary.
+    */
+    private action MergeTrailers(Array<PortableDocumentValue> trailers) returns PortableDocumentValue
+        PortableDocumentValue merged
+        merged:SetDictionary()
+        integer i = 0
+        repeat while i < trailers:GetSize()
+            PortableDocumentValue each = trailers:Get(i)
+            integer k = 0
+            repeat while k < each:GetKeyCount()
+                text key = each:GetKey(k)
+                if not merged:Has(key) and key not= pdf:KEY_PREVIOUS and key not= pdf:KEY_CROSS_REFERENCE_STREAM and not (each:IsStream() and IsStreamOnlyKey(key))
+                    merged:Set(key, each:GetValueAt(k))
+                end
+                k = k + 1
+            end
+            i = i + 1
+        end
+        return merged
+    end
+
+    /*
+        Keys of a cross-reference stream's dictionary that are not trailer keys.
+
+        Attribute: Parameter key The key.
+        Attribute: Returns True if it is one of them.
+    */
+    private action IsStreamOnlyKey(text key) returns boolean
+        return key = pdf:KEY_TYPE or key = pdf:KEY_FIELD_WIDTHS or key = pdf:KEY_INDEX or key = pdf:KEY_LENGTH or key = pdf:KEY_FILTER or key = pdf:KEY_DECODE_PARAMETERS or key = KEY_DECODED_LENGTH
+    end
+
+    /*
+        Records an entry unless a newer section already did. A free entry is
+        recorded too, so an older section can't bring back an object a newer
+        one freed (ISO 32000-1, 7.5.4, 7.5.6). Object numbers below 0 or
+        above the largest allowed are ignored.
+
+        Attribute: Parameter identifier The object number.
+        Attribute: Parameter type Whether the object is free, in the file or
+            in an object stream.
+        Attribute: Parameter first The next free object number, the object's
+            offset in the file, or the number of the object stream that
+            holds it.
+        Attribute: Parameter second The object's generation number, or its
+            index in the object stream.
+    */
+    private action SetEntry(integer identifier, integer type, integer first, integer second)
+        if identifier < 0 or identifier > MAXIMUM_OBJECT_NUMBER
+            return now
+        end
+        repeat while entryTypes:GetSize() <= identifier
+            entryTypes:Add(pdf:ENTRY_TYPE_FREE)
+            entryFirst:Add(0)
+            entrySecond:Add(0)
+            entryDecided:Add(false)
+        end
+        if not entryDecided:Get(identifier)
+            entryDecided:Set(identifier, true)
+            entryTypes:Set(identifier, type)
+            entryFirst:Set(identifier, first)
+            entrySecond:Set(identifier, second)
+        end
+    end
+
+    /*
+        Records the free entries the last cross-reference table read held,
+        unless a newer section, or the table's own /XRefStm stream, already
+        gave those objects an entry.
+    */
+    private action RecordTableFreeEntries
+        integer i = 0
+        repeat while i < tableFreeNumbers:GetSize()
+            SetEntry(tableFreeNumbers:Get(i), pdf:ENTRY_TYPE_FREE, tableFreeNext:Get(i), tableFreeGenerations:Get(i))
+            i = i + 1
+        end
+        tableFreeNumbers:Empty()
+        tableFreeNext:Empty()
+        tableFreeGenerations:Empty()
+    end
+
+    /*
+        Reads a cross-reference table, from the xref keyword: subsections of
+        a first object number and a count, then an entry for each object of
+        an offset, a generation number, and n for objects in use or f for
+        free ones. Entries in use are recorded; free ones are kept for
+        RecordTableFreeEntries, which records them after the table's
+        /XRefStm stream, if any.
+
+        Attribute: Returns The trailer dictionary after the table, or undefined
+            if the table is damaged; the problem then says why.
+    */
+    private action ReadTable returns PortableDocumentValue
+        text tableWord = pdf:KEYWORD_CROSS_REFERENCE
+        text trailerWord = pdf:KEYWORD_TRAILER
+        parser:SetPosition(parser:GetPosition() + tableWord:GetSize())
+        parser:SkipSpaces()
+        tableFreeNumbers:Empty()
+        tableFreeNext:Empty()
+        tableFreeGenerations:Empty()
+        repeat while parser:IsDigit(parser:Peek())
+            integer first = parser:ReadUnsigned()
+            parser:SkipSpaces()
+            integer count = parser:ReadUnsigned()
+            if first < 0 or count < 0
+                problem = "A cross-reference table is damaged."
+                return undefined
+            end
+            parser:SkipSpaces()
+            integer i = 0
+            boolean going = true
+            repeat while i < count and going
+                if not parser:IsDigit(parser:Peek())
+                    going = false
+                else
+                    integer offset = parser:ReadUnsigned()
+                    parser:SkipSpaces()
+                    integer generationNumber = parser:ReadUnsigned()
+                    parser:SkipSpaces()
+                    text kind = parser:ReadWord()
+                    if kind = pdf:KEYWORD_IN_USE_ENTRY
+                        if offset > 0
+                            SetEntry(first + i, pdf:ENTRY_TYPE_IN_FILE, offset, generationNumber)
+                        end
+                    elseif kind = pdf:KEYWORD_FREE_ENTRY
+                        tableFreeNumbers:Add(first + i)
+                        tableFreeNext:Add(offset)
+                        tableFreeGenerations:Add(generationNumber)
+                    else
+                        problem = "A cross-reference table entry is damaged."
+                        return undefined
+                    end
+                    parser:SkipSpaces()
+                    i = i + 1
+                end
+            end
+        end
+        if not parser:IsAt(trailerWord)
+            problem = "A cross-reference table has no trailer."
+            return undefined
+        end
+        parser:SetPosition(parser:GetPosition() + trailerWord:GetSize())
+        parser:SkipSpaces()
+        PortableDocumentValue result = parser:ParseValue()
+        if result = undefined or not result:IsDictionary()
+            problem = "A trailer is damaged."
+            return undefined
+        end
+        return result
+    end
+
+    /*
+        Reads a cross-reference stream: binary entries whose field widths /W
+        gives, for the object numbers /Index gives (or 0 to /Size). Type 0
+        entries are free objects, type 1 entries objects in the file and
+        type 2 entries objects in object streams (ISO 32000-1, 7.5.8.3).
+
+        Attribute: Parameter offset Where the stream's object starts in the file.
+        Attribute: Returns The stream, whose dictionary is the section's trailer,
+            or undefined if it cannot be read; the problem then says why.
+    */
+    private action ReadStreamSection(integer offset) returns PortableDocumentValue
+        PortableDocumentValue stream = parser:ParseIndirectObject(offset)
+        if stream = undefined or not stream:IsStream()
+            problem = "A cross-reference stream at byte " + offset + " could not be read."
+            return undefined
+        end
+        ByteArray data = DecodeStream(stream)
+        PortableDocumentValue widths = Resolve(stream:Get(pdf:KEY_FIELD_WIDTHS))
+        if data = undefined or widths = undefined or not widths:IsArray() or widths:GetItemCount() < pdf:ENTRY_FIELD_COUNT
+            problem = "A cross-reference stream at byte " + offset + " could not be decoded."
+            return undefined
+        end
+        integer typeWidth = widths:GetItem(0):GetInteger()
+        integer firstWidth = widths:GetItem(1):GetInteger()
+        integer secondWidth = widths:GetItem(2):GetInteger()
+        integer entryWidth = typeWidth + firstWidth + secondWidth
+        if entryWidth <= 0
+            problem = "A cross-reference stream's /W is wrong."
+            return undefined
+        end
+        IntegerArrayBuilder ranges
+        PortableDocumentValue index = Resolve(stream:Get(pdf:KEY_INDEX))
+        if index not= undefined and index:IsArray()
+            integer k = 0
+            repeat while k + 1 < index:GetItemCount()
+                ranges:Add(index:GetItem(k):GetInteger())
+                ranges:Add(index:GetItem(k + 1):GetInteger())
+                k = k + 2
+            end
+        else
+            ranges:Add(pdf:FREE_LIST_HEAD)
+            PortableDocumentValue sizeValue = stream:Get(pdf:KEY_SIZE)
+            if sizeValue = undefined
+                ranges:Add(0)
+            else
+                ranges:Add(sizeValue:GetInteger())
+            end
+        end
+        integer place = 0
+        integer r = 0
+        repeat while r + 1 < ranges:GetSize()
+            integer identifier = ranges:Get(r)
+            integer count = ranges:Get(r + 1)
+            integer i = 0
+            repeat while i < count and place + entryWidth <= data:GetSize()
+                /*
+                    A /W whose type width is 0 leaves the type out; every row
+                    is then type 1 (ISO 32000-1, 7.5.8.3).
+                */
+                integer type = pdf:ENTRY_TYPE_IN_FILE
+                if typeWidth > 0
+                    type = data:GetBigEndian(place, typeWidth)
+                end
+                integer first = data:GetBigEndian(place + typeWidth, firstWidth)
+                integer second = data:GetBigEndian(place + typeWidth + firstWidth, secondWidth)
+                if type = pdf:ENTRY_TYPE_FREE or type = pdf:ENTRY_TYPE_IN_FILE or type = pdf:ENTRY_TYPE_COMPRESSED
+                    SetEntry(identifier + i, type, first, second)
+                end
+                place = place + entryWidth
+                i = i + 1
+            end
+            r = r + 2
+        end
+        return stream
+    end
+
+    /*
+        Checks that every object the cross-reference data places in the file
+        starts where it says, as PDFBox's checkXrefOffsets does.
+
+        Attribute: Returns True if every object starts where its entry says.
+    */
+    private action EntriesAreSound returns boolean
+        if trailer = undefined
+            return false
+        end
+        integer identifier = 0
+        repeat while identifier < entryTypes:GetSize()
+            if entryTypes:Get(identifier) = pdf:ENTRY_TYPE_IN_FILE
+                parser:SetPosition(entryFirst:Get(identifier))
+                if not parser:ReadObjectHead() or parser:GetLastObjectNumber() not= identifier
+                    return false
+                end
+            end
+            identifier = identifier + 1
+        end
+        return true
+    end
+
+    /*
+        Reads an object kept in an object stream. The stream starts with pairs
+        of an object number and an offset, and /First says where the objects
+        begin. Decoded object streams are kept, so each is decoded once.
+
+        Attribute: Parameter streamNumber The object number of the object stream.
+        Attribute: Parameter index The object's index in the stream, from 0.
+        Attribute: Returns The object, or undefined if it cannot be read.
+    */
+    private action ReadCompressedObject(integer streamNumber, integer index) returns PortableDocumentValue
+        PortableDocumentValue stream = GetObject(streamNumber)
+        if stream = undefined or not stream:IsStream()
+            return undefined
+        end
+        ByteArray data = undefined
+        if objectStreamBytes:HasKey(streamNumber)
+            data = objectStreamBytes:GetValue(streamNumber)
+        else
+            data = DecodeStream(stream)
+            if data = undefined
+                return undefined
+            end
+            objectStreamBytes:Add(streamNumber, data)
+        end
+        integer count = NumberOr(stream, KEY_OBJECT_COUNT, 0)
+        integer first = NumberOr(stream, KEY_FIRST_OFFSET, 0)
+        if index < 0 or index >= count
+            return undefined
+        end
+        PortableDocumentParser inner
+        inner:SetSource(data)
+        inner:SetLengthReader(me)
+        integer offset = -1
+        integer i = 0
+        repeat while i <= index
+            inner:SkipSpaces()
+            inner:ReadUnsigned()
+            inner:SkipSpaces()
+            offset = inner:ReadUnsigned()
+            i = i + 1
+        end
+        if offset < 0
+            return undefined
+        end
+        inner:SetPosition(first + offset)
+        return inner:ParseValue()
+    end
+
+    /* ----- Repair ----- */
+
+    /*
+        Rebuilds the cross-reference data by scanning for "12 0 obj", as
+        PDFBox's BruteForceParser does. The last copy of an object wins, as
+        it would in an update.
+
+        Attribute: Returns True if objects and a trailer or catalog were found;
+            if not, the problem says why.
+    */
+    private action Repair returns boolean
+        entryTypes:Empty()
+        entryFirst:Empty()
+        entrySecond:Empty()
+        entryDecided:Empty()
+        loaded:Empty()
+        objectStreamBytes:Empty()
+        IntegerArrayBuilder numbers
+        IntegerArrayBuilder offsets
+        IntegerArrayBuilder generations
+        integer size = source:GetSize()
+        integer place = 0
+        text objectWord = pdf:KEYWORD_OBJECT
+        repeat while place < size - objectWord:GetSize()
+            if parser:IsAtPlace(place, objectWord) and IsObjectWordEnd(place + objectWord:GetSize())
+                integer start = FindObjectStart(place)
+                if start >= 0
+                    parser:SetPosition(start)
+                    if parser:ReadObjectHead()
+                        numbers:Add(parser:GetLastObjectNumber())
+                        generations:Add(parser:GetLastGeneration())
+                        offsets:Add(start)
+                    end
+                end
+            end
+            place = place + 1
+        end
+        if numbers:GetSize() = 0
+            problem = "No objects were found in the file."
+            return false
+        end
+        /*
+            Last one wins: record from the end.
+        */
+        integer i = numbers:GetSize() - 1
+        repeat while i >= 0
+            SetEntry(numbers:Get(i), pdf:ENTRY_TYPE_IN_FILE, offsets:Get(i), generations:Get(i))
+            i = i - 1
+        end
+        /*
+            Objects inside object streams, unless a plain copy exists.
+        */
+        i = 0
+        repeat while i < numbers:GetSize()
+            PortableDocumentValue each = GetObject(numbers:Get(i))
+            if each not= undefined and each:IsStream() and each:GetName(pdf:KEY_TYPE) = NAME_OBJECT_STREAM
+                AddObjectStreamEntries(numbers:Get(i), each)
+            end
+            i = i + 1
+        end
+        /*
+            The trailer: the last "trailer" dictionary or cross-reference
+            stream that names a catalog, or else a catalog found by scanning.
+        */
+        PortableDocumentValue found = FindRepairTrailer()
+        if found = undefined
+            problem = "No trailer or document catalog was found in the file."
+            return false
+        end
+        trailer = found
+        repaired = true
+        startCrossReference = -1
+        crossReferenceStream = false
+        hybrid = false
+        return true
+    end
+
+    /*
+        Whether the byte at a place ends a word, so "obj" found before it is a
+        whole word.
+
+        Attribute: Parameter at The place, in bytes.
+        Attribute: Returns True if the byte ends a word.
+    */
+    private action IsObjectWordEnd(integer at) returns boolean
+        integer code = parser:ByteAt(at)
+        return parser:IsEndOfWord(code)
+    end
+
+    /*
+        Walks back from "obj" over "0 " and "12 " to where the object begins.
+
+        Attribute: Parameter objWord Where the word obj starts.
+        Attribute: Returns Where the object number starts, or -1 if the bytes
+            before obj are not an object number and a generation number.
+    */
+    private action FindObjectStart(integer objWord) returns integer
+        integer place = objWord - 1
+        if place < 0 or not parser:IsWhitespace(parser:ByteAt(place))
+            return -1
+        end
+        repeat while place >= 0 and parser:IsWhitespace(parser:ByteAt(place))
+            place = place - 1
+        end
+        if place < 0 or not parser:IsDigit(parser:ByteAt(place))
+            return -1
+        end
+        repeat while place >= 0 and parser:IsDigit(parser:ByteAt(place))
+            place = place - 1
+        end
+        if place < 0 or not parser:IsWhitespace(parser:ByteAt(place))
+            return -1
+        end
+        repeat while place >= 0 and parser:IsWhitespace(parser:ByteAt(place))
+            place = place - 1
+        end
+        if place < 0 or not parser:IsDigit(parser:ByteAt(place))
+            return -1
+        end
+        repeat while place >= 0 and parser:IsDigit(parser:ByteAt(place))
+            place = place - 1
+        end
+        integer start = place + 1
+        if place >= 0 and not parser:IsEndOfWord(parser:ByteAt(place))
+            return -1
+        end
+        return start
+    end
+
+    /*
+        Records the objects an object stream holds, from the pairs of object
+        numbers and offsets at its start, unless a plain copy is already
+        recorded.
+
+        Attribute: Parameter streamNumber The object stream's object number.
+        Attribute: Parameter stream The object stream.
+    */
+    private action AddObjectStreamEntries(integer streamNumber, PortableDocumentValue stream)
+        ByteArray data = DecodeStream(stream)
+        if data = undefined
+            return now
+        end
+        integer count = NumberOr(stream, KEY_OBJECT_COUNT, 0)
+        PortableDocumentParser inner
+        inner:SetSource(data)
+        integer i = 0
+        repeat while i < count
+            inner:SkipSpaces()
+            integer identifier = inner:ReadUnsigned()
+            inner:SkipSpaces()
+            integer offset = inner:ReadUnsigned()
+            if identifier < 0 or offset < 0
+                return now
+            end
+            SetEntry(identifier, pdf:ENTRY_TYPE_COMPRESSED, streamNumber, i)
+            i = i + 1
+        end
+    end
+
+    /*
+        Finds a trailer while repairing: the last trailer dictionary whose
+        /Root is a dictionary, or else the newest cross-reference stream
+        with one, or else a trailer made to point at a catalog found among
+        the objects.
+
+        Attribute: Returns The trailer, or undefined if no catalog was found.
+    */
+    private action FindRepairTrailer returns PortableDocumentValue
+        text trailerWord = pdf:KEYWORD_TRAILER
+        integer place = FindLast(trailerWord, source:GetSize() - trailerWord:GetSize(), 0)
+        repeat while place >= 0
+            parser:SetPosition(place + trailerWord:GetSize())
+            parser:SkipSpaces()
+            /*
+                The trailer's dictionary starts with the less-than sign of <<.
+            */
+            if parser:Peek() = characterCodes:CODE_LESS
+                PortableDocumentValue candidate = parser:ParseValue()
+                if candidate not= undefined and candidate:IsDictionary() and IsCatalogReference(candidate:Get(pdf:KEY_ROOT))
+                    return candidate
+                end
+            end
+            place = FindLast(pdf:KEYWORD_TRAILER, place - 1, 0)
+        end
+        /*
+            A cross-reference stream's dictionary can be the trailer, or the
+            catalog can be found directly.
+        */
+        integer identifier = entryTypes:GetSize() - 1
+        PortableDocumentValue catalogReference = undefined
+        repeat while identifier >= 0
+            if entryTypes:Get(identifier) = pdf:ENTRY_TYPE_IN_FILE or entryTypes:Get(identifier) = pdf:ENTRY_TYPE_COMPRESSED
+                PortableDocumentValue each = GetObject(identifier)
+                if each not= undefined and each:IsStream() and each:GetName(pdf:KEY_TYPE) = pdf:NAME_CROSS_REFERENCE and IsCatalogReference(each:Get(pdf:KEY_ROOT))
+                    return each
+                end
+                if catalogReference = undefined and each not= undefined and each:IsDictionary() and each:GetName(pdf:KEY_TYPE) = pdf:NAME_CATALOG
+                    PortableDocumentValue reference
+                    reference:SetReference(identifier, GetGeneration(identifier))
+                    catalogReference = reference
+                end
+            end
+            identifier = identifier - 1
+        end
+        if catalogReference = undefined
+            return undefined
+        end
+        PortableDocumentValue made
+        made:SetDictionary()
+        made:Set(pdf:KEY_ROOT, catalogReference)
+        PortableDocumentValue sizeValue
+        sizeValue:SetInteger(entryTypes:GetSize())
+        made:Set(pdf:KEY_SIZE, sizeValue)
+        return made
+    end
+
+    /*
+        Whether a value leads to a dictionary, as a trailer's /Root must.
+
+        Attribute: Parameter value The value, usually a reference.
+        Attribute: Returns True if it resolves to a dictionary.
+    */
+    private action IsCatalogReference(PortableDocumentValue value) returns boolean
+        PortableDocumentValue catalog = Resolve(value)
+        return catalog not= undefined and catalog:IsDictionary()
+    end
+end

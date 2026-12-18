@@ -1,0 +1,72 @@
+package Libraries.Data.Compression
+
+use Libraries.Containers.ByteArray
+use Libraries.Data.Compression.ZipEntryCompressor
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.ByteArrayBuilder
+
+/*
+    DeflateStreamCompressor compresses bytes into the zlib format of RFC
+    1950: a two byte header, the bytes compressed with deflate by
+    ZipEntryCompressor, and an Adler-32 checksum of the bytes before
+    compression. PNG pictures store their pixels this way, and PDF files
+    store streams this way under the FlateDecode filter.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Compression.DeflateStreamCompressor
+    use Libraries.Data.Formats.ByteArrayBuilder
+
+    ByteArrayBuilder builder
+    builder:AddByteText("hello hello hello")
+    DeflateStreamCompressor compressor
+    ByteArray compressed = compressor:Compress(builder:ToByteArray())
+*/
+class DeflateStreamCompressor
+    ZipEntryCompressor compressor
+    BinaryConstants binaryConstants
+
+    /*
+        RFC 1950: the header's two bytes, for deflate with a 32K window and
+        no preset dictionary, and Adler-32's modulus.
+    */
+    constant integer METHOD = 120
+    constant integer FLAGS = 1
+    constant integer ADLER_MODULUS = 65521
+
+    /*
+        Compresses bytes into the zlib format.
+
+        Attribute: Parameter bytes The bytes to compress.
+        Attribute: Returns The header, the compressed bytes and the checksum.
+    */
+    action Compress(ByteArray bytes) returns ByteArray
+        ByteArrayBuilder out
+        out:Add(METHOD)
+        out:Add(FLAGS)
+        out:AddBytes(compressor:Compress(bytes))
+        out:AddBigEndian32(Adler(bytes))
+        return out:ToByteArray()
+    end
+
+    /*
+        Adler-32 (RFC 1950, section 8), as its two 16-bit halves. Adler-32
+        is a checksum of the bytes before compression: two running sums,
+        kept below 65521, that let a reader find damage.
+
+        Attribute: Parameter bytes The bytes to check.
+        Attribute: Returns The checksum, with the high half above the low
+        half.
+    */
+    private action Adler(ByteArray bytes) returns integer
+        integer low = 1
+        integer high = 0
+        integer i = 0
+        repeat while i < bytes:GetSize()
+            low = (low + bytes:GetUnsigned(i)) mod ADLER_MODULUS
+            high = (high + low) mod ADLER_MODULUS
+            i = i + 1
+        end
+        return high * binaryConstants:WORD_VALUES + low
+    end
+end

@@ -1,0 +1,50 @@
+package Libraries.Data.Formats.Vector
+
+/*
+    TextFinder finds the first text item of a VectorDrawing with a given
+    text. VectorDrawing:FindText uses it.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Vector.TextFinder
+    use Libraries.Data.Formats.Vector.VectorDrawing
+
+    VectorDrawing drawing
+    TextFinder finder
+    finder:SetWanted("Month")
+    drawing:Paint(finder)
+    output finder:GetFound() = undefined
+*/
+class TextFinder is VectorPainter
+    text wanted = ""
+    VectorText found = undefined
+
+    /*
+        Sets the text to find and forgets any item found before.
+
+        Attribute: Parameter value The text to find.
+    */
+    action SetWanted(text value)
+        wanted = value
+        found = undefined
+    end
+
+    /*
+        Returns the first text item painted whose text is the wanted text.
+
+        Attribute: Returns The item, or undefined if none was found.
+    */
+    action GetFound returns VectorText
+        return found
+    end
+
+    /*
+        Keeps the item if it is the first one whose text is the wanted text.
+
+        Attribute: Parameter item The text item.
+    */
+    action PaintText(VectorText item)
+        if found = undefined and item:GetValue() = wanted
+            found = item
+        end
+    end
+end

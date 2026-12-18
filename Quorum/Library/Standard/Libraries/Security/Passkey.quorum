@@ -1,0 +1,418 @@
+package Libraries.Security
+
+/*
+    The Passkey class lets a server check a passkey, which is a way to sign in
+    to a website with the fingerprint, face, or PIN a person already uses to
+    unlock their phone or computer.
+
+    A passkey is a pair of keys that the person's device makes. The private key
+    stays with the person, on the device or in an account such as a password
+    manager, and the website never sees it. The public key is sent to the
+    website. It can check an answer made with the private key, but it can't
+    make one, so someone who steals it can't sign in with it.
+
+    A server uses this class at two times.
+
+    1. Adding a passkey. The server makes a challenge, which is random text,
+       with GenerateChallenge. The page passes it to the browser, the person
+       approves, and the device makes the passkey. CheckNew then checks what
+       came back. If it's good, save what GetIdentifier, GetPublicKey,
+       GetCounter, and CanSync return.
+
+    2. Signing in. The server makes another challenge, and the device signs it.
+       The server gives Load what it saved for that person, and CheckSignIn
+       checks the signature.
+
+    What the browser sends back is bytes, not text. The page must turn each part
+    into text with Base64, in the form made for web addresses. That form uses
+    letters, digits, - and _, so it can be sent in an ordinary form.
+
+    If anything is missing, undefined, damaged, or unexpected, the checks return
+    false.
+
+    This class checks one answer. These parts are up to the website, and signing
+    in isn't safe without them:
+
+    - Use each challenge once, for one person, and only for a few minutes.
+      Delete it before checking the answer.
+    - Load only a passkey that belongs to the person who is signing in.
+    - Don't add a passkey that is already saved, for anyone.
+    - Save the new counter after each sign-in.
+    - Limit how many times someone can try.
+
+    This class is for programs that run on Java, such as a server. It doesn't
+    work in a web page. The example below adds a passkey, then signs in with it.
+    The long values are made up for www.example.com, but they are the kind of
+    values a real browser sends.
+
+    Attribute: Example
+    use Libraries.Security.Passkey
+
+    //Add a passkey. These values come from the page.
+    text newChallenge = "tuGTRfRdBzQcxOdCHadx7ZHe4UtJLHcn__vFq9EN8vM"
+    text newBrowserData = "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoidHVHVFJmUmRCelFjeE9kQ0hhZHg3WkhlNFV0SkxIY25fX3ZGcTlFTjh2TSIsIm9yaWdpbiI6Imh0dHBzOi8vd3d3LmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
+    text newDeviceData = "gPwPuSZtt7g_hYUPoOZUi21w7mjItbQS8d7qbr3vBARFAAAAAQAAAAAAAAAAAAAAAAAAAAAAEDL5J-Gl0w0DEpndBYwP09ClAQIDJiABIVggzSRS0LHC2tPnZmWjJoSMjvMV8s8hYHLaVEQaWJoMN-kiWCAZ_BfxmG2qdM0elKQ_X8Z-YGo-st3zMdAhfpkOCYY1zw"
+
+    Passkey added
+    added:SetAddress("https://www.example.com")
+    if added:CheckNew(newChallenge, newBrowserData, newDeviceData)
+        output "The passkey was added."
+    end
+
+    //Later, sign in. A website would load what it saved in its database.
+    text challenge = "KMxaIbyT0wtJvJCIwWfVfvhQSESn4e2O1hu6IeSXPSg"
+    text browserData = "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiS014YUlieVQwd3RKdkpDSXdXZlZmdmhRU0VTbjRlMk8xaHU2SWVTWFBTZyIsIm9yaWdpbiI6Imh0dHBzOi8vd3d3LmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
+    text deviceData = "gPwPuSZtt7g_hYUPoOZUi21w7mjItbQS8d7qbr3vBAQFAAAAAg"
+    text signature = "MEUCIQCdE9OYmsBLjZ_D2VRFS6ZCFqqEHR7PK-xTabzgDjZYlwIgI82Dyp6Ve4XsrkTzNUO7cNkSlZh3aBPMunWa0KgRHTA"
+
+    Passkey saved
+    saved:SetAddress("https://www.example.com")
+    saved:Load(added:GetIdentifier(), added:GetPublicKey(), added:GetCounter(), added:CanSync())
+    if saved:CheckSignIn(challenge, added:GetIdentifier(), browserData, deviceData, signature)
+        output "Welcome back."
+    else
+        output "That didn't work: " + saved:GetProblem()
+    end
+
+    //This outputs:
+    //The passkey was added.
+    //Welcome back.
+*/
+class Passkey
+
+    /*
+    This action sets the address of the website the passkey is for. Set it
+    before checking anything. A passkey works only at the address where it was
+    made, which is what stops a fake website from using one.
+
+    Write the address the way a browser does: https, the website's name in lower
+    case, and a port if there is one, such as https://www.example.com. Don't put
+    a slash or a page at the end. The one address that can start with http is
+    localhost, such as http://localhost:8080, for testing on your own computer.
+
+    If the address isn't written this way, this action returns false, and every
+    check is refused until a good one is set.
+
+    Attribute: Parameter address The website's address, such as https://www.example.com.
+
+    Attribute: Returns Returns true if the address can be used.
+
+    Attribute: Example
+    use Libraries.Security.Passkey
+
+    Passkey passkey
+    output passkey:SetAddress("https://www.example.com")
+
+    //This one is refused, because it starts with http and isn't localhost
+    output passkey:SetAddress("http://www.example.com")
+
+    //This one is refused, because it ends with a slash
+    output passkey:SetAddress("https://www.example.com/")
+
+    //This outputs:
+    //true
+    //false
+    //false
+    */
+    system action SetAddress(text address) returns boolean
+
+    /*
+    This action returns the website's name, which is the address without https or
+    a port. A page gives this name to the browser when it asks for a passkey. The
+    standard for passkeys calls it the relying party identifier, or rpId.
+
+    Attribute: Returns Returns the website's name, or empty text if no good address was set.
+
+    Attribute: Example
+    use Libraries.Security.Passkey
+
+    Passkey passkey
+    passkey:SetAddress("https://www.example.com:8443")
+    output passkey:GetSite()
+
+    //This outputs:
+    //www.example.com
+    */
+    system action GetSite returns text
+
+    /*
+    This action makes a challenge, which is random text for a device to sign. It
+    is different every time, so an answer that someone copied earlier is no use
+    later.
+
+    Save the challenge on the server before sending it to the page. Use it once,
+    for one person, and for only a few minutes.
+
+    Attribute: Returns Returns 43 random letters, digits, dashes, and underscores.
+
+    Attribute: Example
+    use Libraries.Security.Passkey
+
+    Passkey passkey
+    text challenge = passkey:GenerateChallenge()
+    output challenge
+    output challenge:GetSize()
+
+    //This outputs something like the following. The first line is different
+    //every time:
+    //tuGTRfRdBzQcxOdCHadx7ZHe4UtJLHcn__vFq9EN8vM
+    //43
+    */
+    system action GenerateChallenge returns text
+
+    /*
+    This action sets which passkey CheckSignIn checks. Give it the four values
+    that were saved when the passkey was added, with the counter from the last
+    time it was used.
+
+    Load only a passkey that belongs to the person who is signing in. Otherwise,
+    one person's passkey could open another person's account.
+
+    Attribute: Parameter identifier The saved value from GetIdentifier.
+
+    Attribute: Parameter publicKey The saved value from GetPublicKey.
+
+    Attribute: Parameter counter The saved value from GetCounter.
+
+    Attribute: Parameter canSync The saved value from CanSync.
+
+    Attribute: Example
+    use Libraries.Security.Passkey
+
+    //A website would read these from its database
+    text identifier = "Mvkn4aXTDQMSmd0FjA_T0A"
+    text publicKey = "ES256:MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzSRS0LHC2tPnZmWjJoSMjvMV8s8hYHLaVEQaWJoMN-kZ_BfxmG2qdM0elKQ_X8Z-YGo-st3zMdAhfpkOCYY1zw"
+    integer counter = 1
+    boolean canSync = false
+
+    Passkey passkey
+    passkey:SetAddress("https://www.example.com")
+    passkey:Load(identifier, publicKey, counter, canSync)
+    output "Ready to check " + passkey:GetIdentifier()
+
+    //This outputs:
+    //Ready to check Mvkn4aXTDQMSmd0FjA_T0A
+    */
+    system action Load(text identifier, text publicKey, integer counter, boolean canSync)
+
+    /*
+    This action checks a passkey that a device just made. It makes sure that the
+    device answered this challenge, at this website's address, and that it checked
+    who was there with a fingerprint, face, or PIN. It also makes sure the public
+    key is a kind this class accepts. Those are ES256, which most devices use, and
+    RS256 with 2048 bits, which some Windows computers use.
+
+    If this returns true, save what GetIdentifier, GetPublicKey, GetCounter, and
+    CanSync return. If it returns false, those are empty, and GetProblem says why.
+
+    Attribute: Parameter challenge The challenge that was sent to the page, from GenerateChallenge.
+
+    Attribute: Parameter browserData What the browser recorded, which a page reads from response.clientDataJSON, in Base64.
+
+    Attribute: Parameter deviceData What the device answered, which a page reads from response.getAuthenticatorData(), in Base64.
+
+    Attribute: Returns Returns true if the passkey is good and can be saved.
+
+    Attribute: Example
+    use Libraries.Security.Passkey
+
+    text challenge = "tuGTRfRdBzQcxOdCHadx7ZHe4UtJLHcn__vFq9EN8vM"
+    text browserData = "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoidHVHVFJmUmRCelFjeE9kQ0hhZHg3WkhlNFV0SkxIY25fX3ZGcTlFTjh2TSIsIm9yaWdpbiI6Imh0dHBzOi8vd3d3LmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
+    text deviceData = "gPwPuSZtt7g_hYUPoOZUi21w7mjItbQS8d7qbr3vBARFAAAAAQAAAAAAAAAAAAAAAAAAAAAAEDL5J-Gl0w0DEpndBYwP09ClAQIDJiABIVggzSRS0LHC2tPnZmWjJoSMjvMV8s8hYHLaVEQaWJoMN-kiWCAZ_BfxmG2qdM0elKQ_X8Z-YGo-st3zMdAhfpkOCYY1zw"
+
+    Passkey passkey
+    passkey:SetAddress("https://www.example.com")
+    if passkey:CheckNew(challenge, browserData, deviceData)
+        output "Save the passkey " + passkey:GetIdentifier()
+    else
+        output "Refused: " + passkey:GetProblem()
+    end
+
+    //This outputs:
+    //Save the passkey Mvkn4aXTDQMSmd0FjA_T0A
+    */
+    system action CheckNew(text challenge, text browserData, text deviceData) returns boolean
+
+    /*
+    This action checks whether a sign-in really came from the passkey that was
+    loaded. It makes sure that the device answered this challenge, at this
+    website's address, that it checked who was there, and that the signature
+    matches the saved public key.
+
+    It also looks at the counter. Some devices count how many times a passkey was
+    used. If the count didn't go up, there may be a second copy of the passkey, so
+    the sign-in is refused. Passkeys that don't count say 0 every time, which is
+    allowed.
+
+    If this returns true, save the new value from GetCounter before signing the
+    person in. If it returns false, GetProblem says why.
+
+    Attribute: Parameter challenge The challenge that was sent to the page, from GenerateChallenge.
+
+    Attribute: Parameter identifier Which passkey the browser says it used, which a page reads from rawId, in Base64.
+
+    Attribute: Parameter browserData What the browser recorded, which a page reads from response.clientDataJSON, in Base64.
+
+    Attribute: Parameter deviceData What the device answered, which a page reads from response.authenticatorData, in Base64.
+
+    Attribute: Parameter signature The device's signature, which a page reads from response.signature, in Base64.
+
+    Attribute: Returns Returns true if the sign-in is real.
+
+    Attribute: Example
+    use Libraries.Security.Passkey
+
+    //These were saved when the passkey was added
+    text identifier = "Mvkn4aXTDQMSmd0FjA_T0A"
+    text publicKey = "ES256:MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzSRS0LHC2tPnZmWjJoSMjvMV8s8hYHLaVEQaWJoMN-kZ_BfxmG2qdM0elKQ_X8Z-YGo-st3zMdAhfpkOCYY1zw"
+
+    //These come from the page
+    text challenge = "KMxaIbyT0wtJvJCIwWfVfvhQSESn4e2O1hu6IeSXPSg"
+    text browserData = "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiS014YUlieVQwd3RKdkpDSXdXZlZmdmhRU0VTbjRlMk8xaHU2SWVTWFBTZyIsIm9yaWdpbiI6Imh0dHBzOi8vd3d3LmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
+    text deviceData = "gPwPuSZtt7g_hYUPoOZUi21w7mjItbQS8d7qbr3vBAQFAAAAAg"
+    text signature = "MEUCIQCdE9OYmsBLjZ_D2VRFS6ZCFqqEHR7PK-xTabzgDjZYlwIgI82Dyp6Ve4XsrkTzNUO7cNkSlZh3aBPMunWa0KgRHTA"
+
+    Passkey passkey
+    passkey:SetAddress("https://www.example.com")
+    passkey:Load(identifier, publicKey, 1, false)
+    if passkey:CheckSignIn(challenge, identifier, browserData, deviceData, signature)
+        output "Signed in. Save the counter, which is now " + passkey:GetCounter()
+    else
+        output "Refused: " + passkey:GetProblem()
+    end
+
+    //This outputs:
+    //Signed in. Save the counter, which is now 2
+    */
+    system action CheckSignIn(text challenge, text identifier, text browserData, text deviceData, text signature) returns boolean
+
+    /*
+    This action returns the passkey's identifier, which is a name the device gave
+    it. It isn't secret. A page gives the identifiers of a person's passkeys to
+    the browser, so that it knows which ones can be used. Identifiers can be as
+    long as 1364 letters, so leave room for that in a database.
+
+    Attribute: Returns Returns the identifier, or empty text if there is no passkey.
+
+    Attribute: Example
+    use Libraries.Security.Passkey
+
+    text challenge = "tuGTRfRdBzQcxOdCHadx7ZHe4UtJLHcn__vFq9EN8vM"
+    text browserData = "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoidHVHVFJmUmRCelFjeE9kQ0hhZHg3WkhlNFV0SkxIY25fX3ZGcTlFTjh2TSIsIm9yaWdpbiI6Imh0dHBzOi8vd3d3LmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
+    text deviceData = "gPwPuSZtt7g_hYUPoOZUi21w7mjItbQS8d7qbr3vBARFAAAAAQAAAAAAAAAAAAAAAAAAAAAAEDL5J-Gl0w0DEpndBYwP09ClAQIDJiABIVggzSRS0LHC2tPnZmWjJoSMjvMV8s8hYHLaVEQaWJoMN-kiWCAZ_BfxmG2qdM0elKQ_X8Z-YGo-st3zMdAhfpkOCYY1zw"
+
+    Passkey passkey
+    passkey:SetAddress("https://www.example.com")
+    passkey:CheckNew(challenge, browserData, deviceData)
+    output passkey:GetIdentifier()
+
+    //This outputs:
+    //Mvkn4aXTDQMSmd0FjA_T0A
+    */
+    system action GetIdentifier returns text
+
+    /*
+    This action returns the passkey's public key, which checks signatures. It
+    isn't secret, but it must not be changed by anyone else, since whoever can
+    change it can choose who signs in. It starts with the kind of key it is, either
+    ES256 or RS256, and a colon. It is never longer than 400 letters.
+
+    Attribute: Returns Returns the public key, or empty text if there is no passkey.
+
+    Attribute: Example
+    use Libraries.Security.Passkey
+
+    text challenge = "tuGTRfRdBzQcxOdCHadx7ZHe4UtJLHcn__vFq9EN8vM"
+    text browserData = "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoidHVHVFJmUmRCelFjeE9kQ0hhZHg3WkhlNFV0SkxIY25fX3ZGcTlFTjh2TSIsIm9yaWdpbiI6Imh0dHBzOi8vd3d3LmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
+    text deviceData = "gPwPuSZtt7g_hYUPoOZUi21w7mjItbQS8d7qbr3vBARFAAAAAQAAAAAAAAAAAAAAAAAAAAAAEDL5J-Gl0w0DEpndBYwP09ClAQIDJiABIVggzSRS0LHC2tPnZmWjJoSMjvMV8s8hYHLaVEQaWJoMN-kiWCAZ_BfxmG2qdM0elKQ_X8Z-YGo-st3zMdAhfpkOCYY1zw"
+
+    Passkey passkey
+    passkey:SetAddress("https://www.example.com")
+    passkey:CheckNew(challenge, browserData, deviceData)
+    output passkey:GetPublicKey()
+
+    //This outputs:
+    //ES256:MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzSRS0LHC2tPnZmWjJoSMjvMV8s8hYHLaVEQaWJoMN-kZ_BfxmG2qdM0elKQ_X8Z-YGo-st3zMdAhfpkOCYY1zw
+    */
+    system action GetPublicKey returns text
+
+    /*
+    This action returns how many times the device says it has been used. It changes
+    after each good sign-in, so save it each time. Many passkeys, especially ones
+    that sync between devices, don't count and always say 0.
+
+    Attribute: Returns Returns the number of uses, or 0 if the device doesn't count.
+
+    Attribute: Example
+    use Libraries.Security.Passkey
+
+    text challenge = "tuGTRfRdBzQcxOdCHadx7ZHe4UtJLHcn__vFq9EN8vM"
+    text browserData = "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoidHVHVFJmUmRCelFjeE9kQ0hhZHg3WkhlNFV0SkxIY25fX3ZGcTlFTjh2TSIsIm9yaWdpbiI6Imh0dHBzOi8vd3d3LmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
+    text deviceData = "gPwPuSZtt7g_hYUPoOZUi21w7mjItbQS8d7qbr3vBARFAAAAAQAAAAAAAAAAAAAAAAAAAAAAEDL5J-Gl0w0DEpndBYwP09ClAQIDJiABIVggzSRS0LHC2tPnZmWjJoSMjvMV8s8hYHLaVEQaWJoMN-kiWCAZ_BfxmG2qdM0elKQ_X8Z-YGo-st3zMdAhfpkOCYY1zw"
+
+    Passkey passkey
+    passkey:SetAddress("https://www.example.com")
+    passkey:CheckNew(challenge, browserData, deviceData)
+    output passkey:GetCounter()
+
+    //This outputs:
+    //1
+    */
+    system action GetCounter returns integer
+
+    /*
+    This action returns whether the passkey can be copied to the person's other
+    devices, such as through an Apple or Google account or a password manager. If
+    it can't, then losing the device loses the passkey, so a website may want to
+    suggest adding a second one. This is what the device says about itself, not
+    proof.
+
+    Attribute: Returns Returns true if the passkey can be copied to other devices.
+
+    Attribute: Example
+    use Libraries.Security.Passkey
+
+    text challenge = "tuGTRfRdBzQcxOdCHadx7ZHe4UtJLHcn__vFq9EN8vM"
+    text browserData = "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoidHVHVFJmUmRCelFjeE9kQ0hhZHg3WkhlNFV0SkxIY25fX3ZGcTlFTjh2TSIsIm9yaWdpbiI6Imh0dHBzOi8vd3d3LmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
+    text deviceData = "gPwPuSZtt7g_hYUPoOZUi21w7mjItbQS8d7qbr3vBARFAAAAAQAAAAAAAAAAAAAAAAAAAAAAEDL5J-Gl0w0DEpndBYwP09ClAQIDJiABIVggzSRS0LHC2tPnZmWjJoSMjvMV8s8hYHLaVEQaWJoMN-kiWCAZ_BfxmG2qdM0elKQ_X8Z-YGo-st3zMdAhfpkOCYY1zw"
+
+    Passkey passkey
+    passkey:SetAddress("https://www.example.com")
+    passkey:CheckNew(challenge, browserData, deviceData)
+    if passkey:CanSync()
+        output "This passkey can be used on your other devices."
+    else
+        output "This passkey is on one device. Please add a second one."
+    end
+
+    //This outputs:
+    //This passkey is on one device. Please add a second one.
+    */
+    system action CanSync returns boolean
+
+    /*
+    This action returns why the last check was refused. It is written for the
+    people who run the website, so put it in a log. Tell a visitor only that
+    signing in didn't work, since the reason could help someone trying to break in.
+
+    Attribute: Returns Returns the reason, or empty text if the last check was good.
+
+    Attribute: Example
+    use Libraries.Security.Passkey
+
+    text challenge = "tuGTRfRdBzQcxOdCHadx7ZHe4UtJLHcn__vFq9EN8vM"
+    text browserData = "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoidHVHVFJmUmRCelFjeE9kQ0hhZHg3WkhlNFV0SkxIY25fX3ZGcTlFTjh2TSIsIm9yaWdpbiI6Imh0dHBzOi8vd3d3LmV4YW1wbGUuY29tIiwiY3Jvc3NPcmlnaW4iOmZhbHNlfQ"
+    text deviceData = "gPwPuSZtt7g_hYUPoOZUi21w7mjItbQS8d7qbr3vBARFAAAAAQAAAAAAAAAAAAAAAAAAAAAAEDL5J-Gl0w0DEpndBYwP09ClAQIDJiABIVggzSRS0LHC2tPnZmWjJoSMjvMV8s8hYHLaVEQaWJoMN-kiWCAZ_BfxmG2qdM0elKQ_X8Z-YGo-st3zMdAhfpkOCYY1zw"
+
+    //The passkey was made at www.example.com, so another website can't use it
+    Passkey passkey
+    passkey:SetAddress("https://www.example.org")
+    if not passkey:CheckNew(challenge, browserData, deviceData)
+        output passkey:GetProblem()
+    end
+
+    //This outputs:
+    //The challenge, the website, or the kind of request is wrong
+    */
+    system action GetProblem returns text
+end

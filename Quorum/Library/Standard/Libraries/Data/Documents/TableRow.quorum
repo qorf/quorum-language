@@ -1,0 +1,101 @@
+package Libraries.Data.Documents
+
+/*
+    TableRow is one row of a Table. Its children are TableCell nodes. A
+    header row names the columns below it.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    TableRow row
+    TableCell cell
+    row:Add(cell)
+*/
+class TableRow is DocumentNode
+    boolean header = false
+
+    /*
+        Returns whether the row names the columns.
+
+        Attribute: Returns The value.
+    */
+    action IsHeader returns boolean
+        return header
+    end
+
+    /*
+        Sets whether the row names the columns.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetHeader(boolean newValue)
+        header = newValue
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterTableRow(me)
+            WalkChildren(listener)
+        end
+        listener:ExitTableRow(me)
+    end
+
+    /*
+        Returns TABLE_ROW from RichTextConstants, the kind of every TableRow.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:TABLE_ROW
+    end
+
+    /*
+        Returns "TableRow", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "TableRow"
+    end
+
+    /*
+        Returns true, since a table row is a block.
+
+        Attribute: Returns True.
+    */
+    action IsBlock returns boolean
+        return true
+    end
+
+    /*
+        Returns TableRow, followed by header=true if it is a header row.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "TableRow"
+        if header not= false
+            result = result + " header=" + header
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this TableRow and everything inside it: a new TableRow
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        TableRow copy
+        copy:SetHeader(header)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

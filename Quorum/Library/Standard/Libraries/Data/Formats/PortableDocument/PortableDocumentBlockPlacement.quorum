@@ -1,0 +1,217 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Data.Formats.NumberArrayBuilder
+use Libraries.Data.Formats.IntegerArrayBuilder
+
+/*
+    PortableDocumentBlockPlacement is where one block of a document, such
+    as a paragraph, was drawn on the pages of a PDF file: its lines, each
+    with its page, the height of its baseline, where it starts and ends
+    across the page, and its largest font size. The shown text of the
+    block's marked content is added in order (Add), and a piece whose
+    baseline is more than half its font size from the line before starts a
+    new line, so raised and lowered text stays on its line.
+
+    PortableDocumentSpacingReader reads a block's line spacing, first line
+    indent and the space around it from these.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentBlockPlacement
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentShownText
+
+    PortableDocumentShownText shown
+    shown:SetSize(12)
+    shown:SetPlace(72, 700, 300)
+    PortableDocumentBlockPlacement placement
+    placement:Add(shown, 1)
+    output placement:GetLineCount()
+*/
+class PortableDocumentBlockPlacement
+    IntegerArrayBuilder pages
+    NumberArrayBuilder baselines
+    NumberArrayBuilder lefts
+    NumberArrayBuilder rights
+    NumberArrayBuilder sizes
+
+    /*
+        A piece of text starts a new line when its baseline is more than this
+        share of its font size from the line's.
+    */
+    constant number NEW_LINE_SHARE = 0.5
+
+    /*
+        Adds a piece of the block's text, joining it to the last line or
+        starting a new one.
+
+        Attribute: Parameter shown The piece.
+        Attribute: Parameter page The page number it is drawn on.
+    */
+    action Add(PortableDocumentShownText shown, integer page)
+        if shown:GetFinish() <= shown:GetStart()
+            return now
+        end
+        integer last = pages:GetSize() - 1
+        if last >= 0 and pages:Get(last) = page
+            number distance = baselines:Get(last) - shown:GetBaseline()
+            if distance < 0
+                distance = -distance
+            end
+            if distance <= shown:GetSize() * NEW_LINE_SHARE or distance <= sizes:Get(last) * NEW_LINE_SHARE
+                if shown:GetLeft() < lefts:Get(last)
+                    lefts:Set(last, shown:GetLeft())
+                end
+                if shown:GetRight() > rights:Get(last)
+                    rights:Set(last, shown:GetRight())
+                end
+                if shown:GetSize() > sizes:Get(last)
+                    sizes:Set(last, shown:GetSize())
+                end
+                return now
+            end
+        end
+        pages:Add(page)
+        baselines:Add(shown:GetBaseline())
+        lefts:Add(shown:GetLeft())
+        rights:Add(shown:GetRight())
+        sizes:Add(shown:GetSize())
+    end
+
+    /*
+        Returns how many lines the block has.
+
+        Attribute: Returns The count.
+    */
+    action GetLineCount returns integer
+        return pages:GetSize()
+    end
+
+    /*
+        Returns the page a line is drawn on.
+
+        Attribute: Parameter line The line's index, from 0.
+        Attribute: Returns The page number.
+    */
+    action GetPage(integer line) returns integer
+        return pages:Get(line)
+    end
+
+    /*
+        Returns the height of a line's baseline on its page.
+
+        Attribute: Parameter line The line's index, from 0.
+        Attribute: Returns The y, in page coordinates, which grow up the page.
+    */
+    action GetBaseline(integer line) returns number
+        return baselines:Get(line)
+    end
+
+    /*
+        Returns where a line starts across its page.
+
+        Attribute: Parameter line The line's index, from 0.
+        Attribute: Returns The x, in page coordinates.
+    */
+    action GetLeft(integer line) returns number
+        return lefts:Get(line)
+    end
+
+    /*
+        Returns where a line ends across its page.
+
+        Attribute: Parameter line The line's index, from 0.
+        Attribute: Returns The x, in page coordinates.
+    */
+    action GetRight(integer line) returns number
+        return rights:Get(line)
+    end
+
+    /*
+        Returns a line's largest font size.
+
+        Attribute: Parameter line The line's index, from 0.
+        Attribute: Returns The size, in points.
+    */
+    action GetSize(integer line) returns number
+        return sizes:Get(line)
+    end
+
+    /*
+        Returns the block's font size: the size most of its lines have as
+        their largest, or the first line's when no size is most common.
+
+        Attribute: Returns The size, in points, or 0 if the block has no lines.
+    */
+    action GetFontSize returns number
+        if sizes:GetSize() = 0
+            return 0
+        end
+        number best = sizes:Get(0)
+        integer bestCount = 0
+        integer i = 0
+        repeat while i < sizes:GetSize()
+            integer count = 0
+            integer k = 0
+            repeat while k < sizes:GetSize()
+                if sizes:Get(k) = sizes:Get(i)
+                    count = count + 1
+                end
+                k = k + 1
+            end
+            if count > bestCount
+                best = sizes:Get(i)
+                bestCount = count
+            end
+            i = i + 1
+        end
+        return best
+    end
+
+    /*
+        Returns how far apart the block's lines are: the middle of the
+        distances between each line's baseline and the next one's on the
+        same page.
+
+        Attribute: Returns The distance, in points, or 0 if no two lines are
+        on one page.
+    */
+    action GetLineDistance returns number
+        NumberArrayBuilder distances
+        integer i = 1
+        repeat while i < pages:GetSize()
+            if pages:Get(i) = pages:Get(i - 1)
+                number distance = baselines:Get(i - 1) - baselines:Get(i)
+                if distance > 0
+                    distances:Add(distance)
+                end
+            end
+            i = i + 1
+        end
+        if distances:GetSize() = 0
+            return 0
+        end
+        return Middle(distances)
+    end
+
+    /*
+        Returns the middle value of some numbers, sorted: the one in the
+        middle, or the smaller of the two there. The numbers are sorted in
+        place, by insertion, as a block has few lines.
+
+        Attribute: Parameter values The numbers, at least one.
+        Attribute: Returns The middle value.
+    */
+    private action Middle(NumberArrayBuilder values) returns number
+        integer i = 1
+        repeat while i < values:GetSize()
+            number value = values:Get(i)
+            integer k = i - 1
+            repeat while k >= 0 and values:Get(k) > value
+                values:Set(k + 1, values:Get(k))
+                k = k - 1
+            end
+            values:Set(k + 1, value)
+            i = i + 1
+        end
+        return values:Get((values:GetSize() - 1) / 2)
+    end
+end

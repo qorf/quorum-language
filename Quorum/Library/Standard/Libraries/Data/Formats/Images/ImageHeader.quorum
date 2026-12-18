@@ -1,0 +1,302 @@
+package Libraries.Data.Formats.Images
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+
+/*
+    ImageHeader tells which kind of image some bytes hold, PNG, JPEG or
+    GIF, and reads its size in pixels without decoding the image. For a
+    JPEG image it also reads the number of color components. Word files
+    and web pages hold these images as they are, and PDF files hold JPEG
+    images as they are, so this is all a writer needs to store one. Bytes
+    of any other kind are not read.
+
+    A PNG file starts with an 8-byte signature and its IHDR chunk, whose
+    width and height are 4-byte big-endian numbers at bytes 16 and 20 (PNG
+    specification, sections 5.2 and 11.2.2). A GIF file starts with GIF87a
+    or GIF89a, and its width and height are 2-byte little-endian numbers at
+    bytes 6 and 8 (GIF89a specification, sections 17 and 18).
+
+    A JPEG file starts with the bytes FF D8 and is a run of segments, each
+    starting with a marker: the byte FF and a code (ITU T.81, table B.1).
+    The size and components are in the start of frame segment, whose
+    markers are C0 to CF, except C4, C8 and CC, which are other segments.
+    Markers D0 to D7, D8 and 01 stand alone, with no length; every other
+    segment gives its length after its marker.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Formats.Images.ImageHeader
+
+    ByteArray bytes
+    ImageHeader header
+    if header:Read(bytes)
+        output header:GetMediaType() + ", " + header:GetWidth() + " by " + header:GetHeight()
+    end
+*/
+class ImageHeader
+    text extension = ""
+    text mediaType = ""
+    integer width = 0
+    integer height = 0
+    integer components = 0
+
+    /*
+        The usual file extensions and the media types of the three kinds
+        (IANA media types image/png, image/jpeg and image/gif).
+    */
+    constant text PNG_EXTENSION = "png"
+    constant text PNG_MEDIA_TYPE = "image/png"
+    constant text JPEG_EXTENSION = "jpeg"
+    constant text JPEG_MEDIA_TYPE = "image/jpeg"
+    constant text GIF_EXTENSION = "gif"
+    constant text GIF_MEDIA_TYPE = "image/gif"
+
+    /*
+        The PNG signature's bytes, separated by commas, and where the IHDR
+        chunk holds the width and height.
+    */
+    constant text PNG_SIGNATURE = "137,80,78,71,13,10,26,10"
+    constant text SIGNATURE_SEPARATOR = ","
+    constant integer PNG_WIDTH_OFFSET = 16
+    constant integer PNG_HEIGHT_OFFSET = 20
+    constant integer PNG_HEADER_SIZE = 24
+
+    /*
+        Every GIF file starts with GIF87a or GIF89a; GIF8 is the part both
+        share. The width and height follow the 6-byte signature.
+    */
+    constant text GIF_START = "GIF8"
+    constant integer GIF_WIDTH_OFFSET = 6
+    constant integer GIF_HEIGHT_OFFSET = 8
+    constant integer GIF_HEADER_SIZE = 10
+
+    /*
+        The JPEG marker codes this class tells apart (ITU T.81, table B.1):
+        the byte FF that starts every marker, D8 for the start of the image,
+        the range C0 to CF of start of frame markers, and the three codes in
+        that range that are other segments: C4 (Huffman table), C8
+        (reserved for extensions) and CC (arithmetic coding conditioning).
+        01 (TEM, temporary use) and D0 to D7 (restart markers) stand alone.
+    */
+    constant integer JPEG_MARKER = 255
+    constant integer JPEG_START_OF_IMAGE = 216
+    constant integer JPEG_FRAME_FIRST = 192
+    constant integer JPEG_FRAME_LAST = 207
+    constant integer JPEG_HUFFMAN_TABLE = 196
+    constant integer JPEG_RESERVED_FOR_EXTENSIONS = 200
+    constant integer JPEG_ARITHMETIC_TABLE = 204
+    constant integer JPEG_TEMPORARY = 1
+    constant integer JPEG_RESTART_FIRST = 208
+    constant integer JPEG_RESTART_LAST = 215
+
+    /*
+        Where things are in a start of frame segment, counted from its
+        marker (ITU T.81, B.2.2): the segment's length, the height, the
+        width and the number of components. A marker alone is 2 bytes. The
+        first segment starts after the 2-byte start of image marker, and a
+        JPEG file is at least 4 bytes long.
+    */
+    constant integer JPEG_LENGTH_OFFSET = 2
+    constant integer JPEG_HEIGHT_OFFSET = 5
+    constant integer JPEG_WIDTH_OFFSET = 7
+    constant integer JPEG_COMPONENTS_OFFSET = 9
+    constant integer JPEG_MARKER_SIZE = 2
+    constant integer JPEG_MINIMUM_SIZE = 4
+
+    /*
+        Reads the kind and size of the image in some bytes, and for a JPEG
+        image its number of color components.
+
+        Attribute: Parameter bytes The image's bytes.
+        Attribute: Returns True if they hold a PNG, JPEG or GIF image whose
+        size could be read.
+    */
+    action Read(ByteArray bytes) returns boolean
+        extension = ""
+        mediaType = ""
+        width = 0
+        height = 0
+        components = 0
+        if bytes = undefined
+            return false
+        end
+        if IsPng(bytes)
+            extension = PNG_EXTENSION
+            mediaType = PNG_MEDIA_TYPE
+            width = bytes:GetBigEndian32(PNG_WIDTH_OFFSET)
+            height = bytes:GetBigEndian32(PNG_HEIGHT_OFFSET)
+        elseif bytes:GetSize() >= GIF_HEADER_SIZE and bytes:GetAsciiText(0, GIF_START:GetSize()) = GIF_START
+            extension = GIF_EXTENSION
+            mediaType = GIF_MEDIA_TYPE
+            width = bytes:GetLittleEndian16(GIF_WIDTH_OFFSET)
+            height = bytes:GetLittleEndian16(GIF_HEIGHT_OFFSET)
+        elseif IsJpeg(bytes)
+            if not ReadJpegFrame(bytes)
+                return false
+            end
+            extension = JPEG_EXTENSION
+            mediaType = JPEG_MEDIA_TYPE
+        else
+            return false
+        end
+        return width > 0 and height > 0
+    end
+
+    /*
+        Returns true if the bytes start as a JPEG file does: FF D8. A writer
+        that keeps JPEG images as they are, as PDF does, checks this before
+        deciding how to store an image.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Returns Whether they are a JPEG image.
+    */
+    action IsJpeg(ByteArray bytes) returns boolean
+        return bytes:GetSize() >= JPEG_MINIMUM_SIZE and bytes:GetUnsigned(0) = JPEG_MARKER and bytes:GetUnsigned(1) = JPEG_START_OF_IMAGE
+    end
+
+    /*
+        Returns the usual file extension for the image, without a period:
+        png, jpeg or gif.
+
+        Attribute: Returns The extension, or an empty text if no image was
+        read.
+    */
+    action GetExtension returns text
+        return extension
+    end
+
+    /*
+        Returns the image's media type, such as image/png.
+
+        Attribute: Returns The media type, or an empty text if no image was
+        read.
+    */
+    action GetMediaType returns text
+        return mediaType
+    end
+
+    /*
+        Returns the image's width in pixels.
+
+        Attribute: Returns The width.
+    */
+    action GetWidth returns integer
+        return width
+    end
+
+    /*
+        Returns the image's height in pixels.
+
+        Attribute: Returns The height.
+    */
+    action GetHeight returns integer
+        return height
+    end
+
+    /*
+        Returns the number of color components of the JPEG image read last:
+        1 for gray, 3 for color, 4 for CMYK. PNG and GIF images give 0,
+        since their headers are read only for their size.
+
+        Attribute: Returns The number.
+    */
+    action GetComponents returns integer
+        return components
+    end
+
+    /*
+        Returns the 8 bytes every PNG file begins with (ISO/IEC 15948,
+        section 5.2): 137, the letters PNG, a carriage return, a line feed,
+        26 and a line feed.
+
+        Attribute: Returns The signature's bytes.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Images.ImageHeader
+        use Libraries.Containers.ByteArray
+
+        ImageHeader header
+        ByteArray signature = header:GetPortableNetworkGraphicsSignature()
+        output signature:GetSize()
+    */
+    action GetPortableNetworkGraphicsSignature returns ByteArray
+        text signature = PNG_SIGNATURE
+        Array<text> values = signature:Split(SIGNATURE_SEPARATOR)
+        ByteArray result
+        result:SetSize(values:GetSize())
+        integer i = 0
+        repeat while i < values:GetSize()
+            text value = values:Get(i)
+            result:Set(i, value:ParseInteger())
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns true if bytes begin with the PNG signature.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Returns Whether they begin like a PNG file.
+    */
+    action HasPortableNetworkGraphicsSignature(ByteArray bytes) returns boolean
+        ByteArray signature = GetPortableNetworkGraphicsSignature()
+        if bytes = undefined or bytes:GetSize() < signature:GetSize()
+            return false
+        end
+        integer i = 0
+        repeat while i < signature:GetSize()
+            if bytes:GetUnsigned(i) not= signature:GetUnsigned(i)
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        Returns true if the bytes start with the PNG signature and are long
+        enough to hold the image's width and height.
+
+        Attribute: Parameter bytes The image's bytes.
+        Attribute: Returns Whether the bytes are a PNG image.
+    */
+    private action IsPng(ByteArray bytes) returns boolean
+        if bytes:GetSize() < PNG_HEADER_SIZE
+            return false
+        end
+        return HasPortableNetworkGraphicsSignature(bytes)
+    end
+
+    /*
+        Walks a JPEG file's segments to its start of frame segment and reads
+        the width, height and number of components from it.
+
+        Attribute: Parameter bytes The JPEG file's bytes.
+        Attribute: Returns True if a start of frame segment with a size was
+        found.
+    */
+    private action ReadJpegFrame(ByteArray bytes) returns boolean
+        integer at = JPEG_MARKER_SIZE
+        repeat while at + JPEG_COMPONENTS_OFFSET < bytes:GetSize()
+            if bytes:GetUnsigned(at) not= JPEG_MARKER
+                at = at + 1
+            else
+                integer marker = bytes:GetUnsigned(at + 1)
+                integer length = bytes:GetBigEndian16(at + JPEG_LENGTH_OFFSET)
+                if marker >= JPEG_FRAME_FIRST and marker <= JPEG_FRAME_LAST and marker not= JPEG_HUFFMAN_TABLE and marker not= JPEG_RESERVED_FOR_EXTENSIONS and marker not= JPEG_ARITHMETIC_TABLE
+                    height = bytes:GetBigEndian16(at + JPEG_HEIGHT_OFFSET)
+                    width = bytes:GetBigEndian16(at + JPEG_WIDTH_OFFSET)
+                    components = bytes:GetUnsigned(at + JPEG_COMPONENTS_OFFSET)
+                    return width > 0 and height > 0
+                elseif marker = JPEG_START_OF_IMAGE or marker = JPEG_TEMPORARY or (marker >= JPEG_RESTART_FIRST and marker <= JPEG_RESTART_LAST)
+                    at = at + JPEG_MARKER_SIZE
+                else
+                    at = at + JPEG_MARKER_SIZE + length
+                end
+            end
+        end
+        return false
+    end
+end

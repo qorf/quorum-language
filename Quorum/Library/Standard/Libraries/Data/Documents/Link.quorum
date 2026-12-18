@@ -1,0 +1,118 @@
+package Libraries.Data.Documents
+
+/*
+    Link makes its children a link to an address, such as a web page or a
+    place in the document. The title, if set, describes where the link goes.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    Link link
+    link:SetAddress("https://quorumlanguage.com")
+    PlainText words
+    words:SetValue("Quorum")
+    link:Add(words)
+*/
+class Link is DocumentNode
+    text address = ""
+    text title = ""
+
+    /*
+        Returns where the link goes.
+
+        Attribute: Returns The value.
+    */
+    action GetAddress returns text
+        return address
+    end
+
+    /*
+        Sets where the link goes.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetAddress(text newValue)
+        address = newValue
+    end
+
+    /*
+        Returns a description of where the link goes, or an empty text.
+
+        Attribute: Returns The value.
+    */
+    action GetTitle returns text
+        return title
+    end
+
+    /*
+        Sets a description of where the link goes, or an empty text.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetTitle(text newValue)
+        title = newValue
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterLink(me)
+            WalkChildren(listener)
+        end
+        listener:ExitLink(me)
+    end
+
+    /*
+        Returns LINK from RichTextConstants, the kind of every Link.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:LINK
+    end
+
+    /*
+        Returns "Link", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "Link"
+    end
+
+    /*
+        Returns Link, followed by its address and title when they are not
+        empty, escaped.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "Link"
+        if not address:IsEmpty()
+            result = result + " address=" + EscapeText(address)
+        end
+        if not title:IsEmpty()
+            result = result + " title=" + EscapeText(title)
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this Link and everything inside it: a new Link
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        Link copy
+        copy:SetAddress(address)
+        copy:SetTitle(title)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

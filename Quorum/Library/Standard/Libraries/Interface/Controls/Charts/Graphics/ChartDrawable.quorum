@@ -2,6 +2,7 @@ package Libraries.Interface.Controls.Charts.Graphics
 
 use Libraries.Game.Graphics.Drawable
 use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.ColorGroup
 use Libraries.Interface.Controls.Charts.ChartAreaPanel
 use Libraries.Interface.Controls.Charts.Series
 use Libraries.Interface.Controls.Charts.GroupPanel
@@ -46,6 +47,12 @@ class ChartDrawable is ChartItem, Drawable
     text panelName = ""
     Color customColor = undefined
     integer pattern = 0
+
+    /*
+        The color drawn under this item's pattern when its own color is
+        clear (see SetPatternBackground), or undefined.
+    */
+    ColorGroup patternBackground = undefined
     PatternOptionConstants PATTERNS
 
     //annotation handling for drawables display default is top
@@ -117,6 +124,49 @@ class ChartDrawable is ChartItem, Drawable
         else
             return ""
         end
+    end
+
+    /*
+        Sets the color drawn under this item's pattern, for an item whose
+        own color is clear so a pattern view can fill its shape and draw
+        the pattern over it, such as a box plot's box when its chart shows
+        patterns (see BoxPlotLayout). The color is also the item's
+        background color, which the pattern view fills the shape with.
+        Undefined means the item is filled with its own color again; its
+        background color is left as it is.
+
+        Attribute: Parameter color The color under the pattern, or
+        undefined.
+    */
+    action SetPatternBackground(ColorGroup color)
+        patternBackground = color
+        if color not= undefined
+            SetBackgroundColor(color)
+        end
+    end
+
+    /*
+        Returns the color set with SetPatternBackground.
+
+        Attribute: Returns The color under the pattern, or undefined if
+        the item is filled with its own color.
+    */
+    action GetPatternBackground returns ColorGroup
+        return patternBackground
+    end
+
+    /*
+        Returns the color this item's shape is filled with on screen: the
+        color under its pattern if one was set (see SetPatternBackground),
+        or else its own color.
+
+        Attribute: Returns The color the item's shape is filled with.
+    */
+    action GetFillColor returns Color
+        if patternBackground not= undefined
+            return patternBackground:GetBottomLeft()
+        end
+        return GetColor()
     end
 
     action SetPatternToVerticalLines()

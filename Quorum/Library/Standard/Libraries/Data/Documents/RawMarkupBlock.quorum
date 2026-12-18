@@ -1,0 +1,85 @@
+package Libraries.Data.Documents
+
+/*
+    RawMarkupBlock is a block of markup, such as an HTML block or comment
+    in a Markdown file, kept exactly as it was written, with its line
+    breaks. The markup is never read or run: it is stored so it can be
+    written back unchanged.
+
+    RawMarkupBlock is a kind of CodeBlock, and its language names the
+    markup, such as html. Writers that don't know about raw markup, such as
+    the Word, PDF and web page writers and RichTextBox, show it as a code
+    block, escaped. The Markdown writer writes it back as it was.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    RawMarkupBlock markup
+    markup:SetLanguage("html")
+    markup:SetValue("<!-- A note -->")
+*/
+class RawMarkupBlock is CodeBlock
+    /*
+        Walks this node with a listener, calling its EnterRawMarkupBlock and
+        ExitRawMarkupBlock actions.
+
+        Attribute: Parameter listener The listener to call.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterRawMarkupBlock(me)
+            WalkChildren(listener)
+        end
+        listener:ExitRawMarkupBlock(me)
+    end
+
+    /*
+        Returns RAW_MARKUP_BLOCK from RichTextConstants, the kind of every RawMarkupBlock.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:RAW_MARKUP_BLOCK
+    end
+
+    /*
+        Returns "RawMarkupBlock", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "RawMarkupBlock"
+    end
+
+    /*
+        Returns RawMarkupBlock, followed by its value and language when they
+        are not empty, escaped.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "RawMarkupBlock"
+        if not GetValue():IsEmpty()
+            result = result + " value=" + EscapeText(GetValue())
+        end
+        if not GetLanguage():IsEmpty()
+            result = result + " language=" + EscapeText(GetLanguage())
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this RawMarkupBlock and everything inside it: a new RawMarkupBlock
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        RawMarkupBlock copy
+        copy:SetValue(GetValue())
+        copy:SetLanguage(GetLanguage())
+        CopyContentsInto(copy)
+        return copy
+    end
+end

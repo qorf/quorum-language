@@ -2,6 +2,8 @@ package Libraries.Interface.Controls
 
 use Libraries.Interface.Item2D
 use Libraries.Game.GameStateManager
+use Libraries.Interface.Accessibility
+use Libraries.Interface.Controls.TextStructure
 use Libraries.Game.GameDisplay
 use Libraries.Game.Graphics.Drawable
 use Libraries.Game.Graphics.Color
@@ -23,6 +25,7 @@ use Libraries.Interface.Layouts.LayoutProperties
 use Libraries.Interface.Selections.TextBoxSelection
 use Libraries.Interface.Views.DrawableView
 use Libraries.Containers.Array
+use Libraries.Containers.Number64BitArray
 use Libraries.Containers.MultipleLineText
 use Libraries.Containers.HashTable
 use Libraries.Containers.Support.Pair
@@ -124,6 +127,28 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     integer leftCharacterPadding = 9
     
     boolean moveFocusOnTab = true
+
+    /*
+        Whether long lines wrap at word boundaries to fit the box's width
+        (see SetWordWrapping). Off by default. While it is on, the lines of
+        textValue are the lines on screen: a line that is wrapped doesn't
+        end with the line separator, and the next line continues it.
+    */
+    boolean wordWrapping = false
+
+    /*
+        The text, width and font size the lines were last wrapped for, so
+        drawing again without a change doesn't wrap again.
+    */
+    MultipleLineText wrappedValue = undefined
+    number wrappedWidth = -1
+    integer wrappedFontSize = -1
+
+    /*
+        True while WrapLines resizes the scroll bars, so the resize can't
+        start another one.
+    */
+    boolean resizingForWrap = false
 
     /*
         Values used for when text is being selected by dragging the mouse.
@@ -238,16 +263,12 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     */
     action GetCharacterWidths(integer line) returns Number32BitArray
         Number32BitArray array
-        Font font = GetFont()
-        MultipleLineText lineValue = textValue:GetLine(line)
-        text value = lineValue:GetText()
-        array:SetSize(value:GetSize())
-        i = 0
-        repeat while value not= undefined and i < value:GetSize()
-            Glyph glyph = font:GetGlyph(value)
-            number advance = glyph:horizontalAdvance
-            array:Set(i, advance)
-            i = i + 1
+        Number64BitArray positions = GetFont():GetUnshapedCharacterPositions(textValue:GetLine(line):GetText())
+        array:SetSize(positions:GetSize() - 1)
+        integer index = 0
+        repeat while index < array:GetSize()
+            array:Set(index, positions:Get(index + 1) - positions:Get(index))
+            index = index + 1
         end
         return array
     end
@@ -258,18 +279,12 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     */
     action GetCharacterXPositions(integer line) returns Number32BitArray
         Number32BitArray array
-        Font font = GetFont()
-        MultipleLineText lineValue = textValue:GetLine(line)
-        text value = lineValue:GetText()
-        array:SetSize(value:GetSize())
-        i = 0
-        number sum = 0.0
-        repeat while value not= undefined and i < value:GetSize()
-            Glyph glyph = font:GetGlyph(value)
-            number advance = glyph:horizontalAdvance
-            array:Set(i, sum)
-            sum = sum + advance
-            i = i + 1
+        Number64BitArray positions = GetFont():GetUnshapedCharacterPositions(textValue:GetLine(line):GetText())
+        array:SetSize(positions:GetSize() - 1)
+        integer index = 0
+        repeat while index < array:GetSize()
+            array:Set(index, positions:Get(index))
+            index = index + 1
         end
         return array
     end
@@ -424,6 +439,8 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
         // Ensure caret is correct size.
         InitializeCaret()
 
+        WrapLines()
+
         Array<MultipleLineText> lines = textValue:GetLines()
         text separator = textValue:GetLineSeparator()
         integer totalLines = lines:GetSize()
@@ -478,6 +495,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
 
             integer characterCounter = 0
             integer styleCounter = 0
+            Number64BitArray linePositions = undefined
 
             lineBeginningX = startX
             number x = startX
@@ -503,37 +521,14 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
                             draw = highlight:GetDrawable(GetTotalContentWidth(), lineHeight)
                             draw:SetPosition(leftCharacterPadding, drawableY)
                         else
-                            characterCounter = 0
-                            number width = 0
-                            x = startX
-                            repeat while characterCounter < size
-                                Glyph glyph = font:GetGlyph(line:GetCharacter(characterCounter))
-
-                                /*
-                                If we haven't reached the styled portion of the
-                                text, advance the x position that we'll place
-                                the highlight at.
-                                */
-                                if (textIndex + characterCounter < styleStart)
-                                    x = x + glyph:horizontalAdvance
-
-                                /*
-                                If we've reached the styled portion and we
-                                aren't past the end, increase the width of the
-                                eventual highlight.
-                                */
-                                elseif (textIndex + characterCounter < styleEnd)
-                                    width = width + glyph:horizontalAdvance
-                                
-                                /*
-                                If we're past the style's end point, then we're
-                                done. Exit the loop and generate the highlight.
-                                */
-                                else
-                                    characterCounter = size
-                                end
-                                characterCounter = characterCounter + 1
+                            // The highlight covers the styled characters on
+                            // this line, not counting its line separator.
+                            if linePositions = undefined
+                                linePositions = font:GetUnshapedCharacterPositions(line)
                             end
+                            number styledStart = PositionAt(linePositions, styleStart - textIndex, size)
+                            number width = PositionAt(linePositions, styleEnd - textIndex, size) - styledStart
+                            x = startX + styledStart
 
                             draw = highlight:GetDrawable(width, lineHeight)
                             draw:SetPosition(x, drawableY)
@@ -673,6 +668,15 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
         Attribute: Parameter inserted The text that was inserted.
     */
     private action InsertInLine(integer lineIndex, integer index, text inserted)
+        /*
+            With word wrapping, an insert can move words to other lines, so
+            the lines are wrapped and drawn again instead.
+        */
+        if wordWrapping
+            GetLineDrawables()
+            return now
+        end
+
         // The current text of the line. This is the "actual" text, rather than
         // the drawables for the line (which we are updating in this action).
         text currentLine = textValue:GetLine(lineIndex):GetText()
@@ -750,6 +754,15 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
         Attribute: Parameter charactersDeleted How many characters were deleted.
     */
     private action DeleteInLine(integer lineIndex, integer index, integer charactersDeleted)
+        /*
+            With word wrapping, a deletion can move words to other lines, so
+            the lines are wrapped and drawn again instead.
+        */
+        if wordWrapping
+            GetLineDrawables()
+            return now
+        end
+
         integer counter = 0
         repeat while counter < charactersDeleted
             background:RemoveCharacter(lineIndex, index)
@@ -878,21 +891,30 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     private action PositionCaret returns number
         number lineOffset = GetCharacterY(textValue:CharacterIndexFromLineIndex(caretLine) + caretCharacter)
         
-        number x = 0
         number horizontalOffset = -GetScrollPercentageX() * GetTotalContentWidth()
-        MultipleLineText line = textValue:GetLine(caretLine)
-        text lineCharacters = line:GetText()
-
-        integer counter = 0
-        repeat while counter < caretCharacter
-            Glyph glyph = font:GetGlyph(lineCharacters:GetCharacter(counter))
-            x = x + glyph:horizontalAdvance
-            counter = counter + 1
-        end
+        text lineCharacters = textValue:GetLine(caretLine):GetText()
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(lineCharacters)
+        number x = PositionAt(positions, caretCharacter, lineCharacters:GetSize())
 
         Drawable caret = background:GetCaret()
         caret:SetPosition(x + horizontalOffset + leftCharacterPadding, lineOffset - GetSelectionYOffset())
         return x + leftCharacterPadding
+    end
+
+    /*
+    Returns where a character starts on a line, from
+    Font:GetUnshapedCharacterPositions. An index before the start gives the
+    start, and one past the limit gives where the character at the limit
+    starts, so a range can be measured on the part of a line it covers.
+    */
+    private action PositionAt(Number64BitArray positions, integer index, integer limit) returns number
+        if index < 0
+            index = 0
+        end
+        if index > limit
+            index = limit
+        end
+        return positions:Get(index)
     end
 
     /*
@@ -1406,12 +1428,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
                 return now
             else
                 caretLine = caretLine - 1
-                text lineText = GetCurrentLineText()
-                text separator = textValue:GetLineSeparator()
-                caretCharacter = lineText:GetSize()
-                if lineText:EndsWith(separator)
-                    caretCharacter = caretCharacter - separator:GetSize()
-                end
+                caretCharacter = GetCaretLineEnd(caretLine)
 
                 if caretLine < firstLine
                    GoToLine(caretLine)
@@ -1459,12 +1476,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
             return now
         end
 
-        text lineText = GetCurrentLineText()
-        text separator = textValue:GetLineSeparator()
-        integer size = lineText:GetSize()
-        if lineText:EndsWith(separator)
-            size = size - separator:GetSize()
-        end
+        integer size = GetCaretLineEnd(caretLine)
         if caretCharacter >= size
             if caretLine + 1 = textValue:GetLineCount()
                 if (not selecting) and (not selection:IsEmpty())
@@ -1504,6 +1516,13 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     positioning of the pane.
     */
     private action FitCharacterOnScreen(integer line, integer character)
+        /*
+            Wrapped lines fit the box already; there is no sideways scroll.
+        */
+        if wordWrapping
+            return now
+        end
+
         number left = GetScrollPercentageX() * (GetTotalContentWidth() - background:GetWidth())
         number right = left + background:GetWidth()
 
@@ -1514,22 +1533,15 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
 
         text lineCharacters = textValue:GetLines():Get(line):GetText()
 
-        integer counter = 0
-        number x = 0
-        
-        repeat while counter < character
-            Glyph glyph = font:GetGlyph(lineCharacters:GetCharacter(counter))
-            x = x + glyph:horizontalAdvance
-            counter = counter + 1
-        end
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(lineCharacters)
+        number x = PositionAt(positions, character, lineCharacters:GetSize())
 
         if x < left
             number newHorizontal = x / (GetTotalContentWidth() - background:GetWidth())
             RefreshPaneView(newHorizontal, GetScrollPercentageY())
         else
-            if lineCharacters:GetSize() > counter
-                x = x + font:GetGlyph(lineCharacters:GetCharacter(counter)):horizontalAdvance
-            end
+            // Fit the character's right edge too.
+            x = PositionAt(positions, character + 1, lineCharacters:GetSize())
             if x > right
                 number newHorizontal = (x - background:GetWidth()) / (GetTotalContentWidth() - background:GetWidth())
                 RefreshPaneView(newHorizontal, GetScrollPercentageY())
@@ -1637,11 +1649,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     */
     private action GetNearestCharacter(integer line, number position) returns integer
         text lineText = textValue:GetLine(line):GetText()
-        text separator = textValue:GetLineSeparator()
-        integer size = lineText:GetSize()
-        if lineText:EndsWith(separator)
-            size = size - separator:GetSize()
-        end
+        integer size = GetCaretLineEnd(line)
 
         number x1 = leftCharacterPadding
 
@@ -1652,23 +1660,20 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
             return 0
         end
       
-        number x2 = x1
-        counter = 0
-        number distance1 = math:AbsoluteValue(position - x2)
-        repeat while counter < size
-            Glyph glyph = font:GetGlyph(lineText:GetCharacter(counter)) 
-            x2 = x1 + glyph:horizontalAdvance
-            number distance2 = math:AbsoluteValue(position - x2)
+        // The caret goes before the character whose start is nearest.
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(lineText)
+        integer index = 0
+        number distance1 = math:AbsoluteValue(position - x1)
+        repeat while index < size
+            number distance2 = math:AbsoluteValue(position - (x1 + positions:Get(index + 1)))
             if distance1 < distance2
-                return counter
+                return index
             end
-            
             distance1 = distance2
-            x1 = x2
-            counter = counter + 1
+            index = index + 1
         end
 
-        return counter
+        return index
     end
 
     /*
@@ -1762,9 +1767,17 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
 
         if caretCharacter = 0
             caretLine = caretLine - 1
-            caretCharacter = textValue:GetLine(caretLine):GetText():GetSize()
+            text previousLine = textValue:GetLine(caretLine):GetText()
+            caretCharacter = previousLine:GetSize()
             shouldResize = true
             toDelete = GetLineSeparator():GetSize()
+            /*
+                A wrapped line has no line separator at its end, so the
+                character before the caret is that line's last character.
+            */
+            if not previousLine:EndsWith(GetLineSeparator())
+                toDelete = 1
+            end
         elseif oldLength = GetTotalContentWidth()
             // Force a recalculation of the width by setting its value to -1.
             scrollRegionWidth = -1
@@ -2529,6 +2542,13 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
         Attribute: Returns The total width of the text in pixels.
     */
     action GetTotalContentWidth returns number
+        /*
+            Wrapped lines fit the box, so there is nothing to scroll sideways.
+        */
+        if wordWrapping
+            return GetWidth()
+        end
+
         if scrollRegionWidth = -1
             CalculateRegionWidth()
         end
@@ -2592,7 +2612,13 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
         Attribute: Returns The estimated width of the line in pixels.
     */
     private action GetLineWidth(integer index) returns number
-        
+        /*
+            A wrapped line never needs the scroll region to grow sideways.
+        */
+        if wordWrapping
+            return 0
+        end
+
         MultipleLineText line = textValue:GetLine(index)
         
         /*
@@ -3171,6 +3197,261 @@ Resize()
     */
     action SetMoveFocusOnTab(boolean move)
         me:moveFocusOnTab = move
+    end
+
+    /*
+        This action turns word wrapping on or off. It is off by default, so a
+        long line runs past the right edge and the box scrolls sideways.
+        With word wrapping on, a line too long for the box's width continues
+        on the next line on screen, breaking after a space, and a word longer
+        than the width breaks where it reaches the edge. The text itself
+        doesn't change: GetText gives the same text either way, and only
+        the line separators the text holds start new paragraphs.
+
+        While word wrapping is on, the lines this TextBox reports, such as
+        GetLineCount, GetLine, GetCaretLine and the lines read to screen
+        readers, are the lines on screen. Moving the caret up, down, to the
+        start or to the end of a line follows them too.
+
+        Attribute: Parameter wrap True to wrap long lines at word boundaries,
+        or false to keep each line on one line on screen.
+
+        Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Interface.Controls.TextBox
+        use Libraries.Interface.Layouts.ManualLayout
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                ManualLayout layout
+                SetLayout(layout)
+
+                TextBox box
+                box:SetPixelWidth(200)
+                box:SetPixelHeight(200)
+                box:SetPixelX(50)
+                box:SetPixelY(50)
+                box:SetWordWrapping(true)
+                box:SetText("A sentence long enough that it can't fit on one line of this box.")
+                Add(box)
+            end
+        end
+    */
+    action SetWordWrapping(boolean wrap)
+        if wordWrapping = wrap
+            return now
+        end
+        integer caretIndex = GetCaretPosition()
+        wordWrapping = wrap
+        wrappedValue = undefined
+        if not wrap
+            /*
+                Join the wrapped lines back into one line per paragraph.
+            */
+            MultipleLineText joined
+            joined:SetLineSeparator(textValue:GetLineSeparator())
+            joined:Initialize(textValue:GetText())
+            textValue = joined
+            SetCaretToIndex(caretIndex)
+            KeepSelectionLines()
+        end
+        scrollRegionWidth = -1
+        /*
+            A box that isn't drawn yet wraps when its graphics load.
+        */
+        if not initialized
+            return now
+        end
+        RefreshPaneView(0, GetScrollPercentageY())
+        Resize()
+        GetLineDrawables()
+        caretX = PositionCaret()
+    end
+
+    /*
+        This action returns whether long lines wrap at word boundaries to fit
+        the box's width. See SetWordWrapping.
+
+        Attribute: Returns True if word wrapping is on, or false if it is off,
+        which is the default.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextBox
+
+        TextBox box
+        box:SetWordWrapping(true)
+        output box:IsWordWrapping()
+    */
+    action IsWordWrapping returns boolean
+        return wordWrapping
+    end
+
+    /*
+        This action returns the index, in the whole text, of the last place
+        the caret can go on a line: just before the line separator, at the
+        end of the text on the last line, or, on a line that word wrapping
+        continues on the next line, just before that line's last character,
+        since the place after it is the start of the next line. Moving the
+        caret to the end of a line uses it.
+
+        Attribute: Parameter line The index of the line.
+
+        Attribute: Returns The index of the end of the line in the text.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextBox
+
+        TextBox box
+        box:SetText("one" + box:GetLineSeparator() + "two")
+        output box:GetLineEndIndex(0)
+    */
+    action GetLineEndIndex(integer line) returns integer
+        return GetIndexOfLine(line) + GetCaretLineEnd(line)
+    end
+
+    /*
+        Returns the last position the caret can take within a line, counted
+        from the line's start: before its line separator, at its end if it is
+        the last line, or before its last character if word wrapping
+        continues it on the next line (the place after that character is the
+        next line's start, and the caret is shown there).
+
+        Attribute: Parameter line The index of the line.
+        Attribute: Returns The last caret position on the line.
+    */
+    private action GetCaretLineEnd(integer line) returns integer
+        text lineText = textValue:GetLine(line):GetText()
+        text separator = textValue:GetLineSeparator()
+        integer size = lineText:GetSize()
+        if lineText:EndsWith(separator)
+            return size - separator:GetSize()
+        elseif line < textValue:GetLineCount() - 1 and size > 0
+            return size - 1
+        end
+        return size
+    end
+
+    /*
+        Splits the text into the lines shown on screen when word wrapping is
+        on, keeping the caret and the selection at the same places in the
+        text. It does nothing when word wrapping is off, or when the text,
+        the width and the font size are the same as the last time. If the
+        number of lines changes, the scroll bars are sized again.
+    */
+    private action WrapLines
+        if not wordWrapping or font = undefined
+            return now
+        end
+        number available = background:GetWidth() - leftCharacterPadding
+        if available <= 0
+            return now
+        end
+        if textValue = wrappedValue and available = wrappedWidth and font:GetSize() = wrappedFontSize
+            return now
+        end
+
+        integer caretIndex = GetCaretPosition()
+        integer oldLineCount = textValue:GetLineCount()
+        text separator = textValue:GetLineSeparator()
+        text all = textValue:GetText()
+        integer size = all:GetSize()
+        Array<text> wrapped
+        integer start = 0
+        boolean finished = false
+        repeat while not finished
+            integer found = -1
+            if start < size
+                found = all:IndexOf(separator, start)
+            end
+            if found = -1
+                text lastParagraph = ""
+                if start < size
+                    lastParagraph = all:GetSubtext(start, size)
+                end
+                AddWrappedLines(lastParagraph, "", available, wrapped)
+                finished = true
+            else
+                AddWrappedLines(all:GetSubtext(start, found), separator, available, wrapped)
+                start = found + separator:GetSize()
+            end
+        end
+
+        MultipleLineText result
+        result:SetLineSeparator(separator)
+        result:Initialize(wrapped)
+        textValue = result
+        wrappedValue = result
+        wrappedWidth = available
+        wrappedFontSize = font:GetSize()
+
+        SetCaretToIndex(caretIndex)
+        KeepSelectionLines()
+
+        if textValue:GetLineCount() not= oldLineCount and not resizingForWrap
+            resizingForWrap = true
+            Resize()
+            resizingForWrap = false
+        end
+    end
+
+    /*
+        Adds the lines on screen for one paragraph: its text is broken after
+        the last space or tab that still fits in the width, or, for a word
+        longer than the width, where the word reaches the edge. Spaces at a
+        break stay at the end of the line, past the edge if need be. The
+        paragraph's line separator goes on its last line.
+
+        Attribute: Parameter paragraph The paragraph's text, without its line
+        separator.
+        Attribute: Parameter ending The line separator that ends the
+        paragraph, or an empty text for the last paragraph.
+        Attribute: Parameter available The width the text can take, in pixels.
+        Attribute: Parameter lines The lines, which this action adds to.
+    */
+    private action AddWrappedLines(text paragraph, text ending, number available, Array<text> lines)
+        integer size = paragraph:GetSize()
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(paragraph)
+        integer lineStart = 0
+        integer breakAfter = -1
+        integer index = 0
+        repeat while index < size
+            text character = paragraph:GetCharacter(index)
+            boolean space = IsWhiteSpace(character)
+            // The width of this line, from its start through this character.
+            number width = positions:Get(index + 1) - positions:Get(lineStart)
+            if width > available and index > lineStart and not space
+                integer cut = index
+                if breakAfter > lineStart
+                    cut = breakAfter
+                end
+                lines:Add(paragraph:GetSubtext(lineStart, cut))
+                lineStart = cut
+                breakAfter = -1
+            end
+            if space
+                breakAfter = index + 1
+            end
+            index = index + 1
+        end
+        if lineStart < size
+            lines:Add(paragraph:GetSubtext(lineStart, size) + ending)
+        else
+            lines:Add(ending)
+        end
+    end
+
+    /*
+        Sets the selection again from its indices in the text, so its first
+        and last lines match the lines after they were wrapped or joined.
+    */
+    private action KeepSelectionLines
+        if not selection:IsEmpty()
+            selection:Set(selection:GetStartIndex(), selection:GetEndIndex(), selection:IsCaretAtEnd(), selection:IsTextChanging())
+        end
     end
 
     /*
@@ -3795,41 +4076,15 @@ Resize()
                 draw = highlight:GetDrawable(GetTotalContentWidth(), highlightHeight)
                 draw:SetPosition(leftCharacterPadding, targetY)
             else
-                integer characterCounter = 0
-                number width = 0
-                number x = leftCharacterPadding
                 text line = textValue:GetLine(styleStartLine):GetText()
                 integer size = line:GetSize()
                 integer lineStart = GetIndexOfLine(styleStartLine)
 
-                repeat while characterCounter < size
-                    Glyph glyph = font:GetGlyph(line:GetCharacter(characterCounter))
-
-                    /*
-                    If we haven't reached the styled portion of the
-                    text, advance the x position that we'll place
-                    the highlight at.
-                    */
-                    if (lineStart + characterCounter < styleStart)
-                        x = x + glyph:horizontalAdvance
-
-                    /*
-                    If we've reached the styled portion and we
-                    aren't past the end, increase the width of the
-                    eventual highlight.
-                    */
-                    elseif (lineStart + characterCounter < styleEnd)
-                        width = width + glyph:horizontalAdvance
-                    
-                    /*
-                    If we're past the style's end point, then we're
-                    done. Exit the loop and generate the highlight.
-                    */
-                    else
-                        characterCounter = size
-                    end
-                    characterCounter = characterCounter + 1
-                end
+                // The highlight covers the styled characters on its first line.
+                Number64BitArray positions = font:GetUnshapedCharacterPositions(line)
+                number styledStart = PositionAt(positions, styleStart - lineStart, size)
+                number width = PositionAt(positions, styleEnd - lineStart, size) - styledStart
+                number x = leftCharacterPadding + styledStart
 
                 draw = highlight:GetDrawable(width, highlightHeight)
                 draw:SetPosition(x, targetY)
@@ -5263,5 +5518,70 @@ Resize()
     action EndMouseOver
         parent:Control:EndMouseOver()
         background:EndMouseOver()
+    end
+
+    /*
+        Returns the structure and styles of the text for screen readers:
+        its headings, lists, links, bold text, pictures and so on, as
+        ranges of characters. A plain TextBox has none, so it returns
+        undefined and screen readers read it as plain text. A child class
+        that shows styled text, such as a rich text box, replaces this
+        action, and calls NotifyStructureChanged when the structure changes.
+
+        Attribute: Returns The text's structure, or undefined for plain text.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextBox
+        use Libraries.Interface.Controls.TextStructure
+
+        TextBox box
+        TextStructure structure = box:GetAccessibleStructure()
+        output structure = undefined
+    */
+    action GetAccessibleStructure returns TextStructure
+        return undefined
+    end
+
+    /*
+        Returns true if a person can change the text, so screen readers can
+        say whether the box is read-only. A TextBox can always be edited; a
+        child class that shows text without letting it be changed, such as
+        a rich text box that isn't editable, returns false.
+
+        Attribute: Returns Whether the text can be edited.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextBox
+
+        TextBox box
+        output box:IsEditable()
+    */
+    action IsEditable returns boolean
+        return true
+    end
+
+    /*
+        Tells the accessibility system that the structure or styles of part
+        of the text changed (see GetAccessibleStructure), so screen readers
+        can update that part. A child class calls it after it rebuilds its
+        structure. It does nothing when no game is running.
+
+        Attribute: Parameter startIndex The index of the first character
+        whose structure may have changed.
+        Attribute: Parameter endIndex The index just after the last such
+        character.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.TextBox
+
+        TextBox box
+        box:SetText("Hello")
+        box:NotifyStructureChanged(0, 5)
+    */
+    action NotifyStructureChanged(integer startIndex, integer endIndex)
+        Accessibility accessibility = gameStateManager:GetAccessibility()
+        if accessibility not= undefined
+            accessibility:StructureChanged(me, startIndex, endIndex)
+        end
     end
 end

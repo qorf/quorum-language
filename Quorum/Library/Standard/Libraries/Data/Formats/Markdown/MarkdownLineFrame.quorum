@@ -1,0 +1,244 @@
+package Libraries.Data.Formats.Markdown
+
+use Libraries.Containers.Array
+use Libraries.Data.Documents.ItemList
+
+/*
+    MarkdownLineFrame holds the Markdown lines of one container while
+    MarkdownBlockWriter walks it: a document, a quote, a list, a list item
+    or a footnote. It puts blank lines between the blocks it is given,
+    following Markdown's rules for when two blocks would otherwise run
+    together.
+
+    A tight container, such as an item of a tight list, has no blank lines
+    between its blocks. A list frame holds items instead of blocks and
+    remembers what each item's marker should be.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Markdown.MarkdownLineFrame
+
+    MarkdownLineFrame frame
+    frame:AddDivider()
+    output frame:GetLines():GetSize()
+*/
+class MarkdownLineFrame
+    Array<text> lines
+    boolean tight = false
+    integer blockCount = 0
+    boolean previousWasParagraph = false
+    ItemList previousList = undefined
+    boolean previousAlternate = false
+
+    /*
+        For list frames: the list, whether it uses the other marker, and the
+        number of the next item.
+    */
+    ItemList list = undefined
+    boolean alternate = false
+    integer itemNumber = 1
+
+    /*
+        Returns the lines added to this frame so far.
+
+        Attribute: Returns The lines.
+    */
+    action GetLines returns Array<text>
+        return lines
+    end
+
+    /*
+        Returns true if this frame puts no blank lines between its blocks.
+
+        Attribute: Returns Whether the frame is tight.
+    */
+    action IsTight returns boolean
+        return tight
+    end
+
+    /*
+        Sets whether this frame puts no blank lines between its blocks.
+
+        Attribute: Parameter value Whether the frame is tight.
+    */
+    action SetTight(boolean value)
+        tight = value
+    end
+
+    /*
+        Makes this a frame for a list's items.
+
+        Attribute: Parameter itemList The list.
+        Attribute: Parameter useAlternate True to use the other marker, * or ).
+    */
+    action SetList(ItemList itemList, boolean useAlternate)
+        list = itemList
+        alternate = useAlternate
+        tight = itemList:IsTight()
+        itemNumber = itemList:GetStart()
+    end
+
+    /*
+        Returns the list this frame holds the items of, or undefined if it
+        isn't a list frame.
+
+        Attribute: Returns The list.
+    */
+    action GetList returns ItemList
+        return list
+    end
+
+    /*
+        Returns true if this list frame uses the other marker, * or ).
+
+        Attribute: Returns Whether the other marker is used.
+    */
+    action IsAlternate returns boolean
+        return alternate
+    end
+
+    /*
+        Returns whether a list put next in this frame must use the other
+        marker: two lists of the same kind next to each other would be read
+        as one list.
+
+        Attribute: Parameter next The list to be added.
+        Attribute: Returns Whether it needs the other marker.
+    */
+    action NeedsAlternate(ItemList next) returns boolean
+        if previousList = undefined
+            return false
+        end
+        if previousList:IsNumbered() = next:IsNumbered()
+            return not previousAlternate
+        end
+        return false
+    end
+
+    /*
+        Returns the marker for the next item of this list frame, such as -,
+        * or 3., and counts the item.
+
+        Attribute: Returns The marker.
+    */
+    action NextMarker returns text
+        if list:IsNumbered()
+            text marker = itemNumber + "."
+            if alternate
+                marker = itemNumber + ")"
+            end
+            itemNumber = itemNumber + 1
+            return marker
+        end
+        if alternate
+            return "*"
+        end
+        return "-"
+    end
+
+    /*
+        Adds a block's lines.
+
+        Attribute: Parameter blockLines The lines.
+    */
+    action Add(Array<text> blockLines)
+        Separate(false)
+        AddAll(blockLines)
+        previousWasParagraph = false
+        previousList = undefined
+    end
+
+    /*
+        Adds a paragraph's lines.
+
+        Attribute: Parameter blockLines The lines.
+    */
+    action AddParagraph(Array<text> blockLines)
+        Separate(false)
+        AddAll(blockLines)
+        previousWasParagraph = true
+        previousList = undefined
+    end
+
+    /*
+        Adds a list's lines.
+
+        Attribute: Parameter blockLines The lines.
+        Attribute: Parameter itemList The list.
+        Attribute: Parameter usedAlternate Whether it used the other marker.
+    */
+    action AddList(Array<text> blockLines, ItemList itemList, boolean usedAlternate)
+        /*
+            A numbered list that doesn't start at 1 can't follow a paragraph
+            directly.
+        */
+        Separate(itemList:IsNumbered() and itemList:GetStart() not= 1)
+        AddAll(blockLines)
+        previousWasParagraph = false
+        previousList = itemList
+        previousAlternate = usedAlternate
+    end
+
+    /*
+        Adds a divider. In Markdown, text with three hyphens on the next line
+        is a heading, so in a tight frame, where a paragraph may be right
+        above, the divider is written as three stars instead.
+    */
+    action AddDivider
+        Array<text> divider
+        if tight
+            divider:Add("***")
+        else
+            divider:Add("---")
+        end
+        Add(divider)
+    end
+
+    /*
+        Adds an item's lines to a list frame, with a blank line before it
+        if the list isn't tight.
+
+        Attribute: Parameter itemLines The lines, already marked and indented.
+    */
+    action AddItem(Array<text> itemLines)
+        if blockCount > 0 and not tight
+            lines:Add("")
+        end
+        blockCount = blockCount + 1
+        AddAll(itemLines)
+    end
+
+    /*
+        Counts a new block in the frame, and first adds a blank line to
+        separate it from the block before, if there is one. A loose frame
+        always adds the blank line. A tight frame adds it only when asked to
+        and the block before is a paragraph.
+
+        Attribute: Parameter blankAfterParagraph True if the new block needs
+        a blank line after a paragraph, even in a tight frame.
+    */
+    private action Separate(boolean blankAfterParagraph)
+        if blockCount > 0
+            boolean blank = not tight
+            if tight and blankAfterParagraph and previousWasParagraph
+                blank = true
+            end
+            if blank
+                lines:Add("")
+            end
+        end
+        blockCount = blockCount + 1
+    end
+
+    /*
+        Adds lines to the end of the frame.
+
+        Attribute: Parameter more The lines.
+    */
+    private action AddAll(Array<text> more)
+        integer i = 0
+        repeat while i < more:GetSize()
+            lines:Add(more:Get(i))
+            i = i + 1
+        end
+    end
+end

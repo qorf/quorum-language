@@ -1,0 +1,56 @@
+package Libraries.Data.Documents
+
+/*
+    LineBreak ends a line without ending the paragraph, as in an address or
+    a poem.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    LineBreak lineBreak
+*/
+class LineBreak is DocumentNode
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterLineBreak(me)
+            WalkChildren(listener)
+        end
+        listener:ExitLineBreak(me)
+    end
+
+    /*
+        Returns LINE_BREAK from RichTextConstants, the kind of every LineBreak.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:LINE_BREAK
+    end
+
+    /*
+        Returns "LineBreak", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "LineBreak"
+    end
+
+    /*
+        Returns a copy of this LineBreak and everything inside it: a new LineBreak
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        LineBreak copy
+        CopyContentsInto(copy)
+        return copy
+    end
+end

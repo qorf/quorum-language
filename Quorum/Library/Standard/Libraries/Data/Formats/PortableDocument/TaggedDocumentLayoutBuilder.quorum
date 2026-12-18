@@ -1,0 +1,594 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Data.Documents.all
+use Libraries.Interface.Controls.Support.DocumentLayoutBuilder
+use Libraries.Interface.Controls.Support.TextLayoutBlock
+
+/*
+    TaggedDocumentLayoutBuilder lays out a document, as DocumentLayoutBuilder
+    does, and builds the PDF structure tree (the tags screen readers use) in
+    the same walk. Each block it enters gets its structure element, such as
+    P, H2 or LI, and the layout blocks made for it are tied to that element.
+    PortableDocumentWriter uses it; most programs should use
+    PortableDocumentWriter instead.
+
+    Containers push their element, so the elements inside them nest: a list
+    is an L holding an LI for each item, with an Lbl for the marker and an
+    LBody for the content; a footnote is a Note with an Lbl for its number.
+    A paragraph's or heading's format is written as layout attributes
+    (TextAlign, SpaceBefore, SpaceAfter, StartIndent and TextIndent).
+
+    Attribute: Example
+    use Libraries.Data.Documents.Document
+    use Libraries.Data.Formats.PortableDocument.all
+
+    Document document
+    document:Paragraph("Hello")
+    PortableDocumentObjects objects
+    PortableDocumentElement root
+    root:SetType("Document")
+    TaggedDocumentLayoutBuilder builder
+    builder:BeginTags(objects, root)
+    builder:Build(document, 468)
+    output builder:GetElements():GetSize()
+*/
+class TaggedDocumentLayoutBuilder is DocumentLayoutBuilder
+    RichTextConstants constants
+    PortableDocumentConstants pdf
+    /*
+        The ListNumbering attribute's values for a bullet list, a disc
+        before each item, and for a numbered list, 1, 2, 3 and so on
+        (ISO 32000-1, 14.8.5.5).
+    */
+    constant text DISC_NUMBERING = "Disc"
+    constant text DECIMAL_NUMBERING = "Decimal"
+    /*
+        The attribute owner for table attributes, such as Scope, ColSpan
+        and RowSpan (ISO 32000-1, 14.8.5.7).
+    */
+    constant text TABLE_OWNER = "Table"
+    /*
+        Table attributes (ISO 32000-1, 14.8.5.7): Scope says which cells
+        a header cell heads, its Column or its Row; ColSpan and RowSpan
+        say how many columns and rows a cell spans.
+    */
+    constant text SCOPE = "Scope"
+    constant text COLUMN_SCOPE = "Column"
+    constant text ROW_SCOPE = "Row"
+    constant text COLUMN_SPAN = "ColSpan"
+    constant text ROW_SPAN = "RowSpan"
+    /*
+        A footnote's Note element has an ID (ISO 32000-1, 14.7.2) made of
+        this prefix and the footnote's label, such as note-1.
+    */
+    constant text NOTE_IDENTIFIER_PREFIX = "note-"
+    PortableDocumentObjects objects = undefined
+    Array<PortableDocumentElement> elements
+    Array<PortableDocumentElement> owners
+    Array<PortableDocumentElement> blockElements
+    Array<PortableDocumentElement> blockLabels
+    PortableDocumentElement pendingLabel = undefined
+
+    /*
+        Starts a new structure tree. Call it before Build.
+
+        Attribute: Parameter fileObjects The file's objects, for the elements' numbers.
+        Attribute: Parameter root The Document element, at the tree's top.
+    */
+    action BeginTags(PortableDocumentObjects fileObjects, PortableDocumentElement root)
+        objects = fileObjects
+        elements:Empty()
+        elements:Add(root)
+        owners:Empty()
+        owners:Add(root)
+        blockElements:Empty()
+        blockLabels:Empty()
+        pendingLabel = undefined
+    end
+
+    /*
+        Returns every element made, the root first.
+
+        Attribute: Returns The elements.
+    */
+    action GetElements returns Array<PortableDocumentElement>
+        return elements
+    end
+
+    /*
+        Returns the element a block's content belongs to, or undefined for a
+        block that is only decoration, such as a divider.
+
+        Attribute: Parameter blockIndex The block's index.
+        Attribute: Returns The element.
+    */
+    action GetBlockElement(integer blockIndex) returns PortableDocumentElement
+        if blockIndex < blockElements:GetSize()
+            return blockElements:Get(blockIndex)
+        end
+        return undefined
+    end
+
+    /*
+        Returns the Lbl element a block's marker belongs to, or undefined.
+
+        Attribute: Parameter blockIndex The block's index.
+        Attribute: Returns The element.
+    */
+    action GetBlockLabel(integer blockIndex) returns PortableDocumentElement
+        if blockIndex < blockLabels:GetSize()
+            return blockLabels:Get(blockIndex)
+        end
+        return undefined
+    end
+
+    /*
+        Adds a new element to the tree.
+
+        Attribute: Parameter structureType The element's type, such as P.
+        Attribute: Parameter owner The element that holds it.
+        Attribute: Returns The element.
+    */
+    action NewElement(text structureType, PortableDocumentElement owner) returns PortableDocumentElement
+        PortableDocumentElement element
+        element:SetType(structureType)
+        element:SetObjectNumber(objects:Allocate())
+        elements:Add(element)
+        owner:AddElement(element)
+        return element
+    end
+
+    /* ----- Blocks ----- */
+
+    /*
+        Lays out a heading and tags its blocks with a heading element for its
+        level, such as H2.
+
+        Attribute: Parameter heading The heading.
+        Attribute: Returns Whether to walk the heading's children, as DocumentLayoutBuilder says.
+    */
+    action EnterHeading(Heading heading) returns boolean
+        PortableDocumentElement element = NewElement(constants:ROLE_HEADING + heading:GetLevel(), Owner())
+        AddLayoutAttributes(element, heading:GetFormat())
+        integer start = BlockCount()
+        boolean walk = parent:DocumentLayoutBuilder:EnterHeading(heading)
+        Tag(start, element)
+        return walk
+    end
+
+    /*
+        Lays out a paragraph and tags its blocks with a paragraph element (P).
+
+        A paragraph that holds only a picture gets no line spacing: the spacing
+        is leading between lines of text, and as a share of the line's height it
+        would put a fifth of a large picture's height around it, such as a chart
+        drawn to fill its page.
+
+        Attribute: Parameter paragraph The paragraph.
+        Attribute: Returns Whether to walk the paragraph's children, as
+        DocumentLayoutBuilder says.
+    */
+    action EnterParagraph(Paragraph paragraph) returns boolean
+        PortableDocumentElement element = NewElement(constants:ROLE_PARAGRAPH, Owner())
+        if not paragraph:HoldsOnlyPicture()
+            AddLayoutAttributes(element, paragraph:GetFormat())
+        end
+        integer start = BlockCount()
+        boolean walk = parent:DocumentLayoutBuilder:EnterParagraph(paragraph)
+        Tag(start, element)
+        if paragraph:HoldsOnlyPicture() and BlockCount() > start
+            TextLayoutBlock block = GetBlocks():Get(start)
+            block:SetLineSpacing(1)
+        end
+        return walk
+    end
+
+    /*
+        Gives a paragraph's or heading's element the layout attributes its
+        format sets (ISO 32000-1, 14.8.5.4): TextAlign, SpaceBefore,
+        SpaceAfter, StartIndent and TextIndent, in points, so a reader can
+        set the block the same way. A format that sets none adds nothing.
+        Line spacing isn't written: LineHeight is a length, not a multiple
+        of the font size, and readers measure it from the lines.
+
+        Attribute: Parameter element The element.
+        Attribute: Parameter format The block's format.
+    */
+    private action AddLayoutAttributes(PortableDocumentElement element, BlockFormat format)
+        text attributes = ""
+        text alignment = AlignmentName(format:GetAlignment())
+        if not alignment:IsEmpty()
+            attributes = attributes + " " + objects:Entry(pdf:KEY_TEXT_ALIGN, objects:Name(alignment))
+        end
+        if format:HasSpaceBefore()
+            attributes = attributes + " " + objects:Entry(pdf:KEY_SPACE_BEFORE, "" + format:GetSpaceBefore())
+        end
+        if format:HasSpaceAfter()
+            attributes = attributes + " " + objects:Entry(pdf:KEY_SPACE_AFTER, "" + format:GetSpaceAfter())
+        end
+        if format:GetLeftIndent() not= 0
+            attributes = attributes + " " + objects:Entry(pdf:KEY_START_INDENT, "" + format:GetLeftIndent())
+        end
+        if format:GetFirstLineIndent() not= 0
+            attributes = attributes + " " + objects:Entry(pdf:KEY_TEXT_INDENT, "" + format:GetFirstLineIndent())
+        end
+        if attributes:IsEmpty()
+            return now
+        end
+        element:AddEntries(objects:Entry(pdf:KEY_ATTRIBUTES, "<< " + objects:Entry(pdf:KEY_ATTRIBUTE_OWNER, objects:Name(pdf:NAME_LAYOUT_OWNER)) + attributes + " >>"))
+    end
+
+    /*
+        Returns the TextAlign value for an alignment.
+
+        Attribute: Parameter alignment A RichTextConstants alignment.
+        Attribute: Returns Start, Center, End or Justify, or an empty text
+        for ALIGN_NONE.
+    */
+    private action AlignmentName(integer alignment) returns text
+        if alignment = constants:ALIGN_LEFT
+            return pdf:NAME_ALIGN_START
+        elseif alignment = constants:ALIGN_CENTER
+            return pdf:NAME_ALIGN_CENTER
+        elseif alignment = constants:ALIGN_RIGHT
+            return pdf:NAME_ALIGN_END
+        elseif alignment = constants:ALIGN_JUSTIFY
+            return pdf:NAME_ALIGN_JUSTIFY
+        end
+        return ""
+    end
+
+    /*
+        Lays out an inline node that stands alone as a block and tags its
+        blocks with a paragraph element (P).
+
+        Attribute: Parameter node The node.
+        Attribute: Returns Whether to walk the node's children, as DocumentLayoutBuilder says.
+    */
+    action EnterInlineAsBlock(DocumentNode node) returns boolean
+        PortableDocumentElement element = NewElement(constants:ROLE_PARAGRAPH, Owner())
+        integer start = BlockCount()
+        boolean walk = parent:DocumentLayoutBuilder:EnterInlineAsBlock(node)
+        Tag(start, element)
+        return walk
+    end
+
+    /*
+        Lays out a code block and tags its blocks with a Code element.
+
+        Attribute: Parameter codeBlock The code block.
+        Attribute: Returns Whether to walk the code block's children, as DocumentLayoutBuilder says.
+    */
+    action EnterCodeBlock(CodeBlock codeBlock) returns boolean
+        PortableDocumentElement element = NewElement(constants:ROLE_CODE, Owner())
+        integer start = BlockCount()
+        boolean walk = parent:DocumentLayoutBuilder:EnterCodeBlock(codeBlock)
+        Tag(start, element)
+        return walk
+    end
+
+    /*
+        Lays out a divider. Dividers and page breaks are decoration, with no
+        element.
+
+        Attribute: Parameter divider The divider.
+        Attribute: Returns Whether to walk the divider's children, as
+        DocumentLayoutBuilder says.
+    */
+    action EnterDivider(Divider divider) returns boolean
+        integer start = BlockCount()
+        boolean walk = parent:DocumentLayoutBuilder:EnterDivider(divider)
+        Tag(start, undefined)
+        return walk
+    end
+
+    /*
+        Lays out a page break. Its blocks are decoration, with no element.
+
+        Attribute: Parameter pageBreak The page break.
+        Attribute: Returns Whether to walk the page break's children, as DocumentLayoutBuilder says.
+    */
+    action EnterPageBreak(PageBreak pageBreak) returns boolean
+        integer start = BlockCount()
+        boolean walk = parent:DocumentLayoutBuilder:EnterPageBreak(pageBreak)
+        Tag(start, undefined)
+        return walk
+    end
+
+    /*
+        Lays out a table and tags it with a Table element holding a Caption, if
+        there is one, and a TR element for each row, with a TH or TD element for
+        each cell.
+
+        The layout builder makes a caption block, if the table has a caption,
+        and then one block for each cell, row by row.
+
+        Attribute: Parameter table The table.
+        Attribute: Returns Whether to walk the table's children, as
+        DocumentLayoutBuilder says.
+    */
+    action EnterTable(Table table) returns boolean
+        integer start = BlockCount()
+        boolean walk = parent:DocumentLayoutBuilder:EnterTable(table)
+        integer finish = BlockCount()
+        integer block = start
+        PortableDocumentElement tableElement = NewElement(pdf:NAME_TABLE, Owner())
+        if not table:GetCaption():IsEmpty()
+            PortableDocumentElement caption = NewElement(constants:ROLE_CAPTION, tableElement)
+            if block < finish
+                TagBlock(block, caption)
+                block = block + 1
+            end
+        end
+        integer r = 0
+        repeat while r < table:GetChildCount()
+            DocumentNode rowNode = table:GetChild(r)
+            if rowNode is TableRow
+                TableRow row = cast(TableRow, rowNode)
+                PortableDocumentElement rowElement = NewElement(pdf:NAME_TABLE_ROW, tableElement)
+                integer c = 0
+                repeat while c < row:GetChildCount()
+                    DocumentNode cellNode = row:GetChild(c)
+                    if cellNode is TableCell
+                        PortableDocumentElement cellElement = CellElement(row, cast(TableCell, cellNode), rowElement)
+                        if block < finish
+                            TagBlock(block, cellElement)
+                            block = block + 1
+                        end
+                    end
+                    c = c + 1
+                end
+            end
+            r = r + 1
+        end
+        return walk
+    end
+
+    /* ----- Containers ----- */
+
+    /*
+        Starts a BlockQuote element, which holds the elements of the blocks
+        inside the quote, and lays the quote out.
+
+        Attribute: Parameter blockQuote The block quote.
+        Attribute: Returns Whether to walk the quote's children, as DocumentLayoutBuilder says.
+    */
+    action EnterBlockQuote(BlockQuote blockQuote) returns boolean
+        owners:Add(NewElement(pdf:NAME_BLOCK_QUOTE, Owner()))
+        return parent:DocumentLayoutBuilder:EnterBlockQuote(blockQuote)
+    end
+
+    /*
+        Finishes laying out a block quote and ends its BlockQuote element.
+
+        Attribute: Parameter blockQuote The block quote.
+    */
+    action ExitBlockQuote(BlockQuote blockQuote)
+        parent:DocumentLayoutBuilder:ExitBlockQuote(blockQuote)
+        PopOwner()
+    end
+
+    /*
+        Starts an L element with disc numbering, which holds the list's items,
+        and lays the list out.
+
+        Attribute: Parameter bulletList The list.
+        Attribute: Returns Whether to walk the list's items, as DocumentLayoutBuilder says.
+    */
+    action EnterBulletList(BulletList bulletList) returns boolean
+        PortableDocumentElement list = NewElement(pdf:NAME_LIST, Owner())
+        list:AddEntries(ListAttributes(DISC_NUMBERING))
+        owners:Add(list)
+        return parent:DocumentLayoutBuilder:EnterBulletList(bulletList)
+    end
+
+    /*
+        Finishes laying out a bullet list and ends its L element.
+
+        Attribute: Parameter bulletList The list.
+    */
+    action ExitBulletList(BulletList bulletList)
+        parent:DocumentLayoutBuilder:ExitBulletList(bulletList)
+        PopOwner()
+    end
+
+    /*
+        Starts an L element with decimal numbering, which holds the list's
+        items, and lays the list out.
+
+        Attribute: Parameter numberedList The list.
+        Attribute: Returns Whether to walk the list's items, as DocumentLayoutBuilder says.
+    */
+    action EnterNumberedList(NumberedList numberedList) returns boolean
+        PortableDocumentElement list = NewElement(pdf:NAME_LIST, Owner())
+        list:AddEntries(ListAttributes(DECIMAL_NUMBERING))
+        owners:Add(list)
+        return parent:DocumentLayoutBuilder:EnterNumberedList(numberedList)
+    end
+
+    /*
+        Finishes laying out a numbered list and ends its L element.
+
+        Attribute: Parameter numberedList The list.
+    */
+    action ExitNumberedList(NumberedList numberedList)
+        parent:DocumentLayoutBuilder:ExitNumberedList(numberedList)
+        PopOwner()
+    end
+
+    /*
+        Starts a list item's elements and lays the item out.
+
+        An item is an LI holding an Lbl, for its marker, and an LBody, for its
+        content. The marker goes on the item's first block.
+
+        Attribute: Parameter listItem The list item.
+        Attribute: Returns Whether to walk the item's children, as
+        DocumentLayoutBuilder says.
+    */
+    action EnterListItem(ListItem listItem) returns boolean
+        PortableDocumentElement item = NewElement(constants:ROLE_LIST_ITEM, Owner())
+        pendingLabel = NewElement(pdf:NAME_LABEL, item)
+        owners:Add(NewElement(pdf:NAME_LIST_BODY, item))
+        return parent:DocumentLayoutBuilder:EnterListItem(listItem)
+    end
+
+    /*
+        Finishes laying out a list item and ends its LBody element. An item
+        with no blocks gets a block of its own for its marker.
+
+        Attribute: Parameter listItem The list item.
+    */
+    action ExitListItem(ListItem listItem)
+        integer start = BlockCount()
+        parent:DocumentLayoutBuilder:ExitListItem(listItem)
+        /*
+            An empty item gets a block of its own for its marker.
+        */
+        Tag(start, Owner())
+        pendingLabel = undefined
+        PopOwner()
+    end
+
+    /*
+        Starts a footnote's elements and lays the footnote out.
+
+        A footnote is a Note, with an Lbl for its number. The Note's ID is
+        "note-" followed by the footnote's label.
+
+        Attribute: Parameter footnoteDefinition The footnote.
+        Attribute: Returns Whether to walk the footnote's children, as
+        DocumentLayoutBuilder says.
+    */
+    action EnterFootnoteDefinition(FootnoteDefinition footnoteDefinition) returns boolean
+        PortableDocumentElement note = NewElement(constants:ROLE_NOTE, Owner())
+        note:AddEntries(objects:Entry(pdf:KEY_IDENTIFIER, objects:TextString(NOTE_IDENTIFIER_PREFIX + footnoteDefinition:GetLabel())))
+        pendingLabel = NewElement(pdf:NAME_LABEL, note)
+        owners:Add(note)
+        return parent:DocumentLayoutBuilder:EnterFootnoteDefinition(footnoteDefinition)
+    end
+
+    /*
+        Finishes laying out a footnote and ends its Note element.
+
+        Attribute: Parameter footnoteDefinition The footnote.
+    */
+    action ExitFootnoteDefinition(FootnoteDefinition footnoteDefinition)
+        parent:DocumentLayoutBuilder:ExitFootnoteDefinition(footnoteDefinition)
+        pendingLabel = undefined
+        PopOwner()
+    end
+
+    /* ----- Helpers ----- */
+
+    /*
+        Returns the element that new elements go in: the innermost container
+        that has been entered and not yet left.
+
+        Attribute: Returns The element on top of the owner stack.
+    */
+
+    private action Owner returns PortableDocumentElement
+        return owners:Get(owners:GetSize() - 1)
+    end
+
+    /*
+        Removes the innermost container element from the owner stack, when the
+        layout leaves that container.
+    */
+    private action PopOwner
+        owners:RemoveAt(owners:GetSize() - 1)
+    end
+
+    /*
+        Returns how many layout blocks have been made so far.
+
+        Attribute: Returns The number of blocks.
+    */
+    private action BlockCount returns integer
+        return GetBlocks():GetSize()
+    end
+
+    /*
+        Ties every block made since start to an element.
+
+        Attribute: Parameter start The index of the first block to tie.
+        Attribute: Parameter element The element, or undefined for decoration.
+    */
+    private action Tag(integer start, PortableDocumentElement element)
+        integer i = start
+        repeat while i < BlockCount()
+            TagBlock(i, element)
+            i = i + 1
+        end
+    end
+
+    /*
+        Ties one block to an element. If a label (Lbl) is waiting, such as a
+        list item's marker, it is tied to this block too and is then no longer
+        waiting.
+
+        Attribute: Parameter blockIndex The block's index.
+        Attribute: Parameter element The element, or undefined for decoration.
+    */
+    private action TagBlock(integer blockIndex, PortableDocumentElement element)
+        repeat while blockElements:GetSize() <= blockIndex
+            blockElements:Add(undefined)
+            blockLabels:Add(undefined)
+        end
+        blockElements:Set(blockIndex, element)
+        if pendingLabel not= undefined
+            blockLabels:Set(blockIndex, pendingLabel)
+            pendingLabel = undefined
+        end
+    end
+
+    /*
+        Adds the element for a table cell: TH for a cell in a header row, with
+        column scope, or a header cell, with row scope; otherwise TD. Column and
+        row spans larger than 1 are added as table attributes.
+
+        Attribute: Parameter row The row that holds the cell.
+        Attribute: Parameter cell The cell.
+        Attribute: Parameter rowElement The row's TR element, which holds the
+        new element.
+        Attribute: Returns The cell's element.
+    */
+    private action CellElement(TableRow row, TableCell cell, PortableDocumentElement rowElement) returns PortableDocumentElement
+        text attributes = ""
+        PortableDocumentElement cellElement = undefined
+        if row:IsHeader()
+            cellElement = NewElement(constants:ROLE_TABLE_HEADER, rowElement)
+            attributes = " " + objects:Entry(SCOPE, objects:Name(COLUMN_SCOPE))
+        elseif cell:IsHeader()
+            cellElement = NewElement(constants:ROLE_TABLE_HEADER, rowElement)
+            attributes = " " + objects:Entry(SCOPE, objects:Name(ROW_SCOPE))
+        else
+            cellElement = NewElement(constants:ROLE_TABLE_DATA, rowElement)
+        end
+        if cell:GetColumnSpan() > 1
+            attributes = attributes + " " + objects:Entry(COLUMN_SPAN, "" + cell:GetColumnSpan())
+        end
+        if cell:GetRowSpan() > 1
+            attributes = attributes + " " + objects:Entry(ROW_SPAN, "" + cell:GetRowSpan())
+        end
+        if not attributes:IsEmpty()
+            cellElement:AddEntries(objects:Entry(pdf:KEY_ATTRIBUTES, "<< " + objects:Entry(pdf:KEY_ATTRIBUTE_OWNER, objects:Name(TABLE_OWNER)) + attributes + " >>"))
+        end
+        return cellElement
+    end
+
+    /*
+        Returns a list's attributes entry, which says how its items are
+        marked: /A << /O /List /ListNumbering and the numbering's name
+        (ISO 32000-1, 14.8.5.5).
+
+        Attribute: Parameter numbering The ListNumbering value, without its
+        slash, such as Disc.
+        Attribute: Returns The entry's text.
+    */
+    private action ListAttributes(text numbering) returns text
+        return objects:Entry(pdf:KEY_ATTRIBUTES, "<< " + objects:Entry(pdf:KEY_ATTRIBUTE_OWNER, objects:Name(pdf:NAME_LIST_OWNER)) + " " + objects:Entry(pdf:KEY_LIST_NUMBERING, objects:Name(numbering)) + " >>")
+    end
+end

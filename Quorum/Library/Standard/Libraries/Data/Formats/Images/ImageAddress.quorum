@@ -1,0 +1,142 @@
+package Libraries.Data.Formats.Images
+
+use Libraries.Containers.ByteArray
+use Libraries.Data.Documents.Image
+use Libraries.Data.Formats.Images.ImageHeader
+use Libraries.System.File
+use Libraries.System.BinaryFileWriter
+use Libraries.Data.Formats.Base64
+
+/*
+    ImageAddress gives a picture that holds only bytes, as every picture
+    read from a Word or Pages file does, an address that carries the bytes
+    themselves: a data address (RFC 2397), with the bytes in Base64 (RFC
+    4648, section 4). Web pages and Markdown can then show the picture
+    without a file beside them.
+
+    With a picture folder (SetPictureFolder), each such picture is written
+    there as a file instead, named picture1.png, picture2.jpeg and so on,
+    and its address is the folder's address and the file's name. Data
+    addresses make Markdown files large and hard to read, and some
+    Markdown viewers don't show them. Pictures that aren't PNG, JPEG or
+    GIF, or that can't be written, still get data addresses.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Images.ImageAddress
+    use Libraries.Data.Documents.Image
+    use Libraries.Containers.ByteArray
+
+    ByteArray bytes
+    bytes:SetSize(3)
+    bytes:Set(0, 77)
+    bytes:Set(1, 97)
+    bytes:Set(2, 110)
+    Image picture
+    picture:SetData(bytes)
+    picture:SetMediaType("image/png")
+    ImageAddress addresses
+    output addresses:GetAddress(picture)
+*/
+class ImageAddress
+    Base64 base64
+    constant text DEFAULT_MEDIA_TYPE = "image/png"
+    constant text PICTURE_NAME = "picture"
+
+    File pictureFolder = undefined
+    text folderAddress = ""
+    integer pictureCount = 0
+
+    /*
+        Writes pictures that hold only bytes as files in a folder, instead
+        of giving them data addresses. The folder is made if it doesn't
+        exist, and files already there with the same names are replaced.
+
+        Attribute: Parameter folder The folder to write pictures in, or undefined for data addresses.
+        Attribute: Parameter address How the written page refers to the folder, such as pictures for a folder named pictures beside it, or an empty text for the page's own folder.
+    */
+    action SetPictureFolder(File folder, text address)
+        pictureFolder = folder
+        folderAddress = address
+        pictureCount = 0
+    end
+
+    /*
+        Returns the folder pictures are written in, or undefined if they
+        get data addresses.
+
+        Attribute: Returns The folder.
+    */
+    action GetPictureFolder returns File
+        return pictureFolder
+    end
+
+    /*
+        Starts naming pictures from picture1 again, for a new page.
+    */
+    action Restart
+        pictureCount = 0
+    end
+
+    /*
+        Returns the picture's source if it has one; otherwise a data address
+        holding its bytes, or an empty text if it holds none.
+
+        Attribute: Parameter picture The picture.
+        Attribute: Returns The address.
+    */
+    action GetAddress(Image picture) returns text
+        text source = picture:GetSource()
+        ByteArray bytes = picture:GetData()
+        if not source:IsEmpty() or bytes = undefined
+            return source
+        end
+        if pictureFolder not= undefined
+            text written = WriteFile(bytes)
+            if not written:IsEmpty()
+                return written
+            end
+        end
+        text mediaType = picture:GetMediaType()
+        if mediaType:IsEmpty()
+            mediaType = DEFAULT_MEDIA_TYPE
+        end
+        return "data:" + mediaType + ";base64," + base64:Encode(bytes)
+    end
+
+    /*
+        Writes a picture's bytes to the next file in the picture folder and
+        returns its address, or an empty text if it couldn't be written.
+
+        Attribute: Parameter bytes The picture's bytes, in a format
+        ImageHeader can read.
+        Attribute: Returns The picture's address.
+    */
+    private action WriteFile(ByteArray bytes) returns text
+        ImageHeader header
+        if not header:Read(bytes)
+            return ""
+        end
+        text name = PICTURE_NAME + (pictureCount + 1) + "." + header:GetExtension()
+        check
+            if not pictureFolder:Exists()
+                pictureFolder:CreateDirectories()
+            end
+            File file
+            file:SetAbsolutePath(pictureFolder:GetAbsolutePath() + "/" + name)
+            BinaryFileWriter writer
+            writer:OpenForWrite(file)
+            writer:WriteBytes(bytes)
+            writer:Close()
+        detect problem
+            return ""
+        end
+        pictureCount = pictureCount + 1
+        if folderAddress:IsEmpty()
+            return name
+        end
+        if folderAddress:EndsWith("/")
+            return folderAddress + name
+        end
+        return folderAddress + "/" + name
+    end
+end

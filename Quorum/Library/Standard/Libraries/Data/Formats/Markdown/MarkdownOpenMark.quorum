@@ -1,0 +1,228 @@
+package Libraries.Data.Formats.Markdown
+
+use Libraries.Data.Documents.DocumentNode
+use Libraries.Data.Documents.PlainText
+
+/*
+    MarkdownOpenMark is one piece of a line while MarkdownInlineParser reads
+    it: finished nodes, and the runs of *, _ and ~ and the [ brackets that
+    may still become emphasis or links. People reading Markdown don't use
+    this class directly.
+
+    Attribute: Example
+    use Libraries.Data.Formats.Markdown.MarkdownOpenMark
+
+    MarkdownOpenMark piece
+    piece:SetDelimiter(true)
+*/
+class MarkdownOpenMark
+    DocumentNode node = undefined
+    boolean delimiter = false
+    integer character = 0
+    integer count = 0
+    integer originalCount = 0
+    boolean canOpen = false
+    boolean canClose = false
+    boolean bracket = false
+    boolean image = false
+    boolean active = true
+    integer position = 0
+
+    /*
+        Returns the node for this piece, such as the plain text of a run of
+        delimiters.
+
+        Attribute: Returns The node.
+    */
+    action GetNode returns DocumentNode
+        return node
+    end
+    /*
+        Sets the node for this piece.
+
+        Attribute: Parameter value The node.
+    */
+    action SetNode(DocumentNode value)
+        node = value
+    end
+    /*
+        Returns true if this piece is a run of *, _ or ~ that may become
+        emphasis or strikethrough.
+
+        Attribute: Returns Whether the piece is a delimiter run.
+    */
+    action IsDelimiter returns boolean
+        return delimiter
+    end
+    /*
+        Sets whether this piece is a run of *, _ or ~ that may become
+        emphasis or strikethrough.
+
+        Attribute: Parameter value Whether the piece is a delimiter run.
+    */
+    action SetDelimiter(boolean value)
+        delimiter = value
+    end
+    /*
+        Returns the Unicode value of the delimiter character, such as *.
+
+        Attribute: Returns The delimiter character.
+    */
+    action GetCharacter returns integer
+        return character
+    end
+    /*
+        Sets the Unicode value of the delimiter character, such as *.
+
+        Attribute: Parameter value The delimiter character.
+    */
+    action SetCharacter(integer value)
+        character = value
+    end
+    /*
+        Returns how many delimiter characters are left in this run.
+
+        Attribute: Returns How many are left.
+    */
+    action GetCount returns integer
+        return count
+    end
+
+    /*
+        Sets how many delimiter characters are left, and makes the piece's
+        text that many of its character.
+
+        Attribute: Parameter value How many are left.
+    */
+    action SetCount(integer value)
+        count = value
+        if node not= undefined
+            PlainText words = cast(PlainText, node)
+            text helper = ""
+            text one = helper:GetUnicodeValue(character)
+            text result = ""
+            integer i = 0
+            repeat while i < value
+                result = result + one
+                i = i + 1
+            end
+            words:SetValue(result)
+        end
+    end
+    /*
+        Returns how many delimiter characters the run had before any were used.
+
+        Attribute: Returns The original count.
+    */
+    action GetOriginalCount returns integer
+        return originalCount
+    end
+    /*
+        Sets how many delimiter characters the run had before any were used.
+
+        Attribute: Parameter value The original count.
+    */
+    action SetOriginalCount(integer value)
+        originalCount = value
+    end
+    /*
+        Returns true if this run can open emphasis.
+
+        Attribute: Returns Whether the run can open.
+    */
+    action CanOpen returns boolean
+        return canOpen
+    end
+    /*
+        Sets whether this run can open emphasis.
+
+        Attribute: Parameter value Whether the run can open.
+    */
+    action SetCanOpen(boolean value)
+        canOpen = value
+    end
+    /*
+        Returns true if this run can close emphasis.
+
+        Attribute: Returns Whether the run can close.
+    */
+    action CanClose returns boolean
+        return canClose
+    end
+    /*
+        Sets whether this run can close emphasis.
+
+        Attribute: Parameter value Whether the run can close.
+    */
+    action SetCanClose(boolean value)
+        canClose = value
+    end
+    /*
+        Returns true if this piece is an opening [ or ![ that may start a
+        link or picture.
+
+        Attribute: Returns Whether the piece is a bracket.
+    */
+    action IsBracket returns boolean
+        return bracket
+    end
+    /*
+        Sets whether this piece is an opening [ or ![ that may start a link
+        or picture.
+
+        Attribute: Parameter value Whether the piece is a bracket.
+    */
+    action SetBracket(boolean value)
+        bracket = value
+    end
+    /*
+        Returns true if this bracket is ![, which starts a picture.
+
+        Attribute: Returns Whether the bracket starts a picture.
+    */
+    action IsImage returns boolean
+        return image
+    end
+    /*
+        Sets whether this bracket is ![, which starts a picture.
+
+        Attribute: Parameter value Whether the bracket starts a picture.
+    */
+    action SetImage(boolean value)
+        image = value
+    end
+    /*
+        Returns false once a link has been made after this bracket, since
+        links can't hold links.
+
+        Attribute: Returns Whether the bracket can still make a link.
+    */
+    action IsActive returns boolean
+        return active
+    end
+    /*
+        Sets whether this bracket can still make a link.
+
+        Attribute: Parameter value Whether the bracket can still make a link.
+    */
+    action SetActive(boolean value)
+        active = value
+    end
+    /*
+        Returns the position in the text just after this bracket, where a
+        link's label starts.
+
+        Attribute: Returns The position.
+    */
+    action GetPosition returns integer
+        return position
+    end
+    /*
+        Sets the position in the text just after this bracket.
+
+        Attribute: Parameter value The position.
+    */
+    action SetPosition(integer value)
+        position = value
+    end
+end

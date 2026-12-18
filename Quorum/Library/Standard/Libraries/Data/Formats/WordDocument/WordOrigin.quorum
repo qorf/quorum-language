@@ -1,0 +1,593 @@
+package Libraries.Data.Formats.WordDocument
+
+use Libraries.Containers.Array
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Containers.HashTable
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Compression.ZipArchiveReader
+use Libraries.Data.Formats.Markup.MarkupTreeReader
+use Libraries.Data.Formats.Markup.MarkupNode
+use Libraries.Data.Formats.Markup.XmlText
+use Libraries.Data.Documents.RichTextConstants
+
+/*
+    WordOrigin keeps the parts of a Word file that a Document doesn't hold,
+    so that WordDocumentWriter can write the file back with them:
+    headers and footers, the page size and margins, comments, charts, the
+    file's own styles, and the other parts the document's relationships
+    lead to. WordDocumentReader makes one for each file it reads and keeps
+    it with Document:SetOrigin. Each top-level paragraph and table also
+    keeps its XML (DocumentNode:SetSource), which the writer writes again
+    if the block is unchanged.
+
+    Every part is written again byte for byte, whatever it holds: XML,
+    pictures in any format, embedded spreadsheets and fonts. A part that
+    is missing from the file or has no content type, or that leads to one
+    that does, is left out, and so is the XML of any block that refers to
+    it: such a block is written from the document as it would be without
+    an origin.
+
+    Attribute: Example
+    use Libraries.System.File
+    use Libraries.Data.Documents.Document
+    use Libraries.Data.Formats.WordDocument.WordDocumentReader
+    use Libraries.Data.Formats.WordDocument.WordOrigin
+
+    File file
+    file:SetPath("Report.docx")
+    WordDocumentReader reader
+    Document document = reader:Read(file)
+    if document:GetOrigin() not= undefined
+        output "The file's other parts were kept."
+    end
+*/
+class WordOrigin
+    BinaryConstants binaryConstants
+    XmlText xml
+    RichTextConstants constants
+    WordPartPaths paths
+    ZipArchiveReader zip = undefined
+    MarkupTreeReader markup = undefined
+    HashTable<text, text> overrideTypes
+    HashTable<text, text> defaultTypes
+    HashTable<text, boolean> copyable
+    HashTable<text, boolean> usableRelations
+    HashTable<text, boolean> collected
+    Array<text> relationLines
+    Array<text> partNames
+    text sectionProperties = ""
+    text rootAttributes = ""
+    text stylesAttributes = ""
+    Array<text> styleIdentifiers
+    Array<text> styleMarkup
+    integer nextBookmark = 0
+    integer nextDrawing = 0
+
+    WordprocessingConstants word
+
+    /*
+        Separates a namespace prefix from the local name in a qualified XML
+        name, as in r:id (Namespaces in XML 1.0, section 4).
+    */
+    constant text PREFIX_SEPARATOR = ":"
+
+    /*
+        Separates a part name from its file name extension, as in
+        media/image1.png.
+    */
+    constant text EXTENSION_SEPARATOR = "."
+
+    /*
+        What LargestIdentifier and ParseIdentifier return when there is no
+        number: one below the first id, so the next id is 0.
+    */
+    constant integer NO_IDENTIFIER = -1
+
+    /*
+        Gathers what can be kept from a Word file. Returns false, keeping
+        nothing, if the file can't be written back this way: its main part
+        isn't word/document.xml, or its root uses one of the writer's own
+        namespace prefixes for something else.
+
+        Attribute: Parameter archive The file, already read.
+        Attribute: Parameter reader The markup reader, with the prefixes WordDocumentReader chose.
+        Attribute: Parameter mainPart The main part's name.
+        Attribute: Parameter root The main part's root element.
+        Attribute: Parameter stylesPart The styles part's name, or "".
+        Attribute: Returns Whether the origin can be used.
+    */
+    action Gather(ZipArchiveReader archive, MarkupTreeReader reader, text mainPart, MarkupNode root, text stylesPart) returns boolean
+        zip = archive
+        markup = reader
+        if mainPart not= word:PART_DOCUMENT or UsesWriterPrefix(root)
+            return false
+        end
+        rootAttributes = KeptAttributes(root)
+        ReadContentTypes()
+        ReadRelations()
+
+        MarkupNode body = root:GetChild(word:ELEMENT_BODY)
+        if body not= undefined
+            MarkupNode section = body:GetChild(word:ELEMENT_SECTION_PROPERTIES)
+            if section not= undefined
+                RemoveUnusableReferences(section)
+                sectionProperties = section:ToMarkup()
+            end
+            nextBookmark = LargestIdentifier(body, word:ELEMENT_BOOKMARK_START, word:ATTRIBUTE_IDENTIFIER) + 1
+            nextDrawing = LargestIdentifier(body, word:ELEMENT_DRAWING_PROPERTIES, word:ATTRIBUTE_DRAWING_IDENTIFIER) + 1
+        end
+
+        if not stylesPart:IsEmpty() and zip:HasEntry(stylesPart)
+            MarkupNode styles = markup:Read(zip:GetText(stylesPart))
+            if styles not= undefined and not UsesWriterPrefix(styles)
+                stylesAttributes = KeptAttributes(styles)
+                Array<MarkupNode> all = styles:GetChildren(word:ELEMENT_STYLE)
+                integer i = 0
+                repeat while i < all:GetSize()
+                    MarkupNode style = all:Get(i)
+                    styleIdentifiers:Add(style:GetAttribute(word:ATTRIBUTE_STYLE_IDENTIFIER))
+                    styleMarkup:Add(style:ToMarkup())
+                    i = i + 1
+                end
+            end
+        end
+        return true
+    end
+
+    /*
+        Returns true if a block's XML can be written back: every
+        relationship it refers to was kept, and it has no list numbering
+        or note marks, which the writer numbers anew.
+
+        Attribute: Parameter node The block's element, such as a w:p.
+        Attribute: Returns Whether the XML can be kept.
+    */
+    action CanKeep(MarkupNode node) returns boolean
+        if node:IsText()
+            return true
+        end
+        text nodeName = node:GetName()
+        if nodeName = word:ELEMENT_NUMBERING_PROPERTIES or nodeName = word:ELEMENT_FOOTNOTE_REFERENCE or nodeName = word:ELEMENT_ENDNOTE_REFERENCE
+            return false
+        end
+        Array<text> names = node:GetAttributeNames()
+        integer i = 0
+        repeat while i < names:GetSize()
+            text attributeName = names:Get(i)
+            if attributeName:StartsWith(word:PREFIX_RELATIONSHIP_REFERENCES + PREFIX_SEPARATOR) and not usableRelations:HasKey(node:GetAttribute(attributeName))
+                return false
+            end
+            i = i + 1
+        end
+        i = 0
+        repeat while i < node:GetChildCount()
+            if not CanKeep(node:GetChild(i))
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        Returns the file being kept from.
+
+        Attribute: Returns The archive.
+    */
+    action GetArchive returns ZipArchiveReader
+        return zip
+    end
+
+    /*
+        Returns the kept relationships of the main part, as Relationship
+        elements, with their original identifiers.
+
+        Attribute: Returns The elements.
+    */
+    action GetRelationLines returns Array<text>
+        return relationLines
+    end
+
+    /*
+        Returns the parts to copy, relationships parts included.
+
+        Attribute: Returns The part names.
+    */
+    action GetPartNames returns Array<text>
+        return partNames
+    end
+
+    /*
+        Returns a part's content type, as the file gave it, or "".
+
+        Attribute: Parameter partName The part.
+        Attribute: Returns The content type.
+    */
+    action GetContentType(text partName) returns text
+        if overrideTypes:HasKey(word:PART_SEPARATOR + partName)
+            return overrideTypes:GetValue(word:PART_SEPARATOR + partName)
+        end
+        text extension = ExtensionOf(partName)
+        if defaultTypes:HasKey(extension)
+            return defaultTypes:GetValue(extension)
+        end
+        return ""
+    end
+
+    /*
+        Returns true if a part is a PNG, JPEG or GIF picture. These are
+        already compressed, so they are stored in the zip file as they
+        are.
+
+        Attribute: Parameter partName The part.
+        Attribute: Returns Whether it is a PNG, JPEG or GIF picture.
+    */
+    action IsPicture(text partName) returns boolean
+        text extension = ExtensionOf(partName)
+        return extension = word:MEDIA_PNG_EXTENSION or extension = word:MEDIA_JPEG_EXTENSION or extension = word:MEDIA_JPG_EXTENSION or extension = word:MEDIA_GIF_EXTENSION
+    end
+
+    /*
+        Returns the body's section properties (page size, margins, headers
+        and footers), or "".
+
+        Attribute: Returns The w:sectPr XML.
+    */
+    action GetSectionProperties returns text
+        return sectionProperties
+    end
+
+    /*
+        Returns the namespace declarations and other attributes of the
+        main part's root that the writer must write too, each starting with
+        a space.
+
+        Attribute: Returns The attributes.
+    */
+    action GetRootAttributes returns text
+        return rootAttributes
+    end
+
+    /*
+        Returns the same for the styles part's root.
+
+        Attribute: Returns The attributes.
+    */
+    action GetStylesAttributes returns text
+        return stylesAttributes
+    end
+
+    /*
+        Returns the identifiers of the file's own styles.
+
+        Attribute: Returns The identifiers.
+    */
+    action GetStyleIdentifiers returns Array<text>
+        return styleIdentifiers
+    end
+
+    /*
+        Returns the XML of the file's own styles, in the order of
+        GetStyleIdentifiers.
+
+        Attribute: Returns The w:style elements.
+    */
+    action GetStyleMarkup returns Array<text>
+        return styleMarkup
+    end
+
+    /*
+        Returns the first bookmark identifier the kept XML doesn't use.
+
+        Attribute: Returns The identifier.
+    */
+    action GetNextBookmark returns integer
+        return nextBookmark
+    end
+
+    /*
+        Returns the first drawing identifier the kept XML doesn't use.
+
+        Attribute: Returns The identifier.
+    */
+    action GetNextDrawing returns integer
+        return nextDrawing
+    end
+
+    /*
+        The writer declares these prefixes itself. A file that declares one
+        for another namespace can't be written back this way.
+
+        Attribute: Parameter root The part's root element.
+        Attribute: Returns True if one of the writer's prefixes is declared
+        on it.
+    */
+    private action UsesWriterPrefix(MarkupNode root) returns boolean
+        Array<text> prefixes = root:GetNamespacePrefixes()
+        integer i = 0
+        repeat while i < prefixes:GetSize()
+            text prefix = prefixes:Get(i)
+            if prefix = word:PREFIX_WORDPROCESSING or prefix = word:PREFIX_RELATIONSHIP_REFERENCES or prefix = word:PREFIX_DRAWING_PLACEMENT or prefix = word:PREFIX_DRAWING or prefix = word:PREFIX_PICTURE or prefix = word:PREFIX_MATH or prefix = word:PREFIX_MARKUP_COMPATIBILITY or prefix = word:PREFIX_VECTOR_MARKUP or prefix = word:PREFIX_OFFICE_VECTOR_MARKUP
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        Returns the namespace declarations and attributes of a part's root
+        element as XML, so they can be written on the root again.
+
+        Attribute: Parameter root The root element.
+        Attribute: Returns The XML, starting with a space if it isn't empty.
+    */
+    private action KeptAttributes(MarkupNode root) returns text
+        TextBuilder builder
+        builder:Append(root:GetNamespaceDeclarations())
+        Array<text> names = root:GetAttributeNames()
+        integer i = 0
+        repeat while i < names:GetSize()
+            builder:Append(xml:Attribute(names:Get(i), root:GetAttribute(names:Get(i))))
+            i = i + 1
+        end
+        return builder:ToText()
+    end
+
+    /*
+        Reads [Content_Types].xml, which gives each part its content type:
+        by its name (Override) or by its extension (Default).
+    */
+    private action ReadContentTypes
+        if not zip:HasEntry(word:PART_CONTENT_TYPES)
+            return now
+        end
+        MarkupNode types = markup:Read(zip:GetText(word:PART_CONTENT_TYPES))
+        if types = undefined
+            return now
+        end
+        integer i = 0
+        repeat while i < types:GetChildCount()
+            MarkupNode entry = types:GetChild(i)
+            if entry:GetName() = word:CONTENT_TYPES_OVERRIDE
+                overrideTypes:Set(entry:GetAttribute(word:CONTENT_TYPES_PART_NAME), entry:GetAttribute(word:CONTENT_TYPES_CONTENT_TYPE))
+            elseif entry:GetName() = word:CONTENT_TYPES_DEFAULT
+                defaultTypes:Set(entry:GetAttribute(word:CONTENT_TYPES_EXTENSION):ToLowerCase(), entry:GetAttribute(word:CONTENT_TYPES_CONTENT_TYPE))
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Keeps the main part's relationships, except to the parts the writer
+        writes itself, and except those that lead to parts that can't be
+        copied.
+    */
+    private action ReadRelations
+        MarkupNode root = ReadRelationsOf(word:PART_DOCUMENT)
+        if root = undefined
+            return now
+        end
+        Array<MarkupNode> relations = root:GetChildren(word:RELATIONSHIP_ELEMENT)
+        integer i = 0
+        repeat while i < relations:GetSize()
+            MarkupNode relation = relations:Get(i)
+            text relationType = relation:GetAttribute(word:RELATIONSHIP_TYPE)
+            text target = relation:GetAttribute(word:RELATIONSHIP_TARGET)
+            boolean usable = false
+            if relation:GetAttribute(word:RELATIONSHIP_TARGET_MODE) = word:RELATIONSHIP_EXTERNAL
+                usable = true
+            elseif not IsWrittenByWriter(relationType)
+                text part = paths:ResolvePath(word:PART_MAIN_FOLDER, target)
+                if CanCopy(part)
+                    Collect(part)
+                    usable = true
+                end
+            end
+            if usable
+                usableRelations:Set(relation:GetAttribute(word:RELATIONSHIP_IDENTIFIER), true)
+                relationLines:Add(relation:ToMarkup())
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns whether a relationship is to a part WordDocumentWriter
+        writes itself: the styles, numbering, footnotes, endnotes or
+        settings.
+
+        Attribute: Parameter relationType The relationship's type.
+        Attribute: Returns True if the writer writes the part.
+    */
+    private action IsWrittenByWriter(text relationType) returns boolean
+        return relationType:EndsWith(word:PART_SEPARATOR + word:RELATION_TYPE_STYLES) or relationType:EndsWith(word:PART_SEPARATOR + word:RELATION_TYPE_NUMBERING) or relationType:EndsWith(word:PART_SEPARATOR + word:RELATION_TYPE_FOOTNOTES) or relationType:EndsWith(word:PART_SEPARATOR + word:RELATION_TYPE_ENDNOTES) or relationType:EndsWith(word:PART_SEPARATOR + word:RELATION_TYPE_SETTINGS)
+    end
+
+    /*
+        Reads the relationships part of a part.
+
+        Attribute: Parameter partName The part.
+        Attribute: Returns The relationships part's root element, or
+        undefined if it is missing or can't be read.
+    */
+    private action ReadRelationsOf(text partName) returns MarkupNode
+        text relationsPart = paths:RelationsOf(partName)
+        if not zip:HasEntry(relationsPart)
+            return undefined
+        end
+        return markup:Read(zip:GetText(relationsPart))
+    end
+
+    /*
+        A part can be copied if it is in the file with a content type, isn't
+        one the writer writes, and every part it leads to can be copied too.
+
+        Attribute: Parameter partName The part.
+        Attribute: Returns True if the part can be copied.
+    */
+    private action CanCopy(text partName) returns boolean
+        if copyable:HasKey(partName)
+            return copyable:GetValue(partName)
+        end
+        /*
+            Assumed for now, in case the parts lead back here.
+        */
+        copyable:Set(partName, true)
+        boolean result = zip:HasEntry(partName) and not GetContentType(partName):IsEmpty() and not IsWrittenPart(partName)
+        if result and zip:HasEntry(paths:RelationsOf(partName))
+            MarkupNode root = ReadRelationsOf(partName)
+            if root = undefined
+                result = false
+            else
+                Array<MarkupNode> relations = root:GetChildren(word:RELATIONSHIP_ELEMENT)
+                integer i = 0
+                repeat while i < relations:GetSize() and result
+                    MarkupNode relation = relations:Get(i)
+                    if relation:GetAttribute(word:RELATIONSHIP_TARGET_MODE) not= word:RELATIONSHIP_EXTERNAL
+                        result = CanCopy(paths:ResolvePath(paths:FolderOf(partName), relation:GetAttribute(word:RELATIONSHIP_TARGET)))
+                    end
+                    i = i + 1
+                end
+            end
+        end
+        copyable:Set(partName, result)
+        return result
+    end
+
+    /*
+        Returns whether a part is one WordDocumentWriter writes itself, so
+        it is never copied.
+
+        Attribute: Parameter partName The part.
+        Attribute: Returns True if the writer writes it.
+    */
+    private action IsWrittenPart(text partName) returns boolean
+        return partName = word:PART_DOCUMENT or partName = word:PART_STYLES or partName = word:PART_NUMBERING or partName = word:PART_SETTINGS or partName = word:PART_FOOTNOTES or partName = word:PART_CORE_PROPERTIES or partName = word:PART_CONTENT_TYPES
+    end
+
+    /*
+        Adds a part, its relationships part and the parts it leads to.
+
+        Attribute: Parameter partName The part, which can be copied.
+    */
+    private action Collect(text partName)
+        if collected:HasKey(partName)
+            return now
+        end
+        collected:Set(partName, true)
+        partNames:Add(partName)
+        text relationsPart = paths:RelationsOf(partName)
+        if not zip:HasEntry(relationsPart)
+            return now
+        end
+        partNames:Add(relationsPart)
+        MarkupNode root = ReadRelationsOf(partName)
+        Array<MarkupNode> relations = root:GetChildren(word:RELATIONSHIP_ELEMENT)
+        integer i = 0
+        repeat while i < relations:GetSize()
+            MarkupNode relation = relations:Get(i)
+            if relation:GetAttribute(word:RELATIONSHIP_TARGET_MODE) not= word:RELATIONSHIP_EXTERNAL
+                Collect(paths:ResolvePath(paths:FolderOf(partName), relation:GetAttribute(word:RELATIONSHIP_TARGET)))
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Headers and footers whose parts weren't kept are taken out of the
+        section properties.
+
+        Attribute: Parameter section The w:sectPr element, which is changed.
+    */
+    private action RemoveUnusableReferences(MarkupNode section)
+        Array<MarkupNode> children = section:GetChildren()
+        integer i = children:GetSize() - 1
+        repeat while i >= 0
+            MarkupNode child = children:Get(i)
+            text relation = child:GetAttribute(word:ATTRIBUTE_RELATIONSHIP)
+            if not relation:IsEmpty() and not usableRelations:HasKey(relation)
+                children:RemoveAt(i)
+            end
+            i = i - 1
+        end
+    end
+
+    /*
+        Returns the largest whole-number value of an attribute on elements
+        with a name, in a node and everything inside it, so new identifiers
+        can start after it.
+
+        Attribute: Parameter node The node to search.
+        Attribute: Parameter elementName The element, such as
+        w:bookmarkStart.
+        Attribute: Parameter attributeName The attribute, such as w:id.
+        Attribute: Returns The largest value, or -1 if there is none.
+    */
+    private action LargestIdentifier(MarkupNode node, text elementName, text attributeName) returns integer
+        integer largest = NO_IDENTIFIER
+        if node:IsText()
+            return largest
+        end
+        if node:GetName() = elementName
+            integer found = ParseIdentifier(node:GetAttribute(attributeName))
+            if found > largest
+                largest = found
+            end
+        end
+        integer i = 0
+        repeat while i < node:GetChildCount()
+            integer inside = LargestIdentifier(node:GetChild(i), elementName, attributeName)
+            if inside > largest
+                largest = inside
+            end
+            i = i + 1
+        end
+        return largest
+    end
+
+    /*
+        A whole number of decimal digits, or -1 for anything else.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The number.
+    */
+    private action ParseIdentifier(text value) returns integer
+        if value:IsEmpty()
+            return NO_IDENTIFIER
+        end
+        integer result = 0
+        integer i = 0
+        repeat while i < value:GetSize()
+            integer code = value:GetUnicodeInteger(i)
+            if code < constants:CODE_ZERO or code > constants:CODE_NINE
+                return NO_IDENTIFIER
+            end
+            result = result * binaryConstants:DECIMAL_BASE + (code - constants:CODE_ZERO)
+            i = i + 1
+        end
+        return result
+    end
+
+    /*
+        Returns a part's file extension: the text after the last dot of its
+        name, in lowercase.
+
+        Attribute: Parameter partName The part.
+        Attribute: Returns The extension, or "" if the name has no dot.
+    */
+    private action ExtensionOf(text partName) returns text
+        text name = paths:NameOf(partName)
+        integer dot = name:IndexOf(EXTENSION_SEPARATOR)
+        if dot < 0
+            return ""
+        end
+        text extension = name:GetSubtext(dot + EXTENSION_SEPARATOR:GetSize())
+        integer later = extension:IndexOf(EXTENSION_SEPARATOR)
+        repeat while later >= 0
+            extension = extension:GetSubtext(later + EXTENSION_SEPARATOR:GetSize())
+            later = extension:IndexOf(EXTENSION_SEPARATOR)
+        end
+        return extension:ToLowerCase()
+    end
+end

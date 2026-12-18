@@ -1,8 +1,14 @@
 package Libraries.Interface.Controls.Charts
 
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.ColorGroup
+use Libraries.Game.Graphics.Drawable
+
 shared class PatternOptionConstants
     
 // Patterns
+    // The pattern number of an item drawn without a pattern.
+    public constant integer NO_PATTERN = 0
     public constant integer VERTICAL_LINES = 1
     public constant integer HORIZONTAL_LINES = 2
     public constant integer DIAGONAL_DOWN_LINES = 3
@@ -22,5 +28,79 @@ shared class PatternOptionConstants
 
     // The thickness of the edges of a pattern. Measured in pixels, and scales with interface scale.
     public constant number DEFAULT_PATTERN_THICKNESS = 2
-    
+
+    /*
+        The W3C contrast a pattern has against the color it is drawn on.
+        A pattern is drawn in a shade of that color (see GetPatternColor),
+        not in black or white, so it can be seen without competing with
+        text on the same color, which is drawn in black or white. 3:1 is
+        what WCAG 2.1's 1.4.11 (Non-text Contrast) asks of the parts of a
+        graphic needed to understand it.
+    */
+    public constant number PATTERN_CONTRAST_RATIO = 3
+
+    /*
+        How far, in pixels, the clear area around text drawn over a
+        pattern reaches past the letters: the pattern isn't drawn there,
+        so its lines don't cross the text. Scales with interface scale.
+    */
+    public constant number LABEL_CLEAR_AREA_WIDTH = 10
+
+    /*
+        Returns the color to draw a pattern in over a color: a shade of
+        that color with PATTERN_CONTRAST_RATIO against it (see
+        Color:GetContrastingShade). A group of colors, such as a gradient,
+        is judged by its bottom left color; a single color is its own bottom
+        left color.
+
+        Attribute: Parameter fill The color the pattern is drawn on, or
+        undefined if it isn't known.
+        Attribute: Returns The pattern's color: black if the fill isn't
+        known.
+    */
+    action GetPatternColor(ColorGroup fill) returns Color
+        if fill = undefined
+            Color black
+            return black:Black()
+        end
+        return fill:GetBottomLeft():GetContrastingShade(PATTERN_CONTRAST_RATIO)
+    end
+
+    /*
+        Returns true if a pattern's marks are filled shapes: solid circles,
+        triangles or boxes. The marks of every other pattern are lines or
+        outlines.
+
+        Attribute: Parameter pattern One of the pattern types above.
+        Attribute: Returns True for a solid pattern.
+    */
+    action IsSolidPattern(integer pattern) returns boolean
+        return pattern = SOLID_CIRCLES or pattern = SOLID_TRIANGLES or pattern = SOLID_BOXES
+    end
+
+    /*
+        Returns the color a shader mapping draws a drawable's pattern in.
+        A color the drawable carries as its shader data is used as it is.
+        Otherwise the pattern is a shade of the color it is drawn on (see
+        GetPatternColor(ColorGroup)): the background color the mapping
+        fills the drawable with, or the drawable's own color when the
+        mapping gives it no background. Every pattern mapping, Vulkan and
+        OpenGL, asks this action, so they all draw the same color.
+
+        Attribute: Parameter drawable The drawable the pattern is drawn on.
+        Attribute: Parameter background The background color the mapping
+        fills the drawable with, or undefined if it keeps its own color.
+        Attribute: Returns The pattern's color.
+    */
+    action GetPatternColor(Drawable drawable, ColorGroup background) returns Color
+        Object data = drawable:GetShaderData()
+        if data is Color
+            Color given = cast(Color, data)
+            return given
+        end
+        if background = undefined
+            return GetPatternColor(drawable:GetColorGroup())
+        end
+        return GetPatternColor(background)
+    end
 end

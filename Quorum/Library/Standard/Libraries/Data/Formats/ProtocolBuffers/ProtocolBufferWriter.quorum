@@ -1,0 +1,500 @@
+package Libraries.Data.Formats.ProtocolBuffers
+
+use Libraries.Containers.Array
+use Libraries.Containers.ByteArray
+use Libraries.Compute.BitwiseOperations
+use Libraries.Data.Formats.ByteArrayBuilder
+use Libraries.Data.Formats.TextEncoding
+
+/*
+    ProtocolBufferWriter writes one message in Google's protocol buffer
+    format, a field at a time: AddInteger(3, 7), AddText(2, "words"),
+    AddFloat(5, 1.5), AddMessage(4, inner) for a nested message, and so
+    on. Fields are written in the order they are added.
+
+    To change a message that was read, copy its fields one by one with
+    CopyField and add new values where the old ones were: the fields that
+    aren't changed keep their numbers, wire types, values and order, so
+    fields this library doesn't know are kept too. Pages documents are
+    changed this way.
+
+    The format is described in Google's protocol buffer encoding guide
+    (https://protobuf.dev/programming-guides/encoding/).
+
+    The example writes a message whose field 1 holds 150, the bytes 8, 150
+    and 1.
+
+    Attribute: Example
+    use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+    use Libraries.Containers.ByteArray
+
+    ProtocolBufferWriter writer
+    writer:AddInteger(1, 150)
+    ByteArray bytes = writer:GetBytes()
+    output bytes:GetSize()
+*/
+class ProtocolBufferWriter
+    BitwiseOperations bits
+    TextEncoding encoding
+    ByteArrayBuilder builder
+
+    /*
+        A field's key: the field number, shifted left by this many bits,
+        with the wire type in the bits below it.
+    */
+    constant integer KEY_TYPE_BITS = 3
+
+    /*
+        Variable-length integers: each byte holds the next 7 bits of the
+        value, lowest first, and every byte but the last has the 128 bit
+        set.
+    */
+    constant integer VARIABLE_PART_BITS = 7
+    constant integer VARIABLE_PART_MASK = 127
+    constant integer VARIABLE_CONTINUE = 128
+    /*
+        A 64-bit value is kept as two 32-bit halves. When the low half is
+        shifted right by 7 bits, the high half's lowest 7 bits move into
+        its top 7 bits, starting at this bit.
+    */
+    constant integer HIGH_PART_SHIFT = 25
+    /*
+        IEEE 754 single precision: 23 bits of fraction (2 to the 23rd
+        steps), an exponent biased by 127 whose largest value for a
+        finite number is 254, and the smallest exponent of a normal
+        value, -126. A byte holds 256 values, and its high bit is 128.
+    */
+    constant integer FRACTION_STEPS = 8388608
+    constant integer EXPONENT_BIAS = 127
+    constant integer LARGEST_BIASED_EXPONENT = 254
+    constant integer SMALLEST_EXPONENT = -126
+    constant integer BYTE_VALUES = 256
+    constant integer HIGH_BIT = 128
+    constant number ROUNDING_HALF = 0.5
+
+    /*
+        A negative integer is written as the 64-bit two's complement
+        number, whose high half is all ones.
+    */
+    constant integer NEGATIVE_HIGH_HALF = -1
+
+    /*
+        Removes everything written, to start a new message.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        ProtocolBufferWriter writer
+        writer:AddInteger(1, 150)
+        writer:Empty()
+        output writer:GetSize()
+    */
+    action Empty
+        builder:Empty()
+    end
+
+    /*
+        Returns how many bytes have been written.
+
+        Attribute: Returns The number of bytes.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        ProtocolBufferWriter writer
+        writer:AddInteger(1, 150)
+        output writer:GetSize()
+    */
+    action GetSize returns integer
+        return builder:GetSize()
+    end
+
+    /*
+        Returns the message's bytes.
+
+        Attribute: Returns The bytes written so far.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        ProtocolBufferWriter writer
+        writer:AddText(2, "Hello")
+        output writer:GetBytes():GetSize()
+    */
+    action GetBytes returns ByteArray
+        return builder:ToByteArray()
+    end
+
+    /*
+        Adds a variable-length integer field. A negative value is written
+        as a 64-bit number, as protocol buffers write int32 and int64 fields.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter value The value.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        ProtocolBufferWriter writer
+        writer:AddInteger(1, 150)
+    */
+    action AddInteger(integer fieldNumber, integer value)
+        integer high = 0
+        if value < 0
+            high = NEGATIVE_HIGH_HALF
+        end
+        AddLongInteger(fieldNumber, value, high)
+    end
+
+    /*
+        Adds a variable-length integer field holding a 64-bit value, given
+        as its two 32-bit halves, as ProtocolBufferField keeps it.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter low The value's low 32 bits.
+        Attribute: Parameter high The value's high 32 bits.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        ProtocolBufferWriter writer
+        writer:AddLongInteger(1, 0, 1)
+    */
+    action AddLongInteger(integer fieldNumber, integer low, integer high)
+        ProtocolBufferField kind
+        AddKey(fieldNumber, kind:VARIABLE_INTEGER)
+        AddVariableInteger(low, high)
+    end
+
+    /*
+        Adds a float field: four bytes holding the number as an IEEE 754
+        single-precision value, lowest byte first, rounded to the nearest
+        float. Numbers too small for a normal float are written as 0, and
+        numbers too large as the largest float, keeping their sign.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter value The number.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        ProtocolBufferWriter writer
+        writer:AddFloat(21, 12.5)
+    */
+    action AddFloat(integer fieldNumber, number value)
+        ProtocolBufferField kind
+        AddKey(fieldNumber, kind:FOUR_BYTES)
+        integer sign = 0
+        number size = value
+        if size < 0
+            sign = 1
+            size = -size
+        end
+        integer biased = 0
+        integer fraction = 0
+        if size > 0
+            integer exponent = 0
+            repeat while size >= 2
+                size = size / 2
+                exponent = exponent + 1
+            end
+            repeat while size < 1 and exponent >= SMALLEST_EXPONENT
+                size = size * 2
+                exponent = exponent - 1
+            end
+            fraction = cast(integer, (size - 1) * FRACTION_STEPS + ROUNDING_HALF)
+            if fraction >= FRACTION_STEPS
+                fraction = 0
+                exponent = exponent + 1
+            end
+            biased = exponent + EXPONENT_BIAS
+            if exponent < SMALLEST_EXPONENT
+                biased = 0
+                fraction = 0
+            elseif biased > LARGEST_BIASED_EXPONENT
+                biased = LARGEST_BIASED_EXPONENT
+                fraction = FRACTION_STEPS - 1
+            end
+        end
+        builder:Add(fraction mod BYTE_VALUES)
+        builder:Add((fraction / BYTE_VALUES) mod BYTE_VALUES)
+        builder:Add((biased mod 2) * HIGH_BIT + fraction / (BYTE_VALUES * BYTE_VALUES))
+        builder:Add(sign * HIGH_BIT + biased / 2)
+    end
+
+    /*
+        Adds a boolean field, written as the integer 1 or 0.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter value The value.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        ProtocolBufferWriter writer
+        writer:AddBoolean(4, true)
+    */
+    action AddBoolean(integer fieldNumber, boolean value)
+        if value
+            AddInteger(fieldNumber, 1)
+        else
+            AddInteger(fieldNumber, 0)
+        end
+    end
+
+    /*
+        Adds a text field, written as UTF-8.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter value The text.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        ProtocolBufferWriter writer
+        writer:AddText(2, "Hello")
+    */
+    action AddText(integer fieldNumber, text value)
+        AddBytes(fieldNumber, encoding:ToUtf8(value))
+    end
+
+    /*
+        Adds a field holding bytes, preceded by their length.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter bytes The bytes.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+        use Libraries.Containers.ByteArray
+
+        ByteArray bytes
+        bytes:SetSize(2)
+        ProtocolBufferWriter writer
+        writer:AddBytes(5, bytes)
+    */
+    action AddBytes(integer fieldNumber, ByteArray bytes)
+        AddBytes(fieldNumber, bytes, 0, bytes:GetSize())
+    end
+
+    /*
+        Adds a field holding part of a ByteArray, preceded by its length.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter bytes The bytes.
+        Attribute: Parameter start The position of the first byte to add.
+        Attribute: Parameter finish The position after the last byte to add.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+        use Libraries.Containers.ByteArray
+
+        ByteArray bytes
+        bytes:SetSize(4)
+        ProtocolBufferWriter writer
+        writer:AddBytes(5, bytes, 1, 3)
+    */
+    action AddBytes(integer fieldNumber, ByteArray bytes, integer start, integer finish)
+        ProtocolBufferField kind
+        AddKey(fieldNumber, kind:LENGTH_DELIMITED)
+        AddVariableInteger(finish - start, 0)
+        builder:AddBytes(bytes, start, finish - start)
+    end
+
+    /*
+        Adds a nested message.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter message A writer holding the nested message.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        ProtocolBufferWriter inner
+        inner:AddInteger(1, 42)
+        ProtocolBufferWriter writer
+        writer:AddMessage(2, inner)
+    */
+    action AddMessage(integer fieldNumber, ProtocolBufferWriter message)
+        AddBytes(fieldNumber, message:GetBytes())
+    end
+
+    /*
+        Adds a repeated integer field packed into one length-delimited
+        field, as protocol buffers pack repeated numbers.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter values The integers, none of them negative.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+        use Libraries.Containers.Array
+
+        Array<integer> values
+        values:Add(3)
+        values:Add(270)
+        ProtocolBufferWriter writer
+        writer:AddPackedIntegers(5, values)
+    */
+    action AddPackedIntegers(integer fieldNumber, Array<integer> values)
+        ProtocolBufferWriter packed
+        integer i = 0
+        repeat while i < values:GetSize()
+            packed:AddVariableInteger(values:Get(i), 0)
+            i = i + 1
+        end
+        AddMessage(fieldNumber, packed)
+    end
+
+    /*
+        Copies a field read from a message, with its number, wire type and
+        value, so a message can be written again with some fields changed
+        and the rest as they were.
+
+        Attribute: Parameter source The message the field was read from.
+        Attribute: Parameter field The field.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+        use Libraries.Containers.ByteArray
+
+        ByteArray bytes
+        bytes:SetSize(3)
+        bytes:Set(0, 8)
+        bytes:Set(1, 150)
+        bytes:Set(2, 1)
+        ProtocolBufferMessage message
+        message:Read(bytes)
+        ProtocolBufferWriter writer
+        writer:CopyField(message, message:GetField(1))
+    */
+    action CopyField(ProtocolBufferMessage source, ProtocolBufferField field)
+        integer type = field:GetWireType()
+        if type = field:VARIABLE_INTEGER
+            AddLongInteger(field:GetNumber(), field:GetInteger(), field:GetHighInteger())
+        elseif type = field:LENGTH_DELIMITED
+            AddBytes(field:GetNumber(), source:GetData(), field:GetStart(), field:GetFinish())
+        else
+            AddKey(field:GetNumber(), type)
+            builder:AddBytes(source:GetData(), field:GetStart(), field:GetFinish() - field:GetStart())
+        end
+    end
+
+    /*
+        Copies every field of a message, in their order, so fields can be
+        added after them.
+
+        Attribute: Parameter source The message.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+        use Libraries.Containers.ByteArray
+
+        ByteArray bytes
+        bytes:SetSize(2)
+        bytes:Set(0, 8)
+        bytes:Set(1, 1)
+        ProtocolBufferMessage message
+        message:Read(bytes)
+        ProtocolBufferWriter writer
+        writer:CopyFields(message)
+        writer:AddInteger(2, 5)
+    */
+    action CopyFields(ProtocolBufferMessage source)
+        Array<ProtocolBufferField> fields = source:GetFields()
+        integer i = 0
+        repeat while i < fields:GetSize()
+            CopyField(source, fields:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        Copies every field of a message except those with one number, in
+        their order.
+
+        Attribute: Parameter source The message.
+        Attribute: Parameter skippedNumber The field number to leave out.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+        use Libraries.Containers.ByteArray
+
+        ByteArray bytes
+        bytes:SetSize(4)
+        bytes:Set(0, 8)
+        bytes:Set(1, 1)
+        bytes:Set(2, 16)
+        bytes:Set(3, 2)
+        ProtocolBufferMessage message
+        message:Read(bytes)
+        ProtocolBufferWriter writer
+        writer:CopyFieldsExcept(message, 2)
+    */
+    action CopyFieldsExcept(ProtocolBufferMessage source, integer skippedNumber)
+        Array<ProtocolBufferField> fields = source:GetFields()
+        integer i = 0
+        repeat while i < fields:GetSize()
+            ProtocolBufferField field = fields:Get(i)
+            if field:GetNumber() not= skippedNumber
+                CopyField(source, field)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Writes a field's key: its number and wire type, as a variable-length
+        integer.
+
+        Attribute: Parameter fieldNumber The field number.
+        Attribute: Parameter wireType The wire type, such as
+        ProtocolBufferField's LENGTH_DELIMITED.
+    */
+    private action AddKey(integer fieldNumber, integer wireType)
+        AddVariableInteger(bits:Or(bits:ShiftLeft(fieldNumber, KEY_TYPE_BITS), wireType), 0)
+    end
+
+    /*
+        Writes a variable-length integer without a key: 7 bits a byte,
+        lowest first, with the 128 bit set on every byte but the last. A
+        message packing repeated integers is made of these alone.
+
+        Attribute: Parameter low The value's low 32 bits.
+        Attribute: Parameter high The value's high 32 bits.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+
+        ProtocolBufferWriter writer
+        writer:AddVariableInteger(300, 0)
+    */
+    action AddVariableInteger(integer low, integer high)
+        integer lowPart = low
+        integer highPart = high
+        boolean more = true
+        repeat while more
+            integer part = bits:And(lowPart, VARIABLE_PART_MASK)
+            lowPart = bits:Or(bits:ShiftRightPositive(lowPart, VARIABLE_PART_BITS), bits:ShiftLeft(bits:And(highPart, VARIABLE_PART_MASK), HIGH_PART_SHIFT))
+            highPart = bits:ShiftRightPositive(highPart, VARIABLE_PART_BITS)
+            more = lowPart not= 0 or highPart not= 0
+            if more
+                builder:Add(part + VARIABLE_CONTINUE)
+            else
+                builder:Add(part)
+            end
+        end
+    end
+
+    /*
+        Writes bytes as they are, with no key or length before them. Some
+        formats put messages one after another, each after a
+        variable-length integer giving its length, as the .iwa files of
+        Pages documents do; AddVariableInteger and this write that framing.
+
+        Attribute: Parameter bytes The bytes.
+        Attribute: Parameter start The position of the first byte to write.
+        Attribute: Parameter finish The position after the last byte to
+        write.
+        Attribute: Example
+        use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferWriter
+        use Libraries.Containers.ByteArray
+
+        ProtocolBufferWriter inner
+        inner:AddInteger(1, 42)
+        ByteArray message = inner:GetBytes()
+        ProtocolBufferWriter framed
+        framed:AddVariableInteger(message:GetSize(), 0)
+        framed:AddRawBytes(message, 0, message:GetSize())
+    */
+    action AddRawBytes(ByteArray bytes, integer start, integer finish)
+        builder:AddBytes(bytes, start, finish - start)
+    end
+end

@@ -1,0 +1,57 @@
+package Libraries.Data.Formats
+
+/*
+    HexadecimalDigits writes numbers as capital hexadecimal digits, as PDF
+    files and other formats store bytes in text. To read digits back, use
+    CharacterTests:GetDigitValue and CharacterTests:ParseDigits.
+
+    Attribute: Example
+    use Libraries.Data.Formats.HexadecimalDigits
+
+    HexadecimalDigits hexadecimal
+    output hexadecimal:ByteToText(255)
+    output hexadecimal:WordToText(65)
+*/
+class HexadecimalDigits
+    BinaryConstants binaryConstants
+    text digits = "0123456789ABCDEF"
+    constant integer DIGIT_VALUES = 16
+
+    /*
+        Returns a byte as two capital hexadecimal digits, such as 0A for 10.
+        Negative values, as signed bytes are, are counted from 256.
+
+        Attribute: Parameter value The byte.
+        Attribute: Returns The two digits.
+
+        Attribute: Example
+        use Libraries.Data.Formats.HexadecimalDigits
+
+        HexadecimalDigits hexadecimal
+        output hexadecimal:ByteToText(-1)
+    */
+    action ByteToText(integer value) returns text
+        integer byte = value mod binaryConstants:BYTE_VALUES
+        if byte < 0
+            byte = byte + binaryConstants:BYTE_VALUES
+        end
+        return digits:GetCharacter(byte / DIGIT_VALUES) + digits:GetCharacter(byte mod DIGIT_VALUES)
+    end
+
+    /*
+        Returns a number from 0 to 65535 as four capital hexadecimal digits,
+        as used for glyphs and UTF-16 code units, such as 0041 for 65.
+
+        Attribute: Parameter value The number.
+        Attribute: Returns The four digits.
+
+        Attribute: Example
+        use Libraries.Data.Formats.HexadecimalDigits
+
+        HexadecimalDigits hexadecimal
+        output hexadecimal:WordToText(8364)
+    */
+    action WordToText(integer value) returns text
+        return ByteToText(value / binaryConstants:BYTE_VALUES) + ByteToText(value mod binaryConstants:BYTE_VALUES)
+    end
+end

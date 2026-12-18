@@ -1,0 +1,128 @@
+package Libraries.Data.Formats.PortableDocument
+
+/*
+    PortableDocumentStructureListener is told about each node of a tagged
+    PDF file's structure tree, in reading order, as the tree is walked with
+    PortableDocumentStructureNode:Walk. It works like DocumentListener:
+    each node calls the Enter and Exit actions for its own kind, so a
+    listener overrides only the kinds it cares about and never compares
+    kinds or casts.
+
+    Each Enter action returns true to walk into the node's children, or
+    false to skip them. Exit is called either way. The default Enter actions
+    return true and the default Exit actions do nothing, except that a
+    figure is also an element: the default EnterFigure and ExitFigure call
+    EnterElement and ExitElement, so a listener that treats every element
+    alike needs only those.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureListener
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentFigure
+
+    class UndescribedFigureCounter is PortableDocumentStructureListener
+        integer count = 0
+
+        action EnterFigure(PortableDocumentFigure figure) returns boolean
+            if not figure:HasAlternateDescription()
+                count = count + 1
+            end
+            return true
+        end
+    end
+*/
+class PortableDocumentStructureListener
+    /*
+        Called before the children of the structure tree.
+
+        Attribute: Parameter tree The tree.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterStructureTree(PortableDocumentStructureTree tree) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of the structure tree.
+
+        Attribute: Parameter tree The tree.
+    */
+    action ExitStructureTree(PortableDocumentStructureTree tree)
+    end
+
+    /*
+        Called before the children of a structure element that is not a
+        figure.
+
+        Attribute: Parameter element The element.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterElement(PortableDocumentStructureElement element) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a structure element that is not a
+        figure.
+
+        Attribute: Parameter element The element.
+    */
+    action ExitElement(PortableDocumentStructureElement element)
+    end
+
+    /*
+        Called before the children of a figure. By default it calls
+        EnterElement.
+
+        Attribute: Parameter figure The figure.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterFigure(PortableDocumentFigure figure) returns boolean
+        return EnterElement(figure)
+    end
+
+    /*
+        Called after the children of a figure. By default it calls
+        ExitElement.
+
+        Attribute: Parameter figure The figure.
+    */
+    action ExitFigure(PortableDocumentFigure figure)
+        ExitElement(figure)
+    end
+
+    /*
+        Called before the children of a piece of marked content.
+
+        Attribute: Parameter content The marked content.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterMarkedContent(PortableDocumentMarkedContent content) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of a piece of marked content.
+
+        Attribute: Parameter content The marked content.
+    */
+    action ExitMarkedContent(PortableDocumentMarkedContent content)
+    end
+
+    /*
+        Called before the children of an object reference.
+
+        Attribute: Parameter reference The object reference.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterObjectReference(PortableDocumentObjectReference reference) returns boolean
+        return true
+    end
+
+    /*
+        Called after the children of an object reference.
+
+        Attribute: Parameter reference The object reference.
+    */
+    action ExitObjectReference(PortableDocumentObjectReference reference)
+    end
+end

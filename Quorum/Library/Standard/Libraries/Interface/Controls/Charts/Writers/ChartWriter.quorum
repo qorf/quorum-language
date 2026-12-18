@@ -11,6 +11,7 @@ use Libraries.Web.Page.UnorderedList
 use Libraries.Web.Page.Division
 use Libraries.Web.Page.ListItem
 use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.ColorGroup
 use Libraries.Game.Graphics.Drawable
 use Libraries.Interface.Item2D
 use Libraries.System.File
@@ -68,6 +69,13 @@ class ChartWriter
     Array<Rectangle> groupPanels
     Group chartInformation
     ScalableVectorGraphics canvas
+
+    /*
+        The pattern definitions of the chart being written. The writers ask it
+        for one pattern for each pattern type and fill color while they draw,
+        and it is added to the canvas after them.
+    */
+    Pattern patternDefinitions = undefined
 
     //File paths for script/style
     text scriptFilepath = ""
@@ -164,7 +172,7 @@ class ChartWriter
     */
     action WriteOutChart(Chart chart) returns text
         ScalableVectorGraphics chartCanvas
-        canvas = chartCanvas
+        StartCanvas(chartCanvas)
         //chartCanvas:SetSize(svgWidth,svgHeight)
         svgWidth = cast(integer,chart:GetWidth())
         svgHeight = cast(integer,chart:GetHeight())
@@ -376,7 +384,7 @@ AddOrderingList(chartCanvas, chart)
         axisLengthY = cast(integer, svgHeight*chart:GetChartAreaHeightPercent())
         axisPointY = cast(integer, svgHeight*(1 - chart:GetHorizontalPanelHeightPercent()))
         ScalableVectorGraphics chartCanvas
-        canvas = chartCanvas
+        StartCanvas(chartCanvas)
         //chartCanvas:SetSize(svgWidth,svgHeight)
         chartCanvas:SetViewBox(0,0,svgWidth,svgHeight)
 selectionBoxStyle = selectionBoxStyle+UniversalUniqueIdentifier()
@@ -1267,19 +1275,74 @@ number descent = subChartArea:GetLabel():GetFont():GetMaximumDescent()
     blueprint action AddChartContent(ScalableVectorGraphics canvas, Chart chart)
 
     /*
-        This action adds the patterns to be used on chart elements
+        This action adds the definitions of the patterns the chart's elements
+        asked for with AddPatternFill, so it is called after the chart's content.
+
+        Attribute: Parameter canvas The SVG the chart is written to.
+        Attribute: Parameter chart The chart being written.
     */
     action AddPatternDefinitions(ScalableVectorGraphics canvas, Chart chart)
-        Pattern patternSVG
+        Pattern patternSVG = GetPatternDefinitions()
         patternSVG:SetCanvasSize(canvas:GetWidth(), canvas:GetHeight())
-        Array<integer> palette
-        i = 0
-        repeat while i < chart:GetSeriesList():GetSize()
-            palette:Add(chart:GetSeriesList():Get(i):GetPattern())
-            i = i + 1
-        end
-        patternSVG:SetPatternPalette(palette)
         canvas:Add(patternSVG)
+    end
+
+    /*
+        This action returns the pattern definitions of the chart being written,
+        making them the first time they are asked for.
+
+        Attribute: Returns The pattern definitions.
+    */
+    action GetPatternDefinitions returns Pattern
+        if patternDefinitions = undefined
+            Pattern definitions
+            patternDefinitions = definitions
+        end
+        return patternDefinitions
+    end
+
+    /*
+        This action starts a new chart's canvas: the writers draw into it,
+        and the chart has no pattern definitions yet.
+
+        Attribute: Parameter chartCanvas The canvas the chart is written to.
+    */
+    private action StartCanvas(ScalableVectorGraphics chartCanvas)
+        canvas = chartCanvas
+        patternDefinitions = undefined
+    end
+
+    /*
+        This action adds the definition of a pattern drawn over a color to the
+        chart's pattern definitions, if it isn't there yet, and returns the SVG
+        fill that draws with it. The pattern's marks are a shade of the color
+        (see PatternOptionConstants:GetPatternColor), as on the screen.
+
+        Attribute: Parameter patternType One of the pattern types in PatternOptionConstants.
+        Attribute: Parameter fill The color the pattern is drawn over.
+        Attribute: Returns The fill, such as url(#pattern3-4A2F0C).
+    */
+    action AddPatternFill(integer patternType, ColorGroup fill) returns text
+        return GetPatternDefinitions():AddPatternFill(patternType, fill)
+    end
+
+    /*
+        This action returns a rectangle that covers an item and is filled with
+        a pattern drawn over a color, so it can be added over the item. The
+        pattern's definition is added to the chart's pattern definitions.
+
+        Attribute: Parameter item The item the pattern covers.
+        Attribute: Parameter patternType One of the pattern types in PatternOptionConstants.
+        Attribute: Parameter fill The color the pattern is drawn over: the item's fill.
+        Attribute: Returns The rectangle.
+    */
+    action MakePatternCover(Item2D item, integer patternType, ColorGroup fill) returns Rectangle
+        Rectangle cover
+        cover:SetWidth(item:GetWidth())
+        cover:SetHeight(item:GetHeight())
+        cover:SetPosition(item:GetGlobalX(), TranslatePositionY(item) - item:GetHeight())
+        cover:SetFill(AddPatternFill(patternType, fill))
+        return cover
     end
 
     /*
@@ -1954,13 +2017,7 @@ Group legendGroup
                 svgElementSeriesIcon:SetFill(currentSeriesIcon:GetColor())
 
                 if seriesList:Get(i):HasPattern()
-                    Rectangle seriesPattern
-                    seriesPattern:SetWidth(currentSeriesIcon:GetWidth())
-                    seriesPattern:SetHeight(currentSeriesIcon:GetHeight())
-                    seriesPattern:SetPosition(currentSeriesIcon:GetGlobalX(), TranslatePositionY(currentSeriesIcon) - currentSeriesIcon:GetHeight()) 
-                    text patternID = "pattern"+seriesList:Get(i):GetPattern() 
-                    seriesPattern:SetFill("url(#"+patternID+")")    
-                    legendGroup:Add(seriesPattern)  
+                    legendGroup:Add(MakePatternCover(currentSeriesIcon, seriesList:Get(i):GetPattern(), currentSeriesIcon:GetColor()))
                 end    
 
                 if currentSeriesIcon:GetBorderThickness() > 0

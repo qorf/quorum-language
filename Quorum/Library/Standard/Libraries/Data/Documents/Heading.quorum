@@ -1,0 +1,125 @@
+package Libraries.Data.Documents
+
+/*
+    Heading is a title for a part of a document, with a level from 1 (the
+    document's title) to 6. Like a web page's headings, levels say how the
+    parts nest: a level 3 heading starts a part inside the last level 2
+    part. Its children are inline nodes.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    Heading heading
+    heading:SetLevel(2)
+    PlainText words
+    words:SetValue("Getting Started")
+    heading:Add(words)
+*/
+class Heading is DocumentNode
+    integer level = 1
+    BlockFormat format
+
+    /*
+        Returns how the heading is set on the page: its alignment, line
+        spacing, space before and after, and first line indent. Changing the
+        format changes the heading.
+
+        Attribute: Returns The format.
+    */
+    action GetFormat returns BlockFormat
+        return format
+    end
+
+    /*
+        Returns the heading's level, from 1 to 6.
+
+        Attribute: Returns The value.
+    */
+    action GetLevel returns integer
+        return level
+    end
+
+    /*
+        Sets the heading's level. A level below
+        RichTextConstants:MINIMUM_HEADING_LEVEL or above
+        MAXIMUM_HEADING_LEVEL is moved to the nearest one, so every format
+        can write it.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetLevel(integer newValue)
+        RichTextConstants constants
+        if newValue < constants:MINIMUM_HEADING_LEVEL
+            level = constants:MINIMUM_HEADING_LEVEL
+        elseif newValue > constants:MAXIMUM_HEADING_LEVEL
+            level = constants:MAXIMUM_HEADING_LEVEL
+        else
+            level = newValue
+        end
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterHeading(me)
+            WalkChildren(listener)
+        end
+        listener:ExitHeading(me)
+    end
+
+    /*
+        Returns HEADING from RichTextConstants, the kind of every Heading.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:HEADING
+    end
+
+    /*
+        Returns "Heading", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "Heading"
+    end
+
+    /*
+        Returns true, since a heading is a block.
+
+        Attribute: Returns True.
+    */
+    action IsBlock returns boolean
+        return true
+    end
+
+    /*
+        Returns Heading followed by its level and the format's settings
+        that are set, such as Heading level=2 alignment=2.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        return "Heading level=" + level + format:GetDebugSettings()
+    end
+
+    /*
+        Returns a copy of this Heading and everything inside it: a new Heading
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        Heading copy
+        copy:SetLevel(level)
+        copy:GetFormat():CopyFrom(format)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

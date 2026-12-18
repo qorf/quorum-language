@@ -1,0 +1,134 @@
+package Libraries.Data.Documents
+
+/*
+    Table holds rows of cells. Its children are TableRow nodes; rows marked
+    as header rows name the columns. A caption, if set, says what the table
+    shows.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    Table table
+    TableRow row
+    row:SetHeader(true)
+    table:Add(row)
+*/
+class Table is DocumentNode
+    text caption = ""
+
+    /*
+        Returns what the table shows, or an empty text.
+
+        Attribute: Returns The value.
+    */
+    action GetCaption returns text
+        return caption
+    end
+
+    /*
+        Sets what the table shows, or an empty text.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetCaption(text newValue)
+        caption = newValue
+    end
+
+    /*
+        Returns the number of columns: the most columns any row covers,
+        counting a cell that spans columns once for each column.
+
+        Attribute: Returns The number of columns.
+    */
+    action GetColumnCount returns integer
+        integer columns = 0
+        integer r = 0
+        repeat while r < GetChildCount()
+            DocumentNode row = GetChild(r)
+            integer width = 0
+            integer c = 0
+            repeat while c < row:GetChildCount()
+                DocumentNode cell = row:GetChild(c)
+                if cell is TableCell
+                    TableCell tableCell = cast(TableCell, cell)
+                    width = width + tableCell:GetColumnSpan()
+                else
+                    width = width + 1
+                end
+                c = c + 1
+            end
+            if width > columns
+                columns = width
+            end
+            r = r + 1
+        end
+        return columns
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterTable(me)
+            WalkChildren(listener)
+        end
+        listener:ExitTable(me)
+    end
+
+    /*
+        Returns TABLE from RichTextConstants, the kind of every Table.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:TABLE
+    end
+
+    /*
+        Returns "Table", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "Table"
+    end
+
+    /*
+        Returns true, since a table is a block.
+
+        Attribute: Returns True.
+    */
+    action IsBlock returns boolean
+        return true
+    end
+
+    /*
+        Returns Table, followed by its caption when it is not empty, escaped.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        text result = "Table"
+        if not caption:IsEmpty()
+            result = result + " caption=" + EscapeText(caption)
+        end
+        return result
+    end
+
+    /*
+        Returns a copy of this Table and everything inside it: a new Table
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        Table copy
+        copy:SetCaption(caption)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

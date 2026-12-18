@@ -842,7 +842,26 @@ public class MacAccessibility {
         its rows and days are built again on the next update, with the
         focus on the current day's node while the calendar has the focus.
     */
-    /*
+        /*
+        A text box's accessible structure changed (TextBox:NotifyStructureChanged,
+        which RichTextBox calls after each layout). The box's tree of ranges
+        and runs is built again on the next update (TextboxKit). Nothing is
+        announced. startIndex and endIndex say which characters changed;
+        TextboxKit builds the whole box again, since an edit can move every
+        range after it, so they aren't used yet.
+    */
+    public void NativeStructureChanged(TextBox_ box, int startIndex, int endIndex) {
+        ItemKit kit = GetKit(box);
+        if (kit == null) {
+            return;
+        }
+        if (kit instanceof TextboxKit) {
+            ((TextboxKit) kit).MarkStructureDirty();
+        }
+        SetItemToDirty(box);
+    }
+
+/*
         A spreadsheet changed: its values, its size, what is on screen, or the
         selection. Its grid, rows and cells are built again on the next
         update (SpreadsheetKit), with the focus on the current cell's node
@@ -1192,6 +1211,9 @@ public class MacAccessibility {
             MacAccessibilityExtras.remove(id);
             if (kit instanceof MenuItemKit) {
                 MacAccessibilityExtras.remove(((MenuItemKit) kit).GetMenuID());
+            }
+            if (kit instanceof TextboxKit) {
+                ((TextboxKit) kit).ForgetHeadings();
             }
             // A node may only name nodes in the tree: a control stops naming
             // its tooltip when either goes away.

@@ -2,6 +2,7 @@ package Libraries.Game.Graphics.Shaders.Vulkan.Fragment
 
 use Libraries.Game.Graphics.Shaders.Shader
 use Libraries.Game.Graphics.Shaders.DefaultAttributeNames
+use Libraries.Game.Graphics.Fonts.FontManager
 
 class BorderedFontFragmentShaderVulkan is Shader
     
@@ -12,6 +13,7 @@ SetType(parent:Shader:FRAGMENT_SHADER)
         SetName(SHADER_NAME)
 
         DefaultAttributeNames attributes
+        FontManager fonts
         SetCode(GetVersionHeader() +
 "
 " +
@@ -42,8 +44,9 @@ void main()
     vec4 textureValue = texture(nonuniformEXT(sampler2D(globalTextures[v_textureIndex], immutableSampler)), v_textureCoords);
     float sdf = textureValue.a;
 
-    // By default Freetype provides a spread of 8 pixels around the glyph
-    float spread = 8.0;
+    // How far, in pixels, the distance field reaches past the letter's edge
+    // (FontManager:DISTANCE_FIELD_SPREAD, which the natives also use).
+    float spread = float(" + fonts:DISTANCE_FIELD_SPREAD + ");
 
     float borderThickness = v_borderThickness;
 

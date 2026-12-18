@@ -135,8 +135,10 @@ dependencies {
     //implementation 'org.ow2.asm:asm-all:4.2'
     implementation 'org.ow2.asm:asm-all:5.2'
 
-    //MYSQL
-    implementation 'mysql:mysql-connector-java:8.0.25'
+    //MySQL and MariaDB. Oracle renamed this from mysql:mysql-connector-java
+    //after 8.0.33, and numbers releases by year and month from 26.7. Security
+    //fixes come out quarterly, so check for a newer one with each release.
+    implementation 'com.mysql:mysql-connector-j:26.10.0'
 
     //BCrypt for password hashing
     implementation 'at.favre.lib:bcrypt:0.9.0'
@@ -271,13 +273,19 @@ task copyToQuorum {
         include 'lwjgl*.jar'
         exclude "lwjgl*-${lwjglVersion}*.jar"
     }
+    // The database driver and the library it uses, under their old and new names.
+    def databaseJars = fileTree(librariesFolder) {
+        include 'mysql-connector-*.jar', 'protobuf-java-*.jar'
+    }
 
     doLast {
         // The copy below only adds files, so remove LWJGL jars of any other
-        // version first; otherwise each upgrade leaves the old ones behind,
-        // and they end up in the installers.
+        // version, and the database driver's jars, first; otherwise each
+        // upgrade leaves the old ones behind, and they end up in the
+        // installers.
         operations.files.delete {
             delete oldLwjgl
+            delete databaseJars
         }
         operations.files.copy {
             from libraries

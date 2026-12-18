@@ -1,0 +1,65 @@
+package Libraries.Data.Documents
+
+/*
+    Divider marks a break between topics, drawn as a line across the page.
+    It has no children.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    Divider line
+*/
+class Divider is DocumentNode
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterDivider(me)
+            WalkChildren(listener)
+        end
+        listener:ExitDivider(me)
+    end
+
+    /*
+        Returns DIVIDER from RichTextConstants, the kind of every Divider.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:DIVIDER
+    end
+
+    /*
+        Returns "Divider", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "Divider"
+    end
+
+    /*
+        Returns true, since a divider is a block.
+
+        Attribute: Returns True.
+    */
+    action IsBlock returns boolean
+        return true
+    end
+
+    /*
+        Returns a copy of this Divider and everything inside it: a new Divider
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        Divider copy
+        CopyContentsInto(copy)
+        return copy
+    end
+end

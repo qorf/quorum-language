@@ -1,0 +1,260 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.Array
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.RichTextConstants
+
+/*
+    PortableDocumentElement is one element of a tagged PDF file's structure
+    tree, such as a heading, a paragraph, a list item or a table cell. Its
+    children are other elements, marked content on a page, and annotations
+    such as links, kept in reading order.
+*/
+class PortableDocumentElement
+    /*
+        Holds the paragraph role, ROLE_PARAGRAPH, the standard structure
+        type an element has until SetType changes it (ISO 32000-1,
+        14.8.4.3.2).
+    */
+    RichTextConstants constants
+
+    /*
+        The type of a structure element dictionary, the value of its /Type
+        key (ISO 32000-1, 14.7.2).
+    */
+    private constant text STRUCTURE_ELEMENT = "StructElem"
+
+    /*
+        The generation number of every object this writer makes; a new file
+        has no older generations (ISO 32000-1, 7.3.10).
+    */
+    private constant integer GENERATION = 0
+
+    PortableDocumentConstants pdf
+    text structureType = constants:ROLE_PARAGRAPH
+    integer objectNumber = -1
+    PortableDocumentElement parentElement = undefined
+    Array<text> kids
+    /*
+        Whether each kid is a child element, rather than content.
+    */
+    Array<boolean> kidIsElement
+    text entries = ""
+    integer rootObject = -1
+    /*
+        The object number of the page the element's first marked content or
+        annotation is on, or -1 if it has none. ToObject writes it as the
+        element's own /Pg.
+    */
+    integer contentPage = -1
+
+    /*
+        Sets the element's structure type, such as H1, P or LI. It is P until
+        changed.
+
+        Attribute: Parameter value The structure type, without the slash.
+    */
+    action SetType(text value)
+        structureType = value
+    end
+
+    /*
+        Returns the element's structure type, such as H1, P or LI.
+
+        Attribute: Returns The structure type.
+    */
+    action GetType returns text
+        return structureType
+    end
+
+    /*
+        Sets the number of the PDF object that holds this element.
+
+        Attribute: Parameter value The object number.
+    */
+    action SetObjectNumber(integer value)
+        objectNumber = value
+    end
+
+    /*
+        Returns the number of the PDF object that holds this element.
+
+        Attribute: Returns The object number, or -1 if none is set.
+    */
+    action GetObjectNumber returns integer
+        return objectNumber
+    end
+
+    /*
+        Returns the element this one is inside.
+
+        Attribute: Returns The parent, or undefined for a top element.
+    */
+    action GetParentElement returns PortableDocumentElement
+        return parentElement
+    end
+
+    /*
+        Sets the element this one is inside. AddElement calls it.
+
+        Attribute: Parameter element The parent.
+    */
+    action SetParentElement(PortableDocumentElement element)
+        parentElement = element
+    end
+
+    /*
+        For the top element: the structure tree root it belongs to. ToObject
+        writes it as the element's parent when it has no parent element.
+
+        Attribute: Parameter value The object number of the structure tree
+            root.
+    */
+    action SetRootObject(integer value)
+        rootObject = value
+    end
+
+    /*
+        Adds dictionary entries, such as "/Alt (A chart)".
+
+        Attribute: Parameter value The entries, written as PDF dictionary
+            keys and values.
+    */
+    action AddEntries(text value)
+        entries = entries + " " + value
+    end
+
+    /*
+        Adds a child element after the other kids and makes this element its
+        parent. The child's object number must be set first, because the kid
+        refers to it.
+
+        Attribute: Parameter child The child element.
+    */
+    action AddElement(PortableDocumentElement child)
+        child:SetParentElement(me)
+        kids:Add(Reference(child:GetObjectNumber()))
+        kidIsElement:Add(true)
+    end
+
+    /*
+        Adds a piece of marked content on a page after the other kids.
+
+        Attribute: Parameter page The object number of the page.
+        Attribute: Parameter markedContent The marked content's MCID on that page.
+    */
+    action AddMarkedContent(integer page, integer markedContent)
+        kids:Add("<< /" + pdf:KEY_TYPE + " /" + pdf:NAME_MARKED_CONTENT_REFERENCE + " /" + pdf:KEY_PAGE + " " + Reference(page) + " /" + pdf:KEY_MARKED_CONTENT_IDENTIFIER + " " + markedContent + " >>")
+        kidIsElement:Add(false)
+        KeepContentPage(page)
+    end
+
+    /*
+        Adds an annotation, such as a link, after the other kids.
+
+        Attribute: Parameter page The object number of the page.
+        Attribute: Parameter annotation The object number of the annotation.
+    */
+    action AddAnnotation(integer page, integer annotation)
+        kids:Add("<< /" + pdf:KEY_TYPE + " /" + pdf:NAME_OBJECT_REFERENCE + " /" + pdf:KEY_PAGE + " " + Reference(page) + " /" + pdf:KEY_OBJECT + " " + Reference(annotation) + " >>")
+        kidIsElement:Add(false)
+        KeepContentPage(page)
+    end
+
+    /*
+        Keeps the page of the element's first marked content or annotation,
+        which ToObject writes as the element's own /Pg. Each kid names its
+        page too, and that is enough by the standard (ISO 32000-1, 14.7.2),
+        but VoiceOver in Preview (macOS 27) then reads a figure's /Alt only
+        when the figure is on the first page.
+
+        Attribute: Parameter page The object number of the page.
+    */
+    private action KeepContentPage(integer page)
+        if contentPage < 0
+            contentPage = page
+        end
+    end
+
+    /*
+        Moves the element's own content, marked content and annotations,
+        before its child elements, keeping the order within each, so it is
+        read first: a description before the list it describes.
+    */
+    action PutContentFirst
+        Array<text> content
+        Array<text> elements
+        integer i = 0
+        repeat while i < kids:GetSize()
+            if kidIsElement:Get(i)
+                elements:Add(kids:Get(i))
+            else
+                content:Add(kids:Get(i))
+            end
+            i = i + 1
+        end
+        kids:Empty()
+        kidIsElement:Empty()
+        i = 0
+        repeat while i < content:GetSize()
+            kids:Add(content:Get(i))
+            kidIsElement:Add(false)
+            i = i + 1
+        end
+        i = 0
+        repeat while i < elements:GetSize()
+            kids:Add(elements:Get(i))
+            kidIsElement:Add(true)
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns true if the element has any kids: elements, marked content or
+        annotations.
+
+        Attribute: Returns Whether it has kids.
+    */
+    action HasKids returns boolean
+        return not kids:IsEmpty()
+    end
+
+    /*
+        The element's dictionary: its structure type (/S), its parent (/P),
+        the page of its first content (/Pg) if it has content, its kids (/K)
+        and any entries added.
+
+        Attribute: Returns The dictionary, written as PDF text.
+    */
+    action ToObject returns text
+        TextBuilder builder
+        builder:Append("<< /" + pdf:KEY_TYPE + " /" + STRUCTURE_ELEMENT + " /" + pdf:KEY_STRUCTURE_TYPE + " /" + structureType)
+        if parentElement not= undefined
+            builder:Append(" /" + pdf:KEY_PARENT + " " + Reference(parentElement:GetObjectNumber()))
+        elseif rootObject >= 0
+            builder:Append(" /" + pdf:KEY_PARENT + " " + Reference(rootObject))
+        end
+        if contentPage >= 0
+            builder:Append(" /" + pdf:KEY_PAGE + " " + Reference(contentPage))
+        end
+        builder:Append(" /" + pdf:KEY_KIDS + " [")
+        integer i = 0
+        repeat while i < kids:GetSize()
+            builder:Append(" " + kids:Get(i))
+            i = i + 1
+        end
+        builder:Append(" ]" + entries + " >>")
+        return builder:ToText()
+    end
+
+    /*
+        Writes an indirect reference to an object, such as 12 0 R
+        (ISO 32000-1, 7.3.10).
+
+        Attribute: Parameter target The object number.
+        Attribute: Returns The reference, written as PDF text.
+    */
+    private action Reference(integer target) returns text
+        return target + " " + GENERATION + " " + pdf:KEYWORD_INDIRECT_REFERENCE
+    end
+end

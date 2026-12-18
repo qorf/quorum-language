@@ -1,0 +1,275 @@
+package Libraries.Data.Formats.WebDocument
+
+use Libraries.Containers.Array
+use Libraries.System.File
+use Libraries.Web.Page.Division
+use Libraries.Web.Page.WebPage
+use Libraries.Web.Styles.StyleOptions
+use Libraries.Data.Documents.Document
+use Libraries.Data.Documents.DocumentProblem
+use Libraries.Data.Documents.FootnoteNumbering
+use Libraries.Data.Documents.ProblemList
+use Libraries.Data.Documents.DocumentWriter
+use Libraries.Containers.ByteArray
+use Libraries.Data.Formats.TextEncoding
+use Libraries.Data.Formats.Markdown.MarkdownReader
+
+use Libraries.Data.Formats.Images.ImageAddress
+
+/*
+    WebDocumentWriter turns a Document into Quorum web page tags, so a
+    Markdown, Word or Pages file can become a web page. The same document
+    always gives exactly the same HTML.
+
+    It writes in two ways:
+
+    1. Write(document) returns a Division holding plain tags: headings,
+       paragraphs, lists, tables, links and so on. It can go anywhere on a
+       page.
+    2. Write(document, page) writes into a WebPage with the page's own
+       actions, such as Section, Paragraph and BulletList, so the result
+       takes the site's look like any hand-written Quorum page. Text with
+       styles inside styles, which a page's RichText can't write, is added
+       as plain tags instead.
+
+    Every picture gets its description as its alternate text, headings
+    get identifiers made from their words so they can be linked to, and
+    footnotes are numbered by FootnoteNumbering, in the order they are
+    first referred to, and listed at the end. GetProblems reports pictures
+    with no description and footnotes that are never written.
+
+    The writing itself is done by listeners: WebBlockWriter for plain tags,
+    WebPageWriter for a page's own actions and WebInlineWriter for the text
+    inside blocks.
+
+    Attribute: Example
+    use Libraries.Data.Formats.WebDocument.WebDocumentWriter
+    use Libraries.Data.Formats.Markdown.MarkdownReader
+    use Libraries.Data.Documents.Document
+    use Libraries.Web.Page.Division
+
+    MarkdownReader reader
+    Document document = reader:Read("# Hello" + reader:GetLineFeed() + "Some *rich* text.")
+    WebDocumentWriter writer
+    Division content = writer:Write(document)
+    output content:Generate()
+*/
+class WebDocumentWriter is DocumentWriter
+    ProblemList problems
+    FootnoteNumbering numbering
+    HeadingIdentifiers identifiers
+    WebInlineWriter inline
+    ImageAddress addresses
+    WebBlockWriter blocks
+
+    /*
+        Returns the problems found by the last Write, such as pictures with
+        no description.
+
+        Attribute: Returns The problems.
+    */
+    action GetProblems returns Array<DocumentProblem>
+        return problems:GetProblems()
+    end
+
+    /*
+        Writes pictures that hold only bytes, such as those read from a
+        Word file, as files in a folder, instead of putting the bytes in
+        the page as data addresses. See ImageAddress.
+
+        Attribute: Parameter folder The folder to write pictures in, or
+        undefined for data addresses.
+        Attribute: Parameter address How the page refers to the folder, such
+        as pictures for a folder named pictures beside the page.
+    */
+    action SetPictureFolder(File folder, text address)
+        addresses:SetPictureFolder(folder, address)
+    end
+
+    /*
+        Gets ready to write a document: empties the problems, restarts the
+        picture addresses, numbers the footnotes and checks them, and starts
+        the inline and block writers.
+
+        Attribute: Parameter document The document about to be written.
+    */
+    private action Begin(Document document)
+        problems:Empty()
+        addresses:Restart()
+        inline:SetImageAddresses(addresses)
+        numbering:Number(document)
+        problems:CheckFootnotes(numbering)
+        identifiers:Empty()
+        inline:Begin(problems, numbering)
+        blocks:Begin(inline, identifiers)
+    end
+
+    /*
+        Writes a document as plain web tags inside a Division. The
+        division's language is set to the document's.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns A Division holding the document.
+    */
+    action Write(Document document) returns Division
+        Begin(document)
+        Division division
+        if not document:GetLanguage():IsEmpty()
+            division:SetLanguage(document:GetLanguage())
+        end
+        blocks:WriteBlocks(document, division)
+        blocks:WriteFootnotes(numbering, division)
+        return division
+    end
+
+    /*
+        Writes a document into a web page with the page's own actions, so it
+        takes the site's look. The page must already have its style options
+        (WebPage:SetStyleOptions). If the page has no title, it gets the
+        document's title, or the document's first heading.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter page The page to write into.
+    */
+    action Write(Document document, WebPage page)
+        Begin(document)
+        text title = document:GetTitleOrFirstHeading()
+        if not title:IsEmpty() and not page:HasWebPageTitle()
+            page:SetWebPageTitle(title)
+        end
+        WebPageWriter writer
+        writer:Write(document, page, blocks)
+        if numbering:GetCount() > 0
+            Division notes
+            blocks:WriteFootnotes(numbering, notes)
+            page:Include(notes)
+        end
+    end
+
+    /*
+        Writes a document to an HTML file, as a whole web page with the
+        default style options.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter file The .html file to write.
+        Attribute: Returns True, once the file is written.
+    */
+    action Write(Document document, File file) returns boolean
+        file:Write(WritePage(document):Generate())
+        return true
+    end
+
+    /*
+        Returns the bytes of an HTML file holding a document as a whole web
+        page, in UTF-8.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns The file's bytes.
+    */
+    action GetBytes(Document document) returns ByteArray
+        TextEncoding encoding
+        return encoding:ToUtf8(WritePage(document):Generate())
+    end
+
+    /*
+        Writes a document into a new web page with the default style
+        options.
+
+        Attribute: Parameter document The document.
+        Attribute: Returns The web page.
+    */
+    action WritePage(Document document) returns WebPage
+        StyleOptions options
+        WebPage page
+        page:SetStyleOptions(options)
+        Write(document, page)
+        return page
+    end
+
+    /*
+        Reads a Markdown file and writes it into a new web page, in one step.
+
+        Attribute: Parameter markdown The Markdown file.
+        Attribute: Returns The web page.
+    */
+    action WritePage(File markdown) returns WebPage
+        MarkdownReader reader
+        return WritePage(reader:Read(markdown))
+    end
+
+    /*
+        Makes an identifier from a heading's words: lowercase letters and
+        digits, with hyphens for spaces. A second heading with the same
+        words gets -1 added, a third -2, and so on.
+
+        Attribute: Parameter words The heading's words.
+        Attribute: Returns The identifier.
+    */
+    action MakeIdentifier(text words) returns text
+        return identifiers:Make(words)
+    end
+
+    /*
+        Writes a document into a new QuorumPageSourceWriter: a web page,
+        made exactly as WritePage makes one, that also records the Quorum
+        source code building it. Use its Generate for the HTML and its
+        GetSource for the code; its GetProblems lists anything the code
+        couldn't hold.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter pageClass The full name of the class the
+        generated page inherits from, such as Libraries.Web.Page.WebPage or
+        the website's Libraries.Web.Page.QuorumPage.
+        Attribute: Returns The page, holding its source.
+    */
+    action WriteSourcePage(Document document, text pageClass) returns QuorumPageSourceWriter
+        StyleOptions options
+        QuorumPageSourceWriter page
+        page:SetStyleOptions(options)
+        page:SetBaseClass(pageClass)
+        Write(document, page)
+        return page
+    end
+
+    /*
+        Returns the Quorum source of a web page class that builds a
+        document, in the style of the Quorum website's pages, such as
+        Section("Overview") and Paragraph("Some "):Strong("rich"):Text("
+        text."). Running the class's Setup builds the same tags WritePage
+        does, so the HTML is the same.
+
+        Attribute: Parameter document The document.
+        Attribute: Parameter className The name of the class to write.
+        Attribute: Parameter pageClass The full name of the class it
+        inherits from, such as Libraries.Web.Page.WebPage.
+        Attribute: Returns The source.
+
+        Attribute: Example
+        use Libraries.Data.Formats.WebDocument.WebDocumentWriter
+        use Libraries.Data.Formats.Markdown.MarkdownReader
+        use Libraries.Data.Documents.Document
+
+        MarkdownReader reader
+        Document document = reader:Read("# Notes" + reader:GetLineFeed() + "Some *rich* text.")
+        WebDocumentWriter writer
+        output writer:WriteQuorumSource(document, "Notes", "Libraries.Web.Page.WebPage")
+    */
+    action WriteQuorumSource(Document document, text className, text pageClass) returns text
+        return WriteSourcePage(document, pageClass):GetSource(className)
+    end
+
+    /*
+        Reads a Markdown file and returns the Quorum source of a web page
+        class that builds it (see WriteQuorumSource).
+
+        Attribute: Parameter markdown The Markdown file.
+        Attribute: Parameter className The name of the class to write.
+        Attribute: Parameter pageClass The full name of the class it
+        inherits from.
+        Attribute: Returns The source.
+    */
+    action WriteQuorumSource(File markdown, text className, text pageClass) returns text
+        MarkdownReader reader
+        return WriteQuorumSource(reader:Read(markdown), className, pageClass)
+    end
+end

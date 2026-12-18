@@ -1,0 +1,93 @@
+package Libraries.Data.Documents
+
+/*
+    Highlight marks its children as highlighted, as with a highlighter pen.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    Highlight marked
+    PlainText words
+    words:SetValue("key idea")
+    marked:Add(words)
+*/
+class Highlight is DocumentNode
+    text color = ""
+
+    /*
+        Returns the highlight's color as one of Word's highlight names, such
+        as green or cyan, or an empty text for the usual yellow.
+
+        Attribute: Returns The name.
+    */
+    action GetColor returns text
+        return color
+    end
+
+    /*
+        Sets the highlight's color as one of Word's highlight names, such as
+        green or cyan. An empty text is the usual yellow.
+
+        Attribute: Parameter name The name.
+    */
+    action SetColor(text name)
+        color = name
+    end
+
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterHighlight(me)
+            WalkChildren(listener)
+        end
+        listener:ExitHighlight(me)
+    end
+
+    /*
+        Returns HIGHLIGHT from RichTextConstants, the kind of every Highlight.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:HIGHLIGHT
+    end
+
+    /*
+        Returns "Highlight", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "Highlight"
+    end
+
+    /*
+        Returns Highlight, followed by its color when it has one.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        if not color:IsEmpty()
+            return "Highlight color=" + color
+        end
+        return "Highlight"
+    end
+
+    /*
+        Returns a copy of this Highlight and everything inside it: a new Highlight
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        Highlight copy
+        copy:SetColor(color)
+        CopyContentsInto(copy)
+        return copy
+    end
+end

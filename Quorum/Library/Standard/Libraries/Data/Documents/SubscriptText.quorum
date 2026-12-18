@@ -1,0 +1,59 @@
+package Libraries.Data.Documents
+
+/*
+    SubscriptText lowers its children below the line, as in a chemical
+    formula.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    SubscriptText lowered
+    PlainText words
+    words:SetValue("2")
+    lowered:Add(words)
+*/
+class SubscriptText is DocumentNode
+    /*
+        Tells a listener about this node and, if it asks, everything inside.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        if listener:EnterSubscriptText(me)
+            WalkChildren(listener)
+        end
+        listener:ExitSubscriptText(me)
+    end
+
+    /*
+        Returns SUBSCRIPT_TEXT from RichTextConstants, the kind of every SubscriptText.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:SUBSCRIPT_TEXT
+    end
+
+    /*
+        Returns "SubscriptText", the name of this kind of node.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "SubscriptText"
+    end
+
+    /*
+        Returns a copy of this SubscriptText and everything inside it: a new SubscriptText
+        with the same settings, bookmarks, source and copies of its
+        children.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        SubscriptText copy
+        CopyContentsInto(copy)
+        return copy
+    end
+end

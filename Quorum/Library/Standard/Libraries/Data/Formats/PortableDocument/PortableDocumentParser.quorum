@@ -1,0 +1,935 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Containers.ByteArray
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.CharacterTests
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Formats.ByteArrayBuilder
+use Libraries.Data.Formats.TextEncoding
+
+/*
+    PortableDocumentParser reads the values in a PDF file's bytes: numbers,
+    names, strings, arrays, dictionaries, references such as 12 0 R, and
+    numbered objects ("12 0 obj ... endobj"), including streams. It works
+    on a ByteArray and a position in it. PortableDocumentReader uses it to
+    read whole files.
+
+    It is forgiving in the ways PDF readers need to be: a stream whose
+    /Length is wrong is found by searching for endstream, a broken hex
+    string keeps its whole bytes, and unknown words are read as null. When
+    it cannot go on, it returns undefined, and GetProblem says why.
+
+    Ported from Apache PDFBox: org.apache.pdfbox.pdfparser.BaseParser and
+    the value parsing in COSParser (parseDirObject, parseCOSArray,
+    parseCOSDictionary, parseCOSName, parseCOSHexString, readLiteralString,
+    parseCOSStream and readUntilEndStream). Changed: translated to Quorum,
+    reads from a ByteArray, and has no decryption. The ported parts are
+    licensed under the Apache License, Version 2.0; see
+    ThirdParty/PDFBox/LICENSE.txt and NOTICE.txt.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentParser
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentValue
+    use Libraries.Data.Formats.TextEncoding
+
+    TextEncoding encoding
+    PortableDocumentParser parser
+    parser:SetSource(encoding:ToUtf8("<< /S /Figure /Alt (A red square) >>"))
+    PortableDocumentValue figure = parser:ParseValue()
+    output figure:GetName("S")
+*/
+class PortableDocumentParser
+    RichTextConstants characterCodes
+    BinaryConstants binaryConstants
+    CharacterTests characters
+    PortableDocumentConstants pdf
+    ByteArray source = undefined
+    integer position = 0
+    integer size = 0
+    integer depth = 0
+    text problem = ""
+    integer lastObjectNumber = 0
+    integer lastGeneration = 0
+    PortableDocumentReader lengthReader = undefined
+    TextEncoding encoding
+
+    /*
+        Arrays and dictionaries nested deeper than this are taken as damage.
+    */
+    constant integer MAXIMUM_DEPTH = 500
+    /*
+        What Peek and Read give past the last byte of the source.
+    */
+    constant integer END = -1
+
+    /*
+        The base of octal escapes, such as \101 in a string.
+    */
+    constant integer OCTAL_DIGIT_VALUES = 8
+
+    /*
+        The most digits an octal escape in a string has: \ddd, one to three
+        octal digits (ISO 32000-1, 7.3.4.2, Table 3).
+    */
+    constant integer MAXIMUM_OCTAL_DIGITS = 3
+
+    /*
+        Sets the bytes to read and goes to their start.
+
+        Attribute: Parameter value The bytes.
+    */
+    action SetSource(ByteArray value)
+        source = value
+        size = value:GetSize()
+        position = 0
+        problem = ""
+    end
+
+    /*
+        Returns the bytes being read.
+
+        Attribute: Returns The bytes.
+    */
+    action GetSource returns ByteArray
+        return source
+    end
+
+    /*
+        Sets a reader that can find an indirect stream /Length, such as
+        /Length 12 0 R. Without one, such streams are measured by searching
+        for endstream.
+
+        Attribute: Parameter reader The reader.
+    */
+    action SetLengthReader(PortableDocumentReader reader)
+        lengthReader = reader
+    end
+
+    /*
+        Returns the place of the next byte to read.
+
+        Attribute: Returns The position.
+    */
+    action GetPosition returns integer
+        return position
+    end
+
+    /*
+        Moves to a place in the bytes.
+
+        Attribute: Parameter value The position.
+    */
+    action SetPosition(integer value)
+        position = value
+    end
+
+    /*
+        Returns how many bytes there are.
+
+        Attribute: Returns The size.
+    */
+    action GetSize returns integer
+        return size
+    end
+
+    /*
+        Returns why the last call that returned undefined or false failed,
+        or an empty text.
+
+        Attribute: Returns The problem.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Returns the number of the last object ParseIndirectObject read.
+
+        Attribute: Returns The object number.
+    */
+    action GetLastObjectNumber returns integer
+        return lastObjectNumber
+    end
+
+    /*
+        Returns the generation of the last object ParseIndirectObject read.
+
+        Attribute: Returns The generation.
+    */
+    action GetLastGeneration returns integer
+        return lastGeneration
+    end
+
+    /*
+        Returns the byte at the position, from 0 to 255, without moving, or
+        -1 at the end.
+
+        Attribute: Returns The byte.
+    */
+    action Peek returns integer
+        if position >= size or position < 0
+            return END
+        end
+        return source:GetUnsigned(position)
+    end
+
+    /*
+        Returns the byte at a place, from 0 to 255, or -1 outside the bytes.
+
+        Attribute: Parameter at The place.
+        Attribute: Returns The byte.
+    */
+    action ByteAt(integer at) returns integer
+        if at >= size or at < 0
+            return END
+        end
+        return source:GetUnsigned(at)
+    end
+
+    /*
+        Returns the byte at the position and moves past it, or -1 at the end.
+
+        Attribute: Returns The byte.
+    */
+    action Read returns integer
+        integer value = Peek()
+        if value not= END
+            position = position + 1
+        end
+        return value
+    end
+
+    /*
+        Returns true for the six PDF white-space bytes.
+
+        Attribute: Parameter code The byte.
+        Attribute: Returns Whether it is white space.
+    */
+    action IsWhitespace(integer code) returns boolean
+        return code = characterCodes:CODE_SPACE or code = characterCodes:CODE_LINE_FEED or code = characterCodes:CODE_CARRIAGE_RETURN or code = characterCodes:CODE_TAB or code = characterCodes:CODE_FORM_FEED or code = characterCodes:CODE_NUL
+    end
+
+    /*
+        Returns true for the PDF delimiters: ( ) < > [ ] { } / and %.
+
+        Attribute: Parameter code The byte.
+        Attribute: Returns Whether it is a delimiter.
+    */
+    action IsDelimiter(integer code) returns boolean
+        return code = characterCodes:CODE_OPEN_PAREN or code = characterCodes:CODE_CLOSE_PAREN or code = characterCodes:CODE_LESS or code = characterCodes:CODE_GREATER or code = characterCodes:CODE_OPEN_BRACKET or code = characterCodes:CODE_CLOSE_BRACKET or code = characterCodes:CODE_OPEN_BRACE or code = characterCodes:CODE_CLOSE_BRACE or code = characterCodes:CODE_SLASH or code = characterCodes:CODE_PERCENT
+    end
+
+    /*
+        Returns true for a byte that ends a name or a word: white space, a
+        delimiter, or the end.
+
+        Attribute: Parameter code The byte.
+        Attribute: Returns Whether it ends a word.
+    */
+    action IsEndOfWord(integer code) returns boolean
+        return code = END or IsWhitespace(code) or IsDelimiter(code)
+    end
+
+    /*
+        Returns true for the bytes 0 to 9.
+
+        Attribute: Parameter code The byte.
+        Attribute: Returns Whether it is a digit.
+    */
+    action IsDigit(integer code) returns boolean
+        return code >= characterCodes:CODE_ZERO and code <= characterCodes:CODE_NINE
+    end
+
+    /*
+        Skips white space and comments, which run from % to the end of
+        the line.
+    */
+    action SkipSpaces
+        boolean going = true
+        repeat while going
+            integer code = Peek()
+            if code = characterCodes:CODE_PERCENT
+                repeat while Peek() not= END and Peek() not= characterCodes:CODE_LINE_FEED and Peek() not= characterCodes:CODE_CARRIAGE_RETURN
+                    position = position + 1
+                end
+            elseif code not= END and IsWhitespace(code)
+                position = position + 1
+            else
+                going = false
+            end
+        end
+    end
+
+    /*
+        Reads a word: the bytes up to the next white space or delimiter.
+
+        Attribute: Returns The word, or an empty text if a delimiter is next.
+    */
+    action ReadWord returns text
+        integer start = position
+        repeat while not IsEndOfWord(Peek())
+            position = position + 1
+        end
+        return source:GetAsciiText(start, position - start)
+    end
+
+    /*
+        Reads the rest of a line and moves past its end, which is a line
+        feed, a carriage return, or both.
+
+        Attribute: Returns The line, without its end.
+    */
+    action ReadLine returns text
+        integer start = position
+        repeat while Peek() not= END and Peek() not= characterCodes:CODE_LINE_FEED and Peek() not= characterCodes:CODE_CARRIAGE_RETURN
+            position = position + 1
+        end
+        text line = source:GetAsciiText(start, position - start)
+        if Peek() = characterCodes:CODE_CARRIAGE_RETURN
+            position = position + 1
+        end
+        if Peek() = characterCodes:CODE_LINE_FEED
+            position = position + 1
+        end
+        return line
+    end
+
+    /*
+        Returns true if the bytes at the position are the given ASCII text,
+        without moving.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns Whether it is there.
+    */
+    action IsAt(text value) returns boolean
+        return IsAtPlace(position, value)
+    end
+
+    /*
+        Returns true if the bytes at a place are the given ASCII text.
+
+        Attribute: Parameter at The place.
+        Attribute: Parameter value The text.
+        Attribute: Returns Whether it is there.
+    */
+    action IsAtPlace(integer at, text value) returns boolean
+        if at < 0 or at + value:GetSize() > size
+            return false
+        end
+        integer i = 0
+        repeat while i < value:GetSize()
+            if source:GetUnsigned(at + i) not= value:GetUnicodeInteger(i)
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        Reads a whole number that has no sign, such as an object number.
+
+        Attribute: Returns The number, or -1 if no digits are next.
+    */
+    action ReadUnsigned returns integer
+        if not IsDigit(Peek())
+            return -1
+        end
+        integer value = 0
+        repeat while IsDigit(Peek())
+            value = value * binaryConstants:DECIMAL_BASE + (Read() - characterCodes:CODE_ZERO)
+        end
+        return value
+    end
+
+    /*
+        Reads a numbered object's head, "12 0 obj", and remembers its number
+        and generation.
+
+        Attribute: Returns Whether a head was there.
+    */
+    action ReadObjectHead returns boolean
+        SkipSpaces()
+        integer identifier = ReadUnsigned()
+        if identifier < 0
+            problem = "An object number was expected at byte " + position + "."
+            return false
+        end
+        SkipSpaces()
+        integer generationNumber = ReadUnsigned()
+        if generationNumber < 0
+            problem = "A generation number was expected at byte " + position + "."
+            return false
+        end
+        SkipSpaces()
+        if not IsAt(pdf:KEYWORD_OBJECT)
+            problem = "The word obj was expected at byte " + position + "."
+            return false
+        end
+        text objectWord = pdf:KEYWORD_OBJECT
+        position = position + objectWord:GetSize()
+        lastObjectNumber = identifier
+        lastGeneration = generationNumber
+        return true
+    end
+
+    /*
+        Reads a numbered object at a place: "12 0 obj", its value, and a
+        stream's bytes if it has them.
+
+        Attribute: Parameter at Where the object's number begins.
+        Attribute: Returns The value, or undefined if it could not be read.
+    */
+    action ParseIndirectObject(integer at) returns PortableDocumentValue
+        position = at
+        problem = ""
+        if not ReadObjectHead()
+            return undefined
+        end
+        PortableDocumentValue value = ParseValue()
+        if value = undefined
+            return undefined
+        end
+        SkipSpaces()
+        if value:IsDictionary() and IsAt(pdf:KEYWORD_STREAM)
+            if not ParseStream(value)
+                return undefined
+            end
+        end
+        return value
+    end
+
+    /*
+        Returns true if a byte can begin a number: a digit, a sign or a
+        period.
+
+        Attribute: Parameter code The byte, from 0 to 255.
+        Attribute: Returns Whether a number can begin there.
+    */
+    action IsNumberStart(integer code) returns boolean
+        return IsDigit(code) or code = characterCodes:CODE_MINUS or code = characterCodes:CODE_PLUS or code = characterCodes:CODE_DOT
+    end
+
+    /*
+        Returns true if a byte begins a value that is not a word: a number,
+        name, string, array or dictionary. In a content stream, any other
+        word is an operator, or true, false or null.
+
+        Attribute: Parameter code The byte, from 0 to 255.
+        Attribute: Returns Whether a value begins there.
+    */
+    action IsValueStart(integer code) returns boolean
+        return IsNumberStart(code) or code = characterCodes:CODE_LESS or code = characterCodes:CODE_OPEN_BRACKET or code = characterCodes:CODE_OPEN_PAREN or code = characterCodes:CODE_SLASH
+    end
+
+    /*
+        Reads one value at the position: a number, reference, name, string,
+        array, dictionary, boolean or null.
+
+        Attribute: Returns The value, or undefined at the end or if the bytes are damaged.
+    */
+    action ParseValue returns PortableDocumentValue
+        depth = depth + 1
+        PortableDocumentValue result = ParseValueInside()
+        depth = depth - 1
+        return result
+    end
+
+    /*
+        Reads one value, once ParseValue has counted how deeply it is nested:
+        a dictionary, hexadecimal string, array, literal string, name, number
+        or reference, or one of the words true, false and null.
+
+        Attribute: Returns The value, or undefined at the end, if values are
+            nested too deeply, or if the bytes are damaged.
+    */
+    private action ParseValueInside returns PortableDocumentValue
+        if depth > MAXIMUM_DEPTH
+            problem = "Arrays or dictionaries are nested too deeply at byte " + position + "."
+            return undefined
+        end
+        SkipSpaces()
+        integer code = Peek()
+        if code = END
+            problem = "The file ended where a value was expected."
+            return undefined
+        elseif code = characterCodes:CODE_LESS
+            if ByteAt(position + 1) = characterCodes:CODE_LESS
+                return ParseDictionary()
+            end
+            return ParseHexString()
+        elseif code = characterCodes:CODE_OPEN_BRACKET
+            return ParseArray()
+        elseif code = characterCodes:CODE_OPEN_PAREN
+            return ParseLiteralString()
+        elseif code = characterCodes:CODE_SLASH
+            return ParseName()
+        elseif IsNumberStart(code)
+            return ParseNumberOrReference()
+        end
+        integer start = position
+        text word = ReadWord()
+        PortableDocumentValue value
+        if word = pdf:KEYWORD_TRUE
+            value:SetBoolean(true)
+            return value
+        elseif word = pdf:KEYWORD_FALSE
+            value:SetBoolean(false)
+            return value
+        elseif word = pdf:KEYWORD_NULL
+            return value
+        elseif word:IsEmpty()
+            problem = "An unexpected byte was found at byte " + start + "."
+            return undefined
+        elseif word = pdf:KEYWORD_END_OBJECT or word = pdf:KEYWORD_END_STREAM
+            /*
+                Left for the caller, which expects it.
+            */
+            position = start
+            problem = "A value was missing before " + word + " at byte " + start + "."
+            return undefined
+        end
+        /*
+            An unknown word, which some writers leave in files, is read as null.
+        */
+        return value
+    end
+
+    /*
+        Reads a number, or a reference such as 12 0 R: two unsigned integers
+        followed by R. If the number is not the start of a reference, the
+        position goes back to just after it.
+
+        Attribute: Returns The number or the reference, or undefined if the
+            number is damaged.
+    */
+    private action ParseNumberOrReference returns PortableDocumentValue
+        PortableDocumentValue first = ParseNumber()
+        if first = undefined or first:GetKind() not= first:INTEGER_VALUE or first:GetInteger() < 0
+            return first
+        end
+        /*
+            12 0 R is a reference; anything else leaves the second number unread.
+        */
+        integer afterFirst = position
+        SkipSpaces()
+        if IsDigit(Peek())
+            integer generationNumber = ReadUnsigned()
+            if IsEndOfWord(Peek())
+                SkipSpaces()
+                if Peek() = characterCodes:CODE_UPPER_R and IsEndOfWord(ByteAt(position + 1))
+                    position = position + 1
+                    PortableDocumentValue reference
+                    reference:SetReference(first:GetInteger(), generationNumber)
+                    return reference
+                end
+            end
+        end
+        position = afterFirst
+        return first
+    end
+
+    /*
+        Reads a number: an integer such as 12 or -3, or a real number such
+        as 0.5, which keeps its text.
+
+        Attribute: Returns The number.
+    */
+    action ParseNumber returns PortableDocumentValue
+        integer start = position
+        boolean real = false
+        repeat while IsDigit(Peek()) or Peek() = characterCodes:CODE_MINUS or Peek() = characterCodes:CODE_PLUS or Peek() = characterCodes:CODE_DOT
+            if Peek() = characterCodes:CODE_DOT
+                real = true
+            end
+            position = position + 1
+        end
+        text value = source:GetAsciiText(start, position - start)
+        PortableDocumentValue result
+        if real
+            result:SetReal(value)
+            return result
+        end
+        check
+            text digits = value
+            if digits:StartsWith("+")
+                digits = digits:GetSubtext(1)
+            end
+            result:SetInteger(digits:ParseInteger())
+        detect problem
+            /*
+                Too large for an integer, or a stray sign: kept as written.
+            */
+            result:SetReal(value)
+        end
+        return result
+    end
+
+    /*
+        Reads a name, such as /Figure, decoding #xx escapes. Each byte of the
+        name becomes one character, so writing it back gives the same bytes.
+
+        Attribute: Returns The name.
+    */
+    action ParseName returns PortableDocumentValue
+        position = position + 1
+        TextBuilder builder
+        repeat while not IsEndOfWord(Peek())
+            integer code = Read()
+            if code = characterCodes:CODE_HASH and characters:IsHexDigit(Peek()) and characters:IsHexDigit(ByteAt(position + 1))
+                integer high = characters:GetDigitValue(Read())
+                integer low = characters:GetDigitValue(Read())
+                encoding:AppendCode(builder, high * binaryConstants:HEXADECIMAL_BASE + low)
+            else
+                encoding:AppendCode(builder, code)
+            end
+        end
+        PortableDocumentValue result
+        result:SetName(builder:ToText())
+        return result
+    end
+
+    /*
+        Reads a literal string, such as (A red square), with its escapes and
+        nested parentheses.
+
+        Attribute: Returns The string.
+    */
+    action ParseLiteralString returns PortableDocumentValue
+        position = position + 1
+        ByteArrayBuilder out
+        integer nesting = 1
+        boolean going = true
+        repeat while going
+            integer code = Read()
+            if code = END
+                going = false
+            elseif code = characterCodes:CODE_CLOSE_PAREN
+                nesting = nesting - 1
+                if nesting = 0
+                    going = false
+                else
+                    out:Add(code)
+                end
+            elseif code = characterCodes:CODE_OPEN_PAREN
+                nesting = nesting + 1
+                out:Add(code)
+            elseif code = characterCodes:CODE_BACKSLASH
+                ReadEscape(out)
+            elseif code = characterCodes:CODE_CARRIAGE_RETURN
+                /*
+                    An end of line inside a string is read as one line feed.
+                */
+                out:Add(characterCodes:CODE_LINE_FEED)
+                if Peek() = characterCodes:CODE_LINE_FEED
+                    position = position + 1
+                end
+            else
+                out:Add(code)
+            end
+        end
+        PortableDocumentValue result
+        result:SetString(out:ToByteArray(), false)
+        return result
+    end
+
+    /*
+        Reads what follows a backslash in a literal string and adds the byte
+        it stands for: \n, \r, \t, \b and \f, an octal code of up to three
+        digits, or the escaped byte itself. A backslash at the end of a line
+        adds nothing.
+
+        Attribute: Parameter out Where the string's bytes go.
+    */
+    private action ReadEscape(ByteArrayBuilder out)
+        integer next = Read()
+        if next = characterCodes:CODE_LOWER_N
+            out:Add(characterCodes:CODE_LINE_FEED)
+        elseif next = characterCodes:CODE_LOWER_R
+            out:Add(characterCodes:CODE_CARRIAGE_RETURN)
+        elseif next = characterCodes:CODE_LOWER_T
+            out:Add(characterCodes:CODE_TAB)
+        elseif next = characterCodes:CODE_LOWER_B
+            out:Add(characterCodes:CODE_BACKSPACE)
+        elseif next = characterCodes:CODE_LOWER_F
+            out:Add(characterCodes:CODE_FORM_FEED)
+        elseif next = characterCodes:CODE_LINE_FEED
+            /*
+                A backslash at the end of a line continues the string.
+            */
+        elseif next = characterCodes:CODE_CARRIAGE_RETURN
+            if Peek() = characterCodes:CODE_LINE_FEED
+                position = position + 1
+            end
+        elseif next >= characterCodes:CODE_ZERO and next <= characterCodes:CODE_SEVEN
+            integer value = next - characterCodes:CODE_ZERO
+            integer digits = 1
+            repeat while digits < MAXIMUM_OCTAL_DIGITS and Peek() >= characterCodes:CODE_ZERO and Peek() <= characterCodes:CODE_SEVEN
+                value = value * OCTAL_DIGIT_VALUES + (Read() - characterCodes:CODE_ZERO)
+                digits = digits + 1
+            end
+            out:Add(value)
+        elseif next not= END
+            /*
+                Any other escaped byte, such as \( or \\, is the byte itself.
+            */
+            out:Add(next)
+        end
+    end
+
+    /*
+        Reads a hexadecimal string, such as <FEFF0041>. White space inside
+        is skipped, and an odd last digit is read as if followed by 0.
+
+        Attribute: Returns The string.
+    */
+    action ParseHexString returns PortableDocumentValue
+        position = position + 1
+        ByteArrayBuilder out
+        integer pending = -1
+        boolean going = true
+        repeat while going
+            integer code = Read()
+            if code = END or code = characterCodes:CODE_GREATER
+                going = false
+            elseif characters:IsHexDigit(code)
+                if pending < 0
+                    pending = characters:GetDigitValue(code)
+                else
+                    out:Add(pending * binaryConstants:HEXADECIMAL_BASE + characters:GetDigitValue(code))
+                    pending = -1
+                end
+            elseif not IsWhitespace(code)
+                /*
+                    A damaged string: drop a half byte and skip to its end.
+                */
+                pending = -1
+                repeat while Peek() not= END and Peek() not= characterCodes:CODE_GREATER
+                    position = position + 1
+                end
+            end
+        end
+        if pending >= 0
+            out:Add(pending * binaryConstants:HEXADECIMAL_BASE)
+        end
+        PortableDocumentValue result
+        result:SetString(out:ToByteArray(), true)
+        return result
+    end
+
+    /*
+        Reads an array, such as [1 0 R /Name (text)].
+
+        Attribute: Returns The array, or undefined if it is damaged.
+    */
+    action ParseArray returns PortableDocumentValue
+        position = position + 1
+        PortableDocumentValue result
+        result:SetArray()
+        repeat while true
+            SkipSpaces()
+            integer code = Peek()
+            if code = characterCodes:CODE_CLOSE_BRACKET
+                position = position + 1
+                return result
+            elseif code = END
+                problem = "An array was not closed before the end of the file."
+                return undefined
+            end
+            integer start = position
+            PortableDocumentValue item = ParseValue()
+            if item = undefined
+                if position = start
+                    /*
+                        Skip the byte that could not be read, as PDFBox does.
+                    */
+                    if IsAt(pdf:KEYWORD_END_OBJECT) or IsAt(pdf:KEYWORD_END_STREAM)
+                        return result
+                    end
+                    position = position + 1
+                end
+            else
+                result:AddItem(item)
+            end
+        end
+        return result
+    end
+
+    /*
+        Reads a dictionary, such as << /Type /StructElem /S /Figure >>.
+
+        Attribute: Returns The dictionary, or undefined if it is damaged.
+    */
+    action ParseDictionary returns PortableDocumentValue
+        position = position + 2
+        PortableDocumentValue result
+        result:SetDictionary()
+        repeat while true
+            SkipSpaces()
+            integer code = Peek()
+            if code = characterCodes:CODE_GREATER and ByteAt(position + 1) = characterCodes:CODE_GREATER
+                position = position + 2
+                return result
+            elseif code = END
+                problem = "A dictionary was not closed before the end of the file."
+                return undefined
+            elseif code = characterCodes:CODE_SLASH
+                PortableDocumentValue key = ParseName()
+                PortableDocumentValue value = ParseValue()
+                if value = undefined
+                    if IsAt(pdf:KEYWORD_END_OBJECT) or IsAt(pdf:KEYWORD_END_STREAM)
+                        return result
+                    end
+                    /*
+                        A key with no value is dropped, and reading goes on.
+                    */
+                    if Peek() not= characterCodes:CODE_SLASH and not (Peek() = characterCodes:CODE_GREATER and ByteAt(position + 1) = characterCodes:CODE_GREATER)
+                        position = position + 1
+                    end
+                else
+                    result:Set(key:GetNameText(), value)
+                end
+            else
+                /*
+                    Bytes that are not a key: skip them, as PDFBox does.
+                */
+                if IsAt(pdf:KEYWORD_END_OBJECT) or IsAt(pdf:KEYWORD_END_STREAM)
+                    return result
+                end
+                ReadWord()
+                if position < size and IsEndOfWord(Peek()) and Peek() not= characterCodes:CODE_SLASH and Peek() not= characterCodes:CODE_GREATER
+                    position = position + 1
+                end
+            end
+        end
+        return result
+    end
+
+    /*
+        Reads a stream's bytes after its dictionary; the position is at "stream".
+        It trusts /Length if endstream or endobj follows that many bytes, and
+        otherwise searches for endstream. The bytes are not copied: the
+        dictionary keeps where they start and how long they are.
+
+        Attribute: Parameter dictionary The stream's dictionary.
+        Attribute: Returns True if the stream's end was found; if not, the
+            problem says why.
+    */
+    private action ParseStream(PortableDocumentValue dictionary) returns boolean
+        text streamWord = pdf:KEYWORD_STREAM
+        text endWord = pdf:KEYWORD_END_STREAM
+        position = position + streamWord:GetSize()
+        /*
+            The keyword is followed by CR LF or LF; a lone CR is also accepted.
+        */
+        if Peek() = characterCodes:CODE_CARRIAGE_RETURN
+            position = position + 1
+        end
+        if Peek() = characterCodes:CODE_LINE_FEED
+            position = position + 1
+        end
+        integer start = position
+        integer length = StatedLength(dictionary)
+        if length >= 0 and EndsStreamAt(start + length)
+            dictionary:SetStreamPlace(start, length)
+            position = start + length
+        else
+            integer found = FindStreamEnd(start)
+            if found < 0
+                problem = "A stream starting at byte " + start + " has no end."
+                return false
+            end
+            dictionary:SetStreamPlace(start, found - start)
+            position = found
+        end
+        SkipSpaces()
+        if IsAt(endWord)
+            position = position + endWord:GetSize()
+        end
+        return true
+    end
+
+    /*
+        A stream's /Length, following a reference to it with the length
+        reader if there is one, and keeping the position.
+
+        Attribute: Parameter dictionary The stream's dictionary.
+        Attribute: Returns The length, or -1 if it is missing, not a number or
+            cannot be followed.
+    */
+    private action StatedLength(PortableDocumentValue dictionary) returns integer
+        PortableDocumentValue length = dictionary:Get(pdf:KEY_LENGTH)
+        if length = undefined
+            return -1
+        end
+        if length:IsReference()
+            if lengthReader = undefined
+                return -1
+            end
+            integer saved = position
+            PortableDocumentValue resolved = lengthReader:GetObject(length:GetObjectNumber())
+            position = saved
+            if resolved = undefined or not resolved:IsNumber()
+                return -1
+            end
+            return resolved:GetInteger()
+        end
+        if not length:IsNumber()
+            return -1
+        end
+        return length:GetInteger()
+    end
+
+    /*
+        Whether endstream (or endobj) follows the given place, after white space.
+
+        Attribute: Parameter at The place, in bytes from the start.
+        Attribute: Returns True if the stream can end there.
+    */
+    private action EndsStreamAt(integer at) returns boolean
+        if at < 0 or at > size
+            return false
+        end
+        integer place = at
+        repeat while place < size and IsWhitespace(ByteAt(place))
+            place = place + 1
+        end
+        return IsAtPlace(place, pdf:KEYWORD_END_STREAM) or IsAtPlace(place, pdf:KEYWORD_END_OBJECT)
+    end
+
+    /*
+        Finds where a stream's bytes end, by searching for endstream, and drops
+        the end of line before it, as PDFBox's EndstreamFilterStream does.
+
+        Attribute: Parameter start Where the stream's bytes start.
+        Attribute: Returns Where its bytes end, or -1 if there is no endstream
+            or endobj.
+    */
+    private action FindStreamEnd(integer start) returns integer
+        /*
+            Both endstream and endobj start with e, so only places holding
+            that byte are checked for the words.
+        */
+        text endWord = pdf:KEYWORD_END_STREAM
+        integer endByte = endWord:GetUnicodeInteger(0)
+        integer place = start
+        repeat while place < size
+            if ByteAt(place) = endByte
+                if IsAtPlace(place, pdf:KEYWORD_END_STREAM) or IsAtPlace(place, pdf:KEYWORD_END_OBJECT)
+                    integer finish = place
+                    if finish > start and ByteAt(finish - 1) = characterCodes:CODE_LINE_FEED
+                        finish = finish - 1
+                        if finish > start and ByteAt(finish - 1) = characterCodes:CODE_CARRIAGE_RETURN
+                            finish = finish - 1
+                        end
+                    end
+                    return finish
+                end
+            end
+            place = place + 1
+        end
+        return -1
+    end
+
+end

@@ -1,0 +1,151 @@
+package Libraries.Data.Documents
+
+/*
+    TextRun is a piece of a paragraph in which every character has the same
+    style. A run is usually text, but can also be a line break, a picture or
+    a footnote reference, which GetNode returns. InlineFlattener makes runs
+    from a paragraph's nodes.
+
+    Attribute: Example
+    use Libraries.Data.Documents.TextRun
+    use Libraries.Data.Documents.RunStyle
+
+    TextRun run
+    run:SetValue("Hello")
+    RunStyle style = run:GetStyle()
+    style:SetStrong(true)
+*/
+class TextRun
+    text value = ""
+    RunStyle style
+    DocumentNode node = undefined
+    LineBreak lineBreak = undefined
+    Image picture = undefined
+    FootnoteReference footnoteReference = undefined
+
+    /*
+        Returns the run's text. A line break's text is a line feed, and a
+        picture's or footnote reference's text is empty.
+
+        Attribute: Returns The text.
+    */
+    action GetValue returns text
+        return value
+    end
+
+    /*
+        Sets the run's text.
+
+        Attribute: Parameter newValue The text.
+    */
+    action SetValue(text newValue)
+        value = newValue
+    end
+
+    /*
+        Returns the run's style. It is the run's own object, so changing it
+        changes the run.
+
+        Attribute: Returns The style.
+    */
+    action GetStyle returns RunStyle
+        return style
+    end
+
+    /*
+        Sets the run's style.
+
+        Attribute: Parameter newStyle The style.
+    */
+    action SetStyle(RunStyle newStyle)
+        style = newStyle
+    end
+
+    /*
+        Returns the LineBreak, Image or FootnoteReference node this run
+        stands for, or undefined for a run of text.
+
+        Attribute: Returns The node.
+    */
+    action GetNode returns DocumentNode
+        return node
+    end
+
+    /*
+        Sets the node this run stands for. Unlike SetLineBreak, SetPicture and
+        SetFootnoteReference, it changes only what GetNode returns.
+
+        Attribute: Parameter newNode The node, or undefined.
+    */
+    action SetNode(DocumentNode newNode)
+        node = newNode
+    end
+
+    /*
+        Makes this run stand for a line break.
+
+        Attribute: Parameter breakNode The line break.
+    */
+    action SetLineBreak(LineBreak breakNode)
+        lineBreak = breakNode
+        node = breakNode
+        value = value:GetLineFeed()
+    end
+
+    /*
+        Makes this run stand for a picture.
+
+        Attribute: Parameter pictureNode The picture.
+    */
+    action SetPicture(Image pictureNode)
+        picture = pictureNode
+        node = pictureNode
+    end
+
+    /*
+        Makes this run stand for a footnote's mark in the text.
+
+        Attribute: Parameter reference The footnote reference.
+    */
+    action SetFootnoteReference(FootnoteReference reference)
+        footnoteReference = reference
+        node = reference
+    end
+
+    /*
+        Returns true if SetLineBreak made this run stand for a line break.
+
+        Attribute: Returns Whether the run is a line break.
+    */
+    action IsLineBreak returns boolean
+        return lineBreak not= undefined
+    end
+
+    /*
+        Returns the picture this run stands for, or undefined.
+
+        Attribute: Returns The picture.
+    */
+    action GetPicture returns Image
+        return picture
+    end
+
+    /*
+        Returns the footnote reference this run stands for, or undefined.
+
+        Attribute: Returns The footnote reference.
+    */
+    action GetFootnoteReference returns FootnoteReference
+        return footnoteReference
+    end
+
+    /*
+        Returns true if the run is text rather than a line break, picture or
+        footnote reference.
+
+        Attribute: Returns Whether the run is text.
+    */
+    action IsText returns boolean
+        return node = undefined
+    end
+end

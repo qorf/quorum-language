@@ -114,6 +114,43 @@ class MultipleLineText
         Initialize(value, leafSize, fibonacci, true)
     end
 
+    /*
+    This action builds the MultipleLineText from lines that are already split.
+    Each entry becomes one line, exactly as given. A line usually ends with the
+    line separator; a line that doesn't is joined to the next one in the text,
+    which is how a TextBox that wraps words keeps a long line as several
+    lines on screen without adding characters to its text. The last entry has
+    no line separator; an empty last entry is the empty line after a final
+    line separator.
+
+    Attribute: Parameter lines The lines, in order. An empty array gives an
+    empty text.
+
+    Attribute: Example
+
+    use Libraries.Containers.MultipleLineText
+    use Libraries.Containers.Array
+
+    MultipleLineText tree
+    Array<text> lines
+    lines:Add("Hello ")
+    lines:Add("world!")
+    tree:Initialize(lines)
+    output tree:GetText() + " is stored in " + tree:GetLineCount() + " lines."
+    */
+    action Initialize(Array<text> lines)
+        if lines:IsEmpty()
+            Initialize("")
+            return now
+        end
+        Array<integer> fibonacci
+        fibonacci:Add(1)
+        fibonacci:Add(2)
+        fibonacciArray = fibonacci
+        MultipleLineText built = BuildFromLines(lines, 0, lines:GetSize(), maxLeafSize, fibonacci)
+        SetChildren(built, undefined)
+    end
+
     private action Initialize(text value, number leafSize, Array<integer> fibonacci, boolean keepEmptyEndLine)
         maxLeafSize = leafSize
         fibonacciArray = fibonacci

@@ -1,0 +1,599 @@
+package Libraries.Security
+
+use Libraries.Compute.BitwiseOperations
+use Libraries.Containers.ByteArray
+use Libraries.Containers.Integer32BitArray
+use Libraries.Data.Formats.BinaryConstants
+
+/*
+    BlockCipher encrypts and decrypts bytes with AES, the Advanced
+    Encryption Standard (FIPS 197), with a key of 16, 24 or 32 bytes
+    (AES-128, AES-192 and AES-256). AES works on blocks of 16 bytes. Data
+    longer than a block is encrypted in cipher block chaining (CBC) mode
+    (NIST SP 800-38A, 6.2): each block is combined with the encrypted block
+    before it, and the first with a 16-byte initial vector, so equal blocks
+    don't encrypt the same way.
+
+    The tables AES needs, its substitution box and its inverse, are worked
+    out when the object is made, from arithmetic on bytes as the standard
+    defines it (FIPS 197, 4 and 5.1.1), rather than copied in.
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Security.BlockCipher
+
+    ByteArray key
+    key:SetSize(16)
+    ByteArray vector
+    vector:SetSize(16)
+    ByteArray data
+    data:SetSize(32)
+    BlockCipher cipher
+    if cipher:SetKey(key)
+        ByteArray encrypted = cipher:EncryptChained(data, vector)
+        ByteArray decrypted = cipher:DecryptChained(encrypted, vector, false)
+        output decrypted:GetSize()
+    end
+*/
+class BlockCipher
+    BitwiseOperations bits
+    BinaryConstants binaryConstants
+    WordArithmetic words
+
+    /*
+        The substitution box and its inverse (FIPS 197, 5.1.1 and 5.3.2),
+        and the powers and logarithms of the generator 3 in the field of
+        bytes, which make multiplying bytes quick.
+    */
+    Integer32BitArray substitution
+    Integer32BitArray inverseSubstitution
+    Integer32BitArray powers
+    Integer32BitArray logarithms
+
+    /*
+        The round keys, 16 bytes for each round and one more, from SetKey.
+    */
+    Integer32BitArray roundKeys
+    integer rounds = 0
+
+    /*
+        The state, 16 bytes in the order of FIPS 197, 3.4: column by column.
+    */
+    Integer32BitArray state
+    Integer32BitArray mixed
+
+    /*
+        The bytes in a block, and the rows and columns of the state.
+    */
+    constant integer BLOCK_BYTES = 16
+    constant integer STATE_ROWS = 4
+    constant integer STATE_COLUMNS = 4
+
+    /*
+        Key sizes in bytes: 16, 24 and 32 for AES-128, AES-192 and AES-256.
+    */
+    constant integer KEY_BYTES_128 = 16
+    constant integer KEY_BYTES_192 = 24
+    constant integer KEY_BYTES_256 = 32
+
+    /*
+        The rounds are the key's length in words plus 6: 10, 12 or 14
+        (FIPS 197, 5, Figure 4).
+    */
+    constant integer EXTRA_ROUNDS = 6
+
+    /*
+        With keys of more than 6 words, AES-256, the key expansion also
+        substitutes the word 4 places into each key's worth of words
+        (FIPS 197, 5.2).
+    */
+    constant integer LONG_KEY_WORDS = 6
+    constant integer LONG_KEY_SUBSTITUTED_WORD = 4
+
+    /*
+        The field of bytes has 256 values; its 255 values other than 0 are
+        all powers of the generator.
+    */
+    constant integer FIELD_ORDER = 255
+
+    /*
+        The generator whose powers give every byte other than 0 (x + 1, 03
+        in hexadecimal).
+    */
+    constant integer GENERATOR = 3
+
+    /*
+        The reducing polynomial x^8 + x^4 + x^3 + x + 1 without its x^8
+        term, 1b in hexadecimal: doubling a byte whose top bit is set wraps
+        around by this (FIPS 197, 4.2.1).
+    */
+    constant integer REDUCING_POLYNOMIAL = 27
+
+    /*
+        The top bit of a byte, 80 in hexadecimal.
+    */
+    constant integer BYTE_TOP_BIT = 128
+
+    /*
+        The constant the substitution box's affine step adds, 63 in
+        hexadecimal (FIPS 197, 5.1.1).
+    */
+    constant integer AFFINE_CONSTANT = 99
+
+    /*
+        The affine step adds the byte rotated left by 1 to 4 bits.
+    */
+    constant integer AFFINE_ROTATIONS = 4
+
+    /*
+        The multipliers of MixColumns (2 and 3) and InvMixColumns (14, 11,
+        13 and 9), FIPS 197, 5.1.3 and 5.3.3.
+    */
+    constant integer MIX_TWO = 2
+    constant integer MIX_THREE = 3
+    constant integer UNMIX_FOURTEEN = 14
+    constant integer UNMIX_ELEVEN = 11
+    constant integer UNMIX_THIRTEEN = 13
+    constant integer UNMIX_NINE = 9
+
+    on create
+        integer size = binaryConstants:BYTE_VALUES
+        powers:SetSize(size)
+        logarithms:SetSize(size)
+        integer value = 1
+        integer i = 0
+        repeat while i < FIELD_ORDER
+            powers:Set(i, value)
+            logarithms:Set(value, i)
+            value = bits:ExclusiveOr(value, Double(value))
+            i = i + 1
+        end
+        substitution:SetSize(size)
+        inverseSubstitution:SetSize(size)
+        i = 0
+        repeat while i < size
+            integer inverse = 0
+            if i > 0
+                inverse = powers:Get((FIELD_ORDER - logarithms:Get(i)) mod FIELD_ORDER)
+            end
+            integer result = inverse
+            integer k = 1
+            repeat while k <= AFFINE_ROTATIONS
+                result = bits:ExclusiveOr(result, RotateByte(inverse, k))
+                k = k + 1
+            end
+            result = bits:ExclusiveOr(result, AFFINE_CONSTANT)
+            substitution:Set(i, result)
+            inverseSubstitution:Set(result, i)
+            i = i + 1
+        end
+        state:SetSize(BLOCK_BYTES)
+        mixed:SetSize(BLOCK_BYTES)
+    end
+
+    /*
+        Sets the key and works out the round keys (FIPS 197, 5.2).
+
+        Attribute: Parameter key The key: 16, 24 or 32 bytes.
+        Attribute: Returns False if the key is not one of those sizes.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.BlockCipher
+
+        ByteArray key
+        key:SetSize(32)
+        BlockCipher cipher
+        output cipher:SetKey(key)
+    */
+    action SetKey(ByteArray key) returns boolean
+        integer keyBytes = key:GetSize()
+        if keyBytes not= KEY_BYTES_128 and keyBytes not= KEY_BYTES_192 and keyBytes not= KEY_BYTES_256
+            return false
+        end
+        integer bytesPerWord = words:GetBytesPerWord()
+        integer keyWords = keyBytes / bytesPerWord
+        rounds = keyWords + EXTRA_ROUNDS
+        integer total = BLOCK_BYTES * (rounds + 1)
+        roundKeys:SetSize(total)
+        integer i = 0
+        repeat while i < keyBytes
+            roundKeys:Set(i, bits:And(key:Get(i), binaryConstants:BYTE_MASK))
+            i = i + 1
+        end
+        integer roundConstant = 1
+        integer word = keyWords
+        repeat while word * bytesPerWord < total
+            integer start = word * bytesPerWord
+            integer previous = start - bytesPerWord
+            integer b0 = roundKeys:Get(previous)
+            integer b1 = roundKeys:Get(previous + 1)
+            integer b2 = roundKeys:Get(previous + 2)
+            integer b3 = roundKeys:Get(previous + 3)
+            if word mod keyWords = 0
+                /*
+                    RotWord, then SubWord, then the round constant on the
+                    first byte.
+                */
+                integer first = b0
+                b0 = bits:ExclusiveOr(substitution:Get(b1), roundConstant)
+                b1 = substitution:Get(b2)
+                b2 = substitution:Get(b3)
+                b3 = substitution:Get(first)
+                roundConstant = Double(roundConstant)
+            elseif keyWords > LONG_KEY_WORDS and word mod keyWords = LONG_KEY_SUBSTITUTED_WORD
+                b0 = substitution:Get(b0)
+                b1 = substitution:Get(b1)
+                b2 = substitution:Get(b2)
+                b3 = substitution:Get(b3)
+            end
+            integer back = start - keyBytes
+            roundKeys:Set(start, bits:ExclusiveOr(roundKeys:Get(back), b0))
+            roundKeys:Set(start + 1, bits:ExclusiveOr(roundKeys:Get(back + 1), b1))
+            roundKeys:Set(start + 2, bits:ExclusiveOr(roundKeys:Get(back + 2), b2))
+            roundKeys:Set(start + 3, bits:ExclusiveOr(roundKeys:Get(back + 3), b3))
+            word = word + 1
+        end
+        return true
+    end
+
+    /*
+        Encrypts one 16-byte block with the key from SetKey (FIPS 197, 5.1).
+
+        Attribute: Parameter source The bytes holding the block.
+        Attribute: Parameter sourceStart Where the block starts.
+        Attribute: Parameter destination The bytes to write the result to.
+        Attribute: Parameter destinationStart Where the result goes.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.BlockCipher
+
+        ByteArray key
+        key:SetSize(16)
+        ByteArray block
+        block:SetSize(16)
+        BlockCipher cipher
+        cipher:SetKey(key)
+        cipher:EncryptBlock(block, 0, block, 0)
+        output block:Get(0)
+    */
+    action EncryptBlock(ByteArray source, integer sourceStart, ByteArray destination, integer destinationStart)
+        LoadState(source, sourceStart)
+        AddRoundKey(0)
+        integer round = 1
+        repeat while round <= rounds
+            SubstituteAndShift(substitution, true)
+            if round < rounds
+                MixColumns()
+            end
+            AddRoundKey(round)
+            round = round + 1
+        end
+        StoreState(destination, destinationStart)
+    end
+
+    /*
+        Decrypts one 16-byte block with the key from SetKey (FIPS 197, 5.3).
+
+        Attribute: Parameter source The bytes holding the block.
+        Attribute: Parameter sourceStart Where the block starts.
+        Attribute: Parameter destination The bytes to write the result to.
+        Attribute: Parameter destinationStart Where the result goes.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.BlockCipher
+
+        ByteArray key
+        key:SetSize(16)
+        ByteArray block
+        block:SetSize(16)
+        BlockCipher cipher
+        cipher:SetKey(key)
+        cipher:EncryptBlock(block, 0, block, 0)
+        cipher:DecryptBlock(block, 0, block, 0)
+        output block:Get(0)
+    */
+    action DecryptBlock(ByteArray source, integer sourceStart, ByteArray destination, integer destinationStart)
+        LoadState(source, sourceStart)
+        AddRoundKey(rounds)
+        integer round = rounds - 1
+        repeat while round >= 0
+            SubstituteAndShift(inverseSubstitution, false)
+            AddRoundKey(round)
+            if round > 0
+                UnmixColumns()
+            end
+            round = round - 1
+        end
+        StoreState(destination, destinationStart)
+    end
+
+    /*
+        Encrypts data in cipher block chaining mode, with no padding.
+
+        Attribute: Parameter data The data, a whole number of 16-byte blocks.
+        Attribute: Parameter initialVector The 16 bytes the first block is
+            combined with.
+        Attribute: Returns The encrypted data, or undefined if the data is
+            not a whole number of blocks.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.BlockCipher
+
+        ByteArray key
+        key:SetSize(16)
+        ByteArray vector
+        vector:SetSize(16)
+        ByteArray data
+        data:SetSize(16)
+        BlockCipher cipher
+        cipher:SetKey(key)
+        ByteArray encrypted = cipher:EncryptChained(data, vector)
+        output encrypted:GetSize()
+    */
+    action EncryptChained(ByteArray data, ByteArray initialVector) returns ByteArray
+        integer size = data:GetSize()
+        if size mod BLOCK_BYTES not= 0
+            return undefined
+        end
+        ByteArray result
+        result:SetSize(size)
+        ByteArray previous = initialVector
+        integer previousStart = 0
+        integer offset = 0
+        repeat while offset < size
+            integer i = 0
+            repeat while i < BLOCK_BYTES
+                result:Set(offset + i, bits:ExclusiveOr(data:Get(offset + i), previous:Get(previousStart + i)))
+                i = i + 1
+            end
+            EncryptBlock(result, offset, result, offset)
+            previous = result
+            previousStart = offset
+            offset = offset + BLOCK_BYTES
+        end
+        return result
+    end
+
+    /*
+        Decrypts data that was encrypted in cipher block chaining mode.
+        With padding removed, the last byte says how many bytes of padding,
+        from 1 to 16, to take off the end, as PKCS #5 (RFC 8018, 6.1.1)
+        adds them.
+
+        Attribute: Parameter data The encrypted data. A partial block at the
+            end is left out.
+        Attribute: Parameter initialVector The 16 bytes the first block was
+            combined with.
+        Attribute: Parameter paddingRemoved True to take the padding off.
+        Attribute: Returns The decrypted data.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Security.BlockCipher
+
+        ByteArray key
+        key:SetSize(16)
+        ByteArray vector
+        vector:SetSize(16)
+        ByteArray data
+        data:SetSize(16)
+        BlockCipher cipher
+        cipher:SetKey(key)
+        ByteArray decrypted = cipher:DecryptChained(data, vector, false)
+        output decrypted:GetSize()
+    */
+    action DecryptChained(ByteArray data, ByteArray initialVector, boolean paddingRemoved) returns ByteArray
+        integer size = data:GetSize() - data:GetSize() mod BLOCK_BYTES
+        ByteArray result
+        result:SetSize(size)
+        integer offset = 0
+        repeat while offset < size
+            DecryptBlock(data, offset, result, offset)
+            integer i = 0
+            repeat while i < BLOCK_BYTES
+                integer chained = 0
+                if offset = 0
+                    chained = initialVector:Get(i)
+                else
+                    chained = data:Get(offset - BLOCK_BYTES + i)
+                end
+                result:Set(offset + i, bits:ExclusiveOr(result:Get(offset + i), chained))
+                i = i + 1
+            end
+            offset = offset + BLOCK_BYTES
+        end
+        if paddingRemoved and size > 0
+            integer padding = bits:And(result:Get(size - 1), binaryConstants:BYTE_MASK)
+            if padding >= 1 and padding <= BLOCK_BYTES
+                return result:GetSubArray(0, size - padding)
+            end
+        end
+        return result
+    end
+
+    /*
+        Returns how many bytes a block holds: 16.
+
+        Attribute: Returns The bytes in a block.
+
+        Attribute: Example
+        use Libraries.Security.BlockCipher
+
+        BlockCipher cipher
+        output cipher:GetBlockSize()
+    */
+    action GetBlockSize returns integer
+        return BLOCK_BYTES
+    end
+
+    /*
+        Copies a block into the state.
+
+        Attribute: Parameter source The bytes.
+        Attribute: Parameter start Where the block starts.
+    */
+    private action LoadState(ByteArray source, integer start)
+        integer i = 0
+        repeat while i < BLOCK_BYTES
+            state:Set(i, bits:And(source:Get(start + i), binaryConstants:BYTE_MASK))
+            i = i + 1
+        end
+    end
+
+    /*
+        Copies the state out as a block.
+
+        Attribute: Parameter destination The bytes.
+        Attribute: Parameter start Where the block goes.
+    */
+    private action StoreState(ByteArray destination, integer start)
+        integer i = 0
+        repeat while i < BLOCK_BYTES
+            destination:Set(start + i, words:ToByte(state:Get(i)))
+            i = i + 1
+        end
+    end
+
+    /*
+        AddRoundKey (FIPS 197, 5.1.4): combines the state with a round's key
+        by exclusive or.
+
+        Attribute: Parameter round The round, from 0.
+    */
+    private action AddRoundKey(integer round)
+        integer start = round * BLOCK_BYTES
+        integer i = 0
+        repeat while i < BLOCK_BYTES
+            state:Set(i, bits:ExclusiveOr(state:Get(i), roundKeys:Get(start + i)))
+            i = i + 1
+        end
+    end
+
+    /*
+        SubBytes with ShiftRows (FIPS 197, 5.1.1 and 5.1.2), or their
+        inverses (5.3.1 and 5.3.2): substitutes each byte and moves row r
+        r places left, or right to undo it.
+
+        Attribute: Parameter table The substitution box or its inverse.
+        Attribute: Parameter left True to shift left, false to shift right.
+    */
+    private action SubstituteAndShift(Integer32BitArray table, boolean left)
+        integer row = 0
+        repeat while row < STATE_ROWS
+            integer column = 0
+            repeat while column < STATE_COLUMNS
+                integer from = 0
+                if left
+                    from = (column + row) mod STATE_COLUMNS
+                else
+                    from = (column - row + STATE_COLUMNS) mod STATE_COLUMNS
+                end
+                mixed:Set(row + STATE_ROWS * column, table:Get(state:Get(row + STATE_ROWS * from)))
+                column = column + 1
+            end
+            row = row + 1
+        end
+        CopyMixed()
+    end
+
+    /*
+        MixColumns (FIPS 197, 5.1.3): multiplies each column by the
+        polynomial with coefficients 2, 3, 1 and 1.
+    */
+    private action MixColumns
+        integer column = 0
+        repeat while column < STATE_COLUMNS
+            integer base = column * STATE_ROWS
+            integer row = 0
+            repeat while row < STATE_ROWS
+                integer a0 = state:Get(base + row)
+                integer a1 = state:Get(base + (row + 1) mod STATE_ROWS)
+                integer a2 = state:Get(base + (row + 2) mod STATE_ROWS)
+                integer a3 = state:Get(base + (row + 3) mod STATE_ROWS)
+                integer value = bits:ExclusiveOr(bits:ExclusiveOr(Multiply(a0, MIX_TWO), Multiply(a1, MIX_THREE)), bits:ExclusiveOr(a2, a3))
+                mixed:Set(base + row, value)
+                row = row + 1
+            end
+            column = column + 1
+        end
+        CopyMixed()
+    end
+
+    /*
+        InvMixColumns (FIPS 197, 5.3.3): multiplies each column by the
+        polynomial with coefficients 14, 11, 13 and 9, undoing MixColumns.
+    */
+    private action UnmixColumns
+        integer column = 0
+        repeat while column < STATE_COLUMNS
+            integer base = column * STATE_ROWS
+            integer row = 0
+            repeat while row < STATE_ROWS
+                integer a0 = state:Get(base + row)
+                integer a1 = state:Get(base + (row + 1) mod STATE_ROWS)
+                integer a2 = state:Get(base + (row + 2) mod STATE_ROWS)
+                integer a3 = state:Get(base + (row + 3) mod STATE_ROWS)
+                integer value = bits:ExclusiveOr(bits:ExclusiveOr(Multiply(a0, UNMIX_FOURTEEN), Multiply(a1, UNMIX_ELEVEN)), bits:ExclusiveOr(Multiply(a2, UNMIX_THIRTEEN), Multiply(a3, UNMIX_NINE)))
+                mixed:Set(base + row, value)
+                row = row + 1
+            end
+            column = column + 1
+        end
+        CopyMixed()
+    end
+
+    /*
+        Copies the bytes worked out in the mixed array back to the state.
+    */
+    private action CopyMixed
+        integer i = 0
+        repeat while i < BLOCK_BYTES
+            state:Set(i, mixed:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        Multiplies two bytes in the field of bytes (FIPS 197, 4.2), by
+        adding their logarithms.
+
+        Attribute: Parameter left A byte, from 0 to 255.
+        Attribute: Parameter right A byte, from 0 to 255.
+        Attribute: Returns The product.
+    */
+    private action Multiply(integer left, integer right) returns integer
+        if left = 0 or right = 0
+            return 0
+        end
+        return powers:Get((logarithms:Get(left) + logarithms:Get(right)) mod FIELD_ORDER)
+    end
+
+    /*
+        Multiplies a byte by 2, x in the field (FIPS 197, 4.2.1, xtime).
+
+        Attribute: Parameter value A byte, from 0 to 255.
+        Attribute: Returns The doubled byte.
+    */
+    private action Double(integer value) returns integer
+        integer doubled = bits:And(bits:ShiftLeft(value, 1), binaryConstants:BYTE_MASK)
+        if bits:And(value, BYTE_TOP_BIT) not= 0
+            doubled = bits:ExclusiveOr(doubled, REDUCING_POLYNOMIAL)
+        end
+        return doubled
+    end
+
+    /*
+        Rotates a byte's 8 bits to the left.
+
+        Attribute: Parameter value A byte, from 0 to 255.
+        Attribute: Parameter amount How many places, from 1 to 7.
+        Attribute: Returns The rotated byte.
+    */
+    private action RotateByte(integer value, integer amount) returns integer
+        return bits:And(bits:Or(bits:ShiftLeft(value, amount), bits:ShiftRight(value, binaryConstants:BITS_PER_BYTE - amount)), binaryConstants:BYTE_MASK)
+    end
+end

@@ -2,13 +2,13 @@ package Libraries.Interface.Layouts
 
 use Libraries.Interface.Controls.Control
 use Libraries.Containers.Array
+use Libraries.Containers.Number64BitArray
 use Libraries.Interface.Item2D
 use Libraries.Interface.Controls.Button
 use Libraries.Game.Graphics.Label
 use Libraries.Interface.Controls.Icon
 use Libraries.Game.Graphics.TextureRegion
 use Libraries.Game.Graphics.Font
-use Libraries.Game.Graphics.Glyph
 
 
 /*
@@ -180,7 +180,7 @@ number iconWidth = 0
                     candidateWidth = candidateWidth - (startHeight * heightRatio * icon:GetPercentageWidth()) - (icon:GetLeftMargin() * marginScale)
                 end
 
-                number startWidth = CalculateTextLength(label:GetFont(), label:GetText())
+                number startWidth = label:GetFont():GetTextWidth(label:GetText())
                 number widthRatio = candidateWidth / startWidth
                 
                 if widthRatio < heightRatio
@@ -338,41 +338,26 @@ candidateFontSize = cast(integer, candidateFontSize * widthRatio)
         end
     end
     
-    private action CalculateTextLength(Font font, text value) returns number
-        number result = 0
-        integer i = 0
-        repeat while i < value:GetSize()
-            Glyph glyph = font:GetGlyph(value:GetCharacter(i))
-            result = result + glyph:horizontalAdvance
-            i = i + 1
-        end
-        
-        return result
-    end
-    
+    // The width of the widest word, between spaces, in a font.
     private action CalculateLongestWordLength(Font font, text value) returns number
-number currentWord = 0
+        Number64BitArray positions = font:GetCharacterPositions(value)
         number longestWord = 0
+        integer wordStart = 0
         integer i = 0
-        repeat while i < value:GetSize()
-            text character = value:GetCharacter(i)
-            if character = " "
+        repeat while i <= value:GetSize()
+            boolean wordEnds = i = value:GetSize()
+            if not wordEnds
+                wordEnds = value:GetCharacter(i) = " "
+            end
+            if wordEnds
+                number currentWord = positions:Get(i) - positions:Get(wordStart)
                 if currentWord > longestWord
                     longestWord = currentWord
                 end
-                currentWord = 0
-            else
-Glyph glyph = font:GetGlyph(value:GetCharacter(i))
-            currentWord = currentWord + glyph:horizontalAdvance
+                wordStart = i + 1
             end
-            
             i = i + 1
         end
-        
-        if currentWord > longestWord
-            longestWord = currentWord
-        end
-        
         return longestWord
     end
     

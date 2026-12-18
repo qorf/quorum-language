@@ -1,0 +1,153 @@
+package Libraries.Data.Documents
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+
+/*
+    FootnoteNumbering numbers a document's footnotes the same way for every
+    writer. Footnotes are numbered from 1 in the order they are first
+    referred to, anywhere in the document, including inside other notes. A
+    label's first definition is the one used. A footnote that is referred
+    to but never defined still gets its number, so the text keeps its mark,
+    and GetUndefinedLabels lists it so a writer can report it.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    Document document
+    FootnoteNumbering numbering
+    numbering:Number(document)
+    output numbering:GetCount()
+*/
+class FootnoteNumbering is DocumentListener
+    HashTable<text, integer> numbers
+    HashTable<text, FootnoteDefinition> definitions
+    Array<text> order
+
+    /*
+        Numbers the footnotes of a document, replacing any earlier numbers.
+
+        Attribute: Parameter document The document.
+    */
+    action Number(DocumentNode document)
+        numbers:Empty()
+        definitions:Empty()
+        order:Empty()
+        document:Walk(me)
+    end
+
+    /*
+        Gives a footnote's label the next number, if it has none yet.
+
+        Attribute: Parameter footnoteReference The reference.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterFootnoteReference(FootnoteReference footnoteReference) returns boolean
+        text label = footnoteReference:GetLabel()
+        if not numbers:HasKey(label)
+            order:Add(label)
+            numbers:Add(label, order:GetSize())
+        end
+        return true
+    end
+
+    /*
+        Keeps a footnote's definition, unless its label was defined already.
+
+        Attribute: Parameter footnoteDefinition The definition.
+        Attribute: Returns True to walk into its children.
+    */
+    action EnterFootnoteDefinition(FootnoteDefinition footnoteDefinition) returns boolean
+        text label = footnoteDefinition:GetLabel()
+        if not definitions:HasKey(label)
+            definitions:Add(label, footnoteDefinition)
+        end
+        return true
+    end
+
+    /*
+        Returns how many footnotes are referred to.
+
+        Attribute: Returns The number of footnotes.
+    */
+    action GetCount returns integer
+        return order:GetSize()
+    end
+
+    /*
+        Returns the label of a footnote by its number, counting from 1.
+
+        Attribute: Parameter noteNumber The footnote's number.
+        Attribute: Returns The label.
+    */
+    action GetLabel(integer noteNumber) returns text
+        return order:Get(noteNumber - 1)
+    end
+
+    /*
+        Returns a footnote's number, or 0 if nothing refers to the label.
+
+        Attribute: Parameter label The label.
+        Attribute: Returns The number.
+    */
+    action GetNumber(text label) returns integer
+        if numbers:HasKey(label)
+            return numbers:GetValue(label)
+        end
+        return 0
+    end
+
+    /*
+        Returns whether a footnote is referred to, so it has a number.
+
+        Attribute: Parameter label The label.
+        Attribute: Returns Whether the label has a number.
+    */
+    action IsReferred(text label) returns boolean
+        return numbers:HasKey(label)
+    end
+
+    /*
+        Returns a footnote's definition, or undefined if it has none.
+
+        Attribute: Parameter label The label.
+        Attribute: Returns The definition.
+    */
+    action GetDefinition(text label) returns FootnoteDefinition
+        if definitions:HasKey(label)
+            return definitions:GetValue(label)
+        end
+        return undefined
+    end
+
+    /*
+        Returns whether this definition is the one used for its label: the
+        first definition of a footnote that is referred to. Writers that
+        keep definitions in place use this to skip the others.
+
+        Attribute: Parameter definition The definition.
+        Attribute: Returns Whether the definition is used.
+    */
+    action IsUsed(FootnoteDefinition definition) returns boolean
+        text label = definition:GetLabel()
+        return numbers:HasKey(label) and definitions:HasKey(label) and definitions:GetValue(label) = definition
+    end
+
+    /*
+        Returns the labels that are referred to but never defined, in the
+        order of their numbers.
+
+        Attribute: Returns The labels.
+    */
+    action GetUndefinedLabels returns Array<text>
+        Array<text> labels
+        integer i = 0
+        repeat while i < order:GetSize()
+            if not definitions:HasKey(order:Get(i))
+                labels:Add(order:Get(i))
+            end
+            i = i + 1
+        end
+        return labels
+    end
+end

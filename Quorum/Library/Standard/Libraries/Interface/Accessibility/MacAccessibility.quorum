@@ -1,5 +1,6 @@
 package Libraries.Interface.Accessibility
 
+use Libraries.Interface.Controls.TextBox
 use Libraries.Interface.Item
 use Libraries.Interface.Events.FocusEvent
 use Libraries.Interface.Events.SelectionEvent
@@ -168,4 +169,21 @@ class MacAccessibility is Accessibility
     system action Shutdown
 
     action IsScreenReaderListening returns boolean return false end
+
+    /*
+        This action indicates that the structure or styles of part of a text
+        box's text changed (see TextBox:GetAccessibleStructure), and passes
+        the change to the native accessibility layer.
+
+        Attribute: Parameter box The text box.
+        Attribute: Parameter startIndex The index of the first character whose
+        structure may have changed.
+        Attribute: Parameter endIndex The index just after the last such
+        character.
+    */
+    action StructureChanged(TextBox box, integer startIndex, integer endIndex)
+        NativeStructureChanged(box, startIndex, endIndex)
+    end
+
+    private system action NativeStructureChanged(TextBox box, integer startIndex, integer endIndex)
 end

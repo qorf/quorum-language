@@ -1,0 +1,93 @@
+package Libraries.Data.Formats.WebDocument
+
+use Libraries.Containers.HashTable
+use Libraries.Language.Support.TextBuilder
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Data.Formats.CharacterTests
+
+/*
+    HeadingIdentifiers makes the identifiers web pages give headings, so
+    they can be linked to: the heading's words in lowercase letters and
+    digits, with hyphens for spaces. Each identifier is used once; a second
+    heading with the same words gets -1 added, a third -2, and so on.
+
+    Attribute: Example
+    use Libraries.Data.Formats.WebDocument.HeadingIdentifiers
+
+    HeadingIdentifiers identifiers
+    output identifiers:Make("Getting Started")
+    output identifiers:Make("Getting Started")
+*/
+class HeadingIdentifiers
+    RichTextConstants constants
+    CharacterTests tests
+    HashTable<text, integer> used
+
+    /*
+        Characters above ASCII, such as accented letters, are kept as they are.
+    */
+    constant integer LAST_ASCII_CODE = 127
+
+    /*
+        Joins the words of an identifier, and a heading's identifier and its
+        count when the same words come again, as in notes-1.
+    */
+    constant text WORD_SEPARATOR = "-"
+
+    /*
+        The identifier of a heading with no letters or digits in it.
+    */
+    constant text DEFAULT_IDENTIFIER = "section"
+
+    /*
+        The count the second heading with the same words gets; the first
+        has none.
+    */
+    constant integer FIRST_REPEAT = 1
+
+    /*
+        Forgets every identifier made so far, for a new page.
+    */
+    action Empty
+        used:Empty()
+    end
+
+    /*
+        Makes an identifier from a heading's words.
+
+        Attribute: Parameter words The heading's words.
+        Attribute: Returns The identifier.
+    */
+    action Make(text words) returns text
+        TextBuilder builder
+        text lower = words:ToLowerCase()
+        boolean hyphen = false
+        integer i = 0
+        repeat while i < lower:GetSize()
+            integer code = lower:GetUnicodeInteger(i)
+            if tests:IsAsciiLetter(code) or tests:IsDigit(code) or code > LAST_ASCII_CODE
+                if hyphen and builder:GetSize() > 0
+                    builder:Append(WORD_SEPARATOR)
+                end
+                hyphen = false
+                builder:Append(lower:GetSubtext(i, i + 1))
+            elseif code = constants:CODE_SPACE or code = constants:CODE_MINUS or code = constants:CODE_UNDERSCORE or code = constants:CODE_TAB
+                hyphen = true
+            end
+            i = i + 1
+        end
+        text identifier = builder:ToText()
+        if identifier:IsEmpty()
+            identifier = DEFAULT_IDENTIFIER
+        end
+        if used:HasKey(identifier)
+            integer count = used:GetValue(identifier)
+            used:Set(identifier, count + 1)
+            text numbered = identifier + WORD_SEPARATOR + count
+            used:Set(numbered, FIRST_REPEAT)
+            return numbered
+        end
+        used:Set(identifier, FIRST_REPEAT)
+        return identifier
+    end
+end

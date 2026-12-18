@@ -10,8 +10,8 @@
 */
 
 function plugins_quorum_Libraries_Containers_ByteArray_() {
-    this.maxSize = 8;
-    this.byteArray = new Int8Array(this.maxSize);
+    // A new array has no bytes until SetSize, as on Java.
+    this.byteArray = new Int8Array(0);
     this.isBigEndian = true;
     
     /*
@@ -56,7 +56,7 @@ function plugins_quorum_Libraries_Containers_ByteArray_() {
     integer byte = value:Set(0, 10)
     */
     this.Set$quorum_integer$quorum_integer = function(location, value){
-        if(this.byteArray === null || location > this.byteArray.length || location < 0) {
+        if(this.byteArray === null || location >= this.byteArray.length || location < 0) {
             throw "Out of Range";
         }
         this.byteArray[location] = value;

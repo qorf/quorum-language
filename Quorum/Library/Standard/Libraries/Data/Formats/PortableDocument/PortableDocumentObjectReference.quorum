@@ -1,0 +1,94 @@
+package Libraries.Data.Formats.PortableDocument
+
+/*
+    PortableDocumentObjectReference is an object that belongs to a
+    structure element without being page content, such as a link
+    annotation, written in the structure tree as an /OBJR dictionary.
+    PortableDocumentStructureNode says more.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentStructureListener
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentObjectReference
+
+    class AnnotationCounter is PortableDocumentStructureListener
+        integer count = 0
+
+        action EnterObjectReference(PortableDocumentObjectReference reference) returns boolean
+            count = count + 1
+            return true
+        end
+    end
+*/
+class PortableDocumentObjectReference is PortableDocumentStructureNode
+    integer objectNumber = -1
+    text objectType = ""
+    PortableDocumentConstants pdf
+
+    /*
+        Tells a listener about this reference: calls EnterObjectReference,
+        walks the children if it returns true, then calls ExitObjectReference.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(PortableDocumentStructureListener listener)
+        if listener:EnterObjectReference(me)
+            WalkChildren(listener)
+        end
+        listener:ExitObjectReference(me)
+    end
+
+    /*
+        Returns "OBJR", the description of an object reference in dumps and
+        messages.
+
+        Attribute: Returns The description.
+    */
+    action GetKindName returns text
+        return pdf:NAME_OBJECT_REFERENCE
+    end
+
+    /*
+        Returns true: an annotation, such as a link, sits in a line of text.
+
+        Attribute: Returns Always true.
+    */
+    action IsInline returns boolean
+        return true
+    end
+
+    /*
+        Returns the number of the object referred to (/Obj).
+
+        Attribute: Returns The object number.
+    */
+    action GetObjectNumber returns integer
+        return objectNumber
+    end
+
+    /*
+        Sets the number of the object referred to.
+
+        Attribute: Parameter value The object number.
+    */
+    action SetObjectNumber(integer value)
+        objectNumber = value
+    end
+
+    /*
+        Returns the object's type or subtype, such as Link, or an empty text.
+
+        Attribute: Returns The type.
+    */
+    action GetObjectType returns text
+        return objectType
+    end
+
+    /*
+        Sets the object's type or subtype.
+
+        Attribute: Parameter value The type.
+    */
+    action SetObjectType(text value)
+        objectType = value
+    end
+end

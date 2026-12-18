@@ -1,0 +1,217 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Data.Documents.BlockFormat
+use Libraries.Data.Documents.RichTextConstants
+
+/*
+    PortableDocumentLayoutAttributeReader reads how a structure element's
+    block is set from its layout attributes, owned by Layout
+    (ISO 32000-1, 14.8.5.4): how its lines line up (TextAlign), the space
+    above and below it (SpaceBefore and SpaceAfter), its indent from the
+    left (StartIndent) and its first line's indent (TextIndent). An element
+    gives its attributes itself, in its /A entry, or through its classes,
+    in its /C entry, each a name in the structure tree root's /ClassMap
+    (ISO 32000-1, 14.7.5.2). Its own attributes come first. Each entry may
+    be one dictionary or name, or an array of them, where a number after
+    one is its revision number and is skipped.
+
+    TextAlign's Start, Center, End and Justify become RichTextConstants'
+    ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT and ALIGN_JUSTIFY. Start is taken
+    as the left edge, as for text written left to right.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentLayoutAttributeReader
+
+    PortableDocumentLayoutAttributeReader attributes
+    output attributes:GetAlignment(undefined)
+*/
+class PortableDocumentLayoutAttributeReader
+    RichTextConstants constants
+    PortableDocumentConstants pdf
+    PortableDocumentReader reader = undefined
+    PortableDocumentValue classMap = undefined
+
+    /*
+        An element that says nothing about its alignment.
+    */
+    public constant integer NOT_GIVEN = -1
+
+    /*
+        An element's classes (ISO 32000-1, 14.7.5.2).
+    */
+    constant text KEY_CLASSES = "C"
+    constant text KEY_CLASS_MAP = "ClassMap"
+
+    /*
+        Sets the file the elements come from, and finds its class map in the
+        structure tree root.
+
+        Attribute: Parameter fileReader The reader the tree was read from,
+        or undefined.
+        Attribute: Parameter root The structure tree root's dictionary, or
+        undefined.
+    */
+    action SetUp(PortableDocumentReader fileReader, PortableDocumentValue root)
+        reader = fileReader
+        classMap = undefined
+        if reader not= undefined and root not= undefined and root:IsDictionary()
+            PortableDocumentValue map = reader:Resolve(root:Get(KEY_CLASS_MAP))
+            if map not= undefined and map:IsDictionary()
+                classMap = map
+            end
+        end
+    end
+
+    /*
+        Returns how an element's lines line up, from its own attributes or
+        its classes.
+
+        Attribute: Parameter element The element, or undefined.
+        Attribute: Returns A RichTextConstants alignment, or NOT_GIVEN.
+    */
+    action GetAlignment(PortableDocumentStructureElement element) returns integer
+        PortableDocumentValue value = FindValue(element, pdf:KEY_TEXT_ALIGN)
+        if value = undefined or not value:IsName()
+            return NOT_GIVEN
+        end
+        text name = value:GetNameText()
+        if name = pdf:NAME_ALIGN_START
+            return constants:ALIGN_LEFT
+        elseif name = pdf:NAME_ALIGN_CENTER
+            return constants:ALIGN_CENTER
+        elseif name = pdf:NAME_ALIGN_END
+            return constants:ALIGN_RIGHT
+        elseif name = pdf:NAME_ALIGN_JUSTIFY
+            return constants:ALIGN_JUSTIFY
+        end
+        return NOT_GIVEN
+    end
+
+    /*
+        Sets a block's spacing from an element's layout attributes: the
+        space above and below it, its left indent and its first line's
+        indent, each only if the element gives it.
+
+        Attribute: Parameter element The element, or undefined.
+        Attribute: Parameter format The block's format.
+    */
+    action ReadSpacing(PortableDocumentStructureElement element, BlockFormat format)
+        PortableDocumentValue before = FindValue(element, pdf:KEY_SPACE_BEFORE)
+        if before not= undefined and before:IsNumber()
+            format:SetSpaceBefore(before:GetNumber())
+        end
+        PortableDocumentValue after = FindValue(element, pdf:KEY_SPACE_AFTER)
+        if after not= undefined and after:IsNumber()
+            format:SetSpaceAfter(after:GetNumber())
+        end
+        PortableDocumentValue start = FindValue(element, pdf:KEY_START_INDENT)
+        if start not= undefined and start:IsNumber()
+            format:SetLeftIndent(start:GetNumber())
+        end
+        PortableDocumentValue first = FindValue(element, pdf:KEY_TEXT_INDENT)
+        if first not= undefined and first:IsNumber()
+            format:SetFirstLineIndent(first:GetNumber())
+        end
+    end
+
+    /*
+        Returns a layout attribute's value, from an element's own
+        attributes or else its classes.
+
+        Attribute: Parameter element The element, or undefined.
+        Attribute: Parameter key The attribute, such as TextAlign.
+        Attribute: Returns The value, or undefined if the element doesn't
+        give it.
+    */
+    private action FindValue(PortableDocumentStructureElement element, text key) returns PortableDocumentValue
+        if reader = undefined or element = undefined
+            return undefined
+        end
+        PortableDocumentValue dictionary = element:GetDictionary()
+        if dictionary = undefined or not dictionary:IsDictionary()
+            return undefined
+        end
+        PortableDocumentValue own = FromAttributes(reader:Resolve(dictionary:Get(pdf:KEY_ATTRIBUTES)), key)
+        if own not= undefined
+            return own
+        end
+        return FromClasses(reader:Resolve(dictionary:Get(KEY_CLASSES)), key)
+    end
+
+    /*
+        Returns the value an attribute entry gives: one attribute
+        dictionary or an array of them.
+
+        Attribute: Parameter attributes The entry, or undefined.
+        Attribute: Parameter key The attribute.
+        Attribute: Returns The value, or undefined.
+    */
+    private action FromAttributes(PortableDocumentValue attributes, text key) returns PortableDocumentValue
+        if attributes = undefined
+            return undefined
+        end
+        if attributes:IsDictionary()
+            return FromDictionary(attributes, key)
+        end
+        if attributes:IsArray()
+            integer i = 0
+            repeat while i < attributes:GetItemCount()
+                PortableDocumentValue item = reader:Resolve(attributes:GetItem(i))
+                if item not= undefined and item:IsDictionary()
+                    PortableDocumentValue found = FromDictionary(item, key)
+                    if found not= undefined
+                        return found
+                    end
+                end
+                i = i + 1
+            end
+        end
+        return undefined
+    end
+
+    /*
+        Returns the value a class entry gives: one class name or an array
+        of them, looked up in the class map.
+
+        Attribute: Parameter classes The entry, or undefined.
+        Attribute: Parameter key The attribute.
+        Attribute: Returns The value, or undefined.
+    */
+    private action FromClasses(PortableDocumentValue classes, text key) returns PortableDocumentValue
+        if classes = undefined or classMap = undefined
+            return undefined
+        end
+        if classes:IsName()
+            return FromAttributes(reader:Resolve(classMap:Get(classes:GetNameText())), key)
+        end
+        if classes:IsArray()
+            integer i = 0
+            repeat while i < classes:GetItemCount()
+                PortableDocumentValue item = reader:Resolve(classes:GetItem(i))
+                if item not= undefined and item:IsName()
+                    PortableDocumentValue found = FromAttributes(reader:Resolve(classMap:Get(item:GetNameText())), key)
+                    if found not= undefined
+                        return found
+                    end
+                end
+                i = i + 1
+            end
+        end
+        return undefined
+    end
+
+    /*
+        Returns an attribute's value in one attribute dictionary owned by
+        Layout.
+
+        Attribute: Parameter attributes The dictionary.
+        Attribute: Parameter key The attribute.
+        Attribute: Returns The value, or undefined.
+    */
+    private action FromDictionary(PortableDocumentValue attributes, text key) returns PortableDocumentValue
+        if attributes:GetName(pdf:KEY_ATTRIBUTE_OWNER) not= pdf:NAME_LAYOUT_OWNER
+            return undefined
+        end
+        return reader:Resolve(attributes:Get(key))
+    end
+end

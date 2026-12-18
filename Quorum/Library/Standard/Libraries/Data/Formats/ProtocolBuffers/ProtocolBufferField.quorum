@@ -1,0 +1,150 @@
+package Libraries.Data.Formats.ProtocolBuffers
+
+/*
+    ProtocolBufferField is one field read from a protocol buffer message:
+    its field number, its wire type, and its value. A number value (a
+    "varint" or fixed-size value) is kept as an integer; a length-delimited
+    value (text, bytes, a nested message or a packed list) is kept as the
+    place its bytes begin and end. ProtocolBufferMessage makes these.
+
+    Attribute: Example
+    use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferMessage
+    use Libraries.Data.Formats.ProtocolBuffers.ProtocolBufferField
+    use Libraries.Containers.ByteArray
+
+    ByteArray bytes
+    bytes:SetSize(3)
+    bytes:Set(0, 8)
+    bytes:Set(1, 150)
+    bytes:Set(2, 1)
+    ProtocolBufferMessage message
+    message:Read(bytes, 0, 3)
+    ProtocolBufferField field = message:GetField(1)
+    output field:GetInteger()
+*/
+class ProtocolBufferField
+    /* The wire type of a variable-length integer. */
+    public constant integer VARIABLE_INTEGER = 0
+    /* The wire type of an 8-byte value. */
+    public constant integer EIGHT_BYTES = 1
+    /* The wire type of a value preceded by its length. */
+    public constant integer LENGTH_DELIMITED = 2
+    /* The wire type of a 4-byte value. */
+    public constant integer FOUR_BYTES = 5
+
+    integer fieldNumber = 0
+    integer wireType = 0
+    integer value = 0
+    integer highValue = 0
+    integer start = 0
+    integer finish = 0
+
+    /*
+        Returns the field's number.
+
+        Attribute: Returns The field number.
+    */
+    action GetNumber returns integer
+        return fieldNumber
+    end
+
+    /*
+        Sets the field's number.
+
+        Attribute: Parameter value The field number.
+    */
+    action SetNumber(integer value)
+        fieldNumber = value
+    end
+
+    /*
+        Returns the field's wire type, one of the constants such as VARIABLE_INTEGER or LENGTH_DELIMITED.
+
+        Attribute: Returns The wire type.
+    */
+    action GetWireType returns integer
+        return wireType
+    end
+
+    /*
+        Sets the field's wire type, one of the constants such as VARIABLE_INTEGER or LENGTH_DELIMITED.
+
+        Attribute: Parameter type The wire type.
+    */
+    action SetWireType(integer type)
+        wireType = type
+    end
+
+    /*
+        Returns the field's value as an integer: the low 32 bits of a
+        variable-length or 8-byte value, or all of a 4-byte value.
+
+        Attribute: Returns The value.
+    */
+    action GetInteger returns integer
+        return value
+    end
+
+    /*
+        Sets the field's value as an integer: the low 32 bits of a variable-length or 8-byte value, or all of a 4-byte value.
+
+        Attribute: Parameter newValue The value.
+    */
+    action SetInteger(integer newValue)
+        value = newValue
+    end
+
+    /*
+        Returns the high 32 bits of a variable-length or 8-byte value.
+
+        Attribute: Returns The high bits.
+    */
+    action GetHighInteger returns integer
+        return highValue
+    end
+
+    /*
+        Sets the high 32 bits of a variable-length or 8-byte value.
+
+        Attribute: Parameter newValue The high bits.
+    */
+    action SetHighInteger(integer newValue)
+        highValue = newValue
+    end
+
+    /*
+        Returns where a length-delimited value's bytes begin.
+
+        Attribute: Returns The position.
+    */
+    action GetStart returns integer
+        return start
+    end
+
+    /*
+        Sets where a length-delimited value's bytes begin.
+
+        Attribute: Parameter position The position.
+    */
+    action SetStart(integer position)
+        start = position
+    end
+
+    /*
+        Returns the position after a length-delimited value's last byte.
+
+        Attribute: Returns The position.
+    */
+    action GetFinish returns integer
+        return finish
+    end
+
+    /*
+        Sets the position after a length-delimited value's last byte.
+
+        Attribute: Parameter position The position.
+    */
+    action SetFinish(integer position)
+        finish = position
+    end
+end

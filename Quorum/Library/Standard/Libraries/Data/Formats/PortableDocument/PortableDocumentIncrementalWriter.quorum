@@ -1,0 +1,672 @@
+package Libraries.Data.Formats.PortableDocument
+
+use Libraries.Data.Formats.IntegerArrayBuilder
+use Libraries.Containers.Array
+use Libraries.Data.Documents.RichTextConstants
+use Libraries.Data.Formats.BinaryConstants
+use Libraries.Data.Formats.HexadecimalDigits
+use Libraries.Containers.ByteArray
+use Libraries.System.File
+use Libraries.System.BinaryFileWriter
+use Libraries.Data.Formats.ByteArrayBuilder
+
+/*
+    PortableDocumentIncrementalWriter saves changes to a PDF file as an
+    incremental update: it keeps every byte of the file it was read from
+    and adds, at the end, the changed objects, a cross-reference section
+    for them, and a trailer that points back to the old one with /Prev.
+    PDF readers then use the new objects in place of the old ones.
+
+    The update uses the same kind of cross-reference data as the newest in
+    the file: a table, or a cross-reference stream. A file whose
+    cross-reference data was damaged and rebuilt gets a complete new
+    cross-reference section instead, which also repairs it.
+
+    Ported from Apache PDFBox: the incremental saving in
+    org.apache.pdfbox.pdfwriter.COSWriter (doWriteXRefInc,
+    doWriteXRefTable, doWriteTrailer and the object writing), PDFXRefStream,
+    and the name and string writing in COSName and COSWriter. Changed:
+    translated to Quorum, writes only the objects it is given, and keeps the
+    file's /ID as it is. The ported parts are licensed under the Apache
+    License, Version 2.0; see ThirdParty/PDFBox/LICENSE.txt and NOTICE.txt.
+
+    In the example, a program would change something in an object that is
+    in the file before passing it to Change.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentReader
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentIncrementalWriter
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentValue
+    use Libraries.System.File
+
+    File file
+    file:SetPath("report.pdf")
+    PortableDocumentReader reader
+    if reader:Read(file)
+        PortableDocumentValue information = reader:Resolve(reader:GetTrailer():Get("Info"))
+        PortableDocumentIncrementalWriter writer
+        writer:SetReader(reader)
+        writer:Change(5, information)
+        File changed
+        changed:SetPath("report-changed.pdf")
+        writer:Write(changed)
+    end
+*/
+class PortableDocumentIncrementalWriter
+    RichTextConstants characterCodes
+    BinaryConstants binaryConstants
+    PortableDocumentTextString strings
+    PortableDocumentObjects tableFormat
+    HexadecimalDigits hexDigits
+    PortableDocumentConstants pdf
+    PortableDocumentReader reader = undefined
+    IntegerArrayBuilder changedNumbers
+    Array<PortableDocumentValue> changedValues
+    text problem = ""
+
+    /*
+        A trailer key holding a checksum of the whole file. It is not part
+        of ISO 32000-1; it is dropped from the copied trailer, as PDFBox's
+        COSWriter drops it, since adding an update would make it wrong.
+    */
+    constant text KEY_DOCUMENT_CHECKSUM = "DocChecksum"
+
+    /*
+        The field widths, in bytes, of an update's cross-reference stream,
+        which its /W array gives (ISO 32000-1, 7.5.8.2, Table 17): 1 byte
+        for the entry's type, 4 for the byte offset or object stream number,
+        so files up to 4 gigabytes fit, and 2 for the generation number or
+        index, which go up to 65535.
+    */
+    constant integer TYPE_WIDTH = 1
+    constant integer OFFSET_WIDTH = 4
+    constant integer DETAIL_WIDTH = 2
+
+    /*
+        The count of a cross-reference subsection that holds one entry, as
+        in 0 1, the subsection for object 0 alone (ISO 32000-1, 7.5.4); a
+        cross-reference stream's /Index uses the same pairs of a first
+        object number and a count (ISO 32000-1, 7.5.8.2).
+    */
+    constant integer ONE_ENTRY = 1
+
+    /*
+        Sets the reader that read the file to update.
+
+        Attribute: Parameter value The reader.
+    */
+    action SetReader(PortableDocumentReader value)
+        reader = value
+        changedNumbers:Empty()
+        changedValues:Empty()
+    end
+
+    /*
+        Adds a changed object to the update. Changing the same object again
+        replaces the earlier change.
+
+        Attribute: Parameter identifier The object's number.
+        Attribute: Parameter value The object's new value.
+    */
+    action Change(integer identifier, PortableDocumentValue value)
+        integer i = 0
+        repeat while i < changedNumbers:GetSize()
+            if changedNumbers:Get(i) = identifier
+                changedValues:Set(i, value)
+                return now
+            end
+            i = i + 1
+        end
+        /*
+            Kept in order of object number, as cross-reference sections are.
+        */
+        integer place = 0
+        repeat while place < changedNumbers:GetSize() and changedNumbers:Get(place) < identifier
+            place = place + 1
+        end
+        changedNumbers:Add(place, identifier)
+        changedValues:Add(place, value)
+    end
+
+    /*
+        Returns how many objects have been changed.
+
+        Attribute: Returns The count.
+    */
+    action GetChangeCount returns integer
+        return changedNumbers:GetSize()
+    end
+
+    /*
+        Returns why the last GetBytes or Write failed, or an empty text.
+
+        Attribute: Returns The problem.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Returns the updated file: the original bytes, then the update. With
+        no changes, the original bytes are returned as they are.
+
+        Attribute: Returns The bytes, or undefined if there is no reader or the file is encrypted.
+    */
+    action GetBytes returns ByteArray
+        problem = ""
+        if reader = undefined or reader:GetBytes() = undefined
+            problem = "No file has been read."
+            return undefined
+        end
+        if reader:IsEncrypted()
+            problem = "The file is encrypted, so it can't be changed."
+            return undefined
+        end
+        ByteArray original = reader:GetBytes()
+        if changedNumbers:IsEmpty()
+            return original
+        end
+        ByteArrayBuilder out
+        out:AddBytes(original)
+        /*
+            A line break first, in case the file does not end with one.
+        */
+        out:Add(characterCodes:CODE_CARRIAGE_RETURN)
+        out:Add(characterCodes:CODE_LINE_FEED)
+
+        IntegerArrayBuilder offsets
+        integer i = 0
+        repeat while i < changedNumbers:GetSize()
+            integer identifier = changedNumbers:Get(i)
+            offsets:Add(out:GetSize())
+            out:AddByteText(identifier + " " + reader:GetGeneration(identifier) + " " + pdf:KEYWORD_OBJECT + LineFeed())
+            WriteValue(out, changedValues:Get(i))
+            out:AddByteText(LineFeed() + pdf:KEYWORD_END_OBJECT + LineFeed())
+            i = i + 1
+        end
+
+        PortableDocumentValue trailer = CopyTrailer()
+        integer startOfSection = out:GetSize()
+        boolean complete = reader:IsRepaired()
+        if reader:UsesCrossReferenceStream() or (complete and HasCompressedEntries())
+            WriteStreamSection(out, offsets, trailer, complete)
+        else
+            WriteTableSection(out, offsets, trailer, complete)
+        end
+        out:AddByteText(pdf:KEYWORD_START_CROSS_REFERENCE + LineFeed() + startOfSection + LineFeed() + pdf:KEYWORD_END_OF_FILE + LineFeed())
+        return out:ToByteArray()
+    end
+
+    /*
+        Writes the updated file.
+
+        Attribute: Parameter file The file to write. It should not be the file being read while the reader is still in use.
+        Attribute: Returns Whether it was written; if not, GetProblem says why.
+    */
+    action Write(File file) returns boolean
+        ByteArray bytes = GetBytes()
+        if bytes = undefined
+            return false
+        end
+        check
+            BinaryFileWriter writer
+            writer:OpenForWrite(file)
+            writer:WriteBytes(bytes)
+            writer:Close()
+        detect failure
+            problem = "The file " + file:GetPath() + " could not be written: " + failure:GetErrorMessage()
+            return false
+        end
+        return true
+    end
+
+    /*
+        The trailer for the update: the old one, pointing back to it, with
+        keys that belong only to one section removed, as COSWriter does.
+
+        Attribute: Returns A new trailer dictionary, without /Prev, /XRefStm,
+        /DocChecksum and /Size, which the section writing sets again where
+        needed.
+    */
+    private action CopyTrailer returns PortableDocumentValue
+        PortableDocumentValue old = reader:GetTrailer()
+        PortableDocumentValue trailer
+        trailer:SetDictionary()
+        integer k = 0
+        repeat while k < old:GetKeyCount()
+            text key = old:GetKey(k)
+            if key not= pdf:KEY_PREVIOUS and key not= pdf:KEY_CROSS_REFERENCE_STREAM and key not= KEY_DOCUMENT_CHECKSUM and key not= pdf:KEY_SIZE
+                trailer:Set(key, old:GetValueAt(k))
+            end
+            k = k + 1
+        end
+        return trailer
+    end
+
+    /*
+        Returns the largest object number in the updated file: the largest in
+        the file that was read, or a larger changed one.
+
+        Attribute: Returns The largest object number.
+    */
+    private action HighestNumber returns integer
+        integer highest = reader:GetHighestObjectNumber()
+        if not changedNumbers:IsEmpty() and changedNumbers:Get(changedNumbers:GetSize() - 1) > highest
+            highest = changedNumbers:Get(changedNumbers:GetSize() - 1)
+        end
+        return highest
+    end
+
+    /*
+        Returns true if any object of the file that was read is stored inside an
+        object stream (a stream that holds several objects, compressed
+        together), which only a cross-reference stream can point to.
+
+        Attribute: Returns Whether any entry is compressed.
+    */
+    private action HasCompressedEntries returns boolean
+        integer i = 0
+        repeat while i < reader:GetEntryCount()
+            if reader:IsCompressed(i)
+                return true
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        The offset of a changed object, or -1 if it was not changed.
+
+        Attribute: Parameter identifier The object's number.
+        Attribute: Parameter offsets The byte offset of each changed object, in
+        the same order as the changed numbers.
+        Attribute: Returns The byte offset of the object in the updated file, or
+        -1.
+    */
+    private action ChangedOffset(integer identifier, IntegerArrayBuilder offsets) returns integer
+        integer i = 0
+        repeat while i < changedNumbers:GetSize()
+            if changedNumbers:Get(i) = identifier
+                return offsets:Get(i)
+            end
+            i = i + 1
+        end
+        return -1
+    end
+
+    /*
+        Writes a cross-reference table and the trailer after it. A
+        cross-reference table lists, for each object number, the byte offset
+        where the object starts, so a reader can find it without reading the
+        whole file. Normally the table lists only the changed objects and the
+        trailer points back to the old table with /Prev; for a repaired file, it
+        lists every object and has no /Prev.
+
+        Attribute: Parameter out The bytes being built.
+        Attribute: Parameter offsets The byte offset of each changed object, in
+        order.
+        Attribute: Parameter trailer The trailer from CopyTrailer, which gets
+        /Size and, if needed, /Prev.
+        Attribute: Parameter complete True to list every object, for a file
+        whose cross-reference data was rebuilt.
+    */
+    private action WriteTableSection(ByteArrayBuilder out, IntegerArrayBuilder offsets, PortableDocumentValue trailer, boolean complete)
+        integer start = out:GetSize()
+        out:AddByteText(pdf:KEYWORD_CROSS_REFERENCE + LineFeed())
+        if complete
+            /*
+                Every object, so the file no longer depends on damaged data.
+            */
+            /*
+                One subsection from object 0: its first object number and
+                its count. A free entry's first field is the next free object
+                number; object 0 ends the free list (ISO 32000-1, 7.5.4).
+            */
+            integer count = HighestNumber() + 1
+            out:AddByteText(pdf:FREE_LIST_HEAD + " " + count + LineFeed())
+            out:AddByteText(TableEntry(pdf:FREE_LIST_HEAD, FreeGeneration(pdf:FREE_LIST_HEAD), pdf:KEYWORD_FREE_ENTRY))
+            integer identifier = pdf:FREE_LIST_HEAD + 1
+            repeat while identifier < count
+                integer offset = ChangedOffset(identifier, offsets)
+                if offset >= 0
+                    out:AddByteText(TableEntry(offset, reader:GetGeneration(identifier), pdf:KEYWORD_IN_USE_ENTRY))
+                elseif reader:IsInFile(identifier)
+                    out:AddByteText(TableEntry(reader:GetEntryPlace(identifier), reader:GetEntryDetail(identifier), pdf:KEYWORD_IN_USE_ENTRY))
+                else
+                    out:AddByteText(TableEntry(pdf:FREE_LIST_HEAD, FreeGeneration(identifier), pdf:KEYWORD_FREE_ENTRY))
+                end
+                identifier = identifier + 1
+            end
+        else
+            /*
+                Object 0, the head of the free list, then each run of changed numbers.
+            */
+            out:AddByteText(pdf:FREE_LIST_HEAD + " " + ONE_ENTRY + LineFeed())
+            out:AddByteText(TableEntry(pdf:FREE_LIST_HEAD, pdf:FREE_LIST_HEAD_GENERATION, pdf:KEYWORD_FREE_ENTRY))
+            integer i = 0
+            repeat while i < changedNumbers:GetSize()
+                integer first = changedNumbers:Get(i)
+                integer j = i
+                repeat while j + 1 < changedNumbers:GetSize() and changedNumbers:Get(j + 1) = changedNumbers:Get(j) + 1
+                    j = j + 1
+                end
+                /*
+                    Object 0 was written above, so a run starting there
+                    starts at the next number.
+                */
+                if first = pdf:FREE_LIST_HEAD
+                    first = pdf:FREE_LIST_HEAD + 1
+                end
+                if first <= changedNumbers:Get(j)
+                    out:AddByteText(first + " " + (changedNumbers:Get(j) - first + 1) + LineFeed())
+                    integer k = first
+                    repeat while k <= changedNumbers:Get(j)
+                        out:AddByteText(TableEntry(ChangedOffset(k, offsets), reader:GetGeneration(k), pdf:KEYWORD_IN_USE_ENTRY))
+                        k = k + 1
+                    end
+                end
+                i = j + 1
+            end
+        end
+        PortableDocumentValue sizeValue
+        sizeValue:SetInteger(HighestNumber() + 1)
+        trailer:Set(pdf:KEY_SIZE, sizeValue)
+        if not complete
+            PortableDocumentValue previous
+            previous:SetInteger(reader:GetStartCrossReference())
+            trailer:Set(pdf:KEY_PREVIOUS, previous)
+        end
+        out:AddByteText(pdf:KEYWORD_TRAILER + LineFeed())
+        WriteValue(out, trailer)
+        out:AddByteText(LineFeed())
+    end
+
+    /*
+        The generation a complete section gives a free object: object 0, the
+        head of the free list, always has generation 65535, and other free
+        objects generation 0 (ISO 32000-1, 7.5.4).
+
+        Attribute: Parameter identifier The object number.
+        Attribute: Returns The generation for its free entry.
+    */
+    private action FreeGeneration(integer identifier) returns integer
+        if identifier = pdf:FREE_LIST_HEAD
+            return pdf:FREE_LIST_HEAD_GENERATION
+        end
+        return pdf:FIRST_GENERATION
+    end
+
+    /*
+        Each table entry is exactly 20 bytes, ending in CR LF.
+
+        Attribute: Parameter offset The object's byte offset.
+        Attribute: Parameter generationNumber The object's generation number.
+        Attribute: Parameter kind n for an object in use or f for a free one.
+        Attribute: Returns The entry, with its line ending.
+    */
+    private action TableEntry(integer offset, integer generationNumber, text kind) returns text
+        return tableFormat:CrossReferenceEntry(offset, generationNumber, kind) + ByteOfText(characterCodes:CODE_CARRIAGE_RETURN) + ByteOfText(characterCodes:CODE_LINE_FEED)
+    end
+
+    /*
+        Writes a cross-reference stream: a stream object that holds the
+        cross-reference data as binary rows, with the trailer's entries in its
+        own dictionary. The stream gets the object number after the highest one,
+        and lists itself too. Normally it lists only the changed objects and
+        points back with /Prev; for a repaired file, it lists every object and
+        has no /Prev.
+
+        Attribute: Parameter out The bytes being built.
+        Attribute: Parameter offsets The byte offset of each changed object, in
+        order.
+        Attribute: Parameter trailer The trailer from CopyTrailer, whose entries
+        are copied into the stream's dictionary.
+        Attribute: Parameter complete True to list every object, for a file
+        whose cross-reference data was rebuilt.
+    */
+    private action WriteStreamSection(ByteArrayBuilder out, IntegerArrayBuilder offsets, PortableDocumentValue trailer, boolean complete)
+        integer streamNumber = HighestNumber() + 1
+        integer streamOffset = out:GetSize()
+        ByteArrayBuilder rows
+        PortableDocumentValue index
+        index:SetArray()
+        if complete
+            integer identifier = pdf:FREE_LIST_HEAD
+            repeat while identifier <= streamNumber
+                integer offset = ChangedOffset(identifier, offsets)
+                if identifier = streamNumber
+                    AddRow(rows, pdf:ENTRY_TYPE_IN_FILE, streamOffset, pdf:FIRST_GENERATION)
+                elseif offset >= 0
+                    AddRow(rows, pdf:ENTRY_TYPE_IN_FILE, offset, reader:GetGeneration(identifier))
+                elseif reader:IsInFile(identifier)
+                    AddRow(rows, pdf:ENTRY_TYPE_IN_FILE, reader:GetEntryPlace(identifier), reader:GetEntryDetail(identifier))
+                elseif reader:IsCompressed(identifier)
+                    AddRow(rows, pdf:ENTRY_TYPE_COMPRESSED, reader:GetEntryPlace(identifier), reader:GetEntryDetail(identifier))
+                else
+                    AddRow(rows, pdf:ENTRY_TYPE_FREE, pdf:FREE_LIST_HEAD, FreeGeneration(identifier))
+                end
+                identifier = identifier + 1
+            end
+            index:AddItem(IntegerValue(pdf:FREE_LIST_HEAD))
+            index:AddItem(IntegerValue(streamNumber + 1))
+        else
+            integer i = 0
+            repeat while i < changedNumbers:GetSize()
+                integer identifier = changedNumbers:Get(i)
+                AddRow(rows, pdf:ENTRY_TYPE_IN_FILE, offsets:Get(i), reader:GetGeneration(identifier))
+                index:AddItem(IntegerValue(identifier))
+                index:AddItem(IntegerValue(ONE_ENTRY))
+                i = i + 1
+            end
+            AddRow(rows, pdf:ENTRY_TYPE_IN_FILE, streamOffset, pdf:FIRST_GENERATION)
+            index:AddItem(IntegerValue(streamNumber))
+            index:AddItem(IntegerValue(ONE_ENTRY))
+        end
+        ByteArray data = rows:ToByteArray()
+        PortableDocumentValue stream
+        stream:SetDictionary()
+        stream:Set(pdf:KEY_TYPE, NameValue(pdf:NAME_CROSS_REFERENCE))
+        stream:Set(pdf:KEY_SIZE, IntegerValue(streamNumber + 1))
+        stream:Set(pdf:KEY_INDEX, index)
+        PortableDocumentValue widths
+        widths:SetArray()
+        widths:AddItem(IntegerValue(TYPE_WIDTH))
+        widths:AddItem(IntegerValue(OFFSET_WIDTH))
+        widths:AddItem(IntegerValue(DETAIL_WIDTH))
+        stream:Set(pdf:KEY_FIELD_WIDTHS, widths)
+        integer k = 0
+        repeat while k < trailer:GetKeyCount()
+            stream:Set(trailer:GetKey(k), trailer:GetValueAt(k))
+            k = k + 1
+        end
+        stream:Set(pdf:KEY_SIZE, IntegerValue(streamNumber + 1))
+        if not complete
+            stream:Set(pdf:KEY_PREVIOUS, IntegerValue(reader:GetStartCrossReference()))
+        end
+        stream:Set(pdf:KEY_LENGTH, IntegerValue(data:GetSize()))
+        stream:SetStreamBytes(data)
+        out:AddByteText(streamNumber + " " + pdf:FIRST_GENERATION + " " + pdf:KEYWORD_OBJECT + LineFeed())
+        WriteValue(out, stream)
+        out:AddByteText(LineFeed() + pdf:KEYWORD_END_OBJECT + LineFeed())
+    end
+
+    /*
+        Adds one row to a cross-reference stream's data: the type in 1 byte,
+        then the place and the detail as big-endian numbers of 4 and 2 bytes.
+
+        Attribute: Parameter rows The rows being built.
+        Attribute: Parameter type 0 for a free object, 1 for an object in the
+        file, or 2 for an object inside an object stream.
+        Attribute: Parameter place The byte offset, or for type 2 the number of
+        the object stream.
+        Attribute: Parameter detail The generation number, or for type 2 the
+        object's index in the object stream.
+    */
+    private action AddRow(ByteArrayBuilder rows, integer type, integer place, integer detail)
+        rows:Add(type)
+        rows:AddBigEndian(place, OFFSET_WIDTH)
+        rows:AddBigEndian(detail, DETAIL_WIDTH)
+    end
+
+    /*
+        Makes a PDF integer value.
+
+        Attribute: Parameter value The number.
+        Attribute: Returns A new value holding the number.
+    */
+    private action IntegerValue(integer value) returns PortableDocumentValue
+        PortableDocumentValue result
+        result:SetInteger(value)
+        return result
+    end
+
+    /*
+        Makes a PDF name value, such as /XRef.
+
+        Attribute: Parameter value The name, without the slash.
+        Attribute: Returns A new value holding the name.
+    */
+    private action NameValue(text value) returns PortableDocumentValue
+        PortableDocumentValue result
+        result:SetName(value)
+        return result
+    end
+
+    /* ----- Writing values ----- */
+
+    /*
+        Adds a value as PDF syntax: the bytes a PDF file holds for it. A
+        stream's bytes are copied as they are, still encoded.
+
+        Attribute: Parameter out The bytes being built.
+        Attribute: Parameter value The value.
+    */
+    action WriteValue(ByteArrayBuilder out, PortableDocumentValue value)
+        if value = undefined
+            out:AddByteText(pdf:KEYWORD_NULL)
+            return now
+        end
+        integer kind = value:GetKind()
+        if kind = value:NULL_VALUE
+            out:AddByteText(pdf:KEYWORD_NULL)
+        elseif kind = value:BOOLEAN_VALUE
+            if value:GetBoolean()
+                out:AddByteText(pdf:KEYWORD_TRUE)
+            else
+                out:AddByteText(pdf:KEYWORD_FALSE)
+            end
+        elseif kind = value:INTEGER_VALUE or kind = value:REAL_VALUE
+            out:AddByteText(value:GetNumberText())
+        elseif kind = value:NAME_VALUE
+            WriteName(out, value:GetNameText())
+        elseif kind = value:STRING_VALUE
+            WriteText(out, value:GetStringBytes(), value:IsWrittenAsHex())
+        elseif kind = value:REFERENCE_VALUE
+            out:AddByteText(value:GetObjectNumber() + " " + value:GetGeneration() + " " + pdf:KEYWORD_INDIRECT_REFERENCE)
+        elseif kind = value:ARRAY_VALUE
+            out:AddByteText("[")
+            integer i = 0
+            repeat while i < value:GetItemCount()
+                if i > 0
+                    out:AddByteText(" ")
+                end
+                WriteValue(out, value:GetItem(i))
+                i = i + 1
+            end
+            out:AddByteText("]")
+        else
+            out:AddByteText("<<")
+            integer k = 0
+            repeat while k < value:GetKeyCount()
+                WriteName(out, value:GetKey(k))
+                out:AddByteText(" ")
+                WriteValue(out, value:GetValueAt(k))
+                k = k + 1
+            end
+            out:AddByteText(">>")
+            if kind = value:STREAM_VALUE
+                ByteArray data = reader:GetRawStreamBytes(value)
+                out:AddByteText(LineFeed() + pdf:KEYWORD_STREAM + ByteOfText(characterCodes:CODE_CARRIAGE_RETURN) + ByteOfText(characterCodes:CODE_LINE_FEED))
+                if data not= undefined
+                    out:AddBytes(data)
+                end
+                out:AddByteText(ByteOfText(characterCodes:CODE_CARRIAGE_RETURN) + ByteOfText(characterCodes:CODE_LINE_FEED) + pdf:KEYWORD_END_STREAM)
+            end
+        end
+    end
+
+    /*
+        Letters, digits and a few marks are written as they are; anything
+        else as #xx, as COSName:writePDF does.
+
+        Attribute: Parameter out The bytes being built.
+        Attribute: Parameter value The name, without the slash.
+    */
+    private action WriteName(ByteArrayBuilder out, text value)
+        out:AddByteText("/")
+        integer i = 0
+        repeat while i < value:GetSize()
+            integer code = value:GetUnicodeInteger(i)
+            if IsPlainNameByte(code)
+                out:Add(code)
+            else
+                out:AddByteText("#" + hexDigits:ByteToText(code mod binaryConstants:BYTE_VALUES))
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns true if a character can be written in a name as it is: an
+        ASCII letter, a digit, or one of plus, minus, underscore, at sign,
+        asterisk, dollar sign, semicolon and period. Any regular character
+        may stand in a name as it is (ISO 32000-1, 7.3.5); this is the set
+        PDFBox's COSName.writePDF leaves unescaped, which keeps out spaces,
+        delimiters such as / ( ) and the number sign that starts an escape,
+        and every byte outside printable ASCII.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns Whether it needs no #xx escape.
+    */
+    private action IsPlainNameByte(integer code) returns boolean
+        if (code >= characterCodes:CODE_UPPER_A and code <= characterCodes:CODE_UPPER_Z) or (code >= characterCodes:CODE_LOWER_A and code <= characterCodes:CODE_LOWER_Z) or (code >= characterCodes:CODE_ZERO and code <= characterCodes:CODE_NINE)
+            return true
+        end
+        return code = characterCodes:CODE_PLUS or code = characterCodes:CODE_MINUS or code = characterCodes:CODE_UNDERSCORE or code = characterCodes:CODE_AT or code = characterCodes:CODE_STAR or code = characterCodes:CODE_DOLLAR or code = characterCodes:CODE_SEMICOLON or code = characterCodes:CODE_DOT
+    end
+
+    /*
+        ASCII with no line breaks is written as (...), escaping ( ) and \;
+        anything else as <...>, as COSWriter.writeString does.
+
+        Attribute: Parameter out The bytes being built.
+        Attribute: Parameter bytes The string's bytes.
+        Attribute: Parameter hexadecimal True to always write the string as
+        <...>.
+    */
+    private action WriteText(ByteArrayBuilder out, ByteArray bytes, boolean hexadecimal)
+        out:AddByteText(strings:FormatText(bytes, hexadecimal))
+    end
+
+    /*
+        Returns a one character text for a character code, such as a carriage
+        return.
+
+        Attribute: Parameter code The character's code.
+        Attribute: Returns The character as text.
+    */
+    private action ByteOfText(integer code) returns text
+        text helper = ""
+        return helper:GetUnicodeValue(code)
+    end
+
+    /*
+        Returns a line feed character as text.
+
+        Attribute: Returns The line feed.
+    */
+    private action LineFeed returns text
+        return ByteOfText(characterCodes:CODE_LINE_FEED)
+    end
+end

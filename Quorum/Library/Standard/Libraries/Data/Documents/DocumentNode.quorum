@@ -1,0 +1,501 @@
+package Libraries.Data.Documents
+
+use Libraries.Containers.Array
+use Libraries.Language.Support.TextBuilder
+
+/*
+    DocumentNode is the parent of every part of a Document: blocks such as
+    headings and paragraphs, and inline parts such as strong text and
+    links. A node holds child nodes in order, so a document is a tree, much
+    like a web page made of WebTags.
+
+    Each kind of node says what it is through GetKind, which returns a
+    number from RichTextConstants.
+
+    Attribute: Example
+    use Libraries.Data.Documents.all
+
+    Paragraph paragraph
+    PlainText words
+    words:SetValue("Hello")
+    paragraph:Add(words)
+    output paragraph:GetText()
+*/
+class DocumentNode
+    Array<DocumentNode> children
+    DocumentNode parentNode = undefined
+    Array<text> bookmarks
+    text source = ""
+    text sourceKept = ""
+    text sourceFingerprint = ""
+    boolean sourceCovered = false
+
+    /*
+        Keeps the text a top-level block was read from, such as its
+        Markdown lines, so a writer can write it back unchanged if the block
+        wasn't edited.
+
+        Attribute: Parameter value The lines, each ending with a line feed, with the blank lines after them.
+        Attribute: Parameter kept The part of the lines to keep even if the block is edited, such as link reference definitions after it.
+    */
+    action SetSource(text value, text kept)
+        source = value
+        sourceKept = kept
+        sourceFingerprint = GetDebugTree()
+    end
+
+    /*
+        Returns the text this block was read from, or an empty text.
+
+        Attribute: Returns The text.
+    */
+    action GetSource returns text
+        return source
+    end
+
+    /*
+        Returns the part of the source to keep even if the block is edited.
+
+        Attribute: Returns The text.
+    */
+    action GetSourceKept returns text
+        return sourceKept
+    end
+
+    /*
+        Gives this node another node's source, unchanged, as Copy does.
+
+        Attribute: Parameter other The node to copy from.
+    */
+    action CopySourceFrom(DocumentNode other)
+        source = other:GetSource()
+        sourceKept = other:GetSourceKept()
+        sourceFingerprint = other:GetSourceFingerprint()
+        sourceCovered = other:IsSourceCovered()
+    end
+
+    /*
+        Marks a top-level block whose content is already inside the source
+        of the block before it, such as the paragraphs of a Word text box,
+        which are read as blocks after the paragraph that holds the box. A
+        writer that writes that source leaves this block out, as long as it
+        is unchanged.
+    */
+    action CoverSource
+        sourceCovered = true
+        sourceFingerprint = GetDebugTree()
+    end
+
+    /*
+        Returns true if CoverSource marked this block.
+
+        Attribute: Returns Whether the block is covered.
+    */
+    action IsSourceCovered returns boolean
+        return sourceCovered
+    end
+
+    /*
+        Returns true if this block is unchanged since its source was set or
+        it was covered, even if it has no source text of its own.
+
+        Attribute: Returns Whether it is unchanged.
+    */
+    action IsUnchangedSinceSource returns boolean
+        return not sourceFingerprint:IsEmpty() and GetDebugTree() = sourceFingerprint
+    end
+
+    /*
+        Returns the debug tree this block had when its source was set or it
+        was covered, or an empty text.
+
+        Attribute: Returns The fingerprint.
+    */
+    action GetSourceFingerprint returns text
+        return sourceFingerprint
+    end
+
+    /*
+        Returns true if this block has the text it was read from and is
+        unchanged since: its debug tree is the same as when the source was
+        set.
+
+        Attribute: Returns Whether it is unchanged.
+    */
+    action IsSameAsSource returns boolean
+        return not source:IsEmpty() and GetDebugTree() = sourceFingerprint
+    end
+
+    /*
+        Returns this node and everything inside it as text, one node per
+        line, indented by depth, as Document:ToDebugText does.
+
+        Attribute: Returns The tree as text.
+    */
+    action GetDebugTree returns text
+        TextBuilder builder
+        AppendDebugTree(me, 0, builder)
+        return builder:ToText()
+    end
+
+    /*
+        Adds a node to the debug text, indented two spaces for each level of
+        depth, with its bookmarks, then adds each of its children one level
+        deeper.
+
+        Attribute: Parameter node The node to add.
+        Attribute: Parameter depth How deep the node is, starting at 0.
+        Attribute: Parameter builder The text so far.
+    */
+    private action AppendDebugTree(DocumentNode node, integer depth, TextBuilder builder)
+        integer i = 0
+        repeat while i < depth
+            builder:Append("  ")
+            i = i + 1
+        end
+        builder:Append(node:GetDebugDescription())
+        Array<text> marks = node:GetBookmarks()
+        i = 0
+        repeat while i < marks:GetSize()
+            builder:Append(" bookmark=" + EscapeText(marks:Get(i)))
+            i = i + 1
+        end
+        builder:Append(source:GetLineFeed())
+        i = 0
+        repeat while i < node:GetChildCount()
+            AppendDebugTree(node:GetChild(i), depth + 1, builder)
+            i = i + 1
+        end
+    end
+
+    /*
+        Adds a bookmark: a name that links can point to, such as the
+        FakeResults in a link to #FakeResults. Bookmarks are kept on the
+        block that holds them, such as a paragraph or heading.
+
+        Attribute: Parameter name The bookmark's name.
+    */
+    action AddBookmark(text name)
+        bookmarks:Add(name)
+    end
+
+    /*
+        Returns the names of the bookmarks on this node.
+
+        Attribute: Returns The names, in order.
+    */
+    action GetBookmarks returns Array<text>
+        return bookmarks
+    end
+
+    /*
+        Returns the kind of node this is, a number from RichTextConstants.
+        Every node class returns its own kind.
+
+        Attribute: Returns The kind.
+    */
+    action GetKind returns integer
+        RichTextConstants constants
+        return constants:UNKNOWN_KIND
+    end
+
+    /*
+        Tells a listener about this node and everything inside it, in
+        order. Each kind of node calls the listener's Enter and Exit actions
+        for its own kind. A plain DocumentNode only walks its children.
+
+        Attribute: Parameter listener The listener.
+    */
+    action Walk(DocumentListener listener)
+        WalkChildren(listener)
+    end
+
+    /*
+        Walks each child in order.
+
+        Attribute: Parameter listener The listener.
+    */
+    action WalkChildren(DocumentListener listener)
+        integer i = 0
+        repeat while i < children:GetSize()
+            DocumentNode child = children:Get(i)
+            child:Walk(listener)
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns the name of this kind of node, such as "Heading", used in
+        GetDebugDescription and in messages.
+
+        Attribute: Returns The name.
+    */
+    action GetKindName returns text
+        return "Node"
+    end
+
+    /*
+        Returns true for block nodes: headings, paragraphs, lists, list
+        items, quotes, code blocks, tables, dividers and page breaks.
+
+        Attribute: Returns Whether this is a block.
+    */
+    action IsBlock returns boolean
+        return false
+    end
+
+    /*
+        Returns true for containers that mean nothing once they hold no
+        children, such as a list with no items, so an editor removes them
+        when their last child is deleted.
+
+        Attribute: Returns Whether this node is removed when it becomes empty.
+    */
+    action IsRemovedWhenEmpty returns boolean
+        return false
+    end
+
+    /*
+        Returns true for inline nodes, which go inside a paragraph or
+        heading: text and the styles, links and pictures around it.
+
+        Attribute: Returns Whether this is inline.
+    */
+    action IsInline returns boolean
+        return not IsBlock()
+    end
+
+    /*
+        Adds a child node at the end.
+
+        Attribute: Parameter node The node to add.
+    */
+    action Add(DocumentNode node)
+        node:SetParentNode(me)
+        children:Add(node)
+    end
+
+    /*
+        Adds a child node at a position.
+
+        Attribute: Parameter index Where to put it.
+        Attribute: Parameter node The node to add.
+    */
+    action Add(integer index, DocumentNode node)
+        node:SetParentNode(me)
+        children:Add(index, node)
+    end
+
+    /*
+        Removes a child node.
+
+        Attribute: Parameter node The node to remove.
+        Attribute: Returns True if the node was a child.
+    */
+    action Remove(DocumentNode node) returns boolean
+        boolean removed = children:Remove(node)
+        if removed
+            node:SetParentNode(undefined)
+        end
+        return removed
+    end
+
+    /*
+        Removes the child node at a position.
+
+        Attribute: Parameter index The position.
+        Attribute: Returns The removed node.
+    */
+    action RemoveAt(integer index) returns DocumentNode
+        DocumentNode node = children:RemoveAt(index)
+        node:SetParentNode(undefined)
+        return node
+    end
+
+    /*
+        Removes every child node. Like Remove, it clears each removed
+        node's parent.
+    */
+    action Empty
+        integer i = 0
+        repeat while i < children:GetSize()
+            children:Get(i):SetParentNode(undefined)
+            i = i + 1
+        end
+        children:Empty()
+    end
+
+    /*
+        Returns the child node at a position, counting from 0.
+
+        Attribute: Parameter index The position.
+        Attribute: Returns The child node.
+        Attribute: Example
+        use Libraries.Data.Documents.Document
+        use Libraries.Data.Documents.DocumentNode
+
+        Document document
+        document:Paragraph("Hello")
+        DocumentNode first = document:GetChild(0)
+        output first:GetKindName()
+    */
+    action GetChild(integer index) returns DocumentNode
+        return children:Get(index)
+    end
+
+    /*
+        Returns how many child nodes this node holds directly.
+
+        Attribute: Returns The number of children.
+    */
+    action GetChildCount returns integer
+        return children:GetSize()
+    end
+
+    /*
+        Returns the array of child nodes itself, not a copy, so changing it
+        changes the node. Use Add and RemoveAt to keep each child's parent
+        node right.
+
+        Attribute: Returns The children.
+    */
+    action GetChildren returns Array<DocumentNode>
+        return children
+    end
+
+    /*
+        Returns the position of a child node, or -1 if it isn't a child.
+
+        Attribute: Parameter node The node.
+        Attribute: Returns The position.
+    */
+    action GetChildIndex(DocumentNode node) returns integer
+        integer i = 0
+        repeat while i < children:GetSize()
+            if children:Get(i) = node
+                return i
+            end
+            i = i + 1
+        end
+        return -1
+    end
+
+    /*
+        Returns the node that holds this one, or undefined for a document or
+        a node not yet added to anything.
+
+        Attribute: Returns The parent node.
+    */
+    action GetParentNode returns DocumentNode
+        return parentNode
+    end
+
+    /*
+        Sets the node that holds this one. Add, Remove and RemoveAt call this;
+        people building documents don't need to.
+
+        Attribute: Parameter node The parent node, or undefined.
+    */
+    action SetParentNode(DocumentNode node)
+        parentNode = node
+    end
+
+    /*
+        Returns all of the plain text inside this node and its children,
+        with no styles, as a screen reader or search would use it.
+
+        Attribute: Returns The text.
+    */
+    action GetText returns text
+        TextBuilder builder
+        AppendText(builder)
+        return builder:ToText()
+    end
+
+    /*
+        Adds this node's plain text to a TextBuilder. Nodes that hold text
+        of their own add it here.
+
+        Attribute: Parameter builder Where to add the text.
+    */
+    action AppendText(TextBuilder builder)
+        integer i = 0
+        repeat while i < children:GetSize()
+            DocumentNode child = children:Get(i)
+            child:AppendText(builder)
+            i = i + 1
+        end
+    end
+
+    /*
+        Returns a one-line description of this node alone, such as
+        Heading level=2, used by Document:ToDebugText.
+
+        Attribute: Returns The description.
+    */
+    action GetDebugDescription returns text
+        return GetKindName()
+    end
+
+    /*
+        Returns a copy of this node and everything inside it.
+
+        Every kind of node overrides Copy to make a node of its own kind,
+        even a kind with no settings of its own, such as BlockQuote: its
+        kind is its state, since it decides how listeners, layouts and
+        writers treat it, and a plain DocumentNode copy would lose that.
+        Kinds with settings, such as Heading's level or Image's source and
+        description, copy them too. Each then calls CopyContentsInto for
+        what every node has.
+
+        Attribute: Returns The copy.
+    */
+    action Copy returns DocumentNode
+        DocumentNode copy
+        CopyContentsInto(copy)
+        return copy
+    end
+
+    /*
+        Gives a copy what every node has: this node's bookmarks, its
+        source, and a copy of each child. Copy calls this after making a
+        node of the right kind with the right settings.
+
+        Attribute: Parameter copy The new node, of this node's kind, with no children yet.
+    */
+    action CopyContentsInto(DocumentNode copy)
+        integer mark = 0
+        repeat while mark < bookmarks:GetSize()
+            copy:AddBookmark(bookmarks:Get(mark))
+            mark = mark + 1
+        end
+        copy:CopySourceFrom(me)
+        integer i = 0
+        repeat while i < children:GetSize()
+            DocumentNode child = children:Get(i)
+            copy:Add(child:Copy())
+            i = i + 1
+        end
+    end
+
+    /*
+        Makes text safe to show inside quotation marks in a description:
+        line breaks, tabs, backslashes and quotation marks are written as
+        escapes.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The escaped text.
+    */
+    action EscapeText(text value) returns text
+        text quote = ""
+        quote = quote:GetDoubleQuote()
+        RichTextConstants constants
+        text backslash = quote:GetUnicodeValue(constants:CODE_BACKSLASH)
+        text result = value:Replace(backslash, backslash + backslash)
+        result = result:Replace(quote, backslash + quote)
+        result = result:Replace(value:GetLineFeed(), backslash + "n")
+        result = result:Replace(value:GetCarriageReturn(), backslash + "r")
+        result = result:Replace(value:GetTab(), backslash + "t")
+        return quote + result + quote
+    end
+end

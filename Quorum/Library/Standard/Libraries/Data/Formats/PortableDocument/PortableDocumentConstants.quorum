@@ -1,0 +1,1407 @@
+package Libraries.Data.Formats.PortableDocument
+
+/*
+    PortableDocumentConstants names the words of the PDF format that more
+    than one class in this package reads or writes, so the reader, the
+    parser and the writers spell each word in one place. It holds the
+    words of the file structure (KEYWORD_), every content stream operator
+    the package reads or writes (OPERATOR_), the words of the CMap files
+    that map glyphs to Unicode (CMAP_), dictionary keys (KEY_) and name
+    values (NAME_). Keys and names are written without their leading
+    slash, as PortableDocumentValue stores them; add the slash when
+    writing PDF text. A word with two meanings, such as K, the CMYK
+    stroke color operator and the key for a structure element's kids,
+    has one constant for each meaning.
+
+    The spec sections cited are those of ISO 32000-1 (PDF 1.7) unless
+    another spec is named.
+
+    The " operator (move to the next line, set the word and character
+    spacing, and show text, ISO 32000-1, 9.4.3) has no constant here,
+    since a Quorum text literal can't hold a double quote. Make it with
+    GetDoubleQuote(), as PortableDocumentContentReader does:
+    operator = operator:GetDoubleQuote().
+
+    Quorum constants belong to their class, so classes reach these
+    through an instance.
+
+    Attribute: Example
+    use Libraries.Data.Formats.PortableDocument.PortableDocumentConstants
+
+    PortableDocumentConstants pdf
+    output pdf:KEY_TYPE
+    output "/" + pdf:KEY_TYPE + " /" + pdf:NAME_CATALOG
+*/
+class PortableDocumentConstants
+    /* ----- File structure keywords (ISO 32000-1, 7.3 and 7.5) ----- */
+
+    /*
+        Starts the first line of every PDF file; the version number, such
+        as 1.7 or 2.0, follows it (ISO 32000-1, 7.5.2).
+    */
+    public constant text KEYWORD_HEADER = "%PDF-"
+
+    /*
+        Ends a PDF file, and each incremental update appended to it, on
+        the last line after startxref and its offset (ISO 32000-1, 7.5.5).
+    */
+    public constant text KEYWORD_END_OF_FILE = "%%EOF"
+
+    /*
+        Follows an indirect object's object and generation numbers and
+        starts its body, as in 12 0 obj (ISO 32000-1, 7.3.10).
+    */
+    public constant text KEYWORD_OBJECT = "obj"
+
+    /*
+        Ends an indirect object's body, the matching end of obj
+        (ISO 32000-1, 7.3.10).
+    */
+    public constant text KEYWORD_END_OBJECT = "endobj"
+
+    /*
+        Follows a stream's dictionary and an end of line; the stream's
+        bytes start after it (ISO 32000-1, 7.3.8).
+    */
+    public constant text KEYWORD_STREAM = "stream"
+
+    /*
+        Ends a stream's bytes, the matching end of stream
+        (ISO 32000-1, 7.3.8).
+    */
+    public constant text KEYWORD_END_STREAM = "endstream"
+
+    /*
+        Starts a cross-reference table, the rows that give each object's
+        byte offset in the file (ISO 32000-1, 7.5.4).
+    */
+    public constant text KEYWORD_CROSS_REFERENCE = "xref"
+
+    /*
+        Starts the trailer dictionary after a cross-reference table, which
+        gives the catalog, the object count and the previous section
+        (ISO 32000-1, 7.5.5).
+    */
+    public constant text KEYWORD_TRAILER = "trailer"
+
+    /*
+        Comes near the end of the file, followed by the byte offset of the
+        last cross-reference section, where reading starts
+        (ISO 32000-1, 7.5.5).
+    */
+    public constant text KEYWORD_START_CROSS_REFERENCE = "startxref"
+
+    /*
+        Ends an indirect reference to an object, as in 12 0 R: object 12,
+        generation 0 (ISO 32000-1, 7.3.10).
+    */
+    public constant text KEYWORD_INDIRECT_REFERENCE = "R"
+
+    /*
+        The null object, a value that stands for no value
+        (ISO 32000-1, 7.3.9).
+    */
+    public constant text KEYWORD_NULL = "null"
+
+    /*
+        The boolean value true (ISO 32000-1, 7.3.2).
+    */
+    public constant text KEYWORD_TRUE = "true"
+
+    /*
+        The boolean value false (ISO 32000-1, 7.3.2).
+    */
+    public constant text KEYWORD_FALSE = "false"
+
+    /*
+        Ends a cross-reference table row for a free entry, an object
+        number not in use, such as object 0 (ISO 32000-1, 7.5.4).
+    */
+    public constant text KEYWORD_FREE_ENTRY = "f"
+
+    /*
+        Ends a cross-reference table row for an object in use, whose row
+        gives its byte offset (ISO 32000-1, 7.5.4).
+    */
+    public constant text KEYWORD_IN_USE_ENTRY = "n"
+
+    /* ----- Operators: marked content (ISO 32000-1, 14.6) ----- */
+
+    /*
+        Begins a marked-content sequence with a tag and a property list,
+        such as a dictionary with an MCID that ties the content to a
+        structure element (ISO 32000-1, 14.6).
+    */
+    public constant text OPERATOR_BEGIN_MARKED_CONTENT_PROPERTIES = "BDC"
+
+    /*
+        Begins a marked-content sequence with a tag only, such as
+        Artifact for content that is not part of the document's meaning
+        (ISO 32000-1, 14.6).
+    */
+    public constant text OPERATOR_BEGIN_MARKED_CONTENT = "BMC"
+
+    /*
+        Ends a marked-content sequence begun by BDC or BMC (ISO 32000-1,
+        14.6).
+    */
+    public constant text OPERATOR_END_MARKED_CONTENT = "EMC"
+
+    /* ----- Operators: graphics state (ISO 32000-1, 8.4.4) ----- */
+
+    /*
+        Saves a copy of the graphics state on the stack, to be put back
+        by Q (ISO 32000-1, 8.4.4).
+    */
+    public constant text OPERATOR_SAVE_STATE = "q"
+
+    /*
+        Puts back the graphics state most recently saved by q
+        (ISO 32000-1, 8.4.4).
+    */
+    public constant text OPERATOR_RESTORE_STATE = "Q"
+
+    /*
+        Multiplies the current transformation matrix by the 6 numbers
+        before it, to move, scale or rotate what follows
+        (ISO 32000-1, 8.4.4).
+    */
+    public constant text OPERATOR_CONCATENATE_MATRIX = "cm"
+
+    /*
+        Sets the line width used when stroking paths (ISO 32000-1,
+        8.4.4).
+    */
+    public constant text OPERATOR_LINE_WIDTH = "w"
+
+    /*
+        Sets how stroked lines join at corners, from one of the LINE_JOIN
+        values (ISO 32000-1, 8.4.3.4).
+    */
+    public constant text OPERATOR_LINE_JOIN = "j"
+
+    /*
+        The line join styles OPERATOR_LINE_JOIN takes (ISO 32000-1,
+        8.4.3.4, Table 55): mitered corners, the default; round corners,
+        which keep a stroke an even width all the way around a corner; and
+        beveled corners, cut off square.
+    */
+    public constant integer LINE_JOIN_MITER = 0
+    public constant integer LINE_JOIN_ROUND = 1
+    public constant integer LINE_JOIN_BEVEL = 2
+
+    /*
+        A stroke is centered on the path it follows, so half its width
+        falls on each side. A stroke that reaches a distance past a path,
+        such as an outline around letters, is this many times that
+        distance wide.
+    */
+    public constant number STROKE_WIDTH_PER_REACH = 2
+
+    /*
+        Sets the dash pattern for stroking: an array of dash and gap
+        lengths and a phase; an empty array means solid lines
+        (ISO 32000-1, 8.4.4).
+    */
+    public constant text OPERATOR_DASH_PATTERN = "d"
+
+    /* ----- Operators: text objects and state (ISO 32000-1, 9.3, 9.4) ----- */
+
+    /*
+        Begins a text object and resets the text matrix; text showing
+        operators may be used only inside one (ISO 32000-1, 9.4.1).
+    */
+    public constant text OPERATOR_BEGIN_TEXT = "BT"
+
+    /*
+        Ends a text object begun by BT (ISO 32000-1, 9.4.1).
+    */
+    public constant text OPERATOR_END_TEXT = "ET"
+
+    /*
+        Sets the text font, by its name in the page's font resources, and
+        the font size (ISO 32000-1, 9.3.1).
+    */
+    public constant text OPERATOR_TEXT_FONT = "Tf"
+
+    /*
+        Sets the text rendering mode, one of the TEXT_RENDER values, such
+        as TEXT_RENDER_FILL or TEXT_RENDER_INVISIBLE (ISO 32000-1, 9.3.6).
+    */
+    public constant text OPERATOR_TEXT_RENDERING_MODE = "Tr"
+
+    /*
+        The text rendering modes OPERATOR_TEXT_RENDERING_MODE takes
+        (ISO 32000-1, 9.3.6, Table 106): fill the glyphs, the default;
+        stroke their outlines; fill and stroke them; neither, so the text
+        is kept to be read but not drawn; the first three again, each also
+        adding the glyphs to the clipping path; and only add them to the
+        clipping path.
+    */
+    public constant integer TEXT_RENDER_FILL = 0
+    public constant integer TEXT_RENDER_STROKE = 1
+    public constant integer TEXT_RENDER_FILL_STROKE = 2
+    public constant integer TEXT_RENDER_INVISIBLE = 3
+    public constant integer TEXT_RENDER_FILL_CLIP = 4
+    public constant integer TEXT_RENDER_STROKE_CLIP = 5
+    public constant integer TEXT_RENDER_FILL_STROKE_CLIP = 6
+    public constant integer TEXT_RENDER_CLIP = 7
+
+    /*
+        Sets the horizontal scaling of glyphs, as a percent of their
+        normal width (ISO 32000-1, 9.3.4).
+    */
+    public constant text OPERATOR_HORIZONTAL_SCALING = "Tz"
+
+    /*
+        Sets the character spacing, added after every glyph, in unscaled
+        text space units (ISO 32000-1, 9.3.2).
+    */
+    public constant text OPERATOR_CHARACTER_SPACING = "Tc"
+
+    /*
+        Sets the word spacing, added after every single-byte code 32, in
+        unscaled text space units (ISO 32000-1, 9.3.3).
+    */
+    public constant text OPERATOR_WORD_SPACING = "Tw"
+
+    /*
+        Sets the text rise, how far above the baseline the glyphs are
+        drawn, in unscaled text space units (ISO 32000-1, 9.3.7).
+    */
+    public constant text OPERATOR_TEXT_RISE = "Ts"
+
+    /*
+        Sets the leading, the distance between the baselines of lines of
+        text, which T*, ' and the double quote move down by
+        (ISO 32000-1, 9.3.5).
+    */
+    public constant text OPERATOR_TEXT_LEADING = "TL"
+
+    /* ----- Operators: text positioning (ISO 32000-1, 9.4.2) ----- */
+
+    /*
+        Moves to the start of the next line, offset from the start of the
+        current line by the two numbers before it (ISO 32000-1, 9.4.2).
+    */
+    public constant text OPERATOR_MOVE_TEXT = "Td"
+
+    /*
+        Moves to the next line like Td, and also sets the leading to the
+        negative of the vertical offset (ISO 32000-1, 9.4.2).
+    */
+    public constant text OPERATOR_MOVE_TEXT_SET_LEADING = "TD"
+
+    /*
+        Sets the text matrix and the text line matrix to the 6 numbers
+        before it, placing and turning the text that follows
+        (ISO 32000-1, 9.4.2).
+    */
+    public constant text OPERATOR_TEXT_MATRIX = "Tm"
+
+    /*
+        Moves to the start of the next line, using the current leading
+        (ISO 32000-1, 9.4.2).
+    */
+    public constant text OPERATOR_NEXT_LINE = "T*"
+
+    /* ----- Operators: text showing (ISO 32000-1, 9.4.3) ----- */
+
+    /*
+        Shows a text string in the current font (ISO 32000-1, 9.4.3).
+    */
+    public constant text OPERATOR_SHOW_TEXT = "Tj"
+
+    /*
+        Shows an array of text strings, with numbers between them that
+        move the next glyph back or forward (ISO 32000-1, 9.4.3).
+    */
+    public constant text OPERATOR_SHOW_TEXT_ARRAY = "TJ"
+
+    /*
+        Moves to the next line and shows a text string, the same as T*
+        then Tj (ISO 32000-1, 9.4.3). Its partner that also sets the
+        spacing is the double quote; the class comment says how to make it.
+    */
+    public constant text OPERATOR_NEXT_LINE_SHOW = "'"
+
+    /* ----- Operators: path construction (ISO 32000-1, 8.5.2) ----- */
+
+    /*
+        Begins a new subpath at the point given by the two numbers before
+        it (ISO 32000-1, 8.5.2).
+    */
+    public constant text OPERATOR_MOVE_TO = "m"
+
+    /*
+        Adds a straight line from the current point to the point given
+        (ISO 32000-1, 8.5.2).
+    */
+    public constant text OPERATOR_LINE_TO = "l"
+
+    /*
+        Adds a cubic Bezier curve to the path, with two control points
+        and an end point (ISO 32000-1, 8.5.2).
+    */
+    public constant text OPERATOR_CURVE_TO = "c"
+
+    /*
+        Adds a cubic Bezier curve whose first control point is the
+        current point, so only the second control point and the end are
+        given (ISO 32000-1, 8.5.2).
+    */
+    public constant text OPERATOR_CURVE_TO_FIRST_CURRENT = "v"
+
+    /*
+        Adds a cubic Bezier curve whose second control point is its end
+        point, so only the first control point and the end are given
+        (ISO 32000-1, 8.5.2).
+    */
+    public constant text OPERATOR_CURVE_TO_LAST_END = "y"
+
+    /*
+        Closes the current subpath with a straight line back to its start
+        (ISO 32000-1, 8.5.2).
+    */
+    public constant text OPERATOR_CLOSE_PATH = "h"
+
+    /*
+        Adds a rectangle to the path from its lower left corner, width and
+        height (ISO 32000-1, 8.5.2).
+    */
+    public constant text OPERATOR_RECTANGLE = "re"
+
+    /* ----- Operators: path painting (ISO 32000-1, 8.5.3) ----- */
+
+    /*
+        Strokes the path, drawing its lines in the stroke color
+        (ISO 32000-1, 8.5.3).
+    */
+    public constant text OPERATOR_STROKE = "S"
+
+    /*
+        Closes the path and strokes it, the same as h then S
+        (ISO 32000-1, 8.5.3).
+    */
+    public constant text OPERATOR_CLOSE_STROKE = "s"
+
+    /*
+        Fills the path in the fill color, using the nonzero winding
+        number rule to decide what is inside (ISO 32000-1, 8.5.3).
+    */
+    public constant text OPERATOR_FILL = "f"
+
+    /*
+        The same as f; PDF keeps it so old files still read
+        (ISO 32000-1, 8.5.3).
+    */
+    public constant text OPERATOR_FILL_OLD = "F"
+
+    /*
+        Fills the path using the even-odd rule to decide what is inside
+        (ISO 32000-1, 8.5.3).
+    */
+    public constant text OPERATOR_FILL_EVEN_ODD = "f*"
+
+    /*
+        Fills the path with the nonzero winding number rule, then strokes
+        it (ISO 32000-1, 8.5.3).
+    */
+    public constant text OPERATOR_FILL_STROKE = "B"
+
+    /*
+        Fills the path with the even-odd rule, then strokes it
+        (ISO 32000-1, 8.5.3).
+    */
+    public constant text OPERATOR_FILL_STROKE_EVEN_ODD = "B*"
+
+    /*
+        Closes the path, fills it with the nonzero winding number rule
+        and strokes it (ISO 32000-1, 8.5.3).
+    */
+    public constant text OPERATOR_CLOSE_FILL_STROKE = "b"
+
+    /*
+        Closes the path, fills it with the even-odd rule and strokes it
+        (ISO 32000-1, 8.5.3).
+    */
+    public constant text OPERATOR_CLOSE_FILL_STROKE_EVEN_ODD = "b*"
+
+    /*
+        Ends the path without filling or stroking it, mostly after a
+        clipping path is set (ISO 32000-1, 8.5.3).
+    */
+    public constant text OPERATOR_END_PATH = "n"
+
+    /* ----- Operators: color (ISO 32000-1, 8.6.8) ----- */
+
+    /*
+        Sets the fill color in DeviceRGB from red, green and blue, each 0
+        to 1 (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_FILL_COLOR_RGB = "rg"
+
+    /*
+        Sets the stroke color in DeviceRGB from red, green and blue, each
+        0 to 1 (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_STROKE_COLOR_RGB = "RG"
+
+    /*
+        Sets the fill color in DeviceGray from one gray level, 0 black to
+        1 white (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_FILL_COLOR_GRAY = "g"
+
+    /*
+        Sets the stroke color in DeviceGray from one gray level, 0 black
+        to 1 white (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_STROKE_COLOR_GRAY = "G"
+
+    /*
+        Sets the fill color in DeviceCMYK from cyan, magenta, yellow and
+        black, each 0 to 1 (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_FILL_COLOR_CMYK = "k"
+
+    /*
+        Sets the stroke color in DeviceCMYK from cyan, magenta, yellow
+        and black, each 0 to 1 (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_STROKE_COLOR_CMYK = "K"
+
+    /*
+        Sets the fill color space, such as /Pattern, from its name or
+        array (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_FILL_COLOR_SPACE = "cs"
+
+    /*
+        Sets the stroke color space, such as /Pattern, from its name or
+        array (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_STROKE_COLOR_SPACE = "CS"
+
+    /*
+        Sets the fill color in the current fill color space, from as many
+        numbers as the space has components (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_FILL_COLOR = "sc"
+
+    /*
+        Sets the stroke color in the current stroke color space, from as
+        many numbers as the space has components (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_STROKE_COLOR = "SC"
+
+    /*
+        Sets the fill color like sc, but also allows Pattern, Separation,
+        DeviceN and ICCBased color spaces (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_FILL_COLOR_EXTENDED = "scn"
+
+    /*
+        Sets the stroke color like SC, but also allows Pattern,
+        Separation, DeviceN and ICCBased color spaces
+        (ISO 32000-1, 8.6.8).
+    */
+    public constant text OPERATOR_STROKE_COLOR_EXTENDED = "SCN"
+
+    /* ----- Operators: XObjects, images (ISO 32000-1, 8.8, 8.9.7) ----- */
+
+    /*
+        Draws an external object, such as an image, named in the page's
+        XObject resources (ISO 32000-1, 8.8).
+    */
+    public constant text OPERATOR_DRAW_OBJECT = "Do"
+
+    /*
+        Begins an inline image, whose dictionary entries follow it in the
+        content stream (ISO 32000-1, 8.9.7).
+    */
+    public constant text OPERATOR_BEGIN_INLINE_IMAGE = "BI"
+
+    /*
+        Ends an inline image's dictionary entries; one whitespace byte
+        and the image's bytes follow it (ISO 32000-1, 8.9.7).
+    */
+    public constant text OPERATOR_INLINE_IMAGE_DATA = "ID"
+
+    /*
+        Ends an inline image's bytes (ISO 32000-1, 8.9.7).
+    */
+    public constant text OPERATOR_END_INLINE_IMAGE = "EI"
+
+    /* ----- CMap keywords (ISO 32000-1, 9.7.5 and 9.10.3) ----- */
+
+    /*
+        Begins the body of a CMap file, after its setup (Adobe Technical
+        Note 5014, Adobe CMap and CIDFont Files Specification).
+    */
+    public constant text CMAP_BEGIN_CMAP = "begincmap"
+
+    /*
+        Ends the body of a CMap file begun by begincmap (Adobe Technical
+        Note 5014, Adobe CMap and CIDFont Files Specification).
+    */
+    public constant text CMAP_END_CMAP = "endcmap"
+
+    /*
+        Begins a list of code space ranges, the byte lengths and values a
+        character code may have; a count comes before it
+        (ISO 32000-1, 9.7.5).
+    */
+    public constant text CMAP_BEGIN_CODE_SPACE_RANGE = "begincodespacerange"
+
+    /*
+        Ends a list of code space ranges begun by begincodespacerange
+        (ISO 32000-1, 9.7.5).
+    */
+    public constant text CMAP_END_CODE_SPACE_RANGE = "endcodespacerange"
+
+    /*
+        Begins a list of single mappings, each one character code and the
+        Unicode text it stands for; a count comes before it
+        (ISO 32000-1, 9.10.3).
+    */
+    public constant text CMAP_BEGIN_BASE_FONT_CHARACTER = "beginbfchar"
+
+    /*
+        Ends a list of single mappings begun by beginbfchar
+        (ISO 32000-1, 9.10.3).
+    */
+    public constant text CMAP_END_BASE_FONT_CHARACTER = "endbfchar"
+
+    /*
+        Ends a list of range mappings, each a range of character codes
+        and the Unicode text of its first code or an array of texts
+        (ISO 32000-1, 9.10.3).
+    */
+    public constant text CMAP_END_BASE_FONT_RANGE = "endbfrange"
+
+    /*
+        The key for a CMap's name, such as Adobe-Identity-UCS
+        (ISO 32000-1, 9.7.5).
+    */
+    public constant text CMAP_CMAP_NAME = "CMapName"
+
+    /*
+        The key for a CMap's type; 2 marks a CMap that maps codes to
+        Unicode (Adobe Technical Note 5411, ToUnicode Mapping File
+        Tutorial).
+    */
+    public constant text CMAP_CMAP_TYPE = "CMapType"
+
+    /*
+        The key for the dictionary that names a character collection by
+        registry, ordering and supplement; CIDFont dictionaries use it too
+        (ISO 32000-1, 9.7.3).
+    */
+    public constant text CMAP_CID_SYSTEM_INFO = "CIDSystemInfo"
+
+    /*
+        The key in a CIDSystemInfo dictionary for the issuer of the
+        character collection, such as Adobe (ISO 32000-1, 9.7.3).
+    */
+    public constant text CMAP_REGISTRY = "Registry"
+
+    /*
+        The key in a CIDSystemInfo dictionary for the character
+        collection's name within its registry, such as UCS or Identity
+        (ISO 32000-1, 9.7.3).
+    */
+    public constant text CMAP_ORDERING = "Ordering"
+
+    /*
+        The key in a CIDSystemInfo dictionary for the supplement number
+        of the character collection (ISO 32000-1, 9.7.3).
+    */
+    public constant text CMAP_SUPPLEMENT = "Supplement"
+
+    /* ----- CMap setup words (Adobe TN 5014; PostScript Reference) ----- */
+
+    /*
+        The procedure set a CMap file loads first, which defines the CMap
+        operators (Adobe Technical Note 5014, Adobe CMap and CIDFont
+        Files Specification).
+    */
+    public constant text CMAP_CID_INIT = "CIDInit"
+
+    /*
+        The resource category of CIDInit: a procedure set (PostScript
+        Language Reference).
+    */
+    public constant text CMAP_PROCEDURE_SET = "ProcSet"
+
+    /*
+        The resource category a CMap file defines itself in (Adobe
+        Technical Note 5014, Adobe CMap and CIDFont Files Specification).
+    */
+    public constant text CMAP_RESOURCE_CATEGORY = "CMap"
+
+    /*
+        Finds a named resource, such as the CIDInit procedure set
+        (PostScript Language Reference).
+    */
+    public constant text CMAP_FIND_RESOURCE = "findresource"
+
+    /*
+        Defines a named resource, used at the end of a CMap file to
+        register the CMap (PostScript Language Reference).
+    */
+    public constant text CMAP_DEFINE_RESOURCE = "defineresource"
+
+    /*
+        Makes a new dictionary with room for the count before it
+        (PostScript Language Reference).
+    */
+    public constant text CMAP_DICTIONARY = "dict"
+
+    /*
+        Pushes a dictionary on the dictionary stack, so the definitions
+        that follow go into it (PostScript Language Reference).
+    */
+    public constant text CMAP_BEGIN = "begin"
+
+    /*
+        Pops the dictionary pushed by the matching begin (PostScript
+        Language Reference).
+    */
+    public constant text CMAP_END = "end"
+
+    /*
+        Defines a key and value in the current dictionary, as in
+        /CMapType 2 def (PostScript Language Reference).
+    */
+    public constant text CMAP_DEFINE = "def"
+
+    /*
+        Pushes the current dictionary, the CMap being defined
+        (PostScript Language Reference).
+    */
+    public constant text CMAP_CURRENT_DICTIONARY = "currentdict"
+
+    /*
+        Discards the top value of the operand stack (PostScript Language
+        Reference).
+    */
+    public constant text CMAP_POP = "pop"
+
+    /* ----- Keys: objects, streams, filters (ISO 32000-1, 7.3, 7.4) ----- */
+
+    /*
+        The key for the kind of PDF object a dictionary describes, such
+        as Catalog, Page or XRef (ISO 32000-1, 7.3.7).
+    */
+    public constant text KEY_TYPE = "Type"
+
+    /*
+        The key for the kind within a Type, such as Image for an XObject
+        or Type0 for a font (ISO 32000-1, 7.3.7).
+    */
+    public constant text KEY_SUBTYPE = "Subtype"
+
+    /*
+        The marked-content tag of an artifact: content that is not part of
+        the document's text, such as a page number (ISO 32000-1, 14.8.2.2).
+        PDF 2.0 also has a structure element of this type, whose content is
+        an artifact too (ISO 32000-2, 14.8.2.2).
+    */
+    public constant text NAME_ARTIFACT = "Artifact"
+
+    /*
+        The /Type of an artifact that is a page number, header or footer
+        (ISO 32000-1, 14.8.2.2.2).
+    */
+    public constant text NAME_PAGINATION = "Pagination"
+
+    /*
+        The key for the number of bytes of a stream's data, between
+        stream and endstream (ISO 32000-1, 7.3.8.2).
+    */
+    public constant text KEY_LENGTH = "Length"
+
+    /*
+        The key for the filter, or array of filters, that decodes a
+        stream's data, such as FlateDecode (ISO 32000-1, 7.3.8.2 and
+        7.4).
+    */
+    public constant text KEY_FILTER = "Filter"
+
+    /*
+        The stream key holding the parameters for the stream's filters,
+        such as the predictor for FlateDecode or the crypt filter's name
+        for Crypt (ISO 32000-1, 7.3.8.2, Table 5). The name is the PDF
+        spelling, short for decode parameters.
+    */
+    public constant text KEY_DECODE_PARAMETERS = "DecodeParms"
+
+    /* ----- Keys: trailer, cross-reference streams (ISO 32000-1, 7.5) ----- */
+
+    /*
+        The key for one more than the highest object number in the file
+        (ISO 32000-1, 7.5.5 and 7.5.8.2).
+    */
+    public constant text KEY_SIZE = "Size"
+
+    /*
+        The key for the reference to the document catalog
+        (ISO 32000-1, 7.5.5).
+    */
+    public constant text KEY_ROOT = "Root"
+
+    /*
+        The key for the reference to the document information
+        dictionary in the trailer (ISO 32000-1, 7.5.5); an output intent
+        uses the same key for text naming its output condition
+        (ISO 32000-1, 14.11.5).
+    */
+    public constant text KEY_INFORMATION = "Info"
+
+    /*
+        The key for an identifier: the file identifier array in the
+        trailer (ISO 32000-1, 7.5.5 and 14.4), or a structure element's
+        unique identifier (ISO 32000-1, 14.7.2).
+    */
+    public constant text KEY_IDENTIFIER = "ID"
+
+    /*
+        The key for the byte offset of the previous cross-reference
+        section, linking incremental updates (ISO 32000-1, 7.5.5 and
+        7.5.6).
+    */
+    public constant text KEY_PREVIOUS = "Prev"
+
+    /*
+        The key in a hybrid file's trailer for the byte offset of a
+        cross-reference stream that older readers skip
+        (ISO 32000-1, 7.5.8.4).
+    */
+    public constant text KEY_CROSS_REFERENCE_STREAM = "XRefStm"
+
+    /*
+        The trailer key whose presence means the file is encrypted; its
+        value is the encryption dictionary (ISO 32000-1, 7.5.5, Table 15,
+        and 7.6.1).
+    */
+    public constant text KEY_ENCRYPT = "Encrypt"
+
+    /*
+        The key in a cross-reference stream for pairs of the first object
+        number and the count of each subsection (ISO 32000-1, 7.5.8.2).
+    */
+    public constant text KEY_INDEX = "Index"
+
+    /*
+        The key in a cross-reference stream for the byte widths of the
+        fields of each entry (ISO 32000-1, 7.5.8.2).
+    */
+    public constant text KEY_FIELD_WIDTHS = "W"
+
+    /* ----- Keys: catalog, pages, resources (ISO 32000-1, 7.7, 7.8) ----- */
+
+    /*
+        The key in the catalog for the root of the page tree
+        (ISO 32000-1, 7.7.2).
+    */
+    public constant text KEY_PAGES = "Pages"
+
+    /*
+        The key for the children of a tree node: the page tree
+        (ISO 32000-1, 7.7.3.2) or a number tree (ISO 32000-1, 7.9.7).
+    */
+    public constant text KEY_TREE_NODE_KIDS = "Kids"
+
+    /*
+        The key in a page tree node or page for its parent node
+        (ISO 32000-1, 7.7.3).
+    */
+    public constant text KEY_PAGE_TREE_PARENT = "Parent"
+
+    /*
+        The key for a page's resources: the fonts, images and properties
+        its content uses; pages inherit it from their parents
+        (ISO 32000-1, 7.7.3.3 and 7.8.3).
+    */
+    public constant text KEY_RESOURCES = "Resources"
+
+    /*
+        The key for a page's content stream, or array of streams
+        (ISO 32000-1, 7.7.3.3); an annotation uses the same key for its
+        text (ISO 32000-1, 12.5.2).
+    */
+    public constant text KEY_CONTENTS = "Contents"
+
+    /*
+        The key in a resource dictionary for the fonts, by the names
+        content streams use with Tf (ISO 32000-1, 7.8.3).
+    */
+    public constant text KEY_FONT = "Font"
+
+    /*
+        The key in a resource dictionary for the external objects, such
+        as images, by the names content streams use with Do
+        (ISO 32000-1, 7.8.3).
+    */
+    public constant text KEY_EXTERNAL_OBJECTS = "XObject"
+
+    /*
+        The key in a resource dictionary for the patterns, by the names
+        content streams use with scn (ISO 32000-1, 7.8.3). It is also the
+        Type of a pattern and the name of the Pattern color space
+        (ISO 32000-1, 8.7.3.1 and 8.6.6.2).
+    */
+    public constant text KEY_PATTERN = "Pattern"
+
+    /*
+        The key for a form XObject's matrix, which maps form space to
+        user space when the form is drawn (ISO 32000-1, 8.10.2, Table 95).
+        A Type3 font's glyph space matrix is KEY_FONT_MATRIX.
+    */
+    public constant text KEY_MATRIX = "Matrix"
+
+    /*
+        The key for the entries of a number tree node: pairs of a number
+        and a value (ISO 32000-1, 7.9.7).
+    */
+    public constant text KEY_NUMBERS = "Nums"
+
+    /* ----- Keys: images and color (ISO 32000-1, 8.6, 8.9) ----- */
+
+    /*
+        The key for an image's width in samples (ISO 32000-1, 8.9.5).
+    */
+    public constant text KEY_WIDTH = "Width"
+
+    /*
+        The key for an image's height in samples (ISO 32000-1, 8.9.5).
+    */
+    public constant text KEY_HEIGHT = "Height"
+
+    /*
+        The key for the color space of an image's samples, such as
+        DeviceRGB (ISO 32000-1, 8.9.5).
+    */
+    public constant text KEY_COLOR_SPACE = "ColorSpace"
+
+    /*
+        The key for the bits in each color component of a sample, in an
+        image (ISO 32000-1, 8.9.5) or a filter's parameters
+        (ISO 32000-1, 7.4.4).
+    */
+    public constant text KEY_BITS_PER_COMPONENT = "BitsPerComponent"
+
+    /*
+        The key for an image's decode array, which maps sample values to
+        color component ranges (ISO 32000-1, 8.9.5).
+    */
+    public constant text KEY_DECODE = "Decode"
+
+    /*
+        The key for an image's soft mask, a grayscale image giving each
+        sample's opacity (ISO 32000-1, 8.9.5 and 11.6.5).
+    */
+    public constant text KEY_SOFT_MASK = "SMask"
+
+    /*
+        The key in an ICC profile stream for the number of color
+        components, 1, 3 or 4 (ISO 32000-1, 8.6.5.5).
+    */
+    public constant text KEY_COLOR_COMPONENTS = "N"
+
+    /* ----- Keys: fonts (ISO 32000-1, 9.6, 9.7, 9.10) ----- */
+
+    /*
+        The key for a font's PostScript name, which may carry a subset
+        tag such as ABCDEF+ (ISO 32000-1, 9.6.2 and 9.7.6).
+    */
+    public constant text KEY_BASE_FONT = "BaseFont"
+
+    /*
+        The key for a font's ToUnicode CMap stream, which maps its
+        character codes to Unicode text (ISO 32000-1, 9.10.3).
+    */
+    public constant text KEY_TO_UNICODE = "ToUnicode"
+
+    /*
+        The key for a simple font's glyph widths, one for each code from
+        /FirstChar, in thousandths of a text space unit (ISO 32000-1,
+        9.6.2, Table 111).
+    */
+    public constant text KEY_WIDTHS = "Widths"
+
+    /*
+        The key for the first code a simple font's /Widths gives
+        (ISO 32000-1, 9.6.2, Table 111).
+    */
+    public constant text KEY_FIRST_CHARACTER = "FirstChar"
+
+    /*
+        The key for a CIDFont's glyph widths, by CID (ISO 32000-1, 9.7.4.3).
+        It is spelled like KEY_FIELD_WIDTHS, a cross-reference stream's
+        field sizes, but means something else.
+    */
+    public constant text KEY_CHARACTER_WIDTHS = "W"
+
+    /*
+        The key for the width of a CIDFont's glyphs that /W leaves out,
+        1000 if it is missing (ISO 32000-1, 9.7.4.3, Table 117).
+    */
+    public constant text KEY_DEFAULT_WIDTH = "DW"
+
+    /*
+        The key for a composite (Type0) font's one descendant CIDFont, in
+        an array (ISO 32000-1, 9.7.6, Table 121).
+    */
+    public constant text KEY_DESCENDANT_FONTS = "DescendantFonts"
+
+    /*
+        The key for a font's encoding: for a simple font, a standard
+        encoding's name or an encoding dictionary; for a composite font, a
+        CMap (ISO 32000-1, 9.6.6 and 9.7.6).
+    */
+    public constant text KEY_ENCODING = "Encoding"
+
+    /*
+        The key in an encoding dictionary for the standard encoding its
+        /Differences change (ISO 32000-1, 9.6.6.1, Table 114).
+    */
+    public constant text KEY_BASE_ENCODING = "BaseEncoding"
+
+    /*
+        The key in an encoding dictionary for the codes it gives other
+        glyph names: a code, then the names of it and the codes after it
+        (ISO 32000-1, 9.6.6.1, Table 114).
+    */
+    public constant text KEY_DIFFERENCES = "Differences"
+
+    /*
+        The key for a font's font descriptor, which describes its metrics
+        (ISO 32000-1, 9.8).
+    */
+    public constant text KEY_FONT_DESCRIPTOR = "FontDescriptor"
+
+    /*
+        The key in a font descriptor for the width of glyphs a simple
+        font's /Widths leaves out, 0 if it is missing (ISO 32000-1, 9.8.1,
+        Table 122).
+    */
+    public constant text KEY_MISSING_WIDTH = "MissingWidth"
+
+    /*
+        The key for a Type3 font's matrix from glyph space to text space
+        (ISO 32000-1, 9.6.5, Table 112).
+    */
+    public constant text KEY_FONT_MATRIX = "FontMatrix"
+
+    /* ----- Keys: logical structure (ISO 32000-1, 14.7, 14.8, 14.9) ----- */
+
+    /*
+        The key in the catalog for the root of the structure tree, which
+        holds the document's tags (ISO 32000-1, 14.7.2).
+    */
+    public constant text KEY_STRUCTURE_TREE_ROOT = "StructTreeRoot"
+
+    /*
+        The key in the structure tree root for the number tree that maps
+        pages and annotations back to their structure elements
+        (ISO 32000-1, 14.7.4).
+    */
+    public constant text KEY_PARENT_TREE = "ParentTree"
+
+    /*
+        The key for the kids of the structure tree root or a structure
+        element: elements, marked-content identifiers, MCR and OBJR
+        dictionaries (ISO 32000-1, 14.7.2).
+    */
+    public constant text KEY_KIDS = "K"
+
+    /*
+        The key for a structure element's type, such as P, Figure or L,
+        or a role mapped to one (ISO 32000-1, 14.7.2).
+    */
+    public constant text KEY_STRUCTURE_TYPE = "S"
+
+    /*
+        The key for a structure element's parent: the element that holds
+        it, or the structure tree root (ISO 32000-1, 14.7.2). The same
+        letter is also the paragraph structure type, a different meaning.
+    */
+    public constant text KEY_PARENT = "P"
+
+    /*
+        The key for the page that a structure element or a content item
+        is on (ISO 32000-1, 14.7.2 and 14.7.4).
+    */
+    public constant text KEY_PAGE = "Pg"
+
+    /*
+        The key in an object reference dictionary (OBJR) for the object
+        it points to, such as an annotation (ISO 32000-1, 14.7.4.3).
+    */
+    public constant text KEY_OBJECT = "Obj"
+
+    /*
+        The key for a marked-content identifier, the number that ties a
+        BDC sequence on a page to its structure element
+        (ISO 32000-1, 14.7.4.2).
+    */
+    public constant text KEY_MARKED_CONTENT_IDENTIFIER = "MCID"
+
+    /*
+        The key for an alternate description, the text that stands in
+        for an element such as a figure (ISO 32000-1, 14.9.3).
+    */
+    public constant text KEY_ALTERNATE_DESCRIPTION = "Alt"
+
+    /*
+        The key for actual text, the exact text an element's content
+        stands for, such as the letters in a picture of a word
+        (ISO 32000-1, 14.9.4).
+    */
+    public constant text KEY_ACTUAL_TEXT = "ActualText"
+
+    /*
+        The key for a natural language, such as en-US, of the document
+        or an element (ISO 32000-1, 14.9.2).
+    */
+    public constant text KEY_LANGUAGE = "Lang"
+
+    /*
+        The key for a structure element's title (ISO 32000-1, 14.7.2).
+    */
+    public constant text KEY_TITLE = "T"
+
+    /*
+        The key for a structure element's attributes: one attribute
+        dictionary, or an array of them (ISO 32000-1, 14.7.5).
+    */
+    public constant text KEY_ATTRIBUTES = "A"
+
+    /*
+        The key in an attribute dictionary for its owner, such as Layout
+        or List, which says which attributes it may hold
+        (ISO 32000-1, 14.7.5).
+    */
+    public constant text KEY_ATTRIBUTE_OWNER = "O"
+
+    /*
+        The key for a bounding box: in a Layout attribute, the rectangle
+        an element covers on its page (ISO 32000-1, 14.8.5.4).
+    */
+    public constant text KEY_BOUNDING_BOX = "BBox"
+
+    /*
+        The key in a List attribute for how list items are numbered, such
+        as Disc or Decimal (ISO 32000-1, 14.8.5.5).
+    */
+    public constant text KEY_LIST_NUMBERING = "ListNumbering"
+
+    /* ----- Name values (ISO 32000-1, 7, 8, 9, 14) ----- */
+
+    /*
+        The Type of the document catalog, the root of the file's objects
+        (ISO 32000-1, 7.7.2).
+    */
+    public constant text NAME_CATALOG = "Catalog"
+
+    /*
+        The Type of a cross-reference stream (ISO 32000-1, 7.5.8.2).
+    */
+    public constant text NAME_CROSS_REFERENCE = "XRef"
+
+    /*
+        The ASCIIHexDecode filter: data written as pairs of hexadecimal
+        digits (ISO 32000-1, 7.4.2).
+    */
+    public constant text NAME_ASCII_HEX_DECODE = "ASCIIHexDecode"
+
+    /*
+        The Crypt filter: a stream's data is decrypted with the crypt filter
+        its /DecodeParms /Name gives, instead of the file's default
+        (ISO 32000-1, 7.4.10 and 7.6.5). It must be the first filter.
+    */
+    public constant text NAME_CRYPT = "Crypt"
+
+    /*
+        The DCTDecode filter: data compressed as a JPEG picture
+        (ISO 32000-1, 7.4.8).
+    */
+    public constant text NAME_DCT_DECODE = "DCTDecode"
+
+    /*
+        The FlateDecode filter: data compressed with deflate in the zlib
+        format of RFC 1950 (ISO 32000-1, 7.4.4).
+    */
+    public constant text NAME_FLATE_DECODE = "FlateDecode"
+
+    /*
+        The Subtype of an image XObject (ISO 32000-1, 8.9.5).
+    */
+    public constant text NAME_IMAGE = "Image"
+
+    /*
+        The color space of one gray component, 0 black to 1 white
+        (ISO 32000-1, 8.6.4.2).
+    */
+    public constant text NAME_DEVICE_GRAY = "DeviceGray"
+
+    /*
+        The color space of red, green and blue components
+        (ISO 32000-1, 8.6.4.3).
+    */
+    public constant text NAME_DEVICE_RGB = "DeviceRGB"
+
+    /*
+        The color space of cyan, magenta, yellow and black components
+        (ISO 32000-1, 8.6.4.4).
+    */
+    public constant text NAME_DEVICE_CMYK = "DeviceCMYK"
+
+    /*
+        The Subtype of a composite font, whose glyphs come from one
+        descendant CIDFont (ISO 32000-1, 9.7.6).
+    */
+    public constant text NAME_TYPE_0_FONT = "Type0"
+
+    /*
+        The Subtype of a font whose glyphs are content streams, measured
+        through its own /FontMatrix (ISO 32000-1, 9.6.5).
+    */
+    public constant text NAME_TYPE_3_FONT = "Type3"
+
+    /*
+        The standard encoding of the Adobe standard Latin fonts' built-in
+        encoding (ISO 32000-1, Annex D, D.2).
+    */
+    public constant text NAME_STANDARD_ENCODING = "StandardEncoding"
+
+    /*
+        The Mac OS standard encoding for Latin text (ISO 32000-1, 9.6.6.1
+        and Annex D, D.2).
+    */
+    public constant text NAME_MAC_ROMAN_ENCODING = "MacRomanEncoding"
+
+    /*
+        The Windows code page 1252 encoding for Latin text (ISO 32000-1,
+        9.6.6.1 and Annex D, D.2).
+    */
+    public constant text NAME_WIN_ANSI_ENCODING = "WinAnsiEncoding"
+
+    /*
+        The Subtype of a form XObject, a content stream drawn with Do
+        (ISO 32000-1, 8.10.2).
+    */
+    public constant text NAME_FORM = "Form"
+
+    /*
+        The Type of the structure tree root (ISO 32000-1, 14.7.2).
+    */
+    public constant text NAME_STRUCTURE_TREE_ROOT = "StructTreeRoot"
+
+    /*
+        The Type of a marked-content reference, a kid that names marked
+        content on a page by its MCID (ISO 32000-1, 14.7.4.2).
+    */
+    public constant text NAME_MARKED_CONTENT_REFERENCE = "MCR"
+
+    /*
+        The Type of an object reference, a kid that names a whole object,
+        such as a link annotation (ISO 32000-1, 14.7.4.3).
+    */
+    public constant text NAME_OBJECT_REFERENCE = "OBJR"
+
+    /*
+        The standard structure type of a figure, a picture or drawing
+        that needs an alternate description (ISO 32000-1, 14.8.4).
+    */
+    public constant text NAME_FIGURE = "Figure"
+
+    /*
+        The standard structure type of a list, whose kids are list items
+        (ISO 32000-1, 14.8.4).
+    */
+    public constant text NAME_LIST = "L"
+
+    /*
+        The standard structure type of the whole document, the root
+        element under the structure tree root (ISO 32000-1, 14.8.4.2).
+    */
+    public constant text NAME_DOCUMENT = "Document"
+
+    /*
+        The standard structure type of a block quote, a quotation of one
+        or more paragraphs (ISO 32000-1, 14.8.4.2).
+    */
+    public constant text NAME_BLOCK_QUOTE = "BlockQuote"
+
+    /*
+        The standard structure type of a label, such as a list item's
+        bullet or number or a footnote's number (ISO 32000-1, 14.8.4.3).
+    */
+    public constant text NAME_LABEL = "Lbl"
+
+    /*
+        The standard structure type of a list item's body, its content
+        after the label (ISO 32000-1, 14.8.4.3).
+    */
+    public constant text NAME_LIST_BODY = "LBody"
+
+    /*
+        The standard structure type of a table, whose kids are rows
+        (ISO 32000-1, 14.8.4.3).
+    */
+    public constant text NAME_TABLE = "Table"
+
+    /*
+        The standard structure type of a table row, whose kids are
+        header and data cells (ISO 32000-1, 14.8.4.3).
+    */
+    public constant text NAME_TABLE_ROW = "TR"
+
+    /*
+        The standard structure type of a link, which holds the link's
+        text and an object reference to its link annotation
+        (ISO 32000-1, 14.8.4.4).
+    */
+    public constant text NAME_LINK = "Link"
+
+    /*
+        The standard structure type of an inline part of text with no other
+        meaning, and the tag of marked content that says, in its ActualText
+        entry, what the text it draws stands for (ISO 32000-1, 14.8.4.4 and
+        14.9.4).
+    */
+    public constant text NAME_SPAN = "Span"
+
+    /*
+        The standard grouping structure types follow (ISO 32000-1,
+        14.8.4.2; Aside is from PDF 2.0, ISO 32000-2, 14.8.4.4). The block
+        and inline types that documents use, such as P, H and LI, are the
+        block roles of RichTextConstants, since the document model can't
+        depend on this package.
+
+        A section: a container for a group of related elements, such as a
+        chapter's parts or one item of a chart's legend.
+    */
+    public constant text NAME_SECTION = "Sect"
+
+    /*
+        A division: a generic block-level grouping, such as the whole of
+        a drawing's structure.
+    */
+    public constant text NAME_DIVISION = "Div"
+
+    /*
+        An article: a self-contained body of text that is one piece of
+        reading, such as a story in a newspaper.
+    */
+    public constant text NAME_ARTICLE = "Art"
+
+    /*
+        A part: a large division of a document, such as one of its
+        chapters.
+    */
+    public constant text NAME_PART = "Part"
+
+    /*
+        An aside: content apart from the main flow, such as a sidebar
+        (a PDF 2.0 type, ISO 32000-2, 14.8.4.4).
+    */
+    public constant text NAME_ASIDE = "Aside"
+
+    /*
+        A document fragment: a grouping for part of another document, such
+        as one included from another file (a PDF 2.0 type, ISO 32000-2,
+        14.8.4.3).
+    */
+    public constant text NAME_DOCUMENT_FRAGMENT = "DocumentFragment"
+
+    /*
+        A nonstructural element: a grouping that has no meaning of its own,
+        whose kids are read as if they were its parent's.
+    */
+    public constant text NAME_NONSTRUCTURAL = "NonStruct"
+
+    /*
+        The attribute owner for layout attributes, such as BBox and
+        Placement (ISO 32000-1, 14.8.5.4).
+    */
+    public constant text NAME_LAYOUT_OWNER = "Layout"
+
+    /*
+        Layout attributes for how a block is set (ISO 32000-1, 14.8.5.4.2
+        and 14.8.5.4.3): how its lines line up (TextAlign, with the values
+        Start, Center, End and Justify), the space above and below it, its
+        indent from the start edge and its first line's indent, in points.
+    */
+    public constant text KEY_TEXT_ALIGN = "TextAlign"
+    public constant text NAME_ALIGN_START = "Start"
+    public constant text NAME_ALIGN_CENTER = "Center"
+    public constant text NAME_ALIGN_END = "End"
+    public constant text NAME_ALIGN_JUSTIFY = "Justify"
+    public constant text KEY_SPACE_BEFORE = "SpaceBefore"
+    public constant text KEY_SPACE_AFTER = "SpaceAfter"
+    public constant text KEY_START_INDENT = "StartIndent"
+    public constant text KEY_TEXT_INDENT = "TextIndent"
+
+    /*
+        The attribute owner for list attributes, such as ListNumbering
+        (ISO 32000-1, 14.8.5.5).
+    */
+    public constant text NAME_LIST_OWNER = "List"
+
+    /* ----- Cross-reference data (ISO 32000-1, 7.5.4 and 7.5.8) ----- */
+
+    /*
+        Object number 0. It is never used for an object: it is always free,
+        and it heads the list of free object numbers, so every complete
+        cross-reference table starts with it (ISO 32000-1, 7.5.4). A
+        cross-reference stream's /Index also starts at 0 when it is left
+        out (ISO 32000-1, 7.5.8.2, Table 17).
+    */
+    public constant integer FREE_LIST_HEAD = 0
+
+    /*
+        The generation number of object 0's entry, the largest a generation
+        number can be, so that object number is never reused
+        (ISO 32000-1, 7.5.4).
+    */
+    public constant integer FREE_LIST_HEAD_GENERATION = 65535
+
+    /*
+        The generation number of a newly made object: every object a writer
+        creates starts at generation 0, as in 12 0 obj and 12 0 R
+        (ISO 32000-1, 7.3.10 and 7.5.4).
+    */
+    public constant integer FIRST_GENERATION = 0
+
+    /*
+        The type field of a cross-reference stream row for a free object
+        (ISO 32000-1, 7.5.8.3, Table 18).
+    */
+    public constant integer ENTRY_TYPE_FREE = 0
+
+    /*
+        The type field of a cross-reference stream row for an object stored
+        in the file at a byte offset; its other fields are the offset and the
+        generation number (ISO 32000-1, 7.5.8.3, Table 18).
+    */
+    public constant integer ENTRY_TYPE_IN_FILE = 1
+
+    /*
+        The type field of a cross-reference stream row for an object stored
+        inside an object stream; its other fields are the object stream's
+        number and the object's index in it (ISO 32000-1, 7.5.8.3,
+        Table 18).
+    */
+    public constant integer ENTRY_TYPE_COMPRESSED = 2
+
+    /*
+        How many fields each cross-reference stream row has, and so how many
+        numbers its /W array gives: the type, then two fields whose meaning
+        depends on the type (ISO 32000-1, 7.5.8.2, Table 17).
+    */
+    public constant integer ENTRY_FIELD_COUNT = 3
+end

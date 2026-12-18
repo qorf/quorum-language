@@ -1,0 +1,422 @@
+package Libraries.Data.Formats.Images
+
+use Libraries.Containers.ByteArray
+use Libraries.Data.Compression.ZipEntryDecompressor
+use Libraries.Data.Formats.BinaryConstants
+
+/*
+    PortableNetworkGraphicsDecoder reads the pixels of a PNG picture. It
+    reads every color type and bit depth of non-interlaced pictures, with
+    palettes and transparency. Interlaced pictures are refused, and
+    GetProblem says so.
+
+    After Decode, LoadPixel(x, y) loads one pixel, and GetRed, GetGreen,
+    GetBlue and GetAlpha return its parts from 0 to 255. Row 0 is the top.
+
+    The format is described in the PNG specification (W3C, third edition).
+
+    Attribute: Example
+    use Libraries.Containers.ByteArray
+    use Libraries.Data.Formats.Images.PortableNetworkGraphicsDecoder
+
+    PortableNetworkGraphicsDecoder decoder
+    ByteArray bytes = undefined // the bytes of a .png file
+    if decoder:Decode(bytes)
+        decoder:LoadPixel(0, 0)
+        integer red = decoder:GetRed()
+    end
+*/
+class PortableNetworkGraphicsDecoder
+    BinaryConstants binaryConstants
+    integer width = 0
+    integer height = 0
+    integer bitDepth = 0
+    integer colorType = 0
+    integer channels = 0
+    integer rowBytes = 0
+    integer filterUnit = 1
+    ByteArray pixels = undefined
+    ByteArray palette = undefined
+    integer paletteCount = 0
+    ByteArray transparency = undefined
+    integer transparencyCount = 0
+    text problem = ""
+    integer red = 0
+    integer green = 0
+    integer blue = 0
+    integer alpha = 0
+
+    /*
+        Numbers from the PNG specification (W3C, third edition).
+        Every file starts with an 8-byte signature (see ImageHeader).
+    */
+    constant integer SIGNATURE_SIZE = 8
+
+    /*
+        A chunk is a 4-byte length, a 4-byte type, its data and a 4-byte
+        check value (section 5.3).
+    */
+    constant integer CHUNK_LENGTH_SIZE = 4
+    constant integer CHUNK_TYPE_SIZE = 4
+    constant integer CHUNK_CHECK_SIZE = 4
+
+    /*
+        The header chunk's fields, from the start of its data (section 11.2.1).
+    */
+    constant integer HEADER_HEIGHT = 4
+    constant integer HEADER_BIT_DEPTH = 8
+    constant integer HEADER_COLOR_TYPE = 9
+    constant integer HEADER_INTERLACE = 12
+    constant integer NOT_INTERLACED = 0
+
+    /*
+        Color types and how many samples each pixel has.
+    */
+    constant integer GRAY = 0
+    constant integer COLOR = 2
+    constant integer PALETTE = 3
+    constant integer GRAY_WITH_ALPHA = 4
+    constant integer COLOR_WITH_ALPHA = 6
+    constant integer PALETTE_ENTRY_SIZE = 3
+
+    /*
+        The pixel data is a zlib stream: 2 header bytes, deflate data and a
+        4-byte check value (RFC 1950).
+    */
+    constant integer ZLIB_HEADER_SIZE = 2
+    constant integer ZLIB_CHECK_SIZE = 4
+
+    /*
+        Each row starts with a filter type byte (section 7.3).
+    */
+
+    constant integer OPAQUE = 255
+    constant integer TRANSPARENT = 0
+    constant integer WIDE_SAMPLE_BITS = 16
+
+    /*
+        Returns the width of the picture read by the last Decode.
+
+        Attribute: Returns The width in pixels.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Images.PortableNetworkGraphicsDecoder
+
+        PortableNetworkGraphicsDecoder decoder
+        ByteArray bytes = undefined // the bytes of a .png file
+        if decoder:Decode(bytes)
+            output decoder:GetWidth()
+        end
+    */
+    action GetWidth returns integer
+        return width
+    end
+
+    /*
+        Returns the height of the picture read by the last Decode.
+
+        Attribute: Returns The height in pixels.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Images.PortableNetworkGraphicsDecoder
+
+        PortableNetworkGraphicsDecoder decoder
+        ByteArray bytes = undefined // the bytes of a .png file
+        if decoder:Decode(bytes)
+            output decoder:GetHeight()
+        end
+    */
+    action GetHeight returns integer
+        return height
+    end
+
+    /*
+        Returns why the last Decode failed, or an empty text if it didn't.
+
+        Attribute: Returns The reason.
+    */
+    action GetProblem returns text
+        return problem
+    end
+
+    /*
+        Reads a PNG picture's bytes.
+
+        Attribute: Parameter bytes The bytes of the picture.
+        Attribute: Returns True if the pixels could be read.
+    */
+    action Decode(ByteArray bytes) returns boolean
+        problem = ""
+        width = 0
+        height = 0
+        paletteCount = 0
+        transparencyCount = 0
+        palette = undefined
+        transparency = undefined
+        pixels = undefined
+        if not IsSignature(bytes)
+            problem = "This isn't a PNG picture."
+            return false
+        end
+        integer interlace = NOT_INTERLACED
+        ByteArray compressed
+        compressed:SetSize(bytes:GetSize())
+        integer compressedSize = 0
+        integer at = SIGNATURE_SIZE
+        boolean ended = false
+        repeat while not ended and at + CHUNK_LENGTH_SIZE + CHUNK_TYPE_SIZE <= bytes:GetSize()
+            integer length = bytes:GetBigEndian32(at)
+            text chunk = bytes:GetAsciiText(at + CHUNK_LENGTH_SIZE, CHUNK_TYPE_SIZE)
+            integer start = at + CHUNK_LENGTH_SIZE + CHUNK_TYPE_SIZE
+            if length < 0 or start + length > bytes:GetSize()
+                problem = "The picture is cut short."
+                return false
+            end
+            if chunk = "IHDR"
+                width = bytes:GetBigEndian32(start)
+                height = bytes:GetBigEndian32(start + HEADER_HEIGHT)
+                bitDepth = bytes:GetUnsigned(start + HEADER_BIT_DEPTH)
+                colorType = bytes:GetUnsigned(start + HEADER_COLOR_TYPE)
+                interlace = bytes:GetUnsigned(start + HEADER_INTERLACE)
+            elseif chunk = "PLTE"
+                palette = bytes:GetSubArray(start, start + length)
+                paletteCount = length / PALETTE_ENTRY_SIZE
+            elseif chunk = "tRNS"
+                transparency = bytes:GetSubArray(start, start + length)
+                transparencyCount = length
+            elseif chunk = "IDAT"
+                integer i = 0
+                repeat while i < length
+                    compressed:Set(compressedSize + i, bytes:Get(start + i))
+                    i = i + 1
+                end
+                compressedSize = compressedSize + length
+            elseif chunk = "IEND"
+                ended = true
+            end
+            at = start + length + CHUNK_CHECK_SIZE
+        end
+        if width <= 0 or height <= 0
+            problem = "The picture has no size."
+            return false
+        end
+        if interlace not= NOT_INTERLACED
+            problem = "Interlaced PNG pictures can't be read yet."
+            return false
+        end
+        if colorType = GRAY or colorType = PALETTE
+            channels = 1
+        elseif colorType = COLOR
+            channels = 3
+        elseif colorType = GRAY_WITH_ALPHA
+            channels = 2
+        elseif colorType = COLOR_WITH_ALPHA
+            channels = 4
+        else
+            problem = "The picture has an unknown color type, " + colorType + "."
+            return false
+        end
+        integer bitsPerPixel = channels * bitDepth
+        rowBytes = (width * bitsPerPixel + binaryConstants:BITS_PER_BYTE - 1) / binaryConstants:BITS_PER_BYTE
+        filterUnit = bitsPerPixel / binaryConstants:BITS_PER_BYTE
+        if filterUnit < 1
+            filterUnit = 1
+        end
+        integer wrapperSize = ZLIB_HEADER_SIZE + ZLIB_CHECK_SIZE
+        if compressedSize < wrapperSize
+            problem = "The picture has no pixel data."
+            return false
+        end
+        integer expected = height * (rowBytes + 1)
+        ZipEntryDecompressor inflater
+        ByteArray filtered = inflater:Decompress(compressed, ZLIB_HEADER_SIZE, compressedSize - wrapperSize, expected)
+        if inflater:HasProblem() or filtered = undefined
+            problem = "The picture's pixel data couldn't be read: " + inflater:GetProblem()
+            return false
+        end
+        if filtered:GetSize() < expected
+            problem = "The picture's pixel data is cut short."
+            return false
+        end
+        PortableNetworkGraphicsRowFilter rowFilter
+        pixels = rowFilter:Unfilter(filtered, height, rowBytes, filterUnit)
+        if pixels = undefined
+            problem = rowFilter:GetProblem()
+            return false
+        end
+        return true
+    end
+
+    /*
+        Returns true if the bytes start with the 8 bytes every PNG file
+        starts with.
+
+        Attribute: Parameter bytes The file's bytes.
+        Attribute: Returns Whether the signature is there.
+    */
+    private action IsSignature(ByteArray bytes) returns boolean
+        ImageHeader header
+        return header:HasPortableNetworkGraphicsSignature(bytes)
+    end
+
+    /*
+        Loads the pixel at a column and row, so GetRed, GetGreen, GetBlue
+        and GetAlpha return its parts.
+
+        Attribute: Parameter x The column, from 0 at the left.
+        Attribute: Parameter y The row, from 0 at the top.
+    */
+    action LoadPixel(integer x, integer y)
+        alpha = OPAQUE
+        if colorType = PALETTE
+            integer index = Sample(x, y, 0)
+            if index < paletteCount
+                red = palette:GetUnsigned(index * PALETTE_ENTRY_SIZE)
+                green = palette:GetUnsigned(index * PALETTE_ENTRY_SIZE + 1)
+                blue = palette:GetUnsigned(index * PALETTE_ENTRY_SIZE + 2)
+            else
+                red = 0
+                green = 0
+                blue = 0
+            end
+            if index < transparencyCount
+                alpha = transparency:GetUnsigned(index)
+            end
+        elseif colorType = GRAY or colorType = GRAY_WITH_ALPHA
+            integer gray = Sample(x, y, 0)
+            red = ToEightBits(gray)
+            green = red
+            blue = red
+            /*
+                Without an alpha channel, a transparency chunk names one
+                gray level, or one color, as transparent (section 11.3.2.1).
+            */
+            if colorType = GRAY_WITH_ALPHA
+                alpha = ToEightBits(Sample(x, y, 1))
+            elseif transparencyCount >= 2 and gray = transparency:GetBigEndian16(0)
+                alpha = TRANSPARENT
+            end
+        else
+            integer r = Sample(x, y, 0)
+            integer g = Sample(x, y, 1)
+            integer b = Sample(x, y, 2)
+            red = ToEightBits(r)
+            green = ToEightBits(g)
+            blue = ToEightBits(b)
+            if colorType = COLOR_WITH_ALPHA
+                alpha = ToEightBits(Sample(x, y, 3))
+            elseif transparencyCount >= 6 and r = transparency:GetBigEndian16(0) and g = transparency:GetBigEndian16(2) and b = transparency:GetBigEndian16(4)
+                alpha = TRANSPARENT
+            end
+        end
+    end
+
+    /*
+        Returns the red part of the pixel loaded by the last LoadPixel.
+
+        Attribute: Returns The red part, from 0 to 255.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Data.Formats.Images.PortableNetworkGraphicsDecoder
+
+        PortableNetworkGraphicsDecoder decoder
+        ByteArray bytes = undefined // the bytes of a .png file
+        if decoder:Decode(bytes)
+            decoder:LoadPixel(0, 0)
+            output decoder:GetRed()
+        end
+    */
+    action GetRed returns integer
+        return red
+    end
+
+    /*
+        Returns the green part of the pixel loaded by the last LoadPixel.
+
+        Attribute: Returns The green part, from 0 to 255.
+    */
+    action GetGreen returns integer
+        return green
+    end
+
+    /*
+        Returns the blue part of the pixel loaded by the last LoadPixel.
+
+        Attribute: Returns The blue part, from 0 to 255.
+    */
+    action GetBlue returns integer
+        return blue
+    end
+
+    /*
+        Returns how opaque the pixel loaded by the last LoadPixel is. Pictures
+        without transparency give 255.
+
+        Attribute: Returns The alpha part, from 0 (transparent) to 255 (opaque).
+    */
+    action GetAlpha returns integer
+        return alpha
+    end
+
+    /*
+        One sample of a pixel, at the picture's own bit depth.
+
+        Attribute: Parameter x The column, from 0 at the left.
+        Attribute: Parameter y The row, from 0 at the top.
+        Attribute: Parameter channel Which part of the pixel, such as 0 for
+        red or gray.
+        Attribute: Returns The sample's value.
+    */
+    private action Sample(integer x, integer y, integer channel) returns integer
+        integer row = y * rowBytes
+        integer place = x * channels + channel
+        if bitDepth = binaryConstants:BITS_PER_BYTE
+            return pixels:GetUnsigned(row + place)
+        elseif bitDepth = WIDE_SAMPLE_BITS
+            return pixels:GetBigEndian16(row + place * 2)
+        end
+        /*
+            Depths of 1, 2 and 4 bits pack samples into bytes, the first
+            sample in the highest bits.
+        */
+        integer bit = place * bitDepth
+        integer byte = pixels:GetUnsigned(row + bit / binaryConstants:BITS_PER_BYTE)
+        integer shift = binaryConstants:BITS_PER_BYTE - bitDepth - (bit mod binaryConstants:BITS_PER_BYTE)
+        return (byte / PowerOfTwo(shift)) mod PowerOfTwo(bitDepth)
+    end
+
+    /*
+        Returns 2 multiplied by itself a number of times.
+
+        Attribute: Parameter exponent How many times to multiply, 0 or more.
+        Attribute: Returns The power of two.
+    */
+    private action PowerOfTwo(integer exponent) returns integer
+        integer value = 1
+        integer i = 0
+        repeat while i < exponent
+            value = value * 2
+            i = i + 1
+        end
+        return value
+    end
+
+    /*
+        Scales a sample to 0 to 255.
+
+        Attribute: Parameter sample The sample, at the picture's own bit
+        depth.
+        Attribute: Returns The sample, from 0 to 255.
+    */
+    private action ToEightBits(integer sample) returns integer
+        if bitDepth = WIDE_SAMPLE_BITS
+            return sample / binaryConstants:BYTE_VALUES
+        elseif bitDepth = binaryConstants:BITS_PER_BYTE
+            return sample
+        end
+        return sample * OPAQUE / (PowerOfTwo(bitDepth) - 1)
+    end
+end
