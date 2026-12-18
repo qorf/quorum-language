@@ -16,9 +16,11 @@ frame's number. A 2D painter fills it when it begins.
 The values are kept as one block, laid out by GLSL's std140 rules. The
 block starts as the Vulkan 3D camera block does (the matrix, the camera's
 position, the time and the screen size), so shaders of both kinds read
-these by the same names. On Vulkan the block is the 2D camera uniform. On
-OpenGL each value is its own uniform, named by the *_UNIFORM constants,
-until the OpenGL plugin has uniform blocks.
+these by the same names. On Vulkan the block is the 2D camera uniform, at
+set 0, binding 0. On OpenGL it is a uniform buffer at binding point
+BLOCK_BINDING, which generated shaders read. The engine's hand-written
+OpenGL shaders read the same values as separate uniforms instead, named by
+the *_UNIFORM constants, and the painter sets those too.
 
 Attribute: Example
     use Libraries.Game.Graphics.Shaders.ShaderFrameValues
@@ -40,6 +42,9 @@ class ShaderFrameValues
 
     // The bytes in one number of the block.
     public constant integer BYTES_PER_VALUE = 4
+
+    // The uniform buffer binding point the block uses on OpenGL.
+    public constant integer BLOCK_BINDING = 0
 
     // The block's type and instance names and its members' names, in a
     // shader on Vulkan.

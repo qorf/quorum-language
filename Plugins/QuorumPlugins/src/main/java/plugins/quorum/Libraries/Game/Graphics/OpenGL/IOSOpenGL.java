@@ -182,6 +182,13 @@ public class IOSOpenGL implements OpenGLManager
         glBufferData(purpose, data.limit(), data, option);
     }
 
+    // These three are implemented in quorum-natives (src/ios/IOSGraphics.cpp).
+    public native int GetUniformBlockIndex(int programID, String blockName);
+
+    public native void SetUniformBlockBinding(int programID, int blockIndex, int bindingPoint);
+
+    public native void BindBufferBase(int purpose, int bindingPoint, int bufferID);
+
     public void EnableVertexInput(int id)
     {
         glEnableVertexAttribArray(id);

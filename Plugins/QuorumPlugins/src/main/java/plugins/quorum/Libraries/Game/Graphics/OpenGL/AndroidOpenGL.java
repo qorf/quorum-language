@@ -202,6 +202,21 @@ public class AndroidOpenGL implements OpenGLManager
         ByteBuffer data = ((quorum.Libraries.Game.Graphics.Integer32BitBuffer)buffer).plugin_.byteBuffer;
         glBufferData(purpose, data.limit(), data, option);
     }
+
+    public int GetUniformBlockIndex(int programID, String blockName)
+    {
+        return GLES30.glGetUniformBlockIndex(programID, blockName);
+    }
+
+    public void SetUniformBlockBinding(int programID, int blockIndex, int bindingPoint)
+    {
+        GLES30.glUniformBlockBinding(programID, blockIndex, bindingPoint);
+    }
+
+    public void BindBufferBase(int purpose, int bindingPoint, int bufferID)
+    {
+        GLES30.glBindBufferBase(purpose, bindingPoint, bufferID);
+    }
     
     public void EnableVertexInput(int id)
     {

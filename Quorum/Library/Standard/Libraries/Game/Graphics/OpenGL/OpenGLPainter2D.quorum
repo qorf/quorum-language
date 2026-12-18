@@ -145,8 +145,16 @@ class OpenGLPainter2D is Painter2D
     DrawRecord2D openRecord = undefined
 
     // The engine's values for this layer: the camera's matrix, the time and
-    // the screen's size. Each program gets them as uniforms when it begins.
+    // the screen's size. They are uploaded to a uniform buffer when the
+    // layer begins, and each program's frame values block is connected to
+    // it when the program begins. Programs that declare the values as
+    // separate uniforms get those too.
     ShaderFrameValues frameValues
+
+    // The uniform buffer holding the frame values, and the numbers sent to it.
+    constant integer NO_BUFFER = -1
+    integer frameBufferID = NO_BUFFER
+    Number32BitBuffer frameData
 
     // The camera viewing the scene
     Camera camera = undefined
@@ -446,6 +454,7 @@ class OpenGLPainter2D is Painter2D
         openRecord = undefined
         GameDisplay display = manager:GetGameDisplay()
         frameValues:Fill(camera, display:GetWidth(), display:GetHeight())
+        UploadFrameValues()
 
         OpenGLManager graphics = GetGraphics()
         if isClipping
@@ -688,12 +697,36 @@ class OpenGLPainter2D is Painter2D
     end
 
     /*
-    This action gives a program the engine's values as uniforms: the frame
-    values the program declares, and the item texture's unit. OpenGL keeps a
-    program's uniforms, so this is done once each time a program begins.
+    This action sends the frame values to their uniform buffer, and binds
+    the buffer to the frame values' binding point. The buffer is made the
+    first time.
+    */
+    private action UploadFrameValues
+        OpenGLManager graphics = GetGraphics()
+        if frameBufferID = NO_BUFFER
+            frameBufferID = graphics:CreateBuffer()
+            frameData:SetSize(frameValues:BLOCK_VALUES)
+        end
+        frameData:Set(frameValues:GetBlock())
+        graphics:BindBuffer(constants:GL_UNIFORM_BUFFER, frameBufferID)
+        graphics:SetBuffer(constants:GL_UNIFORM_BUFFER, frameData, constants:GL_DYNAMIC_DRAW)
+        graphics:BindBufferBase(constants:GL_UNIFORM_BUFFER, frameValues:BLOCK_BINDING, frameBufferID)
+    end
+
+    /*
+    This action gives a program the engine's values: it connects the
+    program's frame values block, if it has one, to the block's binding
+    point, and sets the frame values it declares as separate uniforms, and
+    the item texture's unit. OpenGL keeps a program's uniforms and block
+    bindings, so this is done once each time a program begins.
     */
     private action SetFrameUniforms(ShaderProgram program)
         OpenGLShaderProgram glProgram = cast(OpenGLShaderProgram, program:GetShaderProgramStrategy())
+        OpenGLManager graphics = GetGraphics()
+        integer blockIndex = graphics:GetUniformBlockIndex(glProgram:GetID(), frameValues:BLOCK_TYPE)
+        if blockIndex not= constants:GL_INVALID_INDEX
+            graphics:SetUniformBlockBinding(glProgram:GetID(), blockIndex, frameValues:BLOCK_BINDING)
+        end
         if glProgram:HasShaderInput(frameValues:MATRIX_UNIFORM)
             glProgram:SetShaderInputMatrix(frameValues:MATRIX_UNIFORM, frameValues:GetMatrix())
         end
@@ -778,6 +811,10 @@ class OpenGLPainter2D is Painter2D
     action Dispose
         mesh:Dispose()
         defaultProgram:Dispose()
+        if frameBufferID not= NO_BUFFER
+            GetGraphics():DeleteBuffer(frameBufferID)
+            frameBufferID = NO_BUFFER
+        end
     end
 
     /*

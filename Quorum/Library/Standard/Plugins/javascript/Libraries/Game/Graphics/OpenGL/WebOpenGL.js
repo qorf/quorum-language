@@ -203,6 +203,28 @@ function plugins_quorum_Libraries_Game_Graphics_OpenGL_WebOpenGL_()
     {
         this.glBufferData(purpose, buffer.plugin_.GetArray(), option);
     };
+
+    // Uniform blocks (WebGL 2), for the engine's frame values block.
+    // gl.INVALID_INDEX becomes -1, as it is on the other platforms.
+    this.GetUniformBlockIndex$quorum_integer$quorum_text = function(programID, blockName)
+    {
+        var index = gl.getUniformBlockIndex(programID, blockName);
+        if (index === gl.INVALID_INDEX)
+            return -1;
+        return index;
+    };
+
+    this.SetUniformBlockBinding$quorum_integer$quorum_integer$quorum_integer = function(programID, blockIndex, bindingPoint)
+    {
+        gl.uniformBlockBinding(programID, blockIndex, bindingPoint);
+    };
+
+    this.BindBufferBase$quorum_integer$quorum_integer$quorum_integer = function(purpose, bindingPoint, bufferID)
+    {
+        if (bufferID === 0)
+            bufferID = null;
+        gl.bindBufferBase(purpose, bindingPoint, bufferID);
+    };
     
     this.EnableVertexInput$quorum_integer = function(id)
     {

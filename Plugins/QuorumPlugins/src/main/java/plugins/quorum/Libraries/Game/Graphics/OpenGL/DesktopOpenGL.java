@@ -20,6 +20,7 @@ import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL31;
 
 import plugins.quorum.Libraries.Game.GameRuntimeError;
 import quorum.Libraries.Containers.Number32BitArray;
@@ -212,6 +213,21 @@ public class DesktopOpenGL implements OpenGLManager {
     {
         ByteBuffer data = ((Integer32BitBuffer)buffer).plugin_.byteBuffer;
         glBufferData(purpose, data.limit(), data, option);
+    }
+
+    public int GetUniformBlockIndex(int programID, String blockName)
+    {
+        return GL31.glGetUniformBlockIndex(programID, blockName);
+    }
+
+    public void SetUniformBlockBinding(int programID, int blockIndex, int bindingPoint)
+    {
+        GL31.glUniformBlockBinding(programID, blockIndex, bindingPoint);
+    }
+
+    public void BindBufferBase(int purpose, int bindingPoint, int bufferID)
+    {
+        GL30.glBindBufferBase(purpose, bindingPoint, bufferID);
     }
     
     public void EnableVertexInput(int id)

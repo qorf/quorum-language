@@ -291,6 +291,39 @@ class AndroidOpenGL is OpenGLManager
     system action SetBuffer(integer purpose, Integer32BitBuffer buffer, integer option)
 
     /*
+    This action returns the index of a uniform block in a linked shader
+    program, such as the engine's frame values block, Camera. A uniform
+    block is a group of uniforms whose values come from a buffer.
+
+    Attribute: Parameter programID The ID of the linked shader program.
+    Attribute: Parameter blockName The name of the block's type in the shader.
+    Attribute: Returns The block's index, or GL_INVALID_INDEX (-1) if the program has no such block.
+    */
+    system action GetUniformBlockIndex(integer programID, text blockName) returns integer
+
+    /*
+    This action connects a program's uniform block to a binding point. A
+    buffer bound to the same point with BindBufferBase gives the block its
+    values. A program keeps the connection until it is linked again.
+
+    Attribute: Parameter programID The ID of the linked shader program.
+    Attribute: Parameter blockIndex The block's index, from GetUniformBlockIndex.
+    Attribute: Parameter bindingPoint The binding point, from 0 to GL_MAX_UNIFORM_BUFFER_BINDINGS - 1.
+    */
+    system action SetUniformBlockBinding(integer programID, integer blockIndex, integer bindingPoint)
+
+    /*
+    This action binds a buffer to an indexed binding point, such as a
+    uniform block binding point when the purpose is GL_UNIFORM_BUFFER. It
+    also activates the buffer for that purpose, as BindBuffer does.
+
+    Attribute: Parameter purpose A code for the binding points to use, such as GL_UNIFORM_BUFFER.
+    Attribute: Parameter bindingPoint The binding point.
+    Attribute: Parameter bufferID An ID from CreateBuffer.
+    */
+    system action BindBufferBase(integer purpose, integer bindingPoint, integer bufferID)
+
+    /*
     This action sends information stored in the active GL_ARRAY_BUFFER to be drawn by the rendering system. 
     */
     system action DrawBuffer(integer primitiveType, integer offset, integer count)

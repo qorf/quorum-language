@@ -557,12 +557,14 @@ class GLSLWriter is ShaderListener
 
     action ExitResource(ResourceNode node)
         if node:GetResource() = resources:CAMERA
+            // The engine's frame values block. A shader declares only the
+            // members it reads, which std140 allows for the start of a
+            // block. On OpenGL, the painter connects it to its binding point.
+            text members = "{" + lf + "    mat4 " + frameValues:MATRIX_MEMBER + ";" + lf + "} " + frameValues:BLOCK_NAME + ";"
             if HasTextureTable()
-                // The engine's frame values block. A shader declares only
-                // the members it reads, which std140 allows for the start of a block.
-                Push("layout(set = 0, binding = 0) uniform " + frameValues:BLOCK_TYPE + lf + "{" + lf + "    mat4 " + frameValues:MATRIX_MEMBER + ";" + lf + "} " + frameValues:BLOCK_NAME + ";", STATEMENT)
+                Push("layout(set = 0, binding = 0) uniform " + frameValues:BLOCK_TYPE + lf + members, STATEMENT)
             else
-                Push("uniform mat4 " + frameValues:MATRIX_UNIFORM + ";", STATEMENT)
+                Push("layout(std140) uniform " + frameValues:BLOCK_TYPE + lf + members, STATEMENT)
             end
         elseif node:GetResource() = resources:ITEM_TEXTURE
             usesItemTexture = true
@@ -847,10 +849,7 @@ class GLSLWriter is ShaderListener
     end
 
     private action GetCameraName returns text
-        if HasTextureTable()
-            return frameValues:BLOCK_NAME + "." + frameValues:MATRIX_MEMBER
-        end
-        return frameValues:MATRIX_UNIFORM
+        return frameValues:BLOCK_NAME + "." + frameValues:MATRIX_MEMBER
     end
 
     action ExitResourceRead(ResourceReadNode node)
