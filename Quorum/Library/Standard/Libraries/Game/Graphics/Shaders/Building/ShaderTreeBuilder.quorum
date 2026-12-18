@@ -1110,6 +1110,119 @@ class ShaderTreeBuilder is ShaderOperationBuilder
         return Provided(providedValues:ITEM_SIZE, "ItemSize")
     end
 
+    /*
+    This action reads the time, in seconds since the game started, as a
+    Number. The engine fills it in once a frame, so every item drawn in a
+    frame reads the same time. It can be read in the vertex, geometry and
+    fragment stages.
+    Attribute: Returns The time.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    // A shader that makes items pulse once a second.
+    ShaderDefinition pulse
+    pulse:SetName("Pulse")
+    pulse:Fragment()
+    ShaderExpression brightness = pulse:Variable("brightness", pulse:Add(0.75, pulse:Multiply(0.25, pulse:Sine(pulse:Multiply(pulse:Time(), 6.2832)))))
+    pulse:OutputColor(pulse:Multiply(pulse:ItemColor(), pulse:Vector(brightness, brightness, brightness, 1.0)))
+    */
+    action Time returns ShaderExpression
+        return Provided(providedValues:TIME, "Time")
+    end
+
+    /*
+    This action reads the time between the last frame and this one, in
+    seconds, as a Number. Multiplying a speed by it gives how far something
+    moves in one frame. It can be read in the vertex, geometry and fragment
+    stages.
+    Attribute: Returns The time since the last frame.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    // Shows a slow frame in red: one that took more than a tenth of a second.
+    ShaderDefinition slowFrames
+    slowFrames:SetName("Slow Frames")
+    slowFrames:Fragment()
+    ShaderExpression color = slowFrames:Variable("color", slowFrames:ItemColor())
+    slowFrames:If(slowFrames:GreaterThan(slowFrames:FrameTime(), 0.1))
+        slowFrames:Set(color, slowFrames:Vector(1.0, 0.0, 0.0, 1.0))
+    slowFrames:End()
+    slowFrames:OutputColor(color)
+    */
+    action FrameTime returns ShaderExpression
+        return Provided(providedValues:FRAME_TIME, "FrameTime")
+    end
+
+    /*
+    This action reads the frame's number, as an Integer. The first frame is
+    0, and each new frame adds 1. It can be read in the vertex, geometry and
+    fragment stages.
+    Attribute: Returns The frame's number.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    // Makes items blink: shown on even frames, hidden on odd ones.
+    ShaderDefinition blink
+    blink:SetName("Blink")
+    blink:Fragment()
+    ShaderExpression color = blink:Variable("color", blink:ItemColor())
+    blink:If(blink:Equal(blink:Remainder(blink:FrameNumber(), blink:Integer(2)), blink:Integer(1)))
+        blink:Set(color, blink:Vector(0.0, 0.0, 0.0, 0.0))
+    blink:End()
+    blink:OutputColor(color)
+    */
+    action FrameNumber returns ShaderExpression
+        return Provided(providedValues:FRAME_NUMBER, "FrameNumber")
+    end
+
+    /*
+    This action reads the width and height of the area being drawn to, in
+    pixels, as a Vector2. That is the layer's viewport, which is the whole
+    window unless the layer was given a smaller one. It can be read in the
+    vertex, geometry and fragment stages.
+    Attribute: Returns The size of the area being drawn to.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    // Shades each pixel by how far across the screen it is.
+    ShaderDefinition shade
+    shade:SetName("Shade Across")
+    shade:Fragment()
+    ShaderExpression across = shade:Variable("across", shade:Divide(shade:FragmentPosition():X(), shade:ScreenSize():X()))
+    shade:OutputColor(shade:Vector(across, across, across, 1.0))
+    */
+    action ScreenSize returns ShaderExpression
+        return Provided(providedValues:SCREEN_SIZE, "ScreenSize")
+    end
+
+    /*
+    This action reads the camera's position, in world units, as a Vector3.
+    It can be read in the vertex, geometry and fragment stages.
+    Attribute: Returns The camera's position.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Building.ShaderExpression
+
+    // Turns items red as the camera moves right, across 1000 units.
+    ShaderDefinition redden
+    redden:SetName("Redden")
+    redden:Fragment()
+    ShaderExpression amount = redden:Variable("amount", redden:Clamp(redden:Divide(redden:CameraPosition():X(), 1000.0), 0.0, 1.0))
+    redden:OutputColor(redden:Mix(redden:ItemColor(), redden:Vector(1.0, 0.0, 0.0, 1.0), amount))
+    */
+    action CameraPosition returns ShaderExpression
+        return Provided(providedValues:CAMERA_POSITION, "CameraPosition")
+    end
+
     // A provided value, if the stage being built can read it.
     private action Provided(integer providedValue, text actionName) returns ShaderExpression
         if stages:IsStage(stage) and not providedValues:IsAvailableIn(providedValue, stage)

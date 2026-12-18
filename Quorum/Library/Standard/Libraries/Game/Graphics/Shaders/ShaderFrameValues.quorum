@@ -2,10 +2,14 @@ package Libraries.Game.Graphics.Shaders
 
 use Libraries.Compute.Matrix4
 use Libraries.Compute.Vector3
+use Libraries.Containers.Array
 use Libraries.Containers.Number32BitArray
 use Libraries.Game.Graphics.Camera
 use Libraries.Game.GameStateManager
 use Libraries.Game.GameDisplay
+use Libraries.Game.NumberUtilities
+use Libraries.Game.Graphics.Shaders.Tree.ShaderProvidedValue
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
 
 /*
 The ShaderFrameValues class holds the values the engine gives every 2D
@@ -17,10 +21,21 @@ The values are kept as one block, laid out by GLSL's std140 rules. The
 block starts as the Vulkan 3D camera block does (the matrix, the camera's
 position, the time and the screen size), so shaders of both kinds read
 these by the same names. On Vulkan the block is the 2D camera uniform, at
-set 0, binding 0. On OpenGL it is a uniform buffer at binding point
-BLOCK_BINDING, which generated shaders read. The engine's hand-written
-OpenGL shaders read the same values as separate uniforms instead, named by
-the *_UNIFORM constants, and the painter sets those too.
+set 0, binding 0. On OpenGL it is a uniform buffer at the binding point
+ShaderBindings:FRAME_VALUES_BINDING, which generated shaders read. The
+engine's hand-written OpenGL shaders read the same values as separate
+uniforms instead, named by the *_UNIFORM constants, and the painter sets
+those too.
+
+Shaders read the values after the matrix as provided values, such as
+ShaderDefinition's Time and ScreenSize. A generated shader declares the
+block's members only up to the last one it reads (see
+CountMembersToDeclare), which std140 allows, so a shader that reads only
+the matrix declares only the matrix.
+
+The frame number is an integer in the block. It is stored with its bits as
+they are, as NumberUtilities:EncodeIntegerAsNumber writes them, so read it
+with GetFrameNumber rather than GetValue.
 
 Attribute: Example
     use Libraries.Game.Graphics.Shaders.ShaderFrameValues
@@ -43,9 +58,6 @@ class ShaderFrameValues
     // The bytes in one number of the block.
     public constant integer BYTES_PER_VALUE = 4
 
-    // The uniform buffer binding point the block uses on OpenGL.
-    public constant integer BLOCK_BINDING = 0
-
     // The block's type and instance names and its members' names, in a
     // shader on Vulkan.
     public constant text BLOCK_TYPE = "Camera"
@@ -58,7 +70,8 @@ class ShaderFrameValues
     public constant text FRAME_NUMBER_MEMBER = "frameNumber"
 
     // The uniforms' names on OpenGL. The matrix keeps the name the
-    // engine's own 2D shaders use.
+    // engine's own 2D shaders use. The frame number is an int uniform; the
+    // others are floats and float vectors.
     public constant text MATRIX_UNIFORM = "u_projTrans"
     public constant text CAMERA_POSITION_UNIFORM = "u_cameraPosition"
     public constant text TIME_UNIFORM = "u_time"
@@ -66,19 +79,22 @@ class ShaderFrameValues
     public constant text FRAME_TIME_UNIFORM = "u_frameTime"
     public constant text FRAME_NUMBER_UNIFORM = "u_frameNumber"
 
-    // The item's texture, on OpenGL: a 2D painter binds it to this texture
-    // unit and sets this sampler uniform to the unit. (On Vulkan, items find
-    // their textures in the bindless texture table.)
-    public constant text ITEM_TEXTURE_UNIFORM = "u_texture"
-    public constant integer ITEM_TEXTURE_UNIT = 0
-
     Number32BitArray block
     Matrix4 matrix
     number lastTime = -1
-    number frameNumber = 0
+    integer frameNumber = 0
+    NumberUtilities numbers
+    ShaderProvidedValue providedValues
+    // The provided values the block holds after the matrix, in block order.
+    Array<integer> members
 
     on create
         block:SetSize(BLOCK_VALUES)
+        members:Add(providedValues:CAMERA_POSITION)
+        members:Add(providedValues:TIME)
+        members:Add(providedValues:SCREEN_SIZE)
+        members:Add(providedValues:FRAME_TIME)
+        members:Add(providedValues:FRAME_NUMBER)
     end
 
     /*
@@ -114,7 +130,7 @@ class ShaderFrameValues
         end
         block:Set(TIME_OFFSET, time)
         block:Set(FRAME_TIME_OFFSET, frameTime)
-        block:Set(FRAME_NUMBER_OFFSET, frameNumber)
+        block:Set(FRAME_NUMBER_OFFSET, numbers:EncodeIntegerAsNumber(frameNumber))
     end
 
     // Column by column, as GLSL reads a mat4.
@@ -168,5 +184,107 @@ class ShaderFrameValues
     */
     action GetValue(integer offset) returns number
         return block:Get(offset)
+    end
+
+    /*
+    This action returns the frame's number from the last fill: 0 for the
+    first frame, then 1 more for each frame after it.
+    Attribute: Returns The frame's number.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderFrameValues
+
+        ShaderFrameValues values
+        output "Frame " + values:GetFrameNumber()
+    */
+    action GetFrameNumber returns integer
+        return frameNumber
+    end
+
+    /*
+    This action returns the provided values the block holds after the
+    matrix, in the order they are in the block, as ShaderProvidedValue
+    constants. The painter owns the array: don't change it.
+    Attribute: Returns The provided values: the camera's position, the time, the screen size, the frame time and the frame number.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderFrameValues
+        use Libraries.Containers.Array
+
+        ShaderFrameValues values
+        Array<integer> members = values:GetMembers()
+        output "The block holds " + members:GetSize() + " values after the matrix."
+    */
+    action GetMembers returns Array<integer>
+        return members
+    end
+
+    /*
+    This action says whether a provided value is kept in this block.
+    Attribute: Parameter providedValue A ShaderProvidedValue constant.
+    Attribute: Returns True if the block holds it.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderFrameValues
+        use Libraries.Game.Graphics.Shaders.Tree.ShaderProvidedValue
+
+        ShaderFrameValues values
+        ShaderProvidedValue providedValues
+        output values:IsMember(providedValues:TIME)
+    */
+    action IsMember(integer providedValue) returns boolean
+        return members:Has(providedValue)
+    end
+
+    /*
+    This action returns the name of the block member that holds a provided
+    value, as a shader reads it after the block's name.
+    Attribute: Parameter providedValue A ShaderProvidedValue constant the block holds.
+    Attribute: Returns The member's name, such as "time", or "" if the block doesn't hold the value.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderFrameValues
+        use Libraries.Game.Graphics.Shaders.Tree.ShaderProvidedValue
+
+        ShaderFrameValues values
+        ShaderProvidedValue providedValues
+        output values:BLOCK_NAME + "." + values:GetMemberName(providedValues:TIME)
+    */
+    action GetMemberName(integer providedValue) returns text
+        if providedValue = providedValues:CAMERA_POSITION
+            return CAMERA_POSITION_MEMBER
+        elseif providedValue = providedValues:TIME
+            return TIME_MEMBER
+        elseif providedValue = providedValues:SCREEN_SIZE
+            return SCREEN_SIZE_MEMBER
+        elseif providedValue = providedValues:FRAME_TIME
+            return FRAME_TIME_MEMBER
+        elseif providedValue = providedValues:FRAME_NUMBER
+            return FRAME_NUMBER_MEMBER
+        end
+        return ""
+    end
+
+    /*
+    This action returns how many of the block's members after the matrix a
+    shader must declare to read the values it uses: every member up to the
+    last one it reads, since std140 places each member after the ones before
+    it. It returns 0 when the shader reads none of them.
+    Attribute: Parameter features What the shader uses, collected from its tree.
+    Attribute: Returns How many members after the matrix to declare, from 0 to the size of GetMembers.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderFrameValues
+        use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
+
+        ShaderFrameValues values
+        ShaderFeatureCollector features
+        output values:CountMembersToDeclare(features)
+    */
+    action CountMembersToDeclare(ShaderFeatureCollector features) returns integer
+        integer count = 0
+        integer i = 0
+        repeat while i < members:GetSize()
+            if features:UsesProvidedValue(members:Get(i))
+                count = i + 1
+            end
+            i = i + 1
+        end
+        return count
     end
 end

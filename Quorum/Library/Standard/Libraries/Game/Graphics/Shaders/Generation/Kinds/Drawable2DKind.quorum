@@ -6,6 +6,7 @@ use Libraries.Containers.Array
 use Libraries.Containers.HashTable
 use Libraries.Game.Graphics.Shaders.DefaultAttributeNames
 use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderFrameValues
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
 use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
 use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
@@ -65,6 +66,7 @@ class Drawable2DKind is ShaderKindTemplate
     ShaderTreeFactory factory
     ShaderResource resources
     ShaderProvidedValue providedValues
+    ShaderFrameValues frameValues
     DefaultAttributeNames attributeNames
     ShaderKind kinds
     Array<integer> stageList
@@ -295,9 +297,26 @@ class Drawable2DKind is ShaderKindTemplate
         ShaderNode position = factory:VariableRead(stages:POSITION_NAME, types:Vector(4))
         if geometry
             block:Add(factory:Assign(factory:PassRead(stages:POSITION_NAME, types:Vector(4)), position))
+            // The geometry stage transforms the position, but this stage
+            // still needs the block if it reads one of the engine's values.
+            AddFrameValuesIfRead(stage)
         else
             ShaderNode transformed = factory:Multiply(factory:ResourceRead(resources:CAMERA), position, types:Vector(4))
             block:Add(factory:Assign(factory:StageOutputRead(stages:CLIP_POSITION_NAME, types:Vector(4)), transformed))
+        end
+    end
+
+    /*
+    This action declares the engine's frame values block in a stage that
+    reads one of its values, such as the time, and doesn't otherwise need
+    the block for the camera.
+    Attribute: Parameter stage The stage, with its statements and functions already added.
+    */
+    private action AddFrameValuesIfRead(StageNode stage)
+        ShaderFeatureCollector features
+        features:Collect(stage)
+        if frameValues:CountMembersToDeclare(features) > 0
+            stage:GetInterface():Add(factory:Resource(resources:CAMERA))
         end
     end
 
@@ -406,6 +425,7 @@ class Drawable2DKind is ShaderKindTemplate
         AddCalledFunctions(definition, statements, functions)
 
         AddCopies(statements, stage:GetEntry():GetShaderChild(0))
+        AddFrameValuesIfRead(stage)
     end
 
     // Adds input_name() for each input, and provided_name() for each provided value, in the layout.

@@ -22,6 +22,7 @@ use Libraries.Game.Graphics.all
 use Libraries.Game.Graphics.DrawRecord2D
 use Libraries.Game.Graphics.DrawRecordList2D
 use Libraries.Game.Graphics.Shaders.ShaderFrameValues
+use Libraries.Game.Graphics.Shaders.ShaderBindings
 use Libraries.Game.Graphics.Shaders.OpenGL.OpenGLShaderProgram
 
 /*
@@ -150,6 +151,7 @@ class OpenGLPainter2D is Painter2D
     // it when the program begins. Programs that declare the values as
     // separate uniforms get those too.
     ShaderFrameValues frameValues
+    ShaderBindings bindings
 
     // The uniform buffer holding the frame values, and the numbers sent to it.
     constant integer NO_BUFFER = -1
@@ -452,11 +454,19 @@ class OpenGLPainter2D is Painter2D
         drawing = true
         records:Empty()
         openRecord = undefined
-        GameDisplay display = manager:GetGameDisplay()
-        frameValues:Fill(camera, display:GetWidth(), display:GetHeight())
+        // The screen size is the area being drawn to: the viewport the
+        // layer set, or the display before any viewport is set.
+        OpenGLManager graphics = GetGraphics()
+        number screenWidth = graphics:GetViewportWidth()
+        number screenHeight = graphics:GetViewportHeight()
+        if screenWidth = 0 or screenHeight = 0
+            GameDisplay display = manager:GetGameDisplay()
+            screenWidth = display:GetWidth()
+            screenHeight = display:GetHeight()
+        end
+        frameValues:Fill(camera, screenWidth, screenHeight)
         UploadFrameValues()
 
-        OpenGLManager graphics = GetGraphics()
         if isClipping
             UpdateClipping()
             graphics:EnableProperty(constants:GL_SCISSOR_TEST)
@@ -710,7 +720,7 @@ class OpenGLPainter2D is Painter2D
         frameData:Set(frameValues:GetBlock())
         graphics:BindBuffer(constants:GL_UNIFORM_BUFFER, frameBufferID)
         graphics:SetBuffer(constants:GL_UNIFORM_BUFFER, frameData, constants:GL_DYNAMIC_DRAW)
-        graphics:BindBufferBase(constants:GL_UNIFORM_BUFFER, frameValues:BLOCK_BINDING, frameBufferID)
+        graphics:BindBufferBase(constants:GL_UNIFORM_BUFFER, bindings:FRAME_VALUES_BINDING, frameBufferID)
     end
 
     /*
@@ -725,7 +735,7 @@ class OpenGLPainter2D is Painter2D
         OpenGLManager graphics = GetGraphics()
         integer blockIndex = graphics:GetUniformBlockIndex(glProgram:GetID(), frameValues:BLOCK_TYPE)
         if blockIndex not= constants:GL_INVALID_INDEX
-            graphics:SetUniformBlockBinding(glProgram:GetID(), blockIndex, frameValues:BLOCK_BINDING)
+            graphics:SetUniformBlockBinding(glProgram:GetID(), blockIndex, bindings:FRAME_VALUES_BINDING)
         end
         if glProgram:HasShaderInput(frameValues:MATRIX_UNIFORM)
             glProgram:SetShaderInputMatrix(frameValues:MATRIX_UNIFORM, frameValues:GetMatrix())
@@ -745,10 +755,10 @@ class OpenGLPainter2D is Painter2D
             glProgram:SetShaderInput(frameValues:FRAME_TIME_UNIFORM, frameValues:GetValue(frameValues:FRAME_TIME_OFFSET))
         end
         if glProgram:HasShaderInput(frameValues:FRAME_NUMBER_UNIFORM)
-            glProgram:SetShaderInput(frameValues:FRAME_NUMBER_UNIFORM, frameValues:GetValue(frameValues:FRAME_NUMBER_OFFSET))
+            glProgram:SetShaderInput(frameValues:FRAME_NUMBER_UNIFORM, frameValues:GetFrameNumber())
         end
-        if glProgram:HasShaderInput(frameValues:ITEM_TEXTURE_UNIFORM)
-            glProgram:SetShaderInput(frameValues:ITEM_TEXTURE_UNIFORM, frameValues:ITEM_TEXTURE_UNIT)
+        if glProgram:HasShaderInput(bindings:ITEM_TEXTURE_UNIFORM)
+            glProgram:SetShaderInput(bindings:ITEM_TEXTURE_UNIFORM, bindings:ITEM_TEXTURE_UNIT)
         end
     end
 

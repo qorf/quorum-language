@@ -7,6 +7,8 @@ use Libraries.Containers.HashTable
 use Libraries.Containers.AbstractConceptTree.ConceptTreeWalker
 use Libraries.Game.Graphics.Shaders.ShaderValueType
 use Libraries.Game.Graphics.Shaders.ShaderFrameValues
+use Libraries.Game.Graphics.Shaders.ShaderBindings
+use Libraries.Game.Graphics.Shaders.Tree.Support.ShaderFeatureCollector
 use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
 use Libraries.Game.Graphics.Shaders.Generation.BackendKind
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
@@ -73,6 +75,7 @@ class GLSLWriter is ShaderListener
     ShaderProvidedValue providedValues
     ShaderOperations operations
     ShaderFrameValues frameValues
+    ShaderBindings bindings
     integer backend = 1
     InputLayout layout = undefined
     integer stage = 0
@@ -91,6 +94,10 @@ class GLSLWriter is ShaderListener
     HashTable<text, StageOutputNode> stageOutputs
     HashTable<text, boolean> reserved
     boolean usesItemTexture = false
+    // How many of the frame values block's members after the matrix the
+    // shader declares. Every stage declares the same ones, since OpenGL
+    // requires a block to be declared alike in every stage of a program.
+    integer frameMembers = 0
     // The text written for each stage, keyed by ShaderStage constant.
     HashTable<integer, text> stageTexts
 
@@ -120,6 +127,9 @@ class GLSLWriter is ShaderListener
         texts:Empty()
         precedences:Empty()
         stageTexts:Empty()
+        ShaderFeatureCollector features
+        features:Collect(program)
+        frameMembers = frameValues:CountMembersToDeclare(features)
         ConceptTreeWalker walker
         walker:Walk(program, me)
     end
@@ -557,10 +567,19 @@ class GLSLWriter is ShaderListener
 
     action ExitResource(ResourceNode node)
         if node:GetResource() = resources:CAMERA
-            // The engine's frame values block. A shader declares only the
-            // members it reads, which std140 allows for the start of a
-            // block. On OpenGL, the painter connects it to its binding point.
-            text members = "{" + lf + "    mat4 " + frameValues:MATRIX_MEMBER + ";" + lf + "} " + frameValues:BLOCK_NAME + ";"
+            // The engine's frame values block. A shader declares its
+            // members up to the last one it reads, which std140 allows for
+            // the start of a block. On OpenGL, the painter connects it to
+            // its binding point.
+            text members = "{" + lf + "    mat4 " + frameValues:MATRIX_MEMBER + ";" + lf
+            Array<integer> memberValues = frameValues:GetMembers()
+            integer member = 0
+            repeat while member < frameMembers
+                integer providedValue = memberValues:Get(member)
+                members = members + "    " + GetTypeName(providedValues:GetType(providedValue)) + " " + frameValues:GetMemberName(providedValue) + ";" + lf
+                member = member + 1
+            end
+            members = members + "} " + frameValues:BLOCK_NAME + ";"
             if HasTextureTable()
                 Push("layout(set = 0, binding = 0) uniform " + frameValues:BLOCK_TYPE + lf + members, STATEMENT)
             else
@@ -571,7 +590,7 @@ class GLSLWriter is ShaderListener
             if HasTextureTable()
                 Push("layout(set = 0, binding = 1) uniform sampler immutableSampler;" + lf + "layout(set = 1, binding = 0) uniform texture2D globalTextures[];", STATEMENT)
             else
-                Push("uniform sampler2D " + frameValues:ITEM_TEXTURE_UNIFORM + ";", STATEMENT)
+                Push("uniform sampler2D " + bindings:ITEM_TEXTURE_UNIFORM + ";", STATEMENT)
             end
         else
             alert("GLSLWriter doesn't know the resource " + node:GetResource() + ".")
@@ -859,7 +878,7 @@ class GLSLWriter is ShaderListener
             if HasTextureTable()
                 Push("nonuniformEXT(sampler2D(globalTextures[" + GetPassOrInput(stages:TEXTURE_INDEX_NAME) + "], immutableSampler))", PRIMARY)
             else
-                Push(frameValues:ITEM_TEXTURE_UNIFORM, PRIMARY)
+                Push(bindings:ITEM_TEXTURE_UNIFORM, PRIMARY)
             end
         else
             alert("GLSLWriter doesn't know the resource " + node:GetResource() + ".")
@@ -907,6 +926,8 @@ class GLSLWriter is ShaderListener
             Push("gl_PrimitiveIDIn", PRIMARY)
         elseif providedValue = providedValues:INVOCATION
             Push("gl_InvocationID", PRIMARY)
+        elseif frameValues:IsMember(providedValue)
+            Push(frameValues:BLOCK_NAME + "." + frameValues:GetMemberName(providedValue), PRIMARY)
         else
             alert("GLSLWriter doesn't know the provided value " + providedValue + ".")
         end
