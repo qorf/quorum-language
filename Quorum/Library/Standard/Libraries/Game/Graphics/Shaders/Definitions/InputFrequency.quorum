@@ -3,15 +3,25 @@ package Libraries.Game.Graphics.Shaders.Definitions
 /*
 The InputFrequency class lists how often a shader input can change, from
 COMPILE (fixed when the shader is made) to VERTEX (a value for every
-vertex). The frequency, with the backend, decides how a value reaches the
-graphics card. So far, generated shaders deliver OBJECT values only.
+vertex). The frequency, with the kind of shader and the backend, decides
+how a value reaches the graphics card. So far, generated 2D shaders draw
+OBJECT values: one value per item. SHARED values (one value for a group of
+items) and GLOBAL values (one value for the whole game) are planned but
+can't be drawn yet. FRAME and PASS values are the engine's own, which
+shaders read as provided values, such as ShaderDefinition's Time.
+
+Attribute: Example
+    use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+
+    InputFrequency frequencies
+    output frequencies:GetName(frequencies:SHARED)
 */
 shared class InputFrequency
     public constant integer COMPILE = 1
     public constant integer GLOBAL = 2
     public constant integer FRAME = 3
     public constant integer PASS = 4
-    public constant integer MATERIAL = 5
+    public constant integer SHARED = 5
     public constant integer OBJECT = 6
     public constant integer INSTANCE = 7
     public constant integer VERTEX = 8
@@ -30,8 +40,8 @@ shared class InputFrequency
             return "frame"
         elseif frequency = PASS
             return "pass"
-        elseif frequency = MATERIAL
-            return "material"
+        elseif frequency = SHARED
+            return "shared"
         elseif frequency = OBJECT
             return "object"
         elseif frequency = INSTANCE

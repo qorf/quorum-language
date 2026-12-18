@@ -1,0 +1,136 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+/*
+The ShaderBlockMember class is the plan for one value in a block of values
+a shader reads, such as the values sent for each draw or the game's global
+values: where the value starts in the block and how many 32-bit words it
+takes. ShaderBlockLayout makes these when an input is added to it.
+
+Attribute: Example
+    use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockLayout
+    use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
+
+    ShaderValueType types
+    InputDeclaration tint
+    tint:SetName("tint")
+    tint:SetValueType(types:VECTOR3)
+    ShaderBlockLayout block
+    ShaderBlockMember member = block:Add(tint)
+    output member:Describe()
+*/
+class ShaderBlockMember
+    InputDeclaration declaration = undefined
+    integer wordOffset = 0
+    integer wordCount = 1
+    boolean integerValue = false
+
+    /*
+    This action returns the input this member holds.
+    Attribute: Returns The declaration.
+    */
+    action GetDeclaration returns InputDeclaration
+        return declaration
+    end
+
+    /*
+    This action sets the input this member holds.
+    Attribute: Parameter value The declaration.
+    */
+    action SetDeclaration(InputDeclaration value)
+        declaration = value
+    end
+
+    /*
+    This action returns the input's name.
+    Attribute: Returns The name.
+    */
+    action GetName returns text
+        return declaration:GetName()
+    end
+
+    /*
+    This action returns the input's type, a ShaderValueType constant.
+    Attribute: Returns The type.
+    */
+    action GetValueType returns integer
+        return declaration:GetValueType()
+    end
+
+    /*
+    This action returns where the value starts in the block, in 32-bit words.
+    Attribute: Returns The offset.
+    */
+    action GetWordOffset returns integer
+        return wordOffset
+    end
+
+    /*
+    This action sets where the value starts in the block.
+    Attribute: Parameter value The offset, in 32-bit words.
+    */
+    action SetWordOffset(integer value)
+        wordOffset = value
+    end
+
+    /*
+    This action returns how many 32-bit words the value takes.
+    Attribute: Returns The count.
+    */
+    action GetWordCount returns integer
+        return wordCount
+    end
+
+    /*
+    This action sets how many 32-bit words the value takes.
+    Attribute: Parameter value The count.
+    */
+    action SetWordCount(integer value)
+        wordCount = value
+    end
+
+    /*
+    This action says whether the value is stored as an integer: true for
+    Integer and Boolean inputs, which the shader reads as an int.
+    Attribute: Returns True if the value is stored as an integer.
+    */
+    action IsInteger returns boolean
+        return integerValue
+    end
+
+    /*
+    This action sets whether the value is stored as an integer.
+    Attribute: Parameter value True if the value is stored as an integer.
+    */
+    action SetInteger(boolean value)
+        integerValue = value
+    end
+
+    /*
+    This action describes the member in words.
+    Attribute: Returns A line such as "tint (Vector3): words 0 to 2".
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+        use Libraries.Game.Graphics.Shaders.ShaderValueType
+        use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockLayout
+
+        ShaderValueType types
+        InputDeclaration count
+        count:SetName("count")
+        count:SetValueType(types:INTEGER)
+        ShaderBlockLayout block
+        output block:Add(count):Describe()
+    */
+    action Describe returns text
+        ShaderValueType types
+        text result = GetName() + " (" + types:GetName(GetValueType()) + "): words " + wordOffset + " to " + (wordOffset + wordCount - 1)
+        if integerValue
+            result = result + ", as an integer"
+        end
+        return result
+    end
+end

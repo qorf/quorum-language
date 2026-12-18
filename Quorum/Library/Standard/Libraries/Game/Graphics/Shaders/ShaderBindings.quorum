@@ -2,13 +2,11 @@ package Libraries.Game.Graphics.Shaders
 
 /*
 The ShaderBindings class names the places where the engine connects its
-own values and textures to OpenGL shaders: the uniform buffer binding
-points, and the texture units. The shader generator writes these names into
-the shaders it makes, and the 2D painter connects the same names when a
-program begins, so both read them from here.
-
-Vulkan shaders find the same things by descriptor set and binding instead,
-which their pipelines set up.
+own values and textures to shaders: on OpenGL, the uniform buffer binding
+points and the texture units; on Vulkan, the descriptor sets and bindings
+of the blocks generated shaders share. The shader generator writes these
+into the shaders it makes, and the painters connect the same places, so
+both read them from here.
 
 Attribute: Example
     use Libraries.Game.Graphics.Shaders.ShaderBindings
@@ -20,6 +18,13 @@ class ShaderBindings
     // The uniform buffer binding point of the engine's frame values block
     // (ShaderFrameValues).
     public constant integer FRAME_VALUES_BINDING = 0
+
+    // The OpenGL binding point of the game's global values block, and its
+    // Vulkan descriptor set and binding: in the 2D painter's set, after the
+    // camera (0) and the sampler (1).
+    public constant integer GLOBAL_VALUES_BINDING = 1
+    public constant integer VULKAN_GLOBAL_VALUES_SET = 0
+    public constant integer VULKAN_GLOBAL_VALUES_BINDING = 2
 
     // The sampler uniform that reads the item's own texture, and the
     // texture unit it reads from.

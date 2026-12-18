@@ -1,130 +1,114 @@
 package Libraries.Game.Graphics.Shaders.Generation.Support
 
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
-use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Shaders.Generation.ShaderInputRoute
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplate
 use Libraries.Containers.Array
-use Libraries.Game.Graphics.Vulkan.VulkanConstants
 use Libraries.Game.Graphics.Shaders.ShaderDefinition
 use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
 use Libraries.Game.Graphics.Shaders.Definitions.InputKind
 use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
-use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
 
 /*
-The LayoutPlanner class decides how each input of a ShaderDefinition
-reaches the shader on a backend, and records it in an InputLayout.
+The LayoutPlanner class decides how each value input of a ShaderDefinition
+reaches the shader, and records it in an InputLayout. It asks the kind of
+shader which route each input takes (ShaderKindTemplate's GetRoute), then:
 
-For 2D shaders, which are drawn in batches, every
-object value is moved into the vertex data, the same way Quorum's control
-shaders do it by hand: each item writes its values into all of its
-vertices, so items with different values still share one batch.
+    - adds draw values to the layout's draw values block, and global
+      values to its global values block, each at the offset the block's
+      rules give;
+    - hands inputs on any other route back to the kind to place (its
+      PlaceInput), such as the 2D kind's copy into the vertices;
+    - stops with a message for an input the kind can't deliver, or draw
+      values too large to send with each draw.
 
-Storage: numbers, integers and booleans take one 32-bit number; vectors
-take one number per component; a Color is packed into one 32-bit word as
-four bytes, like the vertex color.
+The planner knows nothing of 2D or 3D: each kind brings its own routing.
+
+Attribute: Example
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+    use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+    use Libraries.Game.Graphics.Shaders.Generation.Kinds.Drawable2DKind
+    use Libraries.Game.Graphics.Shaders.Generation.Support.LayoutPlanner
+    use Libraries.Game.Graphics.Shaders.Generation.Support.VertexCopyPlanner
+
+    ShaderDefinition shader
+    ShaderValueType types
+    BackendKind backends
+    shader:SetName("Tinted")
+    shader:AddInput("tint", types:COLOR)
+    Drawable2DKind kind
+    VertexCopyPlanner vertexCopy
+    InputLayout layout = vertexCopy:Start(backends:GLSL_410)
+    LayoutPlanner planner
+    planner:Plan(shader, layout, kind)
+    output layout:Describe()
 */
 class LayoutPlanner
-    BackendKind backends
-    ShaderValueType types
+    ShaderInputRoute routes
     InputKind kinds
     InputFrequency frequencies
-    VulkanConstants vulkan
+    ShaderKind shaderKinds
 
     /*
-    This action plans the layout of a definition's inputs on a backend.
+    This action places each value input of a definition in a layout, on the
+    route the kind of shader picks for it.
     Attribute: Parameter definition The shader.
-    Attribute: Parameter backend A BackendKind value.
-    Attribute: Parameter usesItemSize True if the shader reads the item's size, which then gets a slot.
-    Attribute: Returns The layout.
-    */
-    action Plan(ShaderDefinition definition, integer backend, boolean usesItemSize) returns InputLayout
-        InputLayout layout
-        layout:SetBackend(backend)
-        if backend = backends:VULKAN_GLSL_450
-            layout:SetBaseVertexSize(layout:VULKAN_BASE_VERTEX_SIZE)
-        else
-            layout:SetBaseVertexSize(layout:BASE_VERTEX_SIZE)
-        end
+    Attribute: Parameter layout The layout, already set up for its backend, to add the inputs to.
+    Attribute: Parameter kind The kind of shader, which picks each input's route.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderDefinition
+        use Libraries.Game.Graphics.Shaders.ShaderValueType
+        use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+        use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+        use Libraries.Game.Graphics.Shaders.Generation.Kinds.Drawable2DKind
+        use Libraries.Game.Graphics.Shaders.Generation.Support.LayoutPlanner
+        use Libraries.Game.Graphics.Shaders.Generation.Support.VertexCopyPlanner
 
-        integer offset = layout:GetBaseVertexSize()
-        integer vertexLocation = layout:VULKAN_FIRST_INPUT_LOCATION
-        integer varyingLocation = layout:VULKAN_FIRST_INPUT_PASS_LOCATION
+        ShaderDefinition shader
+        ShaderValueType types
+        BackendKind backends
+        shader:SetName("Faded")
+        shader:AddInput("fade", types:NUMBER)
+        Drawable2DKind kind
+        VertexCopyPlanner vertexCopy
+        InputLayout layout = vertexCopy:Start(backends:VULKAN_GLSL_450)
+        LayoutPlanner planner
+        planner:Plan(shader, layout, kind)
+        output layout:GetSlot("fade"):GetVertexOffset()     // 7
+    */
+    action Plan(ShaderDefinition definition, InputLayout layout, ShaderKindTemplate kind)
         Array<InputDeclaration> declarations = definition:GetInputs()
         integer i = 0
         repeat while i < declarations:GetSize()
             InputDeclaration declaration = declarations:Get(i)
             if declaration:GetKind() = kinds:VALUE
-                if declaration:GetFrequency() not= frequencies:OBJECT
-                    alert("The input " + declaration:GetName() + " of the shader " + definition:GetName() + " changes per " + frequencies:GetName(declaration:GetFrequency()) + ", but only per-object values can be delivered so far. Declare it with the OBJECT frequency.")
-                end
-                InputSlot slot = PlanValue(declaration)
-                slot:SetAttributeName(layout:INPUT_ATTRIBUTE_PREFIX + declaration:GetName())
-                slot:SetVaryingName(layout:INPUT_PASS_PREFIX + declaration:GetName())
-                slot:SetAccessorName(layout:INPUT_ACCESSOR_PREFIX + declaration:GetName())
-                slot:SetVertexOffset(offset)
-                offset = offset + slot:GetWordCount()
-                if backend = backends:VULKAN_GLSL_450
-                    slot:SetVertexLocation(vertexLocation)
-                    slot:SetVaryingLocation(varyingLocation)
-                    vertexLocation = vertexLocation + 1
-                    varyingLocation = varyingLocation + 1
-                end
-                layout:AddSlot(slot)
+                PlaceValue(definition, layout, kind, declaration)
             end
             i = i + 1
         end
-
-        // Provided values are added only when the shader reads them.
-        if usesItemSize
-            InputDeclaration sizeDeclaration
-            sizeDeclaration:SetName(layout:ITEM_SIZE)
-            sizeDeclaration:SetValueType(types:VECTOR2)
-            InputSlot slot = PlanValue(sizeDeclaration)
-            slot:SetProvidedValue(layout:ITEM_SIZE)
-            slot:SetAttributeName(layout:PROVIDED_ATTRIBUTE_PREFIX + layout:ITEM_SIZE)
-            slot:SetVaryingName(layout:PROVIDED_PASS_PREFIX + layout:ITEM_SIZE)
-            slot:SetAccessorName(layout:PROVIDED_ACCESSOR_PREFIX + layout:ITEM_SIZE)
-            slot:SetVertexOffset(offset)
-            offset = offset + slot:GetWordCount()
-            if backend = backends:VULKAN_GLSL_450
-                slot:SetVertexLocation(vertexLocation)
-                slot:SetVaryingLocation(varyingLocation)
-            end
-            layout:AddSlot(slot)
-        end
-        return layout
+        CheckDrawValues(definition, layout)
     end
 
-    private action PlanValue(InputDeclaration declaration) returns InputSlot
-        InputSlot slot
-        slot:SetDeclaration(declaration)
-        integer type = declaration:GetValueType()
-        if type = types:COLOR
-            slot:SetWordCount(1)
-            slot:SetStorageType("vec4")
-            slot:SetPackedColor(true)
-            slot:SetVulkanFormat(vulkan:FORMAT_R8G8B8A8_UNORM)
-        elseif type = types:VECTOR2
-            PlanVector(slot, type, vulkan:FORMAT_R32G32_SFLOAT)
-        elseif type = types:VECTOR3
-            PlanVector(slot, type, vulkan:FORMAT_R32G32B32_SFLOAT)
-        elseif type = types:VECTOR4
-            PlanVector(slot, type, vulkan:FORMAT_R32G32B32A32_SFLOAT)
+    private action PlaceValue(ShaderDefinition definition, InputLayout layout, ShaderKindTemplate kind, InputDeclaration declaration)
+        integer route = kind:GetRoute(declaration, layout:GetBackend())
+        if route = routes:DRAW_VALUES
+            layout:GetDrawValues():Add(declaration)
+        elseif route = routes:GLOBAL_BLOCK
+            layout:GetGlobalValues():Add(declaration)
+        elseif route = routes:NONE
+            alert("The input " + declaration:GetName() + " of the shader " + definition:GetName() + " has the " + frequencies:GetName(declaration:GetFrequency()) + " frequency, which a " + shaderKinds:GetName(kind:GetKind()) + " shader can't deliver.")
         else
-            // Numbers, integers and booleans are all stored as one float; the
-            // accessor turns them back into int or bool.
-            slot:SetWordCount(1)
-            slot:SetStorageType("float")
-            slot:SetVulkanFormat(vulkan:FORMAT_R32_SFLOAT)
+            kind:PlaceInput(layout, declaration, route)
         end
-        return slot
     end
 
-    // A vector takes one 32-bit word per component.
-    private action PlanVector(InputSlot slot, integer type, integer vulkanFormat)
-        integer size = types:ToShaderType(type):GetSize()
-        slot:SetWordCount(size)
-        slot:SetStorageType("vec" + size)
-        slot:SetVulkanFormat(vulkanFormat)
+    private action CheckDrawValues(ShaderDefinition definition, InputLayout layout)
+        integer bytes = layout:GetDrawValues():GetByteCount()
+        if bytes > layout:MAXIMUM_DRAW_VALUE_BYTES
+            alert("The shader " + definition:GetName() + "'s shared values take " + bytes + " bytes, but only " + layout:MAXIMUM_DRAW_VALUE_BYTES + " can be sent with each draw. Make some of them per-item or global values instead.")
+        end
     end
 end

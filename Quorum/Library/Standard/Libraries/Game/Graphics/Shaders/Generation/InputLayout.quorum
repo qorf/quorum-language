@@ -3,6 +3,8 @@ package Libraries.Game.Graphics.Shaders.Generation
 use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.ComputeBufferSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.RunValueSlot
+use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockLayout
+use Libraries.Game.Graphics.Shaders.ShaderBindings
 use Libraries.Containers.Array
 
 /*
@@ -11,6 +13,11 @@ one backend: where each value sits in the vertex data, and the names and
 locations the generated code uses. The same layout drives the generated
 declarations, the Vulkan pipeline's vertex inputs and the OpenGL vertex
 attributes, so they can't disagree.
+
+Values that aren't in the vertices are in blocks: the draw values, sent
+once for each draw (as push constants on Vulkan), and the global values,
+which every shader of the game shares. Each block records its values'
+offsets and where it is connected.
 
 A compute shader has no vertices. Its layout holds its buffers, each at a
 binding, and the block of values each run is given: the run's size and
@@ -76,6 +83,14 @@ class InputLayout
     public constant integer WORD_BYTES = 4
     public constant integer MAXIMUM_RUN_BYTES = 128
 
+    // The blocks' names in the generated code. The draw values must fit in
+    // the 128 bytes of push constants every Vulkan device allows.
+    public constant text DRAW_VALUES_BLOCK = "draw"
+    public constant text DRAW_VALUES_BLOCK_TYPE = "DrawValues"
+    public constant text GLOBAL_VALUES_BLOCK = "globals"
+    public constant text GLOBAL_VALUES_BLOCK_TYPE = "GlobalValues"
+    public constant integer MAXIMUM_DRAW_VALUE_BYTES = 128
+
     integer backend = 0
     integer baseVertexSize = BASE_VERTEX_SIZE
     Array<InputSlot> slots
@@ -83,6 +98,18 @@ class InputLayout
     Array<RunValueSlot> runValues
     integer runIntegerCount = 0
     integer runNumberCount = 0
+    ShaderBlockLayout drawValues
+    ShaderBlockLayout globalValues
+
+    on create
+        ShaderBindings bindings
+        drawValues:SetName(DRAW_VALUES_BLOCK)
+        drawValues:SetTypeName(DRAW_VALUES_BLOCK_TYPE)
+        globalValues:SetName(GLOBAL_VALUES_BLOCK)
+        globalValues:SetTypeName(GLOBAL_VALUES_BLOCK_TYPE)
+        globalValues:SetOpenGLBinding(bindings:GLOBAL_VALUES_BINDING)
+        globalValues:SetVulkanBinding(bindings:VULKAN_GLOBAL_VALUES_SET, bindings:VULKAN_GLOBAL_VALUES_BINDING)
+    end
 
     /*
     This action returns the backend this layout is for, a BackendKind constant.
@@ -178,6 +205,35 @@ class InputLayout
             i = i + 1
         end
         return undefined
+    end
+
+    /*
+    This action returns the values sent once for each draw: as push
+    constants on Vulkan, at the offsets the block gives, and as uniforms on
+    OpenGL.
+    Attribute: Returns The draw values' block.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+
+        InputLayout layout
+        output layout:GetDrawValues():GetByteCount()     // 0: no draw values yet
+    */
+    action GetDrawValues returns ShaderBlockLayout
+        return drawValues
+    end
+
+    /*
+    This action returns the global values the shader reads, in the block
+    every shader of the game shares.
+    Attribute: Returns The global values' block.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+
+        InputLayout layout
+        output layout:GetGlobalValues():GetOpenGLBinding()     // 1
+    */
+    action GetGlobalValues returns ShaderBlockLayout
+        return globalValues
     end
 
     /*
@@ -315,6 +371,12 @@ class InputLayout
         repeat while i < runValues:GetSize()
             result = result + lf + "  " + runValues:Get(i):Describe()
             i = i + 1
+        end
+        if not drawValues:IsEmpty()
+            result = result + lf + "  " + drawValues:Describe()
+        end
+        if not globalValues:IsEmpty()
+            result = result + lf + "  " + globalValues:Describe()
         end
         return result
     end

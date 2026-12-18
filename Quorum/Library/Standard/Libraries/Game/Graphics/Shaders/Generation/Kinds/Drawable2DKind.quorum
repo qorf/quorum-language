@@ -21,6 +21,11 @@ use Libraries.Game.Graphics.Shaders.Tree.Structure.all
 use Libraries.Game.Graphics.Shaders.ShaderValueType
 use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
 use Libraries.Game.Graphics.Shaders.Generation.Support.LayoutPlanner
+use Libraries.Game.Graphics.Shaders.Generation.Support.VertexCopyPlanner
+use Libraries.Game.Graphics.Shaders.Generation.ShaderInputRoute
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+use Libraries.Game.Graphics.Shaders.Definitions.InputKind
 use Libraries.Game.Graphics.Shaders.Generation.BackendKind
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.PassNode
 
@@ -72,6 +77,10 @@ class Drawable2DKind is ShaderKindTemplate
     Array<integer> stageList
 
     BackendKind backends
+    ShaderInputRoute routes
+    InputFrequency frequencies
+    InputKind inputKinds
+    VertexCopyPlanner vertexCopy
 
     on create
         stageList:Add(stages:VERTEX)
@@ -115,12 +124,15 @@ class Drawable2DKind is ShaderKindTemplate
     end
 
     /*
-    This action checks that a geometry stage has said what it emits, and
+    This action checks that every value input changes per item, the only
+    frequency 2D shaders draw so far, and that a geometry stage has said
+    what it emits, and
     that it can't emit more vertices in one run than it said, when that
     can be counted (ShaderEmitCounter).
     Attribute: Parameter definition The shader.
     */
     action Check(ShaderDefinition definition)
+        CheckFrequencies(definition)
         if not UsesGeometry(definition)
             return now
         end
@@ -178,16 +190,93 @@ class Drawable2DKind is ShaderKindTemplate
     end
 
     /*
-    This action plans where each input is stored: in the vertices, or as a
-    uniform. The item's size is stored only when the shader reads it.
+    This action plans where each input is stored, on the route GetRoute
+    picks for it. The item's size is copied into the vertices, after the
+    inputs, only when the shader reads it.
     Attribute: Parameter definition The shader.
     Attribute: Parameter backend A BackendKind constant.
     Attribute: Parameter features What the shader uses.
     Attribute: Returns The layout.
     */
     action PlanLayout(ShaderDefinition definition, integer backend, ShaderFeatureCollector features) returns InputLayout
+        InputLayout layout = vertexCopy:Start(backend)
         LayoutPlanner planner
-        return planner:Plan(definition, backend, features:UsesProvidedValue(providedValues:ITEM_SIZE))
+        planner:Plan(definition, layout, me)
+        if features:UsesProvidedValue(providedValues:ITEM_SIZE)
+            vertexCopy:AddItemSize(layout)
+        end
+        return layout
+    end
+
+    /*
+    This action picks how an input reaches a 2D shader, by how often it
+    changes:
+        - a value per item or per vertex is copied into the item's
+          vertices, so items with different values still share a batch;
+        - a shared value is sent with each draw;
+        - a global value is read from the block every shader shares.
+    Any other frequency can't be delivered to a 2D shader.
+    Attribute: Parameter declaration The input.
+    Attribute: Parameter backend A BackendKind constant. 2D shaders route values the same way on every backend.
+    Attribute: Returns A ShaderInputRoute constant.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+        use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+        use Libraries.Game.Graphics.Shaders.Generation.ShaderInputRoute
+        use Libraries.Game.Graphics.Shaders.Generation.Kinds.Drawable2DKind
+
+        BackendKind backends
+        ShaderInputRoute routes
+        InputDeclaration fade
+        fade:SetName("fade")
+        Drawable2DKind kind
+        output routes:GetName(kind:GetRoute(fade, backends:VULKAN_GLSL_450))     // vertex copy
+    */
+    action GetRoute(InputDeclaration declaration, integer backend) returns integer
+        integer frequency = declaration:GetFrequency()
+        if declaration:GetKind() not= inputKinds:VALUE
+            return routes:NONE
+        elseif frequency = frequencies:OBJECT or frequency = frequencies:VERTEX
+            return routes:VERTEX_COPY
+        elseif frequency = frequencies:SHARED
+            return routes:DRAW_VALUES
+        elseif frequency = frequencies:GLOBAL
+            return routes:GLOBAL_BLOCK
+        end
+        return routes:NONE
+    end
+
+    /*
+    This action copies an input routed to the vertices into them, after the
+    values already there.
+    Attribute: Parameter layout The layout to add the input's slot to.
+    Attribute: Parameter declaration The input.
+    Attribute: Parameter route The route GetRoute picked: VERTEX_COPY.
+    */
+    action PlaceInput(InputLayout layout, InputDeclaration declaration, integer route)
+        if route not= routes:VERTEX_COPY
+            parent:ShaderKindTemplate:PlaceInput(layout, declaration, route)
+            return now
+        end
+        vertexCopy:Add(layout, declaration)
+    end
+
+    /*
+    This action stops with a message if the definition has a value input
+    that 2D shaders can't draw yet: values per vertex, shared values and
+    global values are planned, but only values per item are drawn so far.
+    Attribute: Parameter definition The shader.
+    */
+    private action CheckFrequencies(ShaderDefinition definition)
+        Array<InputDeclaration> inputs = definition:GetInputs()
+        integer i = 0
+        repeat while i < inputs:GetSize()
+            InputDeclaration declared = inputs:Get(i)
+            if declared:GetKind() = inputKinds:VALUE and declared:GetFrequency() not= frequencies:OBJECT
+                alert("I can't generate the shader " + definition:GetName() + ": its input " + declared:GetName() + " has the " + frequencies:GetName(declared:GetFrequency()) + " frequency, but 2D shaders can only draw values that change per item so far.")
+            end
+            i = i + 1
+        end
     end
 
     /*

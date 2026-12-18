@@ -4,6 +4,8 @@ use Libraries.Containers.Array
 use Libraries.Containers.HashTable
 use Libraries.Game.Graphics.Shaders.ShaderDefinition
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Generation.ShaderInputRoute
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
 use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
 use Libraries.Game.Graphics.Shaders.Tree.ShaderType
 use Libraries.Game.Graphics.Shaders.Tree.ShaderTypeRules
@@ -121,6 +123,49 @@ class ShaderKindTemplate
     Attribute: Returns The layout.
     */
     blueprint action PlanLayout(ShaderDefinition definition, integer backend, ShaderFeatureCollector features) returns InputLayout
+
+    /*
+    This action picks the route an input's value takes to the shader: the
+    kind's routing policy. LayoutPlanner asks it for each value input. A
+    kind that delivers values overrides it; this one delivers none.
+    Attribute: Parameter declaration The input.
+    Attribute: Parameter backend A BackendKind constant.
+    Attribute: Returns A ShaderInputRoute constant: NONE if the kind can't deliver the input.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+        use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+        use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+        use Libraries.Game.Graphics.Shaders.Generation.ShaderInputRoute
+        use Libraries.Game.Graphics.Shaders.Generation.Kinds.Drawable2DKind
+
+        InputFrequency frequencies
+        BackendKind backends
+        ShaderInputRoute routes
+        InputDeclaration tint
+        tint:SetName("tint")
+        tint:SetFrequency(frequencies:SHARED)
+        Drawable2DKind kind
+        output routes:GetName(kind:GetRoute(tint, backends:GLSL_410))     // draw values
+    */
+    action GetRoute(InputDeclaration declaration, integer backend) returns integer
+        ShaderInputRoute routes
+        return routes:NONE
+    end
+
+    /*
+    This action places an input on a route only the kind knows how to
+    fill, such as the 2D kind's copy into the vertices. LayoutPlanner calls
+    it for every route other than the draw values and the global block,
+    which it places itself. A kind whose GetRoute picks such a route
+    overrides it; this one stops with a message.
+    Attribute: Parameter layout The layout to add the input to.
+    Attribute: Parameter declaration The input.
+    Attribute: Parameter route The ShaderInputRoute constant GetRoute picked.
+    */
+    action PlaceInput(InputLayout layout, InputDeclaration declaration, integer route)
+        ShaderInputRoute routes
+        alert("A shader kind picked the " + routes:GetName(route) + " route for the input " + declaration:GetName() + ", but doesn't say how to fill it.")
+    end
 
     /*
     This action builds the whole shader tree: the definition's statements

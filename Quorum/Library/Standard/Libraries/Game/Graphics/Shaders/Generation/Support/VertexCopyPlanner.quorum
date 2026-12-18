@@ -1,0 +1,175 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+use Libraries.Game.Graphics.Vulkan.VulkanConstants
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+/*
+The VertexCopyPlanner class places inputs that 2D shaders copy into each
+item's vertices, the same way Quorum's own 2D shaders do it by hand: each
+item writes its values into its vertices, so items with different values
+still share one batch.
+
+Each value goes after the vertex's standard words (position, color, texture
+coordinates and, on Vulkan, the texture index) and after the values placed
+before it. Storage: numbers, integers and booleans take one 32-bit number;
+vectors take one number per component; a Color is packed into one 32-bit
+word as four bytes, like the vertex color. On Vulkan, each value also gets
+the next vertex input location and the next location for its pass to the
+later stages.
+
+Drawable2DKind uses this planner for the inputs it routes to the vertex
+copy, and for the item's size when the shader reads it.
+
+Attribute: Example
+    use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+    use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+    use Libraries.Game.Graphics.Shaders.Generation.Support.VertexCopyPlanner
+
+    ShaderValueType types
+    BackendKind backends
+    InputDeclaration tint
+    tint:SetName("tint")
+    tint:SetValueType(types:COLOR)
+    VertexCopyPlanner planner
+    InputLayout layout = planner:Start(backends:GLSL_410)
+    planner:Add(layout, tint)
+    output layout:Describe()
+*/
+class VertexCopyPlanner
+    BackendKind backends
+    ShaderValueType types
+    VulkanConstants vulkan
+
+    /*
+    This action makes a layout for a backend, with the vertex's standard
+    words and no inputs yet.
+    Attribute: Parameter backend A BackendKind constant.
+    Attribute: Returns The layout.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+        use Libraries.Game.Graphics.Shaders.Generation.Support.VertexCopyPlanner
+
+        BackendKind backends
+        VertexCopyPlanner planner
+        output planner:Start(backends:VULKAN_GLSL_450):GetVertexSize()     // 7
+    */
+    action Start(integer backend) returns InputLayout
+        InputLayout layout
+        layout:SetBackend(backend)
+        if backend = backends:VULKAN_GLSL_450
+            layout:SetBaseVertexSize(layout:VULKAN_BASE_VERTEX_SIZE)
+        else
+            layout:SetBaseVertexSize(layout:BASE_VERTEX_SIZE)
+        end
+        return layout
+    end
+
+    /*
+    This action places an input in the vertices, after the values already there.
+    Attribute: Parameter layout The layout to add the input's slot to.
+    Attribute: Parameter declaration The input.
+    Attribute: Returns The input's slot.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+        use Libraries.Game.Graphics.Shaders.ShaderValueType
+        use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+        use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+        use Libraries.Game.Graphics.Shaders.Generation.Support.VertexCopyPlanner
+
+        ShaderValueType types
+        BackendKind backends
+        InputDeclaration strength
+        strength:SetName("strength")
+        strength:SetValueType(types:NUMBER)
+        VertexCopyPlanner planner
+        InputLayout layout = planner:Start(backends:GLSL_410)
+        output planner:Add(layout, strength):GetVertexOffset()     // 6
+    */
+    action Add(InputLayout layout, InputDeclaration declaration) returns InputSlot
+        InputSlot slot = PlanValue(declaration)
+        slot:SetAttributeName(layout:INPUT_ATTRIBUTE_PREFIX + declaration:GetName())
+        slot:SetVaryingName(layout:INPUT_PASS_PREFIX + declaration:GetName())
+        slot:SetAccessorName(layout:INPUT_ACCESSOR_PREFIX + declaration:GetName())
+        Place(layout, slot)
+        return slot
+    end
+
+    /*
+    This action places the item's size in the vertices, after the values
+    already there. Its slot is named for the provided value rather than an
+    input.
+    Attribute: Parameter layout The layout to add the slot to.
+    Attribute: Returns The item size's slot.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+        use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+        use Libraries.Game.Graphics.Shaders.Generation.Support.VertexCopyPlanner
+
+        BackendKind backends
+        VertexCopyPlanner planner
+        InputLayout layout = planner:Start(backends:GLSL_410)
+        output planner:AddItemSize(layout):GetWordCount()     // 2
+    */
+    action AddItemSize(InputLayout layout) returns InputSlot
+        InputDeclaration sizeDeclaration
+        sizeDeclaration:SetName(layout:ITEM_SIZE)
+        sizeDeclaration:SetValueType(types:VECTOR2)
+        InputSlot slot = PlanValue(sizeDeclaration)
+        slot:SetProvidedValue(layout:ITEM_SIZE)
+        slot:SetAttributeName(layout:PROVIDED_ATTRIBUTE_PREFIX + layout:ITEM_SIZE)
+        slot:SetVaryingName(layout:PROVIDED_PASS_PREFIX + layout:ITEM_SIZE)
+        slot:SetAccessorName(layout:PROVIDED_ACCESSOR_PREFIX + layout:ITEM_SIZE)
+        Place(layout, slot)
+        return slot
+    end
+
+    // The slot goes after every slot already in the vertices; on Vulkan,
+    // its locations follow theirs.
+    private action Place(InputLayout layout, InputSlot slot)
+        slot:SetVertexOffset(layout:GetVertexSize())
+        if layout:GetBackend() = backends:VULKAN_GLSL_450
+            integer placed = layout:GetSlots():GetSize()
+            slot:SetVertexLocation(layout:VULKAN_FIRST_INPUT_LOCATION + placed)
+            slot:SetVaryingLocation(layout:VULKAN_FIRST_INPUT_PASS_LOCATION + placed)
+        end
+        layout:AddSlot(slot)
+    end
+
+    private action PlanValue(InputDeclaration declaration) returns InputSlot
+        InputSlot slot
+        slot:SetDeclaration(declaration)
+        integer type = declaration:GetValueType()
+        if type = types:COLOR
+            slot:SetWordCount(1)
+            slot:SetStorageType("vec4")
+            slot:SetPackedColor(true)
+            slot:SetVulkanFormat(vulkan:FORMAT_R8G8B8A8_UNORM)
+        elseif type = types:VECTOR2
+            PlanVector(slot, type, vulkan:FORMAT_R32G32_SFLOAT)
+        elseif type = types:VECTOR3
+            PlanVector(slot, type, vulkan:FORMAT_R32G32B32_SFLOAT)
+        elseif type = types:VECTOR4
+            PlanVector(slot, type, vulkan:FORMAT_R32G32B32A32_SFLOAT)
+        else
+            // Numbers, integers and booleans are all stored as one float; the
+            // accessor turns them back into int or bool.
+            slot:SetWordCount(1)
+            slot:SetStorageType("float")
+            slot:SetVulkanFormat(vulkan:FORMAT_R32_SFLOAT)
+        end
+        return slot
+    end
+
+    // A vector takes one 32-bit word per component.
+    private action PlanVector(InputSlot slot, integer type, integer vulkanFormat)
+        integer size = types:ToShaderType(type):GetSize()
+        slot:SetWordCount(size)
+        slot:SetStorageType("vec" + size)
+        slot:SetVulkanFormat(vulkanFormat)
+    end
+end

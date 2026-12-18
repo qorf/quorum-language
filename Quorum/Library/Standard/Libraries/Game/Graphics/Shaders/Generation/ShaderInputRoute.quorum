@@ -1,0 +1,54 @@
+package Libraries.Game.Graphics.Shaders.Generation
+
+/*
+The ShaderInputRoute class lists the ways an input's value can reach a
+generated shader. A kind of shader picks a route for each input, from the
+input's frequency and the backend (ShaderKindTemplate's GetRoute), and the
+layout planner places the input on that route.
+
+    - VERTEX_COPY: the value is copied into the item's vertices, as 2D
+      shaders do with per-item and per-vertex values, so items with
+      different values can still be drawn together.
+    - DRAW_VALUES: the value is sent once for each draw: as push constants
+      on Vulkan, and as uniforms on OpenGL.
+    - GLOBAL_BLOCK: the value sits in one block that every shader of the
+      game shares, written when it changes.
+    - TEXTURE_BINDING: the texture is bound to the shader for each draw.
+    - NONE: the kind can't deliver the input.
+
+Attribute: Example
+    use Libraries.Game.Graphics.Shaders.Generation.ShaderInputRoute
+
+    ShaderInputRoute routes
+    output routes:GetName(routes:DRAW_VALUES)
+*/
+class ShaderInputRoute
+    public constant integer NONE = 0
+    public constant integer VERTEX_COPY = 1
+    public constant integer DRAW_VALUES = 2
+    public constant integer GLOBAL_BLOCK = 3
+    public constant integer TEXTURE_BINDING = 4
+
+    /*
+    This action returns a route's name, for messages and descriptions.
+    Attribute: Parameter route A ShaderInputRoute constant.
+    Attribute: Returns Its name, such as "draw values".
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Generation.ShaderInputRoute
+
+        ShaderInputRoute routes
+        output routes:GetName(routes:VERTEX_COPY)     // vertex copy
+    */
+    action GetName(integer route) returns text
+        if route = VERTEX_COPY
+            return "vertex copy"
+        elseif route = DRAW_VALUES
+            return "draw values"
+        elseif route = GLOBAL_BLOCK
+            return "global block"
+        elseif route = TEXTURE_BINDING
+            return "texture binding"
+        end
+        return "none"
+    end
+end

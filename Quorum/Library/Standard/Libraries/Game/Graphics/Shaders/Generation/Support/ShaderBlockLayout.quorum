@@ -1,0 +1,279 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
+
+/*
+The ShaderBlockLayout class is the plan for a block of values a shader
+reads together, such as the values sent for each draw or the game's global
+values. Each value added gets the next place its type allows, by the
+std140 rules OpenGL and Vulkan share for single values:
+
+    - a Number, Integer or Boolean takes 1 word and can start at any word;
+    - a Vector2 takes 2 words and starts on an even word;
+    - a Vector3 takes 3 words and starts on a multiple of 4, so a single
+      value can fill the word after it, but a vector can't;
+    - a Vector4 or a Color takes 4 words and starts on a multiple of 4.
+
+Integers and Booleans are stored as integers. The same rules lay out
+Vulkan push constants, so one plan serves both. The block also records
+where the engine connects it: an OpenGL binding point, and a Vulkan
+descriptor set and binding.
+
+Attribute: Example
+    use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockLayout
+
+    ShaderValueType types
+    ShaderBlockLayout block
+    InputDeclaration direction
+    direction:SetName("direction")
+    direction:SetValueType(types:VECTOR3)
+    InputDeclaration strength
+    strength:SetName("strength")
+    strength:SetValueType(types:NUMBER)
+    block:Add(direction)
+    block:Add(strength)
+    output block:GetWordCount()     // 4: the number fills the word after the vector
+*/
+class ShaderBlockLayout
+    // How many words a four-component vector takes, which is also the
+    // largest alignment a single value needs; and the size of a word.
+    public constant integer VECTOR_ALIGNMENT_WORDS = 4
+    public constant integer WORD_BYTES = 4
+    // The value of a binding that hasn't been given.
+    public constant integer NO_BINDING = -1
+
+    text name = ""
+    text typeName = ""
+    integer openGLBinding = NO_BINDING
+    integer vulkanSet = NO_BINDING
+    integer vulkanBinding = NO_BINDING
+    Array<ShaderBlockMember> members
+    integer wordCount = 0
+    ShaderValueType types
+
+    /*
+    This action adds a value to the end of the block, at the first place
+    its type allows.
+    Attribute: Parameter declaration The input to add.
+    Attribute: Returns The value's member, with its offset.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+        use Libraries.Game.Graphics.Shaders.ShaderValueType
+        use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockLayout
+
+        ShaderValueType types
+        ShaderBlockLayout block
+        InputDeclaration scale
+        scale:SetName("scale")
+        scale:SetValueType(types:NUMBER)
+        InputDeclaration offset
+        offset:SetName("offset")
+        offset:SetValueType(types:VECTOR2)
+        block:Add(scale)
+        output block:Add(offset):GetWordOffset()     // 2: a Vector2 starts on an even word
+    */
+    action Add(InputDeclaration declaration) returns ShaderBlockMember
+        integer type = declaration:GetValueType()
+        integer size = GetTypeWordCount(type)
+        ShaderBlockMember member
+        member:SetDeclaration(declaration)
+        member:SetWordOffset(RoundUp(wordCount, GetAlignment(size)))
+        member:SetWordCount(size)
+        member:SetInteger(type = types:INTEGER or type = types:BOOLEAN)
+        members:Add(member)
+        wordCount = member:GetWordOffset() + size
+        return member
+    end
+
+    /*
+    This action returns the block's values, in the order of their offsets.
+    Attribute: Returns The members.
+    */
+    action GetMembers returns Array<ShaderBlockMember>
+        return members
+    end
+
+    /*
+    This action finds a value of the block by its input's name.
+    Attribute: Parameter name The input's name.
+    Attribute: Returns The member, or undefined.
+    */
+    action GetMember(text name) returns ShaderBlockMember
+        integer i = 0
+        repeat while i < members:GetSize()
+            if members:Get(i):GetName() = name
+                return members:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action says whether the block has no values.
+    Attribute: Returns True if nothing has been added.
+    */
+    action IsEmpty returns boolean
+        return members:IsEmpty()
+    end
+
+    /*
+    This action returns how many 32-bit words the block's values reach,
+    the padding between them included.
+    Attribute: Returns The count.
+    */
+    action GetWordCount returns integer
+        return wordCount
+    end
+
+    /*
+    This action returns how many bytes the block's values reach, the size
+    of the Vulkan push-constant range they need.
+    Attribute: Returns The count.
+    */
+    action GetByteCount returns integer
+        return wordCount * WORD_BYTES
+    end
+
+    /*
+    This action returns the name the generated code gives the block's instance.
+    Attribute: Returns The name, such as "draw".
+    */
+    action GetName returns text
+        return name
+    end
+
+    /*
+    This action sets the name the generated code gives the block's instance.
+    Attribute: Parameter value The name.
+    */
+    action SetName(text value)
+        name = value
+    end
+
+    /*
+    This action returns the name the generated code gives the block's type.
+    Attribute: Returns The name, such as "DrawValues".
+    */
+    action GetTypeName returns text
+        return typeName
+    end
+
+    /*
+    This action sets the name the generated code gives the block's type.
+    Attribute: Parameter value The name.
+    */
+    action SetTypeName(text value)
+        typeName = value
+    end
+
+    /*
+    This action returns the OpenGL uniform buffer binding point the block is
+    connected to, or NO_BINDING if it has none, such as values sent as
+    plain uniforms.
+    Attribute: Returns The binding point.
+    */
+    action GetOpenGLBinding returns integer
+        return openGLBinding
+    end
+
+    /*
+    This action sets the OpenGL uniform buffer binding point the block is connected to.
+    Attribute: Parameter value The binding point.
+    */
+    action SetOpenGLBinding(integer value)
+        openGLBinding = value
+    end
+
+    /*
+    This action returns the Vulkan descriptor set the block is in, or
+    NO_BINDING if it has none, such as push constants.
+    Attribute: Returns The set.
+    */
+    action GetVulkanSet returns integer
+        return vulkanSet
+    end
+
+    /*
+    This action returns the block's binding in its Vulkan descriptor set,
+    or NO_BINDING if it has none.
+    Attribute: Returns The binding.
+    */
+    action GetVulkanBinding returns integer
+        return vulkanBinding
+    end
+
+    /*
+    This action sets the Vulkan descriptor set and binding the block is connected to.
+    Attribute: Parameter set The descriptor set.
+    Attribute: Parameter binding The binding in the set.
+    */
+    action SetVulkanBinding(integer set, integer binding)
+        vulkanSet = set
+        vulkanBinding = binding
+    end
+
+    /*
+    This action describes the block in words: its name and size, then one
+    line per value.
+    Attribute: Returns The description.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+        use Libraries.Game.Graphics.Shaders.ShaderValueType
+        use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockLayout
+
+        ShaderValueType types
+        ShaderBlockLayout block
+        block:SetName("draw")
+        InputDeclaration tint
+        tint:SetName("tint")
+        tint:SetValueType(types:COLOR)
+        block:Add(tint)
+        output block:Describe()
+    */
+    action Describe returns text
+        text lf = ""
+        lf = lf:GetLineFeed()
+        text result = "Block " + name + ": " + wordCount + " words"
+        if openGLBinding not= NO_BINDING
+            result = result + ", OpenGL binding point " + openGLBinding
+        end
+        if vulkanSet not= NO_BINDING
+            result = result + ", Vulkan set " + vulkanSet + " binding " + vulkanBinding
+        end
+        result = result + "."
+        integer i = 0
+        repeat while i < members:GetSize()
+            result = result + lf + "    " + members:Get(i):Describe()
+            i = i + 1
+        end
+        return result
+    end
+
+    // A value takes one word per component; a Color is four numbers.
+    private action GetTypeWordCount(integer type) returns integer
+        return types:ToShaderType(type):GetSize()
+    end
+
+    // A single value aligns to its own size, except that a Vector3 aligns
+    // as a Vector4 does.
+    private action GetAlignment(integer size) returns integer
+        if size + size <= VECTOR_ALIGNMENT_WORDS
+            return size
+        end
+        return VECTOR_ALIGNMENT_WORDS
+    end
+
+    private action RoundUp(integer value, integer step) returns integer
+        integer remainder = value mod step
+        if remainder = 0
+            return value
+        end
+        return value + step - remainder
+    end
+end
