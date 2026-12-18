@@ -1,0 +1,116 @@
+package Libraries.Culture.Support
+
+use Libraries.Containers.HashTable
+use Libraries.Culture.WritingSystems
+
+/*
+    RightToLeftWritingSystems knows which writing systems are read from
+    right to left, such as Arabic, Hebrew and N'Ko. Every other writing
+    system is read from left to right. A Culture asks it whether its text
+    is read from right to left.
+
+    Attribute: Example
+    use Libraries.Culture.Support.RightToLeftWritingSystems
+    use Libraries.Culture.WritingSystems
+    RightToLeftWritingSystems rightToLeft
+    WritingSystems writingSystems
+    if rightToLeft:IsRightToLeft(writingSystems:HEBREW)
+        output "Hebrew is read from right to left."
+    end
+
+    The list is made from Unicode's character data by
+    Quorum/Tools/Culture/MakeCultureTables.js in quorum-language.
+*/
+shared class RightToLeftWritingSystems
+    WritingSystems writingSystems
+
+    HashTable<text, boolean> rightToLeftWritingSystems
+
+    on create
+        AddWritingSystems()
+    end
+
+    /*
+        Says whether a writing system is read from right to left.
+
+        Attribute: Parameter writingSystem A name from WritingSystems.
+        Attribute: Returns True if it is read from right to left, and false
+        if it is read from left to right or isn't known.
+
+        Attribute: Example
+        use Libraries.Culture.Support.RightToLeftWritingSystems
+        use Libraries.Culture.WritingSystems
+        RightToLeftWritingSystems rightToLeft
+        WritingSystems writingSystems
+        output rightToLeft:IsRightToLeft(writingSystems:ARABIC)
+        output rightToLeft:IsRightToLeft(writingSystems:LATIN)
+    */
+    action IsRightToLeft(text writingSystem) returns boolean
+        return rightToLeftWritingSystems:HasKey(writingSystem)
+    end
+
+    /*
+        Enters a writing system that is read from right to left.
+
+        Attribute: Parameter writingSystem A name from WritingSystems.
+    */
+    private action AddRightToLeft(text writingSystem)
+        rightToLeftWritingSystems:Add(writingSystem, true)
+    end
+
+    // BEGIN CLDR TABLE
+
+    /*
+        Enters each writing system that is read from right to left.
+
+        Source: Unicode CLDR 47.0, as built into ICU 77.1 in Node.js 22.16.0.
+        <characterOrder> in the file of the language most likely written in it,
+        such as https://github.com/unicode-org/cldr/blob/release-47/common/main/ar.xml for Arabic. That language comes from
+        https://github.com/unicode-org/cldr/blob/release-47/common/supplemental/likelySubtags.xml, such as from="und_Arab".
+        A form of a writing system, such as Nastaliq for Arabic, is read the same
+        way as the writing system it is a form of.
+    */
+    private action AddWritingSystems
+        AddRightToLeft(writingSystems:ADLAM)
+        AddRightToLeft(writingSystems:ARABIC)
+        AddRightToLeft(writingSystems:AVESTAN)
+        AddRightToLeft(writingSystems:CHORASMIAN)
+        AddRightToLeft(writingSystems:CYPRIOT)
+        AddRightToLeft(writingSystems:EASTERN_SYRIAC)
+        AddRightToLeft(writingSystems:ELYMAIC)
+        AddRightToLeft(writingSystems:ESTRANGELO_SYRIAC)
+        AddRightToLeft(writingSystems:GARAY)
+        AddRightToLeft(writingSystems:HANIFI)
+        AddRightToLeft(writingSystems:HATRAN)
+        AddRightToLeft(writingSystems:HEBREW)
+        AddRightToLeft(writingSystems:IMPERIAL_ARAMAIC)
+        AddRightToLeft(writingSystems:INSCRIPTIONAL_PAHLAVI)
+        AddRightToLeft(writingSystems:INSCRIPTIONAL_PARTHIAN)
+        AddRightToLeft(writingSystems:KHAROSHTHI)
+        AddRightToLeft(writingSystems:LYDIAN)
+        AddRightToLeft(writingSystems:MANDAEAN)
+        AddRightToLeft(writingSystems:MANICHAEAN)
+        AddRightToLeft(writingSystems:MENDE)
+        AddRightToLeft(writingSystems:MEROITIC)
+        AddRightToLeft(writingSystems:MEROITIC_CURSIVE)
+        AddRightToLeft(writingSystems:NABATAEAN)
+        AddRightToLeft(writingSystems:NASTALIQ)
+        AddRightToLeft(writingSystems:NKO)
+        AddRightToLeft(writingSystems:OLD_HUNGARIAN)
+        AddRightToLeft(writingSystems:OLD_NORTH_ARABIAN)
+        AddRightToLeft(writingSystems:OLD_SOGDIAN)
+        AddRightToLeft(writingSystems:OLD_SOUTH_ARABIAN)
+        AddRightToLeft(writingSystems:OLD_UYGHUR)
+        AddRightToLeft(writingSystems:ORKHON)
+        AddRightToLeft(writingSystems:PALMYRENE)
+        AddRightToLeft(writingSystems:PHOENICIAN)
+        AddRightToLeft(writingSystems:PSALTER_PAHLAVI)
+        AddRightToLeft(writingSystems:SAMARITAN)
+        AddRightToLeft(writingSystems:SOGDIAN)
+        AddRightToLeft(writingSystems:SYRIAC)
+        AddRightToLeft(writingSystems:THAANA)
+        AddRightToLeft(writingSystems:WESTERN_SYRIAC)
+        AddRightToLeft(writingSystems:YEZIDI)
+    end
+    // END CLDR TABLE
+end

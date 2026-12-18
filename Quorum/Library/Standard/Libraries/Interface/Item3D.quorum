@@ -1043,6 +1043,27 @@ class Item3D is Item
         return parentItem
     end
 
+    /*
+        Returns the language that screen readers are told this item's text
+        is in, as a standard tag such as es or fr-CA: this item's own
+        culture, or else the language of the Item3D it is in, or else the
+        culture the program chose. When none is set, it is empty.
+
+        Attribute: Returns The language tag, or an empty text.
+
+        Attribute: Example
+        use Libraries.Interface.Item3D
+        Item3D item
+        output "[" + item:GetAccessibilityLanguage() + "]"
+    */
+    action GetAccessibilityLanguage returns text
+        Item3D container = GetParent()
+        if GetCulture() = undefined and container not= undefined
+            return container:GetAccessibilityLanguage()
+        end
+        return parent:Item:GetAccessibilityLanguage()
+    end
+
     action GetAccessibleParent returns Item
         Item3D par = GetParent()
         repeat while par not= undefined

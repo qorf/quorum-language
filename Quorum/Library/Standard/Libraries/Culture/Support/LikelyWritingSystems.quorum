@@ -1,0 +1,393 @@
+package Libraries.Culture.Support
+
+use Libraries.Containers.HashTable
+use Libraries.Culture.Languages
+use Libraries.Culture.Regions
+use Libraries.Culture.WritingSystems
+
+/*
+    LikelyWritingSystems knows how each language is usually written, such
+    as Hindi in Devanagari, and the few places where that changes, such as
+    Chinese, which is written with traditional characters in Taiwan. A
+    Culture asks it when no writing system was chosen, so most programs
+    never need to choose one.
+
+    Attribute: Example
+    use Libraries.Culture.Support.LikelyWritingSystems
+    use Libraries.Culture.Languages
+    use Libraries.Culture.Regions
+    LikelyWritingSystems likely
+    Languages languages
+    Regions regions
+    output likely:FindLikelyWritingSystem(languages:CHINESE, regions:TAIWAN)
+
+    The table is made from Unicode's CLDR data by
+    Quorum/Tools/Culture/MakeCultureTables.js in quorum-language.
+*/
+shared class LikelyWritingSystems
+    Languages languages
+    Regions regions
+    WritingSystems writingSystems
+    CultureTableKeys keys
+
+    HashTable<text, text> writingSystemOfLanguage
+    HashTable<text, text> writingSystemOfLanguageInRegion
+
+    on create
+        AddLanguages()
+        AddRegionalExceptions()
+    end
+
+    /*
+        Finds how a language is usually written in a region.
+
+        Attribute: Parameter language A name from Languages.
+        Attribute: Parameter region A name from Regions, or NO_REGION.
+        Attribute: Returns A name from WritingSystems, or NOT_CHOSEN when
+        the language isn't known.
+
+        Attribute: Example
+        use Libraries.Culture.Support.LikelyWritingSystems
+        use Libraries.Culture.Languages
+        use Libraries.Culture.Regions
+        use Libraries.Culture.WritingSystems
+        LikelyWritingSystems likely
+        Languages languages
+        Regions regions
+        WritingSystems writingSystems
+        text urdu = likely:FindLikelyWritingSystem(languages:URDU, regions:NO_REGION)
+        if urdu = writingSystems:ARABIC
+            output "Urdu is written in the Arabic alphabet."
+        end
+    */
+    action FindLikelyWritingSystem(text language, text region) returns text
+        text key = keys:JoinLanguageAndRegion(language, region)
+        if writingSystemOfLanguageInRegion:HasKey(key)
+            return writingSystemOfLanguageInRegion:GetValue(key)
+        end
+        if writingSystemOfLanguage:HasKey(language)
+            return writingSystemOfLanguage:GetValue(language)
+        end
+        return writingSystems:NOT_CHOSEN
+    end
+
+    /*
+        Enters how a language is usually written.
+
+        Attribute: Parameter language A name from Languages.
+        Attribute: Parameter writingSystem A name from WritingSystems.
+    */
+    private action AddLanguage(text language, text writingSystem)
+        writingSystemOfLanguage:Add(language, writingSystem)
+    end
+
+    /*
+        Enters how a language is usually written in one region.
+
+        Attribute: Parameter language A name from Languages.
+        Attribute: Parameter region A name from Regions.
+        Attribute: Parameter writingSystem A name from WritingSystems.
+    */
+    private action AddRegionalException(text language, text region, text writingSystem)
+        writingSystemOfLanguageInRegion:Add(keys:JoinLanguageAndRegion(language, region), writingSystem)
+    end
+
+    // BEGIN CLDR TABLE
+
+    /*
+        Enters how each language is usually written.
+
+        Source: Unicode CLDR 47.0, as built into ICU 77.1 in Node.js 22.16.0.
+        <likelySubtags> in https://github.com/unicode-org/cldr/blob/release-47/common/supplemental/likelySubtags.xml,
+        such as from="ur" to="ur_Arab_PK".
+    */
+    private action AddLanguages
+        AddLanguage(languages:AFRIKAANS, writingSystems:LATIN)
+        AddLanguage(languages:AGHEM, writingSystems:LATIN)
+        AddLanguage(languages:AKAN, writingSystems:LATIN)
+        AddLanguage(languages:ALBANIAN, writingSystems:LATIN)
+        AddLanguage(languages:AMHARIC, writingSystems:ETHIOPIC)
+        AddLanguage(languages:ANII, writingSystems:LATIN)
+        AddLanguage(languages:ARABIC, writingSystems:ARABIC)
+        AddLanguage(languages:ARMENIAN, writingSystems:ARMENIAN)
+        AddLanguage(languages:ASSAMESE, writingSystems:BANGLA)
+        AddLanguage(languages:ASTURIAN, writingSystems:LATIN)
+        AddLanguage(languages:ASU, writingSystems:LATIN)
+        AddLanguage(languages:AZERBAIJANI, writingSystems:LATIN)
+        AddLanguage(languages:BAFIA, writingSystems:LATIN)
+        AddLanguage(languages:BAMBARA, writingSystems:LATIN)
+        AddLanguage(languages:BANGLA, writingSystems:BANGLA)
+        AddLanguage(languages:BASAA, writingSystems:LATIN)
+        AddLanguage(languages:BASQUE, writingSystems:LATIN)
+        AddLanguage(languages:BELARUSIAN, writingSystems:CYRILLIC)
+        AddLanguage(languages:BEMBA, writingSystems:LATIN)
+        AddLanguage(languages:BENA, writingSystems:LATIN)
+        AddLanguage(languages:BHOJPURI, writingSystems:DEVANAGARI)
+        AddLanguage(languages:BODO, writingSystems:DEVANAGARI)
+        AddLanguage(languages:BOSNIAN, writingSystems:LATIN)
+        AddLanguage(languages:BRETON, writingSystems:LATIN)
+        AddLanguage(languages:BULGARIAN, writingSystems:CYRILLIC)
+        AddLanguage(languages:BURMESE, writingSystems:MYANMAR)
+        AddLanguage(languages:CANTONESE, writingSystems:TRADITIONAL_CHINESE)
+        AddLanguage(languages:CATALAN, writingSystems:LATIN)
+        AddLanguage(languages:CEBUANO, writingSystems:LATIN)
+        AddLanguage(languages:CENTRAL_ATLAS_TAMAZIGHT, writingSystems:LATIN)
+        AddLanguage(languages:CENTRAL_KURDISH, writingSystems:ARABIC)
+        AddLanguage(languages:CHAKMA, writingSystems:CHAKMA)
+        AddLanguage(languages:CHECHEN, writingSystems:CYRILLIC)
+        AddLanguage(languages:CHEROKEE, writingSystems:CHEROKEE)
+        AddLanguage(languages:CHIGA, writingSystems:LATIN)
+        AddLanguage(languages:CHINESE, writingSystems:SIMPLIFIED_CHINESE)
+        AddLanguage(languages:CHUVASH, writingSystems:CYRILLIC)
+        AddLanguage(languages:COLOGNIAN, writingSystems:LATIN)
+        AddLanguage(languages:CORNISH, writingSystems:LATIN)
+        AddLanguage(languages:CROATIAN, writingSystems:LATIN)
+        AddLanguage(languages:CZECH, writingSystems:LATIN)
+        AddLanguage(languages:DANISH, writingSystems:LATIN)
+        AddLanguage(languages:DOGRI, writingSystems:DEVANAGARI)
+        AddLanguage(languages:DUALA, writingSystems:LATIN)
+        AddLanguage(languages:DUTCH, writingSystems:LATIN)
+        AddLanguage(languages:DZONGKHA, writingSystems:TIBETAN)
+        AddLanguage(languages:EMBU, writingSystems:LATIN)
+        AddLanguage(languages:ENGLISH, writingSystems:LATIN)
+        AddLanguage(languages:ESPERANTO, writingSystems:LATIN)
+        AddLanguage(languages:ESTONIAN, writingSystems:LATIN)
+        AddLanguage(languages:EWE, writingSystems:LATIN)
+        AddLanguage(languages:EWONDO, writingSystems:LATIN)
+        AddLanguage(languages:FAROESE, writingSystems:LATIN)
+        AddLanguage(languages:FILIPINO, writingSystems:LATIN)
+        AddLanguage(languages:FINNISH, writingSystems:LATIN)
+        AddLanguage(languages:FRENCH, writingSystems:LATIN)
+        AddLanguage(languages:FRIULIAN, writingSystems:LATIN)
+        AddLanguage(languages:FULA, writingSystems:LATIN)
+        AddLanguage(languages:GA, writingSystems:LATIN)
+        AddLanguage(languages:GALICIAN, writingSystems:LATIN)
+        AddLanguage(languages:GANDA, writingSystems:LATIN)
+        AddLanguage(languages:GEORGIAN, writingSystems:GEORGIAN)
+        AddLanguage(languages:GERMAN, writingSystems:LATIN)
+        AddLanguage(languages:GREEK, writingSystems:GREEK)
+        AddLanguage(languages:GUJARATI, writingSystems:GUJARATI)
+        AddLanguage(languages:GUSII, writingSystems:LATIN)
+        AddLanguage(languages:HARYANVI, writingSystems:DEVANAGARI)
+        AddLanguage(languages:HAUSA, writingSystems:LATIN)
+        AddLanguage(languages:HAWAIIAN, writingSystems:LATIN)
+        AddLanguage(languages:HEBREW, writingSystems:HEBREW)
+        AddLanguage(languages:HINDI, writingSystems:DEVANAGARI)
+        AddLanguage(languages:HUNGARIAN, writingSystems:LATIN)
+        AddLanguage(languages:ICELANDIC, writingSystems:LATIN)
+        AddLanguage(languages:IGBO, writingSystems:LATIN)
+        AddLanguage(languages:INARI_SAMI, writingSystems:LATIN)
+        AddLanguage(languages:INDONESIAN, writingSystems:LATIN)
+        AddLanguage(languages:INTERLINGUA, writingSystems:LATIN)
+        AddLanguage(languages:INTERLINGUE, writingSystems:LATIN)
+        AddLanguage(languages:IRISH, writingSystems:LATIN)
+        AddLanguage(languages:ITALIAN, writingSystems:LATIN)
+        AddLanguage(languages:JAPANESE, writingSystems:JAPANESE)
+        AddLanguage(languages:JAVANESE, writingSystems:LATIN)
+        AddLanguage(languages:JOLA_FONYI, writingSystems:LATIN)
+        AddLanguage(languages:KABUVERDIANU, writingSystems:LATIN)
+        AddLanguage(languages:KABYLE, writingSystems:LATIN)
+        AddLanguage(languages:KAINGANG, writingSystems:LATIN)
+        AddLanguage(languages:KAKO, writingSystems:LATIN)
+        AddLanguage(languages:KALAALLISUT, writingSystems:LATIN)
+        AddLanguage(languages:KALENJIN, writingSystems:LATIN)
+        AddLanguage(languages:KAMBA, writingSystems:LATIN)
+        AddLanguage(languages:KANGRI, writingSystems:DEVANAGARI)
+        AddLanguage(languages:KANNADA, writingSystems:KANNADA)
+        AddLanguage(languages:KASHMIRI, writingSystems:ARABIC)
+        AddLanguage(languages:KAZAKH, writingSystems:CYRILLIC)
+        AddLanguage(languages:KHMER, writingSystems:KHMER)
+        AddLanguage(languages:KIKUYU, writingSystems:LATIN)
+        AddLanguage(languages:KINYARWANDA, writingSystems:LATIN)
+        AddLanguage(languages:KONKANI, writingSystems:DEVANAGARI)
+        AddLanguage(languages:KOREAN, writingSystems:KOREAN)
+        AddLanguage(languages:KOYRABORO_SENNI, writingSystems:LATIN)
+        AddLanguage(languages:KOYRA_CHIINI, writingSystems:LATIN)
+        AddLanguage(languages:KURDISH, writingSystems:LATIN)
+        AddLanguage(languages:KUVI, writingSystems:LATIN)
+        AddLanguage(languages:KWASIO, writingSystems:LATIN)
+        AddLanguage(languages:KYRGYZ, writingSystems:CYRILLIC)
+        AddLanguage(languages:LAO, writingSystems:LAO)
+        AddLanguage(languages:LATVIAN, writingSystems:LATIN)
+        AddLanguage(languages:LIGURIAN, writingSystems:LATIN)
+        AddLanguage(languages:LINGALA, writingSystems:LATIN)
+        AddLanguage(languages:LITHUANIAN, writingSystems:LATIN)
+        AddLanguage(languages:LOMBARD, writingSystems:LATIN)
+        AddLanguage(languages:LOWER_SORBIAN, writingSystems:LATIN)
+        AddLanguage(languages:LOW_GERMAN, writingSystems:LATIN)
+        AddLanguage(languages:LUBA_KATANGA, writingSystems:LATIN)
+        AddLanguage(languages:LUO, writingSystems:LATIN)
+        AddLanguage(languages:LUXEMBOURGISH, writingSystems:LATIN)
+        AddLanguage(languages:LUYIA, writingSystems:LATIN)
+        AddLanguage(languages:MACEDONIAN, writingSystems:CYRILLIC)
+        AddLanguage(languages:MACHAME, writingSystems:LATIN)
+        AddLanguage(languages:MAITHILI, writingSystems:DEVANAGARI)
+        AddLanguage(languages:MAKHUWA, writingSystems:LATIN)
+        AddLanguage(languages:MAKHUWA_MEETTO, writingSystems:LATIN)
+        AddLanguage(languages:MAKONDE, writingSystems:LATIN)
+        AddLanguage(languages:MALAGASY, writingSystems:LATIN)
+        AddLanguage(languages:MALAY, writingSystems:LATIN)
+        AddLanguage(languages:MALAYALAM, writingSystems:MALAYALAM)
+        AddLanguage(languages:MALTESE, writingSystems:LATIN)
+        AddLanguage(languages:MANIPURI, writingSystems:BANGLA)
+        AddLanguage(languages:MANX, writingSystems:LATIN)
+        AddLanguage(languages:MAORI, writingSystems:LATIN)
+        AddLanguage(languages:MARATHI, writingSystems:DEVANAGARI)
+        AddLanguage(languages:MASAI, writingSystems:LATIN)
+        AddLanguage(languages:MAZANDERANI, writingSystems:ARABIC)
+        AddLanguage(languages:MERU, writingSystems:LATIN)
+        AddLanguage(languages:MONGOLIAN, writingSystems:CYRILLIC)
+        AddLanguage(languages:MORISYEN, writingSystems:LATIN)
+        AddLanguage(languages:MUNDANG, writingSystems:LATIN)
+        AddLanguage(languages:NAJDI_ARABIC, writingSystems:ARABIC)
+        AddLanguage(languages:NAMA, writingSystems:LATIN)
+        AddLanguage(languages:NEPALI, writingSystems:DEVANAGARI)
+        AddLanguage(languages:NGIEMBOON, writingSystems:LATIN)
+        AddLanguage(languages:NGOMBA, writingSystems:LATIN)
+        AddLanguage(languages:NHEENGATU, writingSystems:LATIN)
+        AddLanguage(languages:NIGERIAN_PIDGIN, writingSystems:LATIN)
+        AddLanguage(languages:NKO, writingSystems:NKO)
+        AddLanguage(languages:NORTHERN_LURI, writingSystems:ARABIC)
+        AddLanguage(languages:NORTHERN_SAMI, writingSystems:LATIN)
+        AddLanguage(languages:NORTHERN_SOTHO, writingSystems:LATIN)
+        AddLanguage(languages:NORTH_NDEBELE, writingSystems:LATIN)
+        AddLanguage(languages:NORWEGIAN, writingSystems:LATIN)
+        AddLanguage(languages:NORWEGIAN_BOKMAL, writingSystems:LATIN)
+        AddLanguage(languages:NORWEGIAN_NYNORSK, writingSystems:LATIN)
+        AddLanguage(languages:NUER, writingSystems:LATIN)
+        AddLanguage(languages:NYANKOLE, writingSystems:LATIN)
+        AddLanguage(languages:OCCITAN, writingSystems:LATIN)
+        AddLanguage(languages:ODIA, writingSystems:ODIA)
+        AddLanguage(languages:OROMO, writingSystems:LATIN)
+        AddLanguage(languages:OSSETIC, writingSystems:CYRILLIC)
+        AddLanguage(languages:PASHTO, writingSystems:ARABIC)
+        AddLanguage(languages:PERSIAN, writingSystems:ARABIC)
+        AddLanguage(languages:POLISH, writingSystems:LATIN)
+        AddLanguage(languages:PORTUGUESE, writingSystems:LATIN)
+        AddLanguage(languages:PRUSSIAN, writingSystems:LATIN)
+        AddLanguage(languages:PUNJABI, writingSystems:GURMUKHI)
+        AddLanguage(languages:QUECHUA, writingSystems:LATIN)
+        AddLanguage(languages:RAJASTHANI, writingSystems:DEVANAGARI)
+        AddLanguage(languages:ROMANIAN, writingSystems:LATIN)
+        AddLanguage(languages:ROMANSH, writingSystems:LATIN)
+        AddLanguage(languages:ROMBO, writingSystems:LATIN)
+        AddLanguage(languages:RUNDI, writingSystems:LATIN)
+        AddLanguage(languages:RUSSIAN, writingSystems:CYRILLIC)
+        AddLanguage(languages:RWA, writingSystems:LATIN)
+        AddLanguage(languages:SAMBURU, writingSystems:LATIN)
+        AddLanguage(languages:SANGO, writingSystems:LATIN)
+        AddLanguage(languages:SANGU, writingSystems:LATIN)
+        AddLanguage(languages:SANSKRIT, writingSystems:DEVANAGARI)
+        AddLanguage(languages:SANTALI, writingSystems:OL_CHIKI)
+        AddLanguage(languages:SARDINIAN, writingSystems:LATIN)
+        AddLanguage(languages:SCOTTISH_GAELIC, writingSystems:LATIN)
+        AddLanguage(languages:SENA, writingSystems:LATIN)
+        AddLanguage(languages:SERBIAN, writingSystems:CYRILLIC)
+        AddLanguage(languages:SHAMBALA, writingSystems:LATIN)
+        AddLanguage(languages:SHONA, writingSystems:LATIN)
+        AddLanguage(languages:SICHUAN_YI, writingSystems:YI)
+        AddLanguage(languages:SILESIAN, writingSystems:LATIN)
+        AddLanguage(languages:SINDHI, writingSystems:ARABIC)
+        AddLanguage(languages:SINHALA, writingSystems:SINHALA)
+        AddLanguage(languages:SLOVAK, writingSystems:LATIN)
+        AddLanguage(languages:SLOVENIAN, writingSystems:LATIN)
+        AddLanguage(languages:SOGA, writingSystems:LATIN)
+        AddLanguage(languages:SOMALI, writingSystems:LATIN)
+        AddLanguage(languages:SOUTHERN_SOTHO, writingSystems:LATIN)
+        AddLanguage(languages:SPANISH, writingSystems:LATIN)
+        AddLanguage(languages:STANDARD_MOROCCAN_TAMAZIGHT, writingSystems:TIFINAGH)
+        AddLanguage(languages:SUNDANESE, writingSystems:LATIN)
+        AddLanguage(languages:SWAHILI, writingSystems:LATIN)
+        AddLanguage(languages:SWAMPY_CREE, writingSystems:UNIFIED_CANADIAN_ABORIGINAL_SYLLABICS)
+        AddLanguage(languages:SWEDISH, writingSystems:LATIN)
+        AddLanguage(languages:SWISS_GERMAN, writingSystems:LATIN)
+        AddLanguage(languages:SYRIAC, writingSystems:SYRIAC)
+        AddLanguage(languages:TACHELHIT, writingSystems:TIFINAGH)
+        AddLanguage(languages:TAITA, writingSystems:LATIN)
+        AddLanguage(languages:TAJIK, writingSystems:CYRILLIC)
+        AddLanguage(languages:TAMIL, writingSystems:TAMIL)
+        AddLanguage(languages:TASAWAQ, writingSystems:LATIN)
+        AddLanguage(languages:TATAR, writingSystems:CYRILLIC)
+        AddLanguage(languages:TELUGU, writingSystems:TELUGU)
+        AddLanguage(languages:TESO, writingSystems:LATIN)
+        AddLanguage(languages:THAI, writingSystems:THAI)
+        AddLanguage(languages:TIBETAN, writingSystems:TIBETAN)
+        AddLanguage(languages:TIGRINYA, writingSystems:ETHIOPIC)
+        AddLanguage(languages:TOKI_PONA, writingSystems:LATIN)
+        AddLanguage(languages:TONGAN, writingSystems:LATIN)
+        AddLanguage(languages:TSWANA, writingSystems:LATIN)
+        AddLanguage(languages:TURKISH, writingSystems:LATIN)
+        AddLanguage(languages:TURKMEN, writingSystems:LATIN)
+        AddLanguage(languages:UKRAINIAN, writingSystems:CYRILLIC)
+        AddLanguage(languages:UPPER_SORBIAN, writingSystems:LATIN)
+        AddLanguage(languages:URDU, writingSystems:ARABIC)
+        AddLanguage(languages:UYGHUR, writingSystems:ARABIC)
+        AddLanguage(languages:UZBEK, writingSystems:LATIN)
+        AddLanguage(languages:VAI, writingSystems:VAI)
+        AddLanguage(languages:VENETIAN, writingSystems:LATIN)
+        AddLanguage(languages:VIETNAMESE, writingSystems:LATIN)
+        AddLanguage(languages:VUNJO, writingSystems:LATIN)
+        AddLanguage(languages:WALSER, writingSystems:LATIN)
+        AddLanguage(languages:WELSH, writingSystems:LATIN)
+        AddLanguage(languages:WESTERN_FRISIAN, writingSystems:LATIN)
+        AddLanguage(languages:WOLOF, writingSystems:LATIN)
+        AddLanguage(languages:XHOSA, writingSystems:LATIN)
+        AddLanguage(languages:YAKUT, writingSystems:CYRILLIC)
+        AddLanguage(languages:YANGBEN, writingSystems:LATIN)
+        AddLanguage(languages:YIDDISH, writingSystems:HEBREW)
+        AddLanguage(languages:YORUBA, writingSystems:LATIN)
+        AddLanguage(languages:ZARMA, writingSystems:LATIN)
+        AddLanguage(languages:ZULU, writingSystems:LATIN)
+    end
+
+    /*
+        Enters the regions where a language is usually written a different way.
+
+        Source: Unicode CLDR 47.0, as built into ICU 77.1 in Node.js 22.16.0.
+        <likelySubtags> in https://github.com/unicode-org/cldr/blob/release-47/common/supplemental/likelySubtags.xml,
+        such as from="zh_TW" to="zh_Hant_TW".
+    */
+    private action AddRegionalExceptions
+        AddRegionalException(languages:AZERBAIJANI, regions:IRAN, writingSystems:ARABIC)
+        AddRegionalException(languages:AZERBAIJANI, regions:IRAQ, writingSystems:ARABIC)
+        AddRegionalException(languages:AZERBAIJANI, regions:RUSSIA, writingSystems:CYRILLIC)
+        AddRegionalException(languages:CANTONESE, regions:CHINA, writingSystems:SIMPLIFIED_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:AUSTRALIA, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:BRUNEI, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:FRENCH_GUIANA, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:FRENCH_POLYNESIA, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:HONG_KONG_SAR_CHINA, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:INDONESIA, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:MACAO_SAR_CHINA, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:PANAMA, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:PHILIPPINES, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:SURINAME, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:TAIWAN, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:THAILAND, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:UNITED_KINGDOM, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:UNITED_STATES, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:CHINESE, regions:VIETNAM, writingSystems:TRADITIONAL_CHINESE)
+        AddRegionalException(languages:HAUSA, regions:CAMEROON, writingSystems:ARABIC)
+        AddRegionalException(languages:HAUSA, regions:SUDAN, writingSystems:ARABIC)
+        AddRegionalException(languages:KAZAKH, regions:AFGHANISTAN, writingSystems:ARABIC)
+        AddRegionalException(languages:KAZAKH, regions:CHINA, writingSystems:ARABIC)
+        AddRegionalException(languages:KAZAKH, regions:IRAN, writingSystems:ARABIC)
+        AddRegionalException(languages:KAZAKH, regions:MONGOLIA, writingSystems:ARABIC)
+        AddRegionalException(languages:KURDISH, regions:LEBANON, writingSystems:ARABIC)
+        AddRegionalException(languages:KYRGYZ, regions:CHINA, writingSystems:ARABIC)
+        AddRegionalException(languages:KYRGYZ, regions:TURKIYE, writingSystems:LATIN)
+        AddRegionalException(languages:MALAY, regions:COCOS_KEELING_ISLANDS, writingSystems:ARABIC)
+        AddRegionalException(languages:MONGOLIAN, regions:CHINA, writingSystems:MONGOLIAN)
+        AddRegionalException(languages:PUNJABI, regions:PAKISTAN, writingSystems:ARABIC)
+        AddRegionalException(languages:SERBIAN, regions:MONTENEGRO, writingSystems:LATIN)
+        AddRegionalException(languages:SERBIAN, regions:ROMANIA, writingSystems:LATIN)
+        AddRegionalException(languages:SERBIAN, regions:TURKIYE, writingSystems:LATIN)
+        AddRegionalException(languages:SINDHI, regions:INDIA, writingSystems:DEVANAGARI)
+        AddRegionalException(languages:TAJIK, regions:PAKISTAN, writingSystems:ARABIC)
+        AddRegionalException(languages:UYGHUR, regions:KAZAKHSTAN, writingSystems:CYRILLIC)
+        AddRegionalException(languages:UYGHUR, regions:MONGOLIA, writingSystems:CYRILLIC)
+        AddRegionalException(languages:UZBEK, regions:AFGHANISTAN, writingSystems:ARABIC)
+        AddRegionalException(languages:UZBEK, regions:CHINA, writingSystems:CYRILLIC)
+    end
+    // END CLDR TABLE
+end

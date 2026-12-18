@@ -53,6 +53,10 @@ class Checkbox is ToggleButton
     ColorGroup boxCheckedColor = undefined
     ColorGroup boxBorderColor = undefined
     ColorGroup checkmarkColor = undefined
+    // The interface options the colors above came from. When a program
+    // changes its options, such as from light mode to dark mode, the next
+    // LoadGraphics takes the new colors.
+    InterfaceOptions colorsFrom = undefined
 
     on create
         label:SetOwner(me)
@@ -322,7 +326,9 @@ content:SetCheckColor(GetSelectionColor())
             // focused: the box's edge and the line under the label show
             // focus. The focus border color stays, since they use it.
             SetBorderStyle(properties:NONE)
-            
+            colorsFrom = GetCurrentOptions()
+        elseif colorsFrom not= GetCurrentOptions()
+            ReloadThemeColors()
         end
 
         boolean toggleState = parent:ToggleButton:toggled
@@ -350,6 +356,50 @@ content:SetCheckColor(buttonIcon:GetAccentColor())
         // adjust box be slightly lower to be more in line with cap height
         //buttonIcon:SetTopMargin(GetFontSize()*0.18)
         parent:ToggleButton:Resize()
+    end
+
+    /*
+    Takes the box's and the hover band's colors from the current interface
+    options again. The theme's colors are kept in the fields above and the
+    control's own colors are cleared, as LoadGraphics first does, so the
+    overrides are removed first to read the theme's.
+    */
+    private action ReloadThemeColors
+        SetBackgroundColor(undefined)
+        SetSelectionColor(undefined)
+        SetSelectionBorderColor(undefined)
+        SetBorderColor(undefined)
+        boxColor = GetBackgroundColor()
+        boxCheckedColor = GetSelectionColor()
+        boxBorderColor = GetBorderColor()
+        checkmarkColor = GetSelectionBorderColor()
+
+        Color color
+        Color transparent = color:CustomColor(0, 0, 0, 0)
+        SetBackgroundColor(transparent)
+        SetSelectionColor(transparent)
+        SetSelectionBorderColor(transparent)
+        SetBorderColor(transparent)
+        SetMouseOverColor(GetStyleMouseOverColor())
+
+        if GetToggleState()
+            buttonIcon:SetBackgroundColor(boxCheckedColor)
+            buttonIcon:SetBorderColor(boxCheckedColor)
+        else
+            buttonIcon:SetBackgroundColor(boxColor)
+            buttonIcon:SetBorderColor(boxBorderColor)
+        end
+        if IsFocused()
+            buttonIcon:SetBorderColor(GetFocusBorderColor())
+        end
+        buttonIcon:RequestVerticesUpdate()
+        colorsFrom = GetCurrentOptions()
+    end
+
+    // The interface options in use now.
+    private action GetCurrentOptions returns InterfaceOptions
+        GameStateManager optionsState
+        return optionsState:GetInterfaceOptions()
     end
 
     /*

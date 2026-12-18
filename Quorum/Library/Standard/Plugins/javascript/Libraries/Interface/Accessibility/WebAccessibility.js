@@ -337,6 +337,32 @@ function plugins_quorum_Libraries_Interface_Accessibility_WebAccessibility_(acce
         }
     };
 
+    // The language an item's text is in changed (Item:SetCulture).
+    this.LanguageChanged$quorum_Libraries_Interface_Item = function(item) {
+        var id = item.GetHashCode();
+        if (elementList[id] != null) {
+            var element = document.getElementById(id);
+            if (element != null) {
+                setLanguage(element, item);
+            }
+        }
+    };
+
+    /*
+        Sets an element's lang to the language its item's text is in
+        (Item:GetAccessibilityLanguage), so screen readers read it with the
+        right voice. With no language, lang is removed, so the element uses
+        the page's.
+    */
+    function setLanguage(element, item) {
+        var language = item.GetAccessibilityLanguage();
+        if (language != null && language !== "") {
+            element.setAttribute("lang", language);
+        } else {
+            element.removeAttribute("lang");
+        }
+    }
+
     this.BoundsChanged$quorum_Libraries_Interface_Item = function(item) {
         var id = item.GetHashCode();
         if( elementList[id] != null ) {
@@ -2181,6 +2207,8 @@ this.ToggleButtonToggled$quorum_Libraries_Interface_Controls_ToggleButton = func
             }
             //console.log(item.GetName(), " has been added.");
         }
+
+        setLanguage(para, item);
 
         // Set the element's bounds after we've added it, so setBounds can assume
         // the element's parent is already set.

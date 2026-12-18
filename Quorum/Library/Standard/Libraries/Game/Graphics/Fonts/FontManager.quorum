@@ -104,6 +104,12 @@ class FontManager
     Array<File> fontFileList
     boolean hasIndexedFontFiles = false
 
+    // Folders of fonts a program added with AddFontFolder.
+    Array<File> addedFontFolders
+
+    // The font every control uses unless it chooses its own, or undefined.
+    text defaultFontName = undefined
+
     // Which characters need shaping, made the first time a font asks.
     WritingSystemFinder writingSystemFinder = undefined
 
@@ -341,6 +347,63 @@ availableWebFonts:Add("FiraSans-BoldItalic")
     end
 
     /*
+        This action adds a folder of fonts, such as fonts that come with a
+        program, so they can be found by name, as installed fonts are. Fonts
+        installed on the computer are used before fonts of the same name in
+        an added folder.
+
+        Attribute: Parameter folder The folder that has the font files.
+
+        Attribute: Example
+        use Libraries.Game.GameStateManager
+        use Libraries.Game.Graphics.Fonts.FontManager
+        use Libraries.System.File
+
+        GameStateManager manager
+        FontManager fonts = manager:GetFontManager()
+        File folder
+        folder:SetPath("Resources/Fonts")
+        fonts:AddFontFolder(folder)
+        output fonts:IsFontAvailable("FiraSans-Regular")
+    */
+    action AddFontFolder(File folder)
+        addedFontFolders:Add(folder)
+        hasCalculatedFontFamilies = false
+        hasIndexedFontFiles = false
+        availableFontTable:Empty()
+    end
+
+    /*
+        This action sets the font that every control uses unless the control
+        chooses its own, such as a program's code editor. Give the font's
+        name, such as "Arial", or undefined to go back to the usual font.
+        Controls made after this use the font.
+
+        Attribute: Parameter name The font's name, or undefined.
+
+        Attribute: Example
+        use Libraries.Game.GameStateManager
+        use Libraries.Game.Graphics.Fonts.FontManager
+
+        GameStateManager manager
+        FontManager fonts = manager:GetFontManager()
+        fonts:SetDefaultFontName("Arial")
+        output fonts:GetDefaultFontName()
+    */
+    action SetDefaultFontName(text name)
+        defaultFontName = name
+    end
+
+    /*
+        This action returns the font set with SetDefaultFontName.
+
+        Attribute: Returns The font's name, or undefined if none was set.
+    */
+    action GetDefaultFontName returns text
+        return defaultFontName
+    end
+
+    /*
         This action provides a single source of truth for where the fonts live on a particular
         operating system. 
 
@@ -442,6 +505,7 @@ availableWebFonts:Add("FiraSans-BoldItalic")
     uses itself, then /Library/Fonts and Library/Fonts in the home folder on
     Mac, Microsoft\Windows\Fonts in the local application data folder on
     Windows, and .local/share/fonts and .fonts in the home folder on Linux.
+    Last, it looks in the folders given to AddFontFolder.
     A font in the system's folder is used before one of the same name in
     another folder. Capital letters in the name don't matter. In the
     system's folder, a .ttf file is preferred to a .ttc, .otf or .dfont
@@ -497,6 +561,7 @@ availableWebFonts:Add("FiraSans-BoldItalic")
         end
         IndexFolder(folder, depth, true)
         if overrideFontLocation not= undefined
+            IndexAddedFolders()
             return now
         end
         text home = properties:GetProperty(HOME_PROPERTY)
@@ -515,6 +580,16 @@ availableWebFonts:Add("FiraSans-BoldItalic")
         elseif systemName:Contains("Linux") and home not= undefined
             IndexUserFolder(home + LINUX_USER_FONTS, depth)
             IndexUserFolder(home + LINUX_OLD_USER_FONTS, depth)
+        end
+        IndexAddedFolders()
+    end
+
+    // This action adds the fonts of the folders given to AddFontFolder.
+    private action IndexAddedFolders
+        integer i = 0
+        repeat while i < addedFontFolders:GetSize()
+            IndexFolder(addedFontFolders:Get(i), 0, false)
+            i = i + 1
         end
     end
 

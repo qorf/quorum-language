@@ -1,0 +1,317 @@
+package Libraries.Culture
+
+use Libraries.Containers.Array
+use Libraries.Culture.Support.CultureSettings
+
+/*
+    CultureManager keeps the culture a program uses, and the cultures the
+    person running it prefers. Every CultureManager in a program is the
+    same one, so a culture set in one place is seen everywhere.
+
+    The program's culture is chosen in this order:
+    1. the culture the program set with SetCulture;
+    2. the person's first preference, from Quorum Studio's Language tab
+       or the computer's own setting;
+    3. English, when nothing else is known.
+
+    Setting a culture changes only the program, never the computer. It
+    also never changes how text works: capitals, comparing text and
+    reading numbers are the same everywhere. Only things that should
+    depend on language ask for the culture, such as which font draws a
+    character, which way a paragraph starts, and the language a screen
+    reader is told.
+
+    Until a program calls SetPreferredCultures, the person's preferences
+    are the languages chosen in the computer's own settings, read when
+    they are first needed. ResetPreferredCultures goes back to them.
+
+    Attribute: Example
+    use Libraries.Culture.Culture
+    use Libraries.Culture.CultureManager
+    use Libraries.Culture.Languages
+    Languages languages
+    Culture arabic
+    arabic:SetLanguage(languages:ARABIC)
+    CultureManager manager
+    manager:SetCulture(arabic)
+    output manager:GetCulture():GetNameInEnglish()
+*/
+shared class CultureManager
+    Culture chosenCulture = undefined
+    Array<Culture> preferredCultures
+    boolean preferencesKnown = false
+
+    /*
+        Returns the culture the program uses: the one it chose, or else the
+        person's first preference, or else English.
+
+        Attribute: Returns A copy of the culture, so changing it changes
+        nothing here.
+
+        Attribute: Example
+        use Libraries.Culture.CultureManager
+        CultureManager manager
+        output manager:GetCulture():GetNameInEnglish()
+    */
+    action GetCulture returns Culture
+        if chosenCulture not= undefined
+            return chosenCulture:Copy()
+        end
+        Array<Culture> preferred = GetKnownPreferences()
+        if not preferred:IsEmpty()
+            return preferred:Get(0):Copy()
+        end
+        Culture fallback
+        return fallback
+    end
+
+    /*
+        Chooses the culture this program uses, instead of the person's
+        preference. The computer's own setting is never changed.
+
+        Attribute: Parameter culture The culture. A copy is kept, so
+        changing it afterward changes nothing here.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.CultureManager
+        use Libraries.Culture.Languages
+        Languages languages
+        Culture hindi
+        hindi:SetLanguage(languages:HINDI)
+        CultureManager manager
+        manager:SetCulture(hindi)
+        output manager:GetCulture():GetNameInEnglish()
+    */
+    action SetCulture(Culture culture)
+        chosenCulture = culture:Copy()
+    end
+
+    /*
+        Says whether the program chose a culture with SetCulture. When it
+        hasn't, GetCulture returns the person's preference, which says
+        which language the person reads, not which language the program's
+        text is in.
+
+        Attribute: Returns True if the program chose a culture.
+
+        Attribute: Example
+        use Libraries.Culture.CultureManager
+        CultureManager manager
+        if not manager:HasChosenCulture()
+            output "The program hasn't said which language its text is in."
+        end
+    */
+    action HasChosenCulture returns boolean
+        return chosenCulture not= undefined
+    end
+
+    /*
+        Goes back to the person's preference, undoing SetCulture.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.CultureManager
+        use Libraries.Culture.Languages
+        Languages languages
+        Culture hindi
+        hindi:SetLanguage(languages:HINDI)
+        CultureManager manager
+        manager:SetCulture(hindi)
+        manager:ResetCulture()
+        output manager:GetCulture():GetNameInEnglish()
+    */
+    action ResetCulture
+        chosenCulture = undefined
+    end
+
+    /*
+        Returns the cultures the person prefers, most preferred first.
+
+        Attribute: Returns Copies of the cultures. The array is empty when
+        nothing is known.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.CultureManager
+        use Libraries.Containers.Array
+        CultureManager manager
+        Array<Culture> preferred = manager:GetPreferredCultures()
+        output preferred:GetSize()
+    */
+    action GetPreferredCultures returns Array<Culture>
+        return CopyCultures(GetKnownPreferences())
+    end
+
+    /*
+        Replaces the cultures the person prefers, most preferred first, as
+        Quorum Studio or the computer's setting would.
+
+        Attribute: Parameter cultures The cultures. Copies are kept.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.CultureManager
+        use Libraries.Culture.Languages
+        use Libraries.Containers.Array
+        Languages languages
+        Culture french
+        french:SetLanguage(languages:FRENCH)
+        Array<Culture> preferred
+        preferred:Add(french)
+        CultureManager manager
+        manager:SetPreferredCultures(preferred)
+        output manager:GetCulture():GetNameInEnglish()
+    */
+    action SetPreferredCultures(Array<Culture> cultures)
+        preferredCultures = CopyCultures(cultures)
+        preferencesKnown = true
+    end
+
+    /*
+        Goes back to the languages chosen in the computer's own settings,
+        undoing SetPreferredCultures. They are read again the next time
+        they are needed.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.CultureManager
+        use Libraries.Culture.Languages
+        use Libraries.Containers.Array
+        Languages languages
+        Culture french
+        french:SetLanguage(languages:FRENCH)
+        Array<Culture> preferred
+        preferred:Add(french)
+        CultureManager manager
+        manager:SetPreferredCultures(preferred)
+        manager:ResetPreferredCultures()
+        output manager:GetCulture():GetNameInEnglish()
+    */
+    action ResetPreferredCultures
+        preferencesKnown = false
+    end
+
+    /*
+        Finds which of the cultures a program has, such as the languages
+        it has been translated into, suits the person best. The program's
+        culture is tried first, then each of the person's preferences in
+        order. For each, an exact match is best; next is the same language
+        written the same way, in any region. A different way of writing
+        never matches: a reader of traditional Chinese characters isn't
+        given simplified ones.
+
+        Attribute: Parameter available The cultures the program has.
+        Attribute: Returns The best one, or the first available when none
+        matches, or undefined when none are available.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.CultureManager
+        use Libraries.Culture.Languages
+        use Libraries.Culture.Regions
+        use Libraries.Containers.Array
+        Languages languages
+        Regions regions
+        Culture english
+        english:SetRegion(regions:UNITED_STATES)
+        Culture spanish
+        spanish:SetLanguage(languages:SPANISH)
+        spanish:SetRegion(regions:MEXICO)
+        Array<Culture> translations
+        translations:Add(english)
+        translations:Add(spanish)
+        CultureManager manager
+        output manager:FindBestMatch(translations):GetNameInEnglish()
+    */
+    action FindBestMatch(Array<Culture> available) returns Culture
+        if available:IsEmpty()
+            return undefined
+        end
+        Array<Culture> wanted = GetPreferredCultures()
+        wanted:AddToFront(GetCulture())
+
+        integer index = 0
+        repeat while index < wanted:GetSize()
+            Culture match = FindSameCulture(wanted:Get(index), available)
+            if match = undefined
+                match = FindSameLanguageAndWritingSystem(wanted:Get(index), available)
+            end
+            if match not= undefined
+                return match
+            end
+            index = index + 1
+        end
+        return available:Get(0)
+    end
+
+    /*
+        Returns the person's preferences: the ones the program set, or else
+        the computer's, which are read the first time and then kept.
+
+        Attribute: Returns The preferences themselves, not copies.
+    */
+    private action GetKnownPreferences returns Array<Culture>
+        if not preferencesKnown
+            CultureSettings settings
+            preferredCultures = settings:GetPreferredCultures()
+            preferencesKnown = true
+        end
+        return preferredCultures
+    end
+
+    /*
+        Finds a culture equal to the one wanted.
+
+        Attribute: Parameter wanted The culture wanted.
+        Attribute: Parameter available The cultures to look in.
+        Attribute: Returns The first equal one, or undefined.
+    */
+    private action FindSameCulture(Culture wanted, Array<Culture> available) returns Culture
+        integer index = 0
+        repeat while index < available:GetSize()
+            if wanted:Equals(available:Get(index))
+                return available:Get(index)
+            end
+            index = index + 1
+        end
+        return undefined
+    end
+
+    /*
+        Finds a culture with the same language and writing system as the
+        one wanted, in any region.
+
+        Attribute: Parameter wanted The culture wanted.
+        Attribute: Parameter available The cultures to look in.
+        Attribute: Returns The first such culture, or undefined.
+    */
+    private action FindSameLanguageAndWritingSystem(Culture wanted, Array<Culture> available) returns Culture
+        integer index = 0
+        repeat while index < available:GetSize()
+            Culture candidate = available:Get(index)
+            if wanted:GetLanguage() = candidate:GetLanguage()
+                and wanted:GetWritingSystem() = candidate:GetWritingSystem()
+                return candidate
+            end
+            index = index + 1
+        end
+        return undefined
+    end
+
+    /*
+        Copies an array of cultures, and each culture in it.
+
+        Attribute: Parameter cultures The cultures.
+        Attribute: Returns The copies, in the same order.
+    */
+    private action CopyCultures(Array<Culture> cultures) returns Array<Culture>
+        Array<Culture> copies
+        integer index = 0
+        repeat while index < cultures:GetSize()
+            copies:Add(cultures:Get(index):Copy())
+            index = index + 1
+        end
+        return copies
+    end
+end

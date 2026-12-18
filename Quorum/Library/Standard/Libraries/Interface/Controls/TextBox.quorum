@@ -411,6 +411,21 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     end
 
     /*
+    The text is drawn with this box's own font. When the layout properties
+    name a different font, such as a block's font chosen in the options, this
+    loads that font by name into the box's own font, so the box keeps
+    setting its own size without resizing the shared one.
+    */
+    private action UseChosenFont(LayoutProperties currentProperties)
+        Font chosen = currentProperties:GetFont()
+        if chosen not= undefined
+            if chosen:GetName() not= font:GetName()
+                font:LoadFont(chosen:GetName())
+            end
+        end
+    end
+
+    /*
     Makes everything from scratch. For initialization purposes.
     */
     private action GetLineDrawables
@@ -422,6 +437,8 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
         Texture selectionTexture = GetSelectionTexture()
 
         LayoutProperties currentProperties = GetCurrentLayoutProperties()
+
+        UseChosenFont(currentProperties)
 
         if font:GetSize() not= cast(integer, (currentProperties:GetFontSize() * currentProperties:GetInterfaceScale()))
             font:SetSize(cast(integer, currentProperties:GetFontSize() * currentProperties:GetInterfaceScale()))
@@ -2577,6 +2594,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
         Array<MultipleLineText> lines = textValue:GetLines()
         
         LayoutProperties properties = GetDefaultLayoutProperties()
+        UseChosenFont(properties)
         if font:GetSize() not= cast(integer, (properties:GetFontSize() * properties:GetInterfaceScale()))
             font:SetSize(cast(integer, properties:GetFontSize() * properties:GetInterfaceScale()))
         end

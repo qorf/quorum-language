@@ -12,6 +12,9 @@ use Libraries.Interface.Layouts.Layout
 use Libraries.Interface.Layouts.LayoutProperties
 use Libraries.Containers.Array
 use Libraries.Game.GameStateManager
+use Libraries.Game.Layer2D
+use Libraries.Interface.Options.InterfaceOptions
+use Libraries.Game.Graphics.Fonts.FontManager
 use Libraries.Game.GameDisplay
 use Libraries.Game.Graphics.Font
 use Libraries.Game.Graphics.Color
@@ -130,6 +133,11 @@ class Control is Item2D
     changes.
     */
     LayoutProperties currentProperties = undefined
+    // The interface options this Control last loaded its graphics with. A
+    // Control out of its layer, such as in a closed menu or a hidden Dialog,
+    // misses a change of options (from light mode to dark mode); SetLayer
+    // catches it up when it goes back in.
+    InterfaceOptions loadedOptions = undefined
 
     /*
     A layout which is used to arrange the children of this object.
@@ -772,6 +780,30 @@ class Control is Item2D
 
         if currentProperties not= undefined
             currentProperties:SetRenderingFlag(false)
+        end
+
+        GameStateManager optionsManager
+        loadedOptions = optionsManager:GetInterfaceOptions()
+    end
+
+    /*
+    This action is used by the Game libraries to tell the Control which layer
+    it is on. It is automatically called as needed by the Layer2D class, for
+    the Control and everything in it, and most users will never need to use it
+    directly. If the interface options changed while the Control was out of a
+    layer, such as in a closed menu, it loads its graphics again.
+
+    Attribute: Parameter parentLayer The layer the Control is now on, or undefined.
+    */
+    action SetLayer(Layer2D parentLayer)
+        parent:Item2D:SetLayer(parentLayer)
+        if parentLayer not= undefined
+            if loadedOptions not= undefined
+                GameStateManager optionsManager
+                if loadedOptions not= optionsManager:GetInterfaceOptions()
+                    defaultProperties:SetRenderingFlag(true)
+                end
+            end
         end
     end
 
@@ -1666,9 +1698,13 @@ defaultProperties:SetInterfaceScale(scale)
     end
     
     /*
-        This action defines what the default font is for this control. This allows
-        individual controls to customize their default font properties on a per control
-        basis.
+        This action returns the name of the font this control uses unless it
+        is given one. It is the font set with the font manager's
+        SetDefaultFontName, when one was set and is available, and otherwise
+        a proportional font (see GetDefaultProportionalFontName). Controls
+        such as code editors change this action to use their own font.
+
+        Attribute: Returns The font's name.
 
         Attribute: Example
 
@@ -1679,6 +1715,12 @@ defaultProperties:SetInterfaceScale(scale)
         output name
     */
     action GetDefaultFontName returns text
+        GameStateManager manager
+        FontManager fonts = manager:GetFontManager()
+        text chosen = fonts:GetDefaultFontName()
+        if chosen not= undefined and fonts:IsFontAvailable(chosen)
+            return chosen
+        end
         return GetDefaultProportionalFontName()
     end
     

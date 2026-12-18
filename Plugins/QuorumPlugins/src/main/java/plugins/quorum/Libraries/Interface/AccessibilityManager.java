@@ -1,5 +1,6 @@
 package plugins.quorum.Libraries.Interface;
 
+import plugins.quorum.Libraries.Interface.Accessibility.AccessibilityLanguage;
 import java.net.URISyntaxException;
 import java.util.HashMap;
 import java.util.logging.Level;
@@ -257,6 +258,7 @@ public class AccessibilityManager
     private native boolean ToggleButtonToggled(long nativePointer, boolean selected);
     private native boolean NameChangedNative(long nativePointer, String name);
     private native boolean DescriptionChangedNative(long nativePointer, String description);
+    private native boolean LanguageChangedNative(long nativePointer, String language);
     private native boolean TextBoxTextSelectionChangedNative(long nativePointer);
     private native boolean TextFieldTextSelectionChangedNative(long nativePointer);
     private native boolean TextBoxTextChangedNative(long nativePointer);
@@ -505,6 +507,12 @@ public class AccessibilityManager
 
         // Add item and respective pointer to collection.
         ITEM_MAP.put(item, nativePointer);
+
+        // The language its text is in, when something says (UIA's culture).
+        String language = AccessibilityLanguage.Get(item);
+        if (!language.isEmpty()) {
+            SendLanguage(nativePointer, language);
+        }
 
         // If the Item was a ToggleButton (or Checkbox), and it was already toggled, trigger an update so the UIA info is up to date.
         if (item instanceof ToggleButton_)
@@ -975,6 +983,9 @@ public class AccessibilityManager
         return item.GetDescription();
     }
 
+    // False once Windows.dll turns out not to have LanguageChangedNative.
+    private static boolean languagesSupported = true;
+
     public void NameChanged(Item_ item)
     {
         if (ITEM_MAP.containsKey(item) == false)
@@ -995,6 +1006,34 @@ public class AccessibilityManager
         DescriptionChangedNative(nativePointer, GetHelpText(item));
     }
     
+    public void LanguageChanged(Item_ item)
+    {
+        if (ITEM_MAP.containsKey(item) == false)
+            return;
+
+        SendLanguage(ITEM_MAP.get(item), AccessibilityLanguage.Get(item));
+    }
+
+    /*
+        Gives the native item the language its text is in, such as fr-CA,
+        or an empty string for the person's own. A Windows.dll older than
+        this plugin doesn't have the function; languages are then left out
+        rather than stopping the program.
+    */
+    private void SendLanguage(long nativePointer, String language)
+    {
+        if (!languagesSupported)
+            return;
+        try
+        {
+            LanguageChangedNative(nativePointer, language == null ? "" : language);
+        }
+        catch (UnsatisfiedLinkError error)
+        {
+            languagesSupported = false;
+        }
+    }
+
     public void BoundsChanged(Item_ item) {}
     
     public boolean OnButtonActivation(Button_ button)

@@ -231,6 +231,7 @@ public class AndroidAccessibility {
 
     public void NameChanged(Item_ item) { changed = true; }
     public void DescriptionChanged(Item_ item) { changed = true; }
+    public void LanguageChanged(Item_ item) { changed = true; }
     public void BoundsChanged(Item_ item) { changed = true; }
     public void ToggleButtonToggled(ToggleButton_ button) { changed = true; }
     public void SelectionChanged(SelectionEvent_ event) { changed = true; }

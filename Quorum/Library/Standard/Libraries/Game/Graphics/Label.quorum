@@ -57,6 +57,9 @@ class Label is Control
     private text targetText = "TEXT"
     private boolean textChanged = true
 
+    // The name of the font when SetFont was last given it.
+    private text fontNameSet = ""
+
     private number maxWidth = 0
 
     // Used to determine if an OpenGL context is available before loading drawables.
@@ -295,6 +298,14 @@ class Label is Control
                 SetSize(newFont:GetSize())
             end
             parent:Control:SetFont(newFont)
+            fontNameSet = newFont:GetName()
+        elseif newFont not= undefined
+            // The same font can be loaded again under a new name, such as
+            // when the interface font changes, so the letters are redrawn.
+            if newFont:GetName() not= fontNameSet
+                fontNameSet = newFont:GetName()
+                textChanged = true
+            end
         end
     end
 

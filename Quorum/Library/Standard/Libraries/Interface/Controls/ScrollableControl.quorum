@@ -5,6 +5,7 @@ use Libraries.Interface.Layouts.LayoutProperties
 use Libraries.Interface.Views.ControlShaderView
 use Libraries.Interface.Events.MouseEvent
 use Libraries.Compute.Math
+use Libraries.Compute.BitwiseOperations
 
 /*
     The ScrollableControl class is the base for controls whose content can be
@@ -283,6 +284,23 @@ class ScrollableControl is Control
     end
 
     /*
+    How far, in points before the interface scale, a scroll bar stays in from
+    the given side: the border's thickness when this control draws a border on
+    that side, or 0.
+    */
+    private action GetOutlineInset(integer side) returns number
+        number thickness = GetBorderThickness()
+        if not (thickness > 0)
+            return 0
+        end
+        BitwiseOperations bits
+        if bits:And(GetBorderStyle(), side) = 0
+            return 0
+        end
+        return thickness
+    end
+
+    /*
     The Resize action is used to recalculate the size and position of Controls
     that are being controlled by a Layout. Calling Resize on an Item2D won't
     have a direct effect on it, but if the Item's children hierarchy contains
@@ -299,23 +317,45 @@ class ScrollableControl is Control
 
         boolean verticalVisible = (verticalViewRatio < 1.0 and verticalMode = VISIBLE_IF_NEEDED) or verticalMode = ALWAYS_VISIBLE
         boolean horizontalVisible = (horizontalViewRatio < 1.0 and horizontalMode = VISIBLE_IF_NEEDED) or horizontalMode = ALWAYS_VISIBLE
-        number barHeight = height
-        number barWidth = width
+        /*
+        The bars stay inside the control's own outline, such as a Dialog
+        page's sides and rounded bottom, so they never cover it. ManualLayout
+        scales sizes but not positions, so the positions are scaled here.
+        */
+        number scale = GetInterfaceScale()
+        number leftInset = GetOutlineInset(GetDefaultLayoutProperties():LEFT)
+        number rightInset = GetOutlineInset(GetDefaultLayoutProperties():RIGHT)
+        number topInset = GetOutlineInset(GetDefaultLayoutProperties():TOP)
+        number bottomInset = GetOutlineInset(GetDefaultLayoutProperties():BOTTOM)
+        if bottomInset > 0 or rightInset > 0
+            // The vertical bar ends above the rounded corner.
+            number cornerRounding = GetBottomRightPixelRounding()
+            if bottomInset < cornerRounding
+                bottomInset = cornerRounding
+            end
+        end
+        verticalBar:SetPixelX(-rightInset * scale)
+        verticalBar:SetPixelY(-topInset * scale)
+        horizontalBar:SetPixelX(leftInset * scale)
+        horizontalBar:SetPixelY(bottomInset * scale)
+
+        number barHeight = height - (topInset + bottomInset) * scale
+        number barWidth = width - (leftInset + rightInset) * scale
         /*
         If both bars are visible, we need to offset the total size of the bars so they can't overlap
         in the bottom right corner. Otherwise, if only one is visible, they're allowed to use the whole
-        side of the spreadsheet view, so nix any previously set pixel values.
+        side of the spreadsheet view, less the outline.
         */
         if verticalVisible and horizontalVisible
-            verticalBar:SetPixelHeight(-barThickness)
-            horizontalBar:SetPixelWidth(-barThickness)
-            barHeight = height - barThickness * GetInterfaceScale()
-            barWidth = width - barThickness * GetInterfaceScale()
+            verticalBar:SetPixelHeight(-barThickness - topInset - bottomInset)
+            horizontalBar:SetPixelWidth(-barThickness - leftInset - rightInset)
+            barHeight = barHeight - barThickness * scale
+            barWidth = barWidth - barThickness * scale
             verticalViewRatio = barHeight / totalHeight
             horizontalViewRatio = barWidth / totalWidth
         else
-            verticalBar:SetPixelHeight(0)
-            horizontalBar:SetPixelWidth(0)
+            verticalBar:SetPixelHeight(-topInset - bottomInset)
+            horizontalBar:SetPixelWidth(-leftInset - rightInset)
         end
 
         if verticalViewRatio > 1.0

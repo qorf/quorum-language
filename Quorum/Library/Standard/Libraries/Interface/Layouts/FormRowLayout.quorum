@@ -1052,6 +1052,15 @@ class FormRowLayout is Layout
         boolean ours = captionLabels:HasKey(label)
         if caption
             if ours
+                // The options may have changed, such as from light mode to
+                // dark mode, since the caption took its color.
+                GameStateManager captionState
+                ColorGroup currentCaptionColor = captionState:GetInterfaceOptions():GetFontColor("FieldCaption")
+                if currentCaptionColor not= undefined
+                    if label:GetFontColor() not= currentCaptionColor
+                        label:SetFontColor(currentCaptionColor)
+                    end
+                end
                 return now
             end
             if label:GetFontSize() not= constants:DEFAULT_FONT_SIZE or label:HasColorPropertyOverride("fontColor")
@@ -1189,10 +1198,14 @@ class FormRowLayout is Layout
             end
             if neededWidth > width
                 row:stackedChoices = true
+                // Stacked choices start inside the same inset as a choice
+                // track, so the group's focus line (Grouping, 3 points) has
+                // room to their left instead of drawing over them.
+                number stackInset = CHOICE_TRACK_PADDING * group:GetInterfaceScale()
                 number stackHeight = 0
                 integer stackIndex = 0
                 repeat while stackIndex < count
-                    stackHeight = stackHeight + SizeControl(cast(Control, children:Get(stackIndex)), width, containerHeight, fallback)
+                    stackHeight = stackHeight + SizeControl(cast(Control, children:Get(stackIndex)), width - stackInset, containerHeight, fallback)
                     if stackIndex > 0
                         stackHeight = stackHeight + CHOICE_STACK_GAP * group:GetInterfaceScale()
                     end
@@ -1397,12 +1410,14 @@ class FormRowLayout is Layout
         // Choices too wide for one row: top to bottom (SizeInline).
         if row:stackedChoices
             number stackGap = CHOICE_STACK_GAP * group:GetInterfaceScale()
+            // The inset SizeInline sized them for.
+            number stackInset = CHOICE_TRACK_PADDING * group:GetInterfaceScale()
             number childTop = height
             integer stackIndex = 0
             repeat while stackIndex < count
                 Item2D stacked = children:Get(stackIndex)
                 childTop = childTop - stacked:GetHeight()
-                stacked:SetPosition(0, childTop)
+                stacked:SetPosition(stackInset, childTop)
                 childTop = childTop - stackGap
                 stackIndex = stackIndex + 1
             end

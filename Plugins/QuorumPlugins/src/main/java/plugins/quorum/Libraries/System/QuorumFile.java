@@ -267,22 +267,30 @@ public class QuorumFile {
         return false;
     }
 
+    /*
+        Only a root, such as / or C:\, has no parent, so the disk is asked
+        whether it is a folder only then. Checking the parent first matters:
+        File:GetDirectoryListing calls this and GetPathFromPath for every
+        entry, and asking the disk twice per entry took over a second and a
+        half of the project tree's walk in a profile.
+    */
     public String GetWorkingDirectoryFromPath(String path) {
         File newFile = new File(path);
         File parent = newFile.getParentFile();
         
-        if (newFile.isDirectory() && parent == null) {
+        if (parent == null && newFile.isDirectory()) {
             return newFile.getAbsolutePath();
         } else {
             return parent.getAbsolutePath();
         }    
     }
 
+    // As GetWorkingDirectoryFromPath: the disk is asked only for a root.
     public String GetPathFromPath(String path) {
         File newFile = new File(path);
         File parent = newFile.getParentFile();
         
-        if (newFile.isDirectory() && parent == null) {
+        if (parent == null && newFile.isDirectory()) {
             return "";
         } else {
             return newFile.getName();

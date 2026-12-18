@@ -1,0 +1,282 @@
+package Libraries.Culture.Support
+
+use Libraries.Containers.Array
+use Libraries.Culture.Regions
+use Libraries.Culture.WritingSystems
+
+/*
+    StandardTagReader reads a standard tag, the short code that names a
+    culture in files and on the web, such as "ar-EG" for Arabic in Egypt
+    or "zh-Hant-TW" for traditional Chinese in Taiwan. It splits the tag
+    into a language, a writing system and a region.
+
+    It also reads the forms computers and older programs write, so they
+    never need tidying first: underscores instead of hyphens, any mix of
+    capitals and small letters ("ar_eg"), an ending such as ".UTF-8"
+    ("de_DE.UTF-8"), and old language codes ("iw" for Hebrew). A tag's
+    other parts, such as "-u-nu-arab" for Arabic digits, are skipped for
+    now.
+
+    Letters are changed between capitals and small letters here, not with
+    text's ToLowerCase and ToUpperCase, because those follow the
+    computer's language: on a Turkish computer, "IW" would become "ıw",
+    with a dotless i.
+
+    Attribute: Example
+    use Libraries.Culture.Support.StandardTagReader
+    StandardTagReader reader
+    if reader:ReadStandardTag("ar_eg")
+        output reader:GetLanguage() + " in " + reader:GetRegion()
+    end
+*/
+class StandardTagReader
+    // Between the parts of a standard tag.
+    constant text PART_SEPARATOR = "-"
+    // Between the parts of a tag the way Linux, macOS and Java write it.
+    constant text UNDERSCORE_SEPARATOR = "_"
+    // Starts the encoding Linux and macOS add, as in "de_DE.UTF-8".
+    constant text ENCODING_MARK = "."
+    // Starts the modifier Linux and macOS can add, as in "sr_RS@latin".
+    constant text MODIFIER_MARK = "@"
+
+    // Language codes are two letters (ISO 639-1) or three (ISO 639-2 and 3).
+    constant integer SHORTEST_LANGUAGE_CODE = 2
+    constant integer LONGEST_LANGUAGE_CODE = 3
+    // Writing system codes are four letters (ISO 15924).
+    constant integer WRITING_SYSTEM_CODE_LENGTH = 4
+    // Region codes are two letters (ISO 3166) or three digits (United Nations M.49).
+    constant integer REGION_LETTER_CODE_LENGTH = 2
+    constant integer REGION_NUMBER_CODE_LENGTH = 3
+
+    // The only letters and digits codes use, at the same places in each.
+    constant text LOWER_CASE_LETTERS = "abcdefghijklmnopqrstuvwxyz"
+    constant text UPPER_CASE_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    constant text DIGITS = "0123456789"
+
+    Regions regions
+    WritingSystems writingSystems
+    RetiredLanguageCodes retiredCodes
+
+    text language = ""
+    text writingSystem = ""
+    text region = ""
+
+    /*
+        Reads a standard tag. When the tag can't be read, nothing that was
+        read before is kept.
+
+        Attribute: Parameter tag The tag, such as "ar-EG" or "de_DE.UTF-8".
+        Attribute: Returns True if the tag starts with a language code;
+        false if it doesn't, such as "" or "12".
+
+        Attribute: Example
+        use Libraries.Culture.Support.StandardTagReader
+        StandardTagReader reader
+        output reader:ReadStandardTag("de_DE.UTF-8")
+        output reader:GetLanguage() + " " + reader:GetRegion()
+        output reader:ReadStandardTag("12")
+    */
+    action ReadStandardTag(text tag) returns boolean
+        language = ""
+        writingSystem = writingSystems:NOT_CHOSEN
+        region = regions:NO_REGION
+        if tag = undefined
+            return false
+        end
+
+        text hyphenated = RemoveComputerEnding(tag):Replace(UNDERSCORE_SEPARATOR, PART_SEPARATOR)
+        Array<text> parts = hyphenated:Split(PART_SEPARATOR)
+        if parts:IsEmpty()
+            return false
+        end
+        text languageCode = ToCodeLowerCase(parts:Get(0))
+        if not IsLanguageCode(languageCode)
+            return false
+        end
+        language = retiredCodes:FindCurrentCode(languageCode)
+
+        integer index = 1
+        if index < parts:GetSize() and IsWritingSystemCode(parts:Get(index))
+            writingSystem = ToWritingSystemCase(parts:Get(index))
+            index = index + 1
+        end
+        if index < parts:GetSize() and IsRegionCode(parts:Get(index))
+            region = ToCodeUpperCase(parts:Get(index))
+        end
+        return true
+    end
+
+    /*
+        Returns the language the last tag named.
+
+        Attribute: Returns A language code, such as "ar", or "" when the
+        last tag couldn't be read.
+    */
+    action GetLanguage returns text
+        return language
+    end
+
+    /*
+        Returns the writing system the last tag named.
+
+        Attribute: Returns A writing system code, such as "Hant", or
+        NOT_CHOSEN when the tag named none.
+    */
+    action GetWritingSystem returns text
+        return writingSystem
+    end
+
+    /*
+        Returns the region the last tag named.
+
+        Attribute: Returns A region code, such as "EG" or "419", or
+        NO_REGION when the tag named none.
+    */
+    action GetRegion returns text
+        return region
+    end
+
+    /*
+        Removes the encoding and modifier Linux and macOS can add after a
+        tag, as in "de_DE.UTF-8" and "sr_RS@latin".
+
+        Attribute: Parameter tag The tag.
+        Attribute: Returns The tag without them.
+    */
+    private action RemoveComputerEnding(text tag) returns text
+        text result = CutAt(tag, ENCODING_MARK)
+        return CutAt(result, MODIFIER_MARK)
+    end
+
+    /*
+        Cuts a text at the first mark.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter mark The mark to cut at.
+        Attribute: Returns The text before the mark, or all of it when it
+        has no mark.
+    */
+    private action CutAt(text value, text mark) returns text
+        integer position = value:IndexOf(mark)
+        if position < 0
+            return value
+        end
+        return value:GetSubtext(0, position)
+    end
+
+    /*
+        Says whether a part of a tag is a language code: two or three
+        letters.
+
+        Attribute: Parameter part The part, in lower case.
+        Attribute: Returns True if it is.
+    */
+    private action IsLanguageCode(text part) returns boolean
+        return part:GetSize() >= SHORTEST_LANGUAGE_CODE and part:GetSize() <= LONGEST_LANGUAGE_CODE
+            and IsMadeOf(ToCodeLowerCase(part), LOWER_CASE_LETTERS)
+    end
+
+    /*
+        Says whether a part of a tag is a writing system code: four letters.
+
+        Attribute: Parameter part The part, in any case.
+        Attribute: Returns True if it is.
+    */
+    private action IsWritingSystemCode(text part) returns boolean
+        return part:GetSize() = WRITING_SYSTEM_CODE_LENGTH and IsMadeOf(ToCodeLowerCase(part), LOWER_CASE_LETTERS)
+    end
+
+    /*
+        Says whether a part of a tag is a region code: two letters or three
+        digits.
+
+        Attribute: Parameter part The part, in any case.
+        Attribute: Returns True if it is.
+    */
+    private action IsRegionCode(text part) returns boolean
+        if part:GetSize() = REGION_LETTER_CODE_LENGTH
+            return IsMadeOf(ToCodeLowerCase(part), LOWER_CASE_LETTERS)
+        end
+        return part:GetSize() = REGION_NUMBER_CODE_LENGTH and IsMadeOf(part, DIGITS)
+    end
+
+    /*
+        Says whether every character of a text is one of the allowed ones.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter allowed The characters allowed.
+        Attribute: Returns True if all of them are; false for an empty
+        text.
+    */
+    private action IsMadeOf(text value, text allowed) returns boolean
+        if value:IsEmpty()
+            return false
+        end
+        integer index = 0
+        repeat while index < value:GetSize()
+            if not allowed:Contains(value:GetCharacter(index))
+                return false
+            end
+            index = index + 1
+        end
+        return true
+    end
+
+    /*
+        Writes a writing system code the standard way: a capital, then
+        small letters, as in "Hant".
+
+        Attribute: Parameter part The code, in any case.
+        Attribute: Returns The code written the standard way.
+    */
+    private action ToWritingSystemCase(text part) returns text
+        return ToCodeUpperCase(part:GetSubtext(0, 1)) + ToCodeLowerCase(part:GetSubtext(1))
+    end
+
+    /*
+        Changes the letters A to Z to small letters, whatever the
+        computer's language.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The text with small letters.
+    */
+    private action ToCodeLowerCase(text value) returns text
+        return SwapLetters(value, UPPER_CASE_LETTERS, LOWER_CASE_LETTERS)
+    end
+
+    /*
+        Changes the letters a to z to capitals, whatever the computer's
+        language.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The text with capitals.
+    */
+    private action ToCodeUpperCase(text value) returns text
+        return SwapLetters(value, LOWER_CASE_LETTERS, UPPER_CASE_LETTERS)
+    end
+
+    /*
+        Replaces each character found in one alphabet with the character at
+        the same place in another, leaving every other character alone.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter fromLetters The letters to replace.
+        Attribute: Parameter toLetters Their replacements, at the same places.
+        Attribute: Returns The changed text.
+    */
+    private action SwapLetters(text value, text fromLetters, text toLetters) returns text
+        text result = ""
+        integer index = 0
+        repeat while index < value:GetSize()
+            text character = value:GetCharacter(index)
+            integer place = fromLetters:IndexOf(character)
+            if place >= 0
+                result = result + toLetters:GetCharacter(place)
+            else
+                result = result + character
+            end
+            index = index + 1
+        end
+        return result
+    end
+end

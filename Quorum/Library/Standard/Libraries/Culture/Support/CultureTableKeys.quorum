@@ -1,0 +1,44 @@
+package Libraries.Culture.Support
+
+
+/*
+    CultureTableKeys makes a single key out of a language and a region,
+    for tables that store something about a language in one region, such
+    as how Chinese is written in Taiwan. Every table makes its keys here,
+    so the keys always match.
+
+    Attribute: Example
+    use Libraries.Culture.Support.CultureTableKeys
+    use Libraries.Culture.Languages
+    use Libraries.Culture.Regions
+    CultureTableKeys keys
+    Languages languages
+    Regions regions
+    output keys:JoinLanguageAndRegion(languages:CHINESE, regions:TAIWAN)
+*/
+shared class CultureTableKeys
+    // Between the language and the region in a key. Language codes never
+    // contain it, so no two pairs make the same key.
+    constant text KEY_SEPARATOR = "-"
+
+    /*
+        Makes the key for a language in a region.
+
+        Attribute: Parameter language A name from Languages.
+        Attribute: Parameter region A name from Regions.
+        Attribute: Returns The key for that language and region.
+
+        Attribute: Example
+        use Libraries.Culture.Support.CultureTableKeys
+        use Libraries.Culture.Languages
+        use Libraries.Culture.Regions
+        CultureTableKeys keys
+        Languages languages
+        Regions regions
+        text key = keys:JoinLanguageAndRegion(languages:ARABIC, regions:EGYPT)
+        output key
+    */
+    action JoinLanguageAndRegion(text language, text region) returns text
+        return language + KEY_SEPARATOR + region
+    end
+end

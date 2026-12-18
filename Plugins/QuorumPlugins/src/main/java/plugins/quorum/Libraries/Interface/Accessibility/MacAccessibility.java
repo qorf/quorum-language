@@ -93,7 +93,8 @@ public class MacAccessibility {
 
     // True until a whole tree has reached AccessKit. If building the first
     // tree fails, AccessKit keeps an empty placeholder and won't ask again,
-    // and it ends the program unless the next update carries the whole tree.
+    // and it ends the program unless the next update carries a tree with a
+    // root: BuildFullTree then sends the root alone and leaves this set.
     private boolean needsFullTree = true;
 
     /*
@@ -117,6 +118,8 @@ public class MacAccessibility {
     private String lastFocusNote = null;
     private boolean warned3D = false;
     private boolean warnedDetached = false;
+    // Whether a failed whole tree was logged; reset when one is built.
+    private boolean warnedFullTree = false;
 
     public MacAccessibility() {
         items.put(root.GetNodeID(), root);
@@ -132,7 +135,6 @@ public class MacAccessibility {
             @Override
             public TreeUpdate requestInitialTree() {
                 TreeUpdate update = BuildFullTree();
-                needsFullTree = false;
                 // AccessKit starts a new tree from this update.
                 updateCheck.Reset();
                 updateCheck.Check(update, true, describer);
@@ -184,7 +186,9 @@ public class MacAccessibility {
         A kit's node, or, if building it fails, a plain node with the kit's
         role and children. One broken node then can't stop every update
         (an update that throws reaches AccessKit as nothing at all), and
-        the children stay listed, which AccessKit requires.
+        the children stay listed, which AccessKit requires. A LinkageError,
+        such as an AbstractMethodError, means the item's class was compiled
+        against an older standard library; it is caught for the same reason.
     */
     private static Node SafeBuild(ItemKit kit) {
         try {
@@ -192,11 +196,36 @@ public class MacAccessibility {
             if (node != null) {
                 return node;
             }
-        } catch (RuntimeException error) {
-            Logger.getLogger(MacAccessibility.class.getName()).log(Level.WARNING,
-                "Building an accessibility node failed: " + kit.getClass().getSimpleName(), error);
+        } catch (RuntimeException | LinkageError error) {
+            WarnOnce("Building an accessibility node failed: " + kit.getClass().getSimpleName(), error);
         }
         return kit.BuildFallbackNode();
+    }
+
+    // The failures already logged (WarnOnce), and whether a LinkageError was.
+    private static final HashSet<String> warnedFailures = new HashSet<String>();
+    private static boolean warnedLinkage = false;
+
+    /*
+        Logs a failure the first time it happens. Nodes are rebuilt often,
+        so the same failure would otherwise be logged on every update. A
+        LinkageError is logged only once in all: it means the program was
+        compiled against an older standard library, so every item of its
+        own classes fails the same way until it is rebuilt.
+    */
+    private static void WarnOnce(String what, Throwable error) {
+        Logger logger = Logger.getLogger(MacAccessibility.class.getName());
+        if (error instanceof LinkageError) {
+            if (!warnedLinkage) {
+                warnedLinkage = true;
+                logger.log(Level.WARNING, what + ". The program was compiled against an older standard"
+                    + " library; rebuild it with Clean and Build. Later failures like this are not logged.", error);
+            }
+            return;
+        }
+        if (warnedFailures.add(what + ": " + error)) {
+            logger.log(Level.WARNING, what + ". Later failures like this are not logged.", error);
+        }
     }
 
     /*
@@ -208,9 +237,8 @@ public class MacAccessibility {
         Node node = Identify(kit.GetNodeID(), SafeBuild(kit));
         try {
             kit.SendExtras();
-        } catch (RuntimeException error) {
-            Logger.getLogger(MacAccessibility.class.getName()).log(Level.WARNING,
-                "Sending VoiceOver extras failed: " + kit.getClass().getSimpleName(), error);
+        } catch (RuntimeException | LinkageError error) {
+            WarnOnce("Sending VoiceOver extras failed: " + kit.getClass().getSimpleName(), error);
         }
         return node;
     }
@@ -235,15 +263,48 @@ public class MacAccessibility {
         }
     }
 
+    /*
+        The whole tree, with its root. AccessKit ends the program if the
+        first tree it gets has no root, so this never fails: if building
+        the tree throws, it gives a tree of the root alone, logs why once,
+        and leaves needsFullTree set, so the next update tries again.
+    */
     private TreeUpdate BuildFullTree() {
         // VoiceOver can ask for the tree outside NativeUpdate, so a focus
         // left under a removed item (DropDetachedFocus) is checked here too.
         ItemKit focusedKit = items.get(focus);
         NodeId target = focusedKit != null && IsAttached(focusedKit) ? FocusTarget() : root.GetNodeID();
         TreeUpdate update = TreeUpdate.withFocus(target);
-        sentFocus = target;
-        Traverse(root, update);
-        update.setTree(new Tree(root.GetNodeID()));
+        try {
+            Traverse(root, update);
+            update.setTree(new Tree(root.GetNodeID()));
+            sentFocus = target;
+            needsFullTree = false;
+            warnedFullTree = false;
+            return update;
+        } catch (RuntimeException | LinkageError error) {
+            update.drop();
+            if (!warnedFullTree) {
+                warnedFullTree = true;
+                Logger.getLogger(MacAccessibility.class.getName()).log(Level.WARNING,
+                    "Building the accessibility tree failed; VoiceOver gets only the window until it succeeds.", error);
+            }
+            needsFullTree = true;
+            return BuildRootOnlyTree();
+        }
+    }
+
+    /*
+        A tree of the root alone, with the focus on it, for when the whole
+        tree can't be built. The root's node lists no children, since none
+        of them are in the update.
+    */
+    private TreeUpdate BuildRootOnlyTree() {
+        NodeId rootID = root.GetNodeID();
+        TreeUpdate update = TreeUpdate.withFocus(rootID);
+        update.add(rootID, Identify(rootID, new Node(root.GetRole())));
+        update.setTree(new Tree(rootID));
+        sentFocus = rootID;
         return update;
     }
 
@@ -266,6 +327,10 @@ public class MacAccessibility {
     }
 
     public void  DescriptionChanged(Item_ item) {
+        SetItemToDirty(item);
+    }
+
+    public void  LanguageChanged(Item_ item) {
         SetItemToDirty(item);
     }
 
@@ -590,7 +655,6 @@ public class MacAccessibility {
                         // its parent's node missed still reaches AccessKit.
                         dirtyNodes.clear();
                         update = BuildFullTree();
-                        needsFullTree = false;
                     } else {
                         update = BuildDirtyNodes();
                     }

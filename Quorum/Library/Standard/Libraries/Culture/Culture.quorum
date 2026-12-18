@@ -1,0 +1,353 @@
+package Libraries.Culture
+
+use Libraries.Culture.Support.CultureNames
+use Libraries.Culture.Support.LikelyWritingSystems
+use Libraries.Culture.Support.StandardTagReader
+use Libraries.Culture.Support.RightToLeftWritingSystems
+
+/*
+    A Culture is one choice of language and customs, such as Arabic as it
+    is written in Egypt. It describes how text is written and shown, not
+    who a person is.
+
+    Set a culture's language, and its region if it matters, using the
+    names in Languages and Regions. Then ask it things: which way its
+    text is read, what it is called, or its standard tag for saving it.
+    A new culture is English, with no region.
+
+    A culture gives the same answers on every computer and on the web,
+    because what it knows comes with Quorum, not from the computer.
+
+    Attribute: Example
+    use Libraries.Culture.Culture
+    use Libraries.Culture.Languages
+    use Libraries.Culture.Regions
+    Languages languages
+    Regions regions
+    Culture egyptianArabic
+    egyptianArabic:SetLanguage(languages:ARABIC)
+    egyptianArabic:SetRegion(regions:EGYPT)
+    output egyptianArabic:GetNameInEnglish()
+    output egyptianArabic:IsRightToLeft()
+*/
+class Culture
+    // How a culture's name is joined with its details, as in
+    // "Chinese (Traditional, Taiwan)".
+    constant text NAME_DETAILS_START = " ("
+    constant text NAME_DETAILS_SEPARATOR = ", "
+    constant text NAME_DETAILS_END = ")"
+    // Between the parts of a standard tag, as in "zh-Hant-TW".
+    constant text TAG_PART_SEPARATOR = "-"
+
+    Languages languages
+    Regions regions
+    WritingSystems writingSystems
+    LikelyWritingSystems likelyWritingSystems
+    RightToLeftWritingSystems rightToLeft
+    CultureNames names
+
+    text language = ""
+    text region = ""
+    text chosenWritingSystem = ""
+
+    on create
+        language = languages:FALLBACK
+        region = regions:NO_REGION
+        chosenWritingSystem = writingSystems:NOT_CHOSEN
+    end
+
+    /*
+        Sets the language.
+
+        Attribute: Parameter language A name from Languages.
+    */
+    action SetLanguage(text language)
+        me:language = language
+    end
+
+    /*
+        Returns the language.
+
+        Attribute: Returns A name from Languages.
+    */
+    action GetLanguage returns text
+        return language
+    end
+
+    /*
+        Sets the region whose customs the culture follows.
+
+        Attribute: Parameter region A name from Regions, or NO_REGION.
+    */
+    action SetRegion(text region)
+        me:region = region
+    end
+
+    /*
+        Returns the region whose customs the culture follows.
+
+        Attribute: Returns A name from Regions, or NO_REGION.
+    */
+    action GetRegion returns text
+        return region
+    end
+
+    /*
+        Chooses the writing system, for a language written more than one
+        way, such as Chinese. Most cultures never need to.
+
+        Attribute: Parameter writingSystem A name from WritingSystems,
+        or NOT_CHOSEN to let the culture fill it in.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.Languages
+        use Libraries.Culture.WritingSystems
+        Languages languages
+        WritingSystems writingSystems
+        Culture chinese
+        chinese:SetLanguage(languages:CHINESE)
+        chinese:SetWritingSystem(writingSystems:TRADITIONAL_CHINESE)
+        output chinese:GetStandardTag()
+    */
+    action SetWritingSystem(text writingSystem)
+        chosenWritingSystem = writingSystem
+    end
+
+    /*
+        Returns the writing system: the one chosen, or else the one the
+        language is usually written in, in the culture's region.
+
+        Attribute: Returns A name from WritingSystems, or NOT_CHOSEN
+        when none was chosen and the language isn't known.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.Languages
+        use Libraries.Culture.Regions
+        Languages languages
+        Regions regions
+        Culture chinese
+        chinese:SetLanguage(languages:CHINESE)
+        chinese:SetRegion(regions:TAIWAN)
+        output chinese:GetWritingSystem()
+    */
+    action GetWritingSystem returns text
+        if chosenWritingSystem not= writingSystems:NOT_CHOSEN
+            return chosenWritingSystem
+        end
+        return likelyWritingSystems:FindLikelyWritingSystem(language, region)
+    end
+
+    /*
+        Says whether the culture's text is read from right to left, as
+        Arabic and Hebrew are.
+
+        Attribute: Returns True if it is.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.Languages
+        Languages languages
+        Culture hebrew
+        hebrew:SetLanguage(languages:HEBREW)
+        output hebrew:IsRightToLeft()
+    */
+    action IsRightToLeft returns boolean
+        return rightToLeft:IsRightToLeft(GetWritingSystem())
+    end
+
+    /*
+        Returns the culture's name in English, such as "Arabic (Egypt)".
+
+        Attribute: Returns The name.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.Languages
+        use Libraries.Culture.Regions
+        Languages languages
+        Regions regions
+        Culture culture
+        culture:SetLanguage(languages:ARABIC)
+        culture:SetRegion(regions:EGYPT)
+        output culture:GetNameInEnglish()
+    */
+    action GetNameInEnglish returns text
+        text details = ""
+        if chosenWritingSystem not= writingSystems:NOT_CHOSEN
+            details = names:FindEnglishWritingSystemName(chosenWritingSystem)
+        end
+        if region not= regions:NO_REGION
+            details = AddNameDetail(details, names:FindEnglishRegionName(region))
+        end
+        return JoinNameAndDetails(names:FindEnglishLanguageName(language), details)
+    end
+
+    /*
+        Returns the culture's name in its own language, such as
+        "العربية (مصر)", which is how a person looking for their language
+        expects to find it.
+
+        Attribute: Returns The name. A part whose name in the language
+        isn't known is named in English.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.Languages
+        use Libraries.Culture.Regions
+        Languages languages
+        Regions regions
+        Culture mexican
+        mexican:SetLanguage(languages:SPANISH)
+        mexican:SetRegion(regions:MEXICO)
+        output mexican:GetNameInOwnLanguage()
+    */
+    action GetNameInOwnLanguage returns text
+        text details = ""
+        if region not= regions:NO_REGION
+            details = names:FindRegionNameInLanguage(region, language)
+        end
+        return JoinNameAndDetails(names:FindOwnLanguageName(language), details)
+    end
+
+    /*
+        Returns the culture's standard tag, such as "ar-EG" (the BCP 47
+        standard), for files and the web. A writing system is included only
+        when one was chosen.
+
+        Attribute: Returns The tag.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.Languages
+        use Libraries.Culture.Regions
+        Languages languages
+        Regions regions
+        Culture culture
+        culture:SetLanguage(languages:ARABIC)
+        culture:SetRegion(regions:EGYPT)
+        output culture:GetStandardTag()
+    */
+    action GetStandardTag returns text
+        text tag = language
+        if chosenWritingSystem not= writingSystems:NOT_CHOSEN
+            tag = tag + TAG_PART_SEPARATOR + chosenWritingSystem
+        end
+        if region not= regions:NO_REGION
+            tag = tag + TAG_PART_SEPARATOR + region
+        end
+        return tag
+    end
+
+    /*
+        Sets the culture from a standard tag, such as "ar-EG", including
+        the forms computers write, such as "ar_EG" and "de_DE.UTF-8". The
+        culture is unchanged when the tag can't be read.
+
+        Attribute: Parameter tag The tag.
+        Attribute: Returns True if the tag was read; false if it doesn't
+        start with a language.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        Culture culture
+        if culture:SetFromStandardTag("ar_EG")
+            output culture:GetNameInEnglish()
+        end
+    */
+    action SetFromStandardTag(text tag) returns boolean
+        StandardTagReader reader
+        if not reader:ReadStandardTag(tag)
+            return false
+        end
+        language = reader:GetLanguage()
+        chosenWritingSystem = reader:GetWritingSystem()
+        region = reader:GetRegion()
+        return true
+    end
+
+    /*
+        Makes a culture with the same language, region and chosen writing
+        system.
+
+        Attribute: Returns The copy.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.Languages
+        Languages languages
+        Culture hindi
+        hindi:SetLanguage(languages:HINDI)
+        Culture copy = hindi:Copy()
+        output copy:GetNameInEnglish()
+    */
+    action Copy returns Culture
+        Culture copy
+        copy:SetLanguage(language)
+        copy:SetRegion(region)
+        copy:SetWritingSystem(chosenWritingSystem)
+        return copy
+    end
+
+    /*
+        Says whether another culture has the same language, region and
+        writing system. A writing system filled in by the culture counts
+        the same as one chosen, so Chinese in Taiwan equals traditional
+        Chinese in Taiwan.
+
+        Attribute: Parameter object The other culture.
+        Attribute: Returns True if they are the same.
+
+        Attribute: Example
+        use Libraries.Culture.Culture
+        use Libraries.Culture.Languages
+        use Libraries.Culture.Regions
+        use Libraries.Culture.WritingSystems
+        Languages languages
+        Regions regions
+        WritingSystems writingSystems
+        Culture taiwan
+        taiwan:SetLanguage(languages:CHINESE)
+        taiwan:SetRegion(regions:TAIWAN)
+        Culture traditional = taiwan:Copy()
+        traditional:SetWritingSystem(writingSystems:TRADITIONAL_CHINESE)
+        output taiwan:Equals(traditional)
+    */
+    action Equals(Object object) returns boolean
+        if not (object is Culture)
+            return false
+        end
+        Culture other = cast(Culture, object)
+        return language = other:GetLanguage() and region = other:GetRegion()
+            and GetWritingSystem() = other:GetWritingSystem()
+    end
+
+    /*
+        Adds a detail to the list after a name.
+
+        Attribute: Parameter details The details so far, or "".
+        Attribute: Parameter detail The detail to add.
+        Attribute: Returns The details with it added.
+    */
+    private action AddNameDetail(text details, text detail) returns text
+        if details:IsEmpty()
+            return detail
+        end
+        return details + NAME_DETAILS_SEPARATOR + detail
+    end
+
+    /*
+        Joins a name and its details, as in "Arabic (Egypt)".
+
+        Attribute: Parameter name The name.
+        Attribute: Parameter details The details, or "" for none.
+        Attribute: Returns The name, with its details when there are any.
+    */
+    private action JoinNameAndDetails(text name, text details) returns text
+        if details:IsEmpty()
+            return name
+        end
+        return name + NAME_DETAILS_START + details + NAME_DETAILS_END
+    end
+end

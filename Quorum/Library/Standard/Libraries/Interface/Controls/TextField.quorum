@@ -369,6 +369,21 @@ GameStateManager manager
     /*
     Makes everything from scratch. For initialization purposes.
     */
+    /*
+    The text is drawn with this field's own font. When the layout properties
+    name a different font, such as a block's font chosen in the options, this
+    loads that font by name into the field's own font, so the field keeps
+    setting its own size without resizing the shared one.
+    */
+    private action UseChosenFont(LayoutProperties currentProperties)
+        Font chosen = currentProperties:GetFont()
+        if chosen not= undefined
+            if chosen:GetName() not= font:GetName()
+                font:LoadFont(chosen:GetName())
+            end
+        end
+    end
+
     private action GetLineDrawables
         if selectionTexture = undefined
             // If we don't have a selection texture, the graphics haven't been
@@ -381,6 +396,8 @@ GameStateManager manager
         ColorGroup fontColor = GetFontColor()
         ColorGroup selectedFontColor = GetSelectionFontColor()
         ColorGroup selectionColor = GetSelectionColor()
+
+        UseChosenFont(currentProperties)
 
         if font:GetSize() not= cast(integer, (currentProperties:GetFontSize() * currentProperties:GetInterfaceScale()))
             font:SetSize(cast(integer, currentProperties:GetFontSize() * currentProperties:GetInterfaceScale()))

@@ -1,0 +1,276 @@
+package Libraries.Culture.Support
+
+use Libraries.Containers.HashTable
+use Libraries.Culture.Languages
+
+/*
+    RetiredLanguageCodes turns old language codes into today's codes, such
+    as "iw" into "he" for Hebrew. Some computers and older programs still
+    write the old codes, so a culture read from them would otherwise not
+    be recognized.
+
+    Attribute: Example
+    use Libraries.Culture.Support.RetiredLanguageCodes
+    RetiredLanguageCodes retiredCodes
+    output retiredCodes:FindCurrentCode("iw")
+
+    The table is made from Unicode's CLDR data by
+    Quorum/Tools/Culture/MakeCultureTables.js in quorum-language.
+*/
+shared class RetiredLanguageCodes
+    Languages languages
+
+    HashTable<text, text> currentCodeOfRetiredCode
+
+    on create
+        AddRetiredCodes()
+    end
+
+    /*
+        Finds today's code for a language code.
+
+        Attribute: Parameter code A language code, in small letters, such
+        as "iw" or "ar".
+        Attribute: Returns Today's code for the language. A code that
+        isn't retired comes back unchanged.
+
+        Attribute: Example
+        use Libraries.Culture.Support.RetiredLanguageCodes
+        RetiredLanguageCodes retiredCodes
+        output retiredCodes:FindCurrentCode("in")
+        output retiredCodes:FindCurrentCode("ar")
+    */
+    action FindCurrentCode(text code) returns text
+        if currentCodeOfRetiredCode:HasKey(code)
+            return currentCodeOfRetiredCode:GetValue(code)
+        end
+        return code
+    end
+
+    /*
+        Enters an old code and the language it stands for.
+
+        Attribute: Parameter retiredCode The old code, in small letters.
+        Attribute: Parameter language A name from Languages.
+    */
+    private action AddRetiredCode(text retiredCode, text language)
+        currentCodeOfRetiredCode:Add(retiredCode, language)
+    end
+
+    // BEGIN CLDR TABLE
+
+    /*
+        Enters each old code and the language it stands for.
+
+        Source: Unicode CLDR 47.0, as built into ICU 77.1 in Node.js 22.16.0.
+        <languageAlias> in https://github.com/unicode-org/cldr/blob/release-47/common/supplemental/supplementalMetadata.xml,
+        such as type="iw" replacement="he", for the codes whose replacement is
+        one language listed in Languages.
+    */
+    private action AddRetiredCodes
+        AddRetiredCode("adp", languages:DZONGKHA)
+        AddRetiredCode("afr", languages:AFRIKAANS)
+        AddRetiredCode("aka", languages:AKAN)
+        AddRetiredCode("alb", languages:ALBANIAN)
+        AddRetiredCode("als", languages:ALBANIAN)
+        AddRetiredCode("amh", languages:AMHARIC)
+        AddRetiredCode("ara", languages:ARABIC)
+        AddRetiredCode("arb", languages:ARABIC)
+        AddRetiredCode("arm", languages:ARMENIAN)
+        AddRetiredCode("asm", languages:ASSAMESE)
+        AddRetiredCode("aze", languages:AZERBAIJANI)
+        AddRetiredCode("azj", languages:AZERBAIJANI)
+        AddRetiredCode("bam", languages:BAMBARA)
+        AddRetiredCode("baq", languages:BASQUE)
+        AddRetiredCode("bel", languages:BELARUSIAN)
+        AddRetiredCode("ben", languages:BANGLA)
+        AddRetiredCode("bih", languages:BHOJPURI)
+        AddRetiredCode("bod", languages:TIBETAN)
+        AddRetiredCode("bos", languages:BOSNIAN)
+        AddRetiredCode("bre", languages:BRETON)
+        AddRetiredCode("bul", languages:BULGARIAN)
+        AddRetiredCode("bur", languages:BURMESE)
+        AddRetiredCode("bxk", languages:LUYIA)
+        AddRetiredCode("cat", languages:CATALAN)
+        AddRetiredCode("ces", languages:CZECH)
+        AddRetiredCode("che", languages:CHECHEN)
+        AddRetiredCode("chi", languages:CHINESE)
+        AddRetiredCode("chv", languages:CHUVASH)
+        AddRetiredCode("cld", languages:SYRIAC)
+        AddRetiredCode("cls", languages:SANSKRIT)
+        AddRetiredCode("cmn", languages:CHINESE)
+        AddRetiredCode("cor", languages:CORNISH)
+        AddRetiredCode("cym", languages:WELSH)
+        AddRetiredCode("cze", languages:CZECH)
+        AddRetiredCode("dan", languages:DANISH)
+        AddRetiredCode("deu", languages:GERMAN)
+        AddRetiredCode("dgo", languages:DOGRI)
+        AddRetiredCode("drh", languages:MONGOLIAN)
+        AddRetiredCode("dut", languages:DUTCH)
+        AddRetiredCode("dzo", languages:DZONGKHA)
+        AddRetiredCode("ekk", languages:ESTONIAN)
+        AddRetiredCode("ell", languages:GREEK)
+        AddRetiredCode("eng", languages:ENGLISH)
+        AddRetiredCode("epo", languages:ESPERANTO)
+        AddRetiredCode("est", languages:ESTONIAN)
+        AddRetiredCode("eus", languages:BASQUE)
+        AddRetiredCode("ewe", languages:EWE)
+        AddRetiredCode("fao", languages:FAROESE)
+        AddRetiredCode("fas", languages:PERSIAN)
+        AddRetiredCode("fat", languages:AKAN)
+        AddRetiredCode("fin", languages:FINNISH)
+        AddRetiredCode("fra", languages:FRENCH)
+        AddRetiredCode("fre", languages:FRENCH)
+        AddRetiredCode("fry", languages:WESTERN_FRISIAN)
+        AddRetiredCode("fuc", languages:FULA)
+        AddRetiredCode("ful", languages:FULA)
+        AddRetiredCode("gaz", languages:OROMO)
+        AddRetiredCode("geo", languages:GEORGIAN)
+        AddRetiredCode("ger", languages:GERMAN)
+        AddRetiredCode("gla", languages:SCOTTISH_GAELIC)
+        AddRetiredCode("gle", languages:IRISH)
+        AddRetiredCode("glg", languages:GALICIAN)
+        AddRetiredCode("glv", languages:MANX)
+        AddRetiredCode("gom", languages:KONKANI)
+        AddRetiredCode("gre", languages:GREEK)
+        AddRetiredCode("guj", languages:GUJARATI)
+        AddRetiredCode("hau", languages:HAUSA)
+        AddRetiredCode("heb", languages:HEBREW)
+        AddRetiredCode("hin", languages:HINDI)
+        AddRetiredCode("hrv", languages:CROATIAN)
+        AddRetiredCode("hun", languages:HUNGARIAN)
+        AddRetiredCode("hye", languages:ARMENIAN)
+        AddRetiredCode("ibo", languages:IGBO)
+        AddRetiredCode("ice", languages:ICELANDIC)
+        AddRetiredCode("iii", languages:SICHUAN_YI)
+        AddRetiredCode("ile", languages:INTERLINGUE)
+        AddRetiredCode("in", languages:INDONESIAN)
+        AddRetiredCode("ina", languages:INTERLINGUA)
+        AddRetiredCode("ind", languages:INDONESIAN)
+        AddRetiredCode("isl", languages:ICELANDIC)
+        AddRetiredCode("ita", languages:ITALIAN)
+        AddRetiredCode("iw", languages:HEBREW)
+        AddRetiredCode("jav", languages:JAVANESE)
+        AddRetiredCode("jaw", languages:JAVANESE)
+        AddRetiredCode("ji", languages:YIDDISH)
+        AddRetiredCode("jpn", languages:JAPANESE)
+        AddRetiredCode("jw", languages:JAVANESE)
+        AddRetiredCode("kal", languages:KALAALLISUT)
+        AddRetiredCode("kan", languages:KANNADA)
+        AddRetiredCode("kas", languages:KASHMIRI)
+        AddRetiredCode("kat", languages:GEORGIAN)
+        AddRetiredCode("kaz", languages:KAZAKH)
+        AddRetiredCode("khk", languages:MONGOLIAN)
+        AddRetiredCode("khm", languages:KHMER)
+        AddRetiredCode("kik", languages:KIKUYU)
+        AddRetiredCode("kin", languages:KINYARWANDA)
+        AddRetiredCode("kir", languages:KYRGYZ)
+        AddRetiredCode("kmr", languages:KURDISH)
+        AddRetiredCode("kor", languages:KOREAN)
+        AddRetiredCode("kur", languages:KURDISH)
+        AddRetiredCode("lao", languages:LAO)
+        AddRetiredCode("lav", languages:LATVIAN)
+        AddRetiredCode("lin", languages:LINGALA)
+        AddRetiredCode("lit", languages:LITHUANIAN)
+        AddRetiredCode("ltz", languages:LUXEMBOURGISH)
+        AddRetiredCode("lub", languages:LUBA_KATANGA)
+        AddRetiredCode("lug", languages:GANDA)
+        AddRetiredCode("lvs", languages:LATVIAN)
+        AddRetiredCode("mac", languages:MACEDONIAN)
+        AddRetiredCode("mal", languages:MALAYALAM)
+        AddRetiredCode("mao", languages:MAORI)
+        AddRetiredCode("mar", languages:MARATHI)
+        AddRetiredCode("may", languages:MALAY)
+        AddRetiredCode("mkd", languages:MACEDONIAN)
+        AddRetiredCode("mlg", languages:MALAGASY)
+        AddRetiredCode("mlt", languages:MALTESE)
+        AddRetiredCode("mo", languages:ROMANIAN)
+        AddRetiredCode("mol", languages:ROMANIAN)
+        AddRetiredCode("mon", languages:MONGOLIAN)
+        AddRetiredCode("mri", languages:MAORI)
+        AddRetiredCode("msa", languages:MALAY)
+        AddRetiredCode("mup", languages:RAJASTHANI)
+        AddRetiredCode("mya", languages:BURMESE)
+        AddRetiredCode("nde", languages:NORTH_NDEBELE)
+        AddRetiredCode("nep", languages:NEPALI)
+        AddRetiredCode("nld", languages:DUTCH)
+        AddRetiredCode("nno", languages:NORWEGIAN_NYNORSK)
+        AddRetiredCode("nob", languages:NORWEGIAN_BOKMAL)
+        AddRetiredCode("nor", languages:NORWEGIAN)
+        AddRetiredCode("npi", languages:NEPALI)
+        AddRetiredCode("oci", languages:OCCITAN)
+        AddRetiredCode("ori", languages:ODIA)
+        AddRetiredCode("orm", languages:OROMO)
+        AddRetiredCode("ory", languages:ODIA)
+        AddRetiredCode("oss", languages:OSSETIC)
+        AddRetiredCode("pan", languages:PUNJABI)
+        AddRetiredCode("pbu", languages:PASHTO)
+        AddRetiredCode("per", languages:PERSIAN)
+        AddRetiredCode("pes", languages:PERSIAN)
+        AddRetiredCode("plt", languages:MALAGASY)
+        AddRetiredCode("pol", languages:POLISH)
+        AddRetiredCode("por", languages:PORTUGUESE)
+        AddRetiredCode("prp", languages:GUJARATI)
+        AddRetiredCode("pus", languages:PASHTO)
+        AddRetiredCode("que", languages:QUECHUA)
+        AddRetiredCode("quz", languages:QUECHUA)
+        AddRetiredCode("roh", languages:ROMANSH)
+        AddRetiredCode("ron", languages:ROMANIAN)
+        AddRetiredCode("rum", languages:ROMANIAN)
+        AddRetiredCode("run", languages:RUNDI)
+        AddRetiredCode("rus", languages:RUSSIAN)
+        AddRetiredCode("sag", languages:SANGO)
+        AddRetiredCode("san", languages:SANSKRIT)
+        AddRetiredCode("scc", languages:SERBIAN)
+        AddRetiredCode("scr", languages:CROATIAN)
+        AddRetiredCode("sin", languages:SINHALA)
+        AddRetiredCode("slk", languages:SLOVAK)
+        AddRetiredCode("slo", languages:SLOVAK)
+        AddRetiredCode("slv", languages:SLOVENIAN)
+        AddRetiredCode("sme", languages:NORTHERN_SAMI)
+        AddRetiredCode("sna", languages:SHONA)
+        AddRetiredCode("snd", languages:SINDHI)
+        AddRetiredCode("som", languages:SOMALI)
+        AddRetiredCode("sot", languages:SOUTHERN_SOTHO)
+        AddRetiredCode("spa", languages:SPANISH)
+        AddRetiredCode("spy", languages:KALENJIN)
+        AddRetiredCode("sqi", languages:ALBANIAN)
+        AddRetiredCode("src", languages:SARDINIAN)
+        AddRetiredCode("srd", languages:SARDINIAN)
+        AddRetiredCode("srp", languages:SERBIAN)
+        AddRetiredCode("sun", languages:SUNDANESE)
+        AddRetiredCode("swa", languages:SWAHILI)
+        AddRetiredCode("swe", languages:SWEDISH)
+        AddRetiredCode("swh", languages:SWAHILI)
+        AddRetiredCode("tam", languages:TAMIL)
+        AddRetiredCode("tat", languages:TATAR)
+        AddRetiredCode("tel", languages:TELUGU)
+        AddRetiredCode("tgk", languages:TAJIK)
+        AddRetiredCode("tgl", languages:FILIPINO)
+        AddRetiredCode("tha", languages:THAI)
+        AddRetiredCode("tib", languages:TIBETAN)
+        AddRetiredCode("tir", languages:TIGRINYA)
+        AddRetiredCode("tl", languages:FILIPINO)
+        AddRetiredCode("ton", languages:TONGAN)
+        AddRetiredCode("tsn", languages:TSWANA)
+        AddRetiredCode("tuk", languages:TURKMEN)
+        AddRetiredCode("tur", languages:TURKISH)
+        AddRetiredCode("twi", languages:AKAN)
+        AddRetiredCode("uig", languages:UYGHUR)
+        AddRetiredCode("ukr", languages:UKRAINIAN)
+        AddRetiredCode("urd", languages:URDU)
+        AddRetiredCode("uzb", languages:UZBEK)
+        AddRetiredCode("uzn", languages:UZBEK)
+        AddRetiredCode("vie", languages:VIETNAMESE)
+        AddRetiredCode("wel", languages:WELSH)
+        AddRetiredCode("wol", languages:WOLOF)
+        AddRetiredCode("xho", languages:XHOSA)
+        AddRetiredCode("ydd", languages:YIDDISH)
+        AddRetiredCode("yid", languages:YIDDISH)
+        AddRetiredCode("yor", languages:YORUBA)
+        AddRetiredCode("zho", languages:CHINESE)
+        AddRetiredCode("zsm", languages:MALAY)
+        AddRetiredCode("zul", languages:ZULU)
+    end
+    // END CLDR TABLE
+end

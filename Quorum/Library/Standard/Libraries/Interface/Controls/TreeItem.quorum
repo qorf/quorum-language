@@ -1796,6 +1796,14 @@ class TreeItem is Control
             defaultContents:SetInterfaceScale(properties:GetInterfaceScale())
             defaultContents:SetBackgroundColor(properties:GetBackgroundColor())
         else
+            // A new theme, such as dark mode: the default contents copied the
+            // row's background when made, so they take the new one.
+            if contents is DefaultTreeItemContent
+                ColorGroup rowBackground = properties:GetBackgroundColor()
+                if contents:GetBackgroundColor() not= rowBackground
+                    contents:SetBackgroundColor(rowBackground)
+                end
+            end
             contents:GetDefaultLayoutProperties():SetRenderingFlag(true)
         end
 

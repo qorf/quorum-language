@@ -24,6 +24,8 @@ use Libraries.Data.Formats.JavaScriptObjectNotation
 use Libraries.Interface.Events.GestureEvent
 use Libraries.Interface.Events.GestureListener
 use Libraries.Containers.Support.EmptyIterator
+use Libraries.Culture.Culture
+use Libraries.Culture.CultureManager
 
 /*
     The Item class represents any object that has a position (such as x and y
@@ -101,6 +103,9 @@ class Item
     Item previousFocus = undefined
 
     GameStateManager manager
+
+    // The culture this item's text is in, or undefined for its container's.
+    Culture culture = undefined
 
     HashTable<text, JavaScriptObjectNotation> properties = undefined
 
@@ -1073,6 +1078,107 @@ class Item
     */
     action GetDescription returns text
         return description
+    end
+
+    /*
+        Says which culture this item's text is in, such as a button named
+        "Español" in a list of languages, when it differs from the rest of
+        the program. Screen readers use it to read the text with the right
+        voice and pronunciation. Everything inside this item, such as the
+        controls in a dialog, is in the same culture unless it sets its own.
+
+        Attribute: Parameter newCulture The culture, or undefined to use
+        the culture of the item this one is in. A copy is kept, so changing
+        the culture afterward changes nothing here.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.Button
+        use Libraries.Culture.Culture
+        use Libraries.Culture.Languages
+        Languages languages
+        Culture spanish
+        spanish:SetLanguage(languages:SPANISH)
+        Button button
+        button:SetName("Español")
+        button:SetCulture(spanish)
+    */
+    action SetCulture(Culture newCulture)
+        if newCulture = undefined
+            culture = undefined
+        else
+            culture = newCulture:Copy()
+        end
+
+        Accessibility accessibility = manager:GetAccessibility()
+        if accessibility not= undefined
+            ReportLanguageChanged(accessibility, me)
+        end
+    end
+
+    /*
+        Returns the culture this item set with SetCulture.
+
+        Attribute: Returns A copy of the culture, or undefined when this
+        item uses the culture of the item it is in.
+
+        Attribute: Example
+        use Libraries.Interface.Item
+        Item item
+        if item:GetCulture() = undefined
+            output "This item uses the culture of the item it is in."
+        end
+    */
+    action GetCulture returns Culture
+        if culture = undefined
+            return undefined
+        end
+        return culture:Copy()
+    end
+
+    /*
+        Returns the language that screen readers are told this item's text
+        is in, as a standard tag such as es or fr-CA. It is this item's own
+        culture, or else the culture of the item it is in, or else the
+        culture the program chose with CultureManager's SetCulture. When none
+        of these is set, it is empty, and screen readers use the person's
+        own language.
+
+        Attribute: Returns The language tag, or an empty text.
+
+        Attribute: Example
+        use Libraries.Interface.Item
+        Item item
+        output "[" + item:GetAccessibilityLanguage() + "]"
+    */
+    action GetAccessibilityLanguage returns text
+        if culture not= undefined
+            return culture:GetStandardTag()
+        end
+        CultureManager cultures
+        if cultures:HasChosenCulture()
+            return cultures:GetCulture():GetStandardTag()
+        end
+        return ""
+    end
+
+    /*
+        Tells accessibility that an item's language changed, and the
+        language of everything inside it, which uses the item's language
+        unless it set its own.
+
+        Attribute: Parameter accessibility The accessibility system.
+        Attribute: Parameter item The item whose culture changed.
+    */
+    private action ReportLanguageChanged(Accessibility accessibility, Item item)
+        accessibility:LanguageChanged(item)
+        integer index = 0
+        repeat while index < item:GetItemCount()
+            Item child = item:GetChildAsItem(index)
+            if child:GetCulture() = undefined
+                ReportLanguageChanged(accessibility, child)
+            end
+            index = index + 1
+        end
     end
 
     /*

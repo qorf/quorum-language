@@ -17,7 +17,8 @@ use Libraries.Compute.Math
     A Slider chooses a number in a range by moving a thumb along a track.
     The track is filled in the accent color up to the
     thumb. When the slider has the focus, its thumb grows, turns the accent
-    color and gets a soft halo.
+    color and gets a soft halo. While the mouse is over it, its thumb's edge
+    darkens and it gets a fainter halo.
 
     The user can change the value with the keys (Right and Up step up, Left
     and Down step down, Page Up and Page Down move a page step, Home and End
@@ -30,8 +31,8 @@ use Libraries.Compute.Math
     Its colors come from the interface options under the key "Slider": the
     background color is the track, the foreground the filled part, the
     accent the thumb, the border the thumb's edge, the focus border the
-    focused thumb and its halo, and the focus color the focused thumb's
-    edge.
+    focused thumb and its halo, the focus color the focused thumb's edge,
+    and the mouse-over border color the thumb's edge under the mouse.
 
     Attribute: Author William Allee
 
@@ -76,6 +77,8 @@ class Slider is Control
 
     boolean loaded = false
     boolean focused = false
+    // True while the mouse is over the slider.
+    boolean hovered = false
 
     // While the mouse button is down on the slider: the value before it
     // went down, and how far the pointer is from the thumb's center, so
@@ -95,6 +98,11 @@ class Slider is Control
     constant number END_ROOM = 13
     // How strong the halo's color is.
     constant number HALO_ALPHA = 0.45
+    // How strong the halo is while the mouse is over the slider: a hint
+    // of the focus halo.
+    constant number HOVER_HALO_ALPHA = 0.18
+    // The thumb's edge while the mouse is over it, in pixels.
+    constant number HOVER_EDGE = 2
 
     on create
         ManualLayout layout
@@ -198,7 +206,12 @@ class Slider is Control
             thumb:SetBackgroundColor(GetFocusBorderColor())
             thumb:SetBorderColor(GetFocusColor())
             thumb:SetBorderThickness(2)
-            halo:SetBackgroundColor(GetHaloColor())
+            halo:SetBackgroundColor(GetHaloColor(HALO_ALPHA))
+        elseif hovered
+            thumb:SetBackgroundColor(GetAccentColor())
+            thumb:SetBorderColor(GetHoverEdgeColor())
+            thumb:SetBorderThickness(HOVER_EDGE)
+            halo:SetBackgroundColor(GetHaloColor(HOVER_HALO_ALPHA))
         else
             thumb:SetBackgroundColor(GetAccentColor())
             thumb:SetBorderColor(GetBorderColor())
@@ -226,17 +239,50 @@ class Slider is Control
     end
 
     /*
-        The halo's color: the focused thumb's color, partly see-through.
+        The halo's color: the focused thumb's color, partly see-through by
+        the given amount.
     */
-    private action GetHaloColor returns ColorGroup
+    private action GetHaloColor(number alpha) returns ColorGroup
         ColorGroup accent = GetFocusBorderColor()
         if accent is Color
             Color solid = cast(Color, accent)
             Color result
-            result:SetColor(solid:GetRed(), solid:GetGreen(), solid:GetBlue(), HALO_ALPHA)
+            result:SetColor(solid:GetRed(), solid:GetGreen(), solid:GetBlue(), alpha)
             return result
         end
         return accent
+    end
+
+    /*
+        The thumb's edge under the mouse: the theme's mouse-over border
+        color, or its usual edge when the theme has none.
+    */
+    private action GetHoverEdgeColor returns ColorGroup
+        ColorGroup edge = GetMouseOverBorderColor()
+        if edge = undefined
+            return GetBorderColor()
+        end
+        return edge
+    end
+
+    /*
+        This action is called when the mouse moves over the slider: unless
+        it has the focus, its thumb's edge darkens and it gets a faint halo.
+    */
+    action BeginMouseOver
+        parent:Control:BeginMouseOver()
+        hovered = true
+        UpdateLook()
+    end
+
+    /*
+        This action is called when the mouse leaves the slider: its thumb
+        goes back to its usual look.
+    */
+    action EndMouseOver
+        parent:Control:EndMouseOver()
+        hovered = false
+        UpdateLook()
     end
 
     /*

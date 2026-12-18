@@ -6,11 +6,13 @@ import org.robovm.apple.foundation.NSArray;
 import org.robovm.apple.foundation.NSMutableArray;
 import org.robovm.apple.uikit.*;
 import org.robovm.objc.Selector;
+import org.robovm.objc.annotation.Method;
 import org.robovm.objc.block.Block1;
 import plugins.quorum.Libraries.Game.GameStateManager;
 import plugins.quorum.Libraries.Game.IOSApplication;
 import plugins.quorum.Libraries.Game.IOSInput;
 import plugins.quorum.Libraries.Interface.Accessibility.IOSAccessibility;
+import plugins.quorum.Libraries.Interface.Accessibility.AccessibilityLanguage;
 import quorum.Libraries.Game.Shapes.Rectangle_;
 import quorum.Libraries.Interface.Item2D_;
 import quorum.Libraries.Interface.Item3D_;
@@ -269,6 +271,26 @@ public class ItemIOS extends UIAccessibilityElement implements UIAccessibilityAc
         text) are the hint, which VoiceOver reads after the name, as the
         tooltip itself isn't an element. Otherwise the hint RefreshText set.
      */
+    /*
+        The language the item's text is in (Item:GetAccessibilityLanguage),
+        so VoiceOver reads it with the right voice: UIKit's
+        accessibilityLanguage, which RoboVM's UIAccessibilityElement doesn't
+        bind, so it is exported here under its Objective-C name. VoiceOver
+        asks for it as it reads, so a change needs no update. Nil when
+        nothing says: VoiceOver then uses the person's own language.
+     */
+    @Method(selector = "accessibilityLanguage")
+    public String getAccessibilityLanguage() {
+        if (item == null) {
+            return null;
+        }
+        String language = AccessibilityLanguage.Get(item);
+        if (language.isEmpty()) {
+            return null;
+        }
+        return language;
+    }
+
     @Override
     public String getAccessibilityHint() {
         if (item instanceof Control_) {

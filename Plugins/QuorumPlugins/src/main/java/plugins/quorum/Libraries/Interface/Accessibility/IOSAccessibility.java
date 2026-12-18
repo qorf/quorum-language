@@ -81,6 +81,11 @@ public class IOSAccessibility {
         RefreshText(item);
     }
 
+    // ItemIOS reports the language when VoiceOver asks, so nothing is kept
+    // to update.
+    public void  LanguageChanged(Item_ item) {
+    }
+
     private void RefreshText(Item_ item) {
         if (item == null) {
             return;

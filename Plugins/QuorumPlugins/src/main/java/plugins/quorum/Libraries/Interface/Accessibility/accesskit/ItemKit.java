@@ -1,6 +1,7 @@
 package plugins.quorum.Libraries.Interface.Accessibility.accesskit;
 
 import plugins.quorum.Libraries.Interface.Accessibility.AccessKitBinding.*;
+import plugins.quorum.Libraries.Interface.Accessibility.AccessibilityLanguage;
 import java.util.ArrayList;
 import java.util.Collections;
 import plugins.quorum.Libraries.Game.GameStateManager;
@@ -94,6 +95,13 @@ public class ItemKit {
             }
             if (describedBy != null) {
                 node.addDescribedBy(describedBy);
+            }
+            // The language the item's text is in (Item:GetAccessibilityLanguage),
+            // so VoiceOver reads it with the right voice. Empty when nothing
+            // says: VoiceOver then uses the person's own language.
+            String language = AccessibilityLanguage.Get(item);
+            if (!language.isEmpty()) {
+                node.setLanguage(language);
             }
         }
         return node;

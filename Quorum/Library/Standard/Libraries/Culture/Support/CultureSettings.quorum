@@ -1,0 +1,102 @@
+package Libraries.Culture.Support
+
+use Libraries.Containers.Array
+use Libraries.Culture.Culture
+
+/*
+    CultureSettings reads the languages the person chose in the
+    computer's own settings, most preferred first. On a Mac or iPhone
+    these come from the Language and Region settings, on Windows from
+    the language settings, on Linux from the LANGUAGE and LANG settings,
+    on Android from the system languages, and on the web from the
+    browser's languages. CultureManager uses it when a program hasn't
+    said which cultures the person prefers.
+
+    The list is read again each time it is asked for, so a change to the
+    computer's settings is noticed. Settings Quorum doesn't understand
+    are left out.
+
+    Attribute: Example
+    use Libraries.Culture.Support.CultureSettings
+    use Libraries.Culture.Culture
+    use Libraries.Containers.Array
+    CultureSettings settings
+    Array<Culture> preferred = settings:GetPreferredCultures()
+    integer index = 0
+    repeat while index < preferred:GetSize()
+        output preferred:Get(index):GetNameInEnglish()
+        index = index + 1
+    end
+*/
+class CultureSettings
+    /*
+        The character between two language tags in the text that
+        GetPreferredLanguageTags returns. Language tags never contain it.
+    */
+    public constant text LANGUAGE_TAG_SEPARATOR = ","
+
+    /*
+        Returns the cultures the person chose in the computer's settings,
+        most preferred first. A setting that can't be read as a culture,
+        or that repeats one already in the list, is left out.
+
+        Attribute: Returns The cultures. The array is empty when the
+        computer has no setting Quorum can read.
+
+        Attribute: Example
+        use Libraries.Culture.Support.CultureSettings
+        use Libraries.Culture.Culture
+        use Libraries.Containers.Array
+        CultureSettings settings
+        Array<Culture> preferred = settings:GetPreferredCultures()
+        output preferred:GetSize()
+    */
+    action GetPreferredCultures returns Array<Culture>
+        Array<Culture> cultures
+        text tags = GetPreferredLanguageTags()
+        if tags = undefined or tags:IsEmpty()
+            return cultures
+        end
+
+        Array<text> pieces = tags:Split(LANGUAGE_TAG_SEPARATOR)
+        integer index = 0
+        repeat while index < pieces:GetSize()
+            text tag = pieces:Get(index):Trim()
+            Culture culture
+            if not tag:IsEmpty() and culture:SetFromStandardTag(tag) and not Contains(cultures, culture)
+                cultures:Add(culture)
+            end
+            index = index + 1
+        end
+        return cultures
+    end
+
+    /*
+        Says whether a culture is already in a list.
+
+        Attribute: Parameter cultures The list.
+        Attribute: Parameter culture The culture to look for.
+        Attribute: Returns True if an equal culture is in the list.
+    */
+    private action Contains(Array<Culture> cultures, Culture culture) returns boolean
+        integer index = 0
+        repeat while index < cultures:GetSize()
+            if cultures:Get(index):Equals(culture)
+                return true
+            end
+            index = index + 1
+        end
+        return false
+    end
+
+    /*
+        Asks the computer for the person's languages, most preferred
+        first, as language tags (such as fr-CA) or the computer's own
+        names for them (such as fr_CA.UTF-8), with
+        LANGUAGE_TAG_SEPARATOR between them.
+
+        Attribute: Returns The tags, or an empty text when the computer
+        has no setting that can be read.
+    */
+    private system action GetPreferredLanguageTags returns text
+end

@@ -5,6 +5,7 @@ use Libraries.Game.GameStateManager
 use Libraries.Game.Layer
 use Libraries.Game.DialogLayer
 use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.ColorGroup
 use Libraries.Game.Graphics.Gradient
 use Libraries.Game.Graphics.Font
 use Libraries.Game.Graphics.Label
@@ -26,6 +27,8 @@ use Libraries.Game.InputSet
 use Libraries.Interface.Behaviors.Controls.MouseOnBehavior
 use Libraries.Interface.Views.DrawableView
 use Libraries.Containers.Iterator
+use Libraries.Containers.Array
+use Libraries.Interface.Options.InterfaceOptions
 use Libraries.Game.GameDisplay
 use Libraries.Compute.Math
 
@@ -75,6 +78,20 @@ class Dialog is Control, FormPrimitiveContainer
     boolean showTopBar = true
 
     Control topBar
+
+    // The parts that copy a theme color when they are made: the title, the
+    // close button's two strokes and the pages given the default style.
+    // ApplyThemeColors colors them again for new interface options.
+    Label titleLabel = undefined
+    Control closeStrokeA = undefined
+    Control closeStrokeB = undefined
+    Array<Page> styledPages
+    // Tab panes whose tab row draws the Dialog's sides (ShowTabPaneEdges).
+    Array<TabPane> edgedPanes
+    // The interface options those colors came from. A hidden Dialog is not
+    // in a layer, so it misses a change of options, such as from light mode
+    // to dark mode; Show catches up.
+    InterfaceOptions colorsFrom = undefined
     
     // use a page for defaults to help make dialogs
     boolean useDefaultPage = true
@@ -207,6 +224,7 @@ nameLabel:SetAccessibilityCode(nameLabel:parent:Item:NOT_ACCESSIBLE)
 
             nameLabel:SetText(GetName())
             nameLabel:SetFontColor(topBar:GetFontColor())
+            titleLabel = nameLabel
             bar:Add(nameLabel)
 
             Button closeButton
@@ -246,6 +264,19 @@ nameLabel:SetAccessibilityCode(nameLabel:parent:Item:NOT_ACCESSIBLE)
         
         layer:SetInterfaceScale(game:GetInterfaceScale())
 
+        // Options changed while hidden: the copied colors are colored again
+        // and every part reloads its graphics.
+        InterfaceOptions currentOptions = manager:GetInterfaceOptions()
+        if colorsFrom not= currentOptions
+            ApplyThemeColors()
+            if colorsFrom not= undefined
+                RequestReloadGraphics()
+            end
+            colorsFrom = currentOptions
+        end
+        // Also for a new interface scale.
+        ApplyTabPaneEdges()
+
         layer:OnShow()
         layer:Add(me)
         
@@ -253,6 +284,89 @@ nameLabel:SetAccessibilityCode(nameLabel:parent:Item:NOT_ACCESSIBLE)
 
         parent:Item:Show()
         OnShow()
+    end
+
+    /*
+    Colors the parts that copied a theme color when they were made, from the
+    current interface options: the title and the close button's X take the
+    top bar's font color, and the styled pages' outline the Dialog's border
+    color.
+    */
+    private action ApplyThemeColors
+        ColorGroup barFontColor = topBar:GetFontColor()
+        if titleLabel not= undefined
+            titleLabel:SetFontColor(barFontColor)
+        end
+        if closeStrokeA not= undefined
+            closeStrokeA:SetBackgroundColor(barFontColor)
+        end
+        if closeStrokeB not= undefined
+            closeStrokeB:SetBackgroundColor(barFontColor)
+        end
+        ColorGroup outlineColor = GetBorderColor()
+        if outlineColor not= undefined
+            integer index = 0
+            repeat while index < styledPages:GetSize()
+                styledPages:Get(index):SetBorderColor(outlineColor)
+                index = index + 1
+            end
+        end
+    end
+
+    /*
+        This action makes a TabPane's row of tabs draw the Dialog's left and
+        right sides, for a TabPane that spans the Dialog under its top bar. The
+        bar and the pages draw the rest of the outline; without this, nothing
+        draws the sides beside the tabs, and the first tab covers the left one.
+        The row takes the Dialog's border color and thickness, and the first
+        tab moves in by the thickness so the line shows beside it.
+
+        Attribute: Parameter pane The TabPane whose row of tabs draws the sides.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.Dialog
+        use Libraries.Interface.Controls.TabPane
+        use Libraries.Interface.Controls.Tab
+
+        Dialog dialog
+        TabPane pane
+        Tab general
+        general:SetName("General")
+        pane:Add(general)
+        dialog:Add(pane)
+        dialog:ShowTabPaneEdges(pane)
+        dialog:Show()
+    */
+    action ShowTabPaneEdges(TabPane pane)
+        edgedPanes:Add(pane)
+        ApplyTabPaneEdges()
+    end
+
+    /*
+    Gives each tab row from ShowTabPaneEdges the Dialog's sides, and moves its
+    first tab in by their thickness. The layout doesn't scale margins, so the
+    first tab's margin is scaled here.
+    */
+    private action ApplyTabPaneEdges
+        number thickness = GetBorderThickness()
+        ColorGroup outlineColor = GetBorderColor()
+        integer index = 0
+        repeat while index < edgedPanes:GetSize()
+            TabPane pane = edgedPanes:Get(index)
+            TabBar row = pane:GetTabBar()
+            LayoutProperties rowProperties = row:GetDefaultLayoutProperties()
+            row:SetBorderStyle(rowProperties:LEFT + rowProperties:RIGHT)
+            row:SetBorderThickness(thickness)
+            if outlineColor not= undefined
+                row:SetBorderColor(outlineColor)
+            end
+            if pane:GetSize() > 0
+                Tab first = pane:Get(0)
+                first:SetLeftMargin(thickness * GetInterfaceScale())
+            end
+            row:RequestLayout()
+            index = index + 1
+        end
     end
 
     /*
@@ -287,6 +401,7 @@ nameLabel:SetAccessibilityCode(nameLabel:parent:Item:NOT_ACCESSIBLE)
         stroke1:SetPercentageX(0.5)
         stroke1:SetPercentageY(0.5)
         closeIcon:Add(stroke1)
+        closeStrokeA = stroke1
         
         Control stroke2
         ControlShaderView stroke2View
@@ -302,6 +417,7 @@ nameLabel:SetAccessibilityCode(nameLabel:parent:Item:NOT_ACCESSIBLE)
         stroke2:SetPercentageX(0.5)
         stroke2:SetPercentageY(0.5)
         closeIcon:Add(stroke2)
+        closeStrokeB = stroke2
         return closeIcon
     end
 
@@ -674,6 +790,7 @@ nameLabel:SetAccessibilityCode(nameLabel:parent:Item:NOT_ACCESSIBLE)
         // The same rounding as the bar's top corners.
         page:SetBottomLeftPixelRounding(8)
         page:SetBottomRightPixelRounding(8)
+        styledPages:Add(page)
     end
     
     /*
