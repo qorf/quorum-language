@@ -13,6 +13,7 @@ use Libraries.Game.NumberUtilities
 use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
 use Libraries.Game.Graphics.Shaders.Vulkan.VulkanShaderProgram
 use Libraries.Interface.Views.View2D
+use Libraries.Game.Graphics.Shaders.ShaderManager
 
 class DrawableShape
 
@@ -99,7 +100,8 @@ class DrawableShape
     Vector2 clippingX
     Vector2 clippingY
 
-    // A boolean indicating if vertex values should be used for storing texture IDs.
+    // A boolean indicating if vertex values should be used for storing
+    // texture IDs. The shape's mapping decides, when its vertices update.
     boolean hasTextureVertices = false
     boolean areTextureVerticesValid = false
 
@@ -107,9 +109,8 @@ class DrawableShape
 
     on create
         GameStateManager manager
+        // Only OpenGL draws a shape from its own mesh.
         if manager:GetGameGraphics() is VulkanGraphics
-            hasTextureVertices = true
-            vertexSize = MINIMUM_VERTEX_SIZE + 1
             meshSupported = false
         end
     end
@@ -659,8 +660,16 @@ Integer32BitArray indices
             mapping = program:GetShaderMapping()
         end
 
-        if mapping not= undefined
-            SetVertexSize(mapping:GetVertexSize())
+        // The mapping that draws the shape decides its vertices' size, and
+        // whether they hold a texture index (on Vulkan). A shape without a
+        // program is drawn by the default 2D program.
+        ShaderMapping layoutMapping = mapping
+        if layoutMapping = undefined
+            layoutMapping = GetDefaultMapping()
+        end
+        if layoutMapping not= undefined
+            SetVertexSize(layoutMapping:GetVertexSize())
+            hasTextureVertices = layoutMapping:UsesTextureIndex()
         end
 
         // Fetch and cache the clipping values.
@@ -718,7 +727,7 @@ Integer32BitArray indices
                 SetVertexData(i + X_OFFSET, cast(integer, basePositions:Get(baseIndex) + globalX + PIXEL_SNAP_THRESHOLD))
                 SetVertexData(i + Y_OFFSET, cast(integer, basePositions:Get(baseIndex + 1) + globalY + PIXEL_SNAP_THRESHOLD))
                 SetVertexData(i + Z_OFFSET, globalZ)
-                if areTextureVerticesValid
+                if hasTextureVertices and areTextureVerticesValid
                     SetVertexData(i + TEXTURE_OFFSET, convertedTextureID)
                 end
 
@@ -763,7 +772,7 @@ Integer32BitArray indices
                     SetVertexData(i + Y_OFFSET, localY + worldOriginY)
                 end
                 SetVertexData(i + Z_OFFSET, globalZ)
-                if areTextureVerticesValid
+                if hasTextureVertices and areTextureVerticesValid
                     SetVertexData(i + TEXTURE_OFFSET, convertedTextureID)
                 end
 
@@ -972,6 +981,27 @@ Integer32BitArray indices
 
     action GetClippingY2 returns number
         return clippingY:GetY()
+    end
+
+    /*
+    This action returns the mapping of the default 2D program, which draws a
+    shape that has no program of its own, or undefined when there are no
+    graphics (such as in a check without a window).
+    */
+    private action GetDefaultMapping returns ShaderMapping
+        GameStateManager manager
+        if manager:GetGameGraphics() = undefined
+            return undefined
+        end
+        ShaderManager shaders = manager:GetShaderManager()
+        if shaders = undefined
+            return undefined
+        end
+        ShaderProgram defaultProgram = shaders:GetDefaultShaderProgram2D()
+        if defaultProgram = undefined
+            return undefined
+        end
+        return defaultProgram:GetShaderMapping()
     end
 
     action AreTextureVerticesValid returns boolean

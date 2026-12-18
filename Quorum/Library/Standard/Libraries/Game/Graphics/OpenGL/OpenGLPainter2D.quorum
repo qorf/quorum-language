@@ -21,6 +21,8 @@ use Libraries.Game.Graphics.OpenGL.OpenGLConstants
 use Libraries.Game.Graphics.all
 use Libraries.Game.Graphics.DrawRecord2D
 use Libraries.Game.Graphics.DrawRecordList2D
+use Libraries.Game.Graphics.Shaders.ShaderFrameValues
+use Libraries.Game.Graphics.Shaders.OpenGL.OpenGLShaderProgram
 
 /*
 The Painter2D class is used to draw Drawable objects on the screen. The Game class
@@ -133,10 +135,18 @@ class OpenGLPainter2D is Painter2D
 
     /*
     The draws of the layer being drawn, one record for each, in order. A
-    record is made and drawn at each Flush. The list is emptied when the
-    next layer begins, so after End it describes this layer's draws.
+    record begins with its first item and is drawn at Flush. The list is
+    emptied when the next layer begins, so after End it describes this
+    layer's draws.
     */
     DrawRecordList2D records
+
+    // The record the current items go into, until Flush draws it.
+    DrawRecord2D openRecord = undefined
+
+    // The engine's values for this layer: the camera's matrix, the time and
+    // the screen's size. Each program gets them as uniforms when it begins.
+    ShaderFrameValues frameValues
 
     // The camera viewing the scene
     Camera camera = undefined
@@ -433,6 +443,9 @@ class OpenGLPainter2D is Painter2D
         projectionMatrix:Set(camera:GetCombinedMatrix())
         drawing = true
         records:Empty()
+        openRecord = undefined
+        GameDisplay display = manager:GetGameDisplay()
+        frameValues:Fill(camera, display:GetWidth(), display:GetHeight())
 
         OpenGLManager graphics = GetGraphics()
         if isClipping
@@ -600,6 +613,7 @@ class OpenGLPainter2D is Painter2D
 
             currentProgram = candidate
             currentProgram:Begin()
+            SetFrameUniforms(currentProgram)
             currentMapping = undefined
         end
 
@@ -631,6 +645,14 @@ class OpenGLPainter2D is Painter2D
                 if currentMapping:CanIncludeInBatch(currentProgram, drawable) = false
                     Flush()
                 end
+                // The mapping decides whether the item's values let it share
+                // the open record's draw.
+                if openRecord not= undefined and not currentMapping:CanShareBatch(openRecord, drawable)
+                    Flush()
+                end
+                if openRecord = undefined
+                    OpenRecord(drawable)
+                end
                 currentMapping:MapInputs(currentProgram, drawable)
             else
                 // A shape too large for even an empty batch is drawn on its
@@ -638,14 +660,62 @@ class OpenGLPainter2D is Painter2D
                 Flush()
                 batchDrawables = false
                 currentDrawable = drawable
+                OpenRecord(drawable)
                 DrawCurrentAlone(shape)
             end
         else
             // If we can't batch this drawable, map its inputs then render it immediately.
+            Flush()
             batchDrawables = false
             currentDrawable = drawable
+            OpenRecord(drawable)
             currentMapping:MapInputs(currentProgram, drawable)
             DrawCurrentAlone(shape)
+        end
+    end
+
+    /*
+    This action begins a record with its first item, and lets the mapping
+    capture that item's values.
+    */
+    private action OpenRecord(Drawable drawable)
+        openRecord = records:Add()
+        openRecord:SetProgram(currentProgram)
+        openRecord:SetMapping(currentMapping)
+        openRecord:SetCamera(camera)
+        openRecord:SetFrameValues(frameValues)
+        currentMapping:CaptureValues(openRecord, drawable)
+    end
+
+    /*
+    This action gives a program the engine's values as uniforms: the frame
+    values the program declares, and the item texture's unit. OpenGL keeps a
+    program's uniforms, so this is done once each time a program begins.
+    */
+    private action SetFrameUniforms(ShaderProgram program)
+        OpenGLShaderProgram glProgram = cast(OpenGLShaderProgram, program:GetShaderProgramStrategy())
+        if glProgram:HasShaderInput(frameValues:MATRIX_UNIFORM)
+            glProgram:SetShaderInputMatrix(frameValues:MATRIX_UNIFORM, frameValues:GetMatrix())
+        end
+        if glProgram:HasShaderInput(frameValues:CAMERA_POSITION_UNIFORM)
+            integer position = frameValues:CAMERA_POSITION_OFFSET
+            glProgram:SetShaderInput(frameValues:CAMERA_POSITION_UNIFORM, frameValues:GetValue(position), frameValues:GetValue(position + 1), frameValues:GetValue(position + 2))
+        end
+        if glProgram:HasShaderInput(frameValues:TIME_UNIFORM)
+            glProgram:SetShaderInput(frameValues:TIME_UNIFORM, frameValues:GetValue(frameValues:TIME_OFFSET))
+        end
+        if glProgram:HasShaderInput(frameValues:SCREEN_SIZE_UNIFORM)
+            integer size = frameValues:SCREEN_SIZE_OFFSET
+            glProgram:SetShaderInput(frameValues:SCREEN_SIZE_UNIFORM, frameValues:GetValue(size), frameValues:GetValue(size + 1))
+        end
+        if glProgram:HasShaderInput(frameValues:FRAME_TIME_UNIFORM)
+            glProgram:SetShaderInput(frameValues:FRAME_TIME_UNIFORM, frameValues:GetValue(frameValues:FRAME_TIME_OFFSET))
+        end
+        if glProgram:HasShaderInput(frameValues:FRAME_NUMBER_UNIFORM)
+            glProgram:SetShaderInput(frameValues:FRAME_NUMBER_UNIFORM, frameValues:GetValue(frameValues:FRAME_NUMBER_OFFSET))
+        end
+        if glProgram:HasShaderInput(frameValues:ITEM_TEXTURE_UNIFORM)
+            glProgram:SetShaderInput(frameValues:ITEM_TEXTURE_UNIFORM, frameValues:ITEM_TEXTURE_UNIT)
         end
     end
 
@@ -715,13 +785,12 @@ class OpenGLPainter2D is Painter2D
     inside of it that are awaiting processing.
     */
     action Flush
-        if (currentMapping = undefined or currentMapping:IsBatching() = false) and (currentDrawable = undefined)
+        if openRecord = undefined
             return now
         end
 
-        DrawRecord2D record = records:Add()
-        record:SetProgram(currentProgram)
-        record:SetMapping(currentMapping)
+        DrawRecord2D record = openRecord
+        openRecord = undefined
         record:SetTexture(lastTexture)
         if currentMapping:IsBatching()
             record:SetIndexCount(currentMapping:GetBatchIndexCount())
@@ -753,6 +822,7 @@ class OpenGLPainter2D is Painter2D
             graphics:SetBlendFunction(constants:GL_SRC_ALPHA, constants:GL_ONE_MINUS_SRC_ALPHA)
         end
 
+        mapping:BeginDraw(record)
         if mapping:IsBatching()
             mapping:RenderBatch(program, camera)
         else

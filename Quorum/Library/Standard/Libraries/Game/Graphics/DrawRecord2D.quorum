@@ -2,6 +2,8 @@ package Libraries.Game.Graphics
 
 use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
 use Libraries.Game.Graphics.Shaders.ShaderMapping
+use Libraries.Game.Graphics.Shaders.ShaderFrameValues
+use Libraries.Containers.Number32BitArray
 
 /*
 The DrawRecord2D class describes one draw a 2D painter makes: the batch of
@@ -51,11 +53,21 @@ class DrawRecord2D
     number clipHeight = 0
     integer firstIndex = 0
     integer indexCount = 0
+    Camera camera = undefined
+    ShaderFrameValues frameValues = undefined
+
+    // Values the mapping captured when the record began (CaptureValues).
+    // Only the first valueCount numbers are in use.
+    Number32BitArray values
+    integer valueCount = 0
 
     /*
     This action empties the record so it can be used for another draw.
     */
     action Reset
+        camera = undefined
+        frameValues = undefined
+        valueCount = 0
         program = undefined
         mapping = undefined
         texture = undefined
@@ -257,5 +269,73 @@ class DrawRecord2D
     */
     action SetIndexCount(integer count)
         indexCount = count
+    end
+
+    /*
+    This action returns the camera the record's items are drawn through.
+    Attribute: Returns The camera.
+    */
+    action GetCamera returns Camera
+        return camera
+    end
+
+    /*
+    This action sets the camera the record's items are drawn through.
+    Attribute: Parameter passCamera The camera.
+    */
+    action SetCamera(Camera passCamera)
+        camera = passCamera
+    end
+
+    /*
+    This action returns the engine's values for the pass the record is
+    drawn in: the camera's matrix, the time and the screen's size.
+    Attribute: Returns The frame values.
+    */
+    action GetFrameValues returns ShaderFrameValues
+        return frameValues
+    end
+
+    /*
+    This action sets the engine's values for the pass the record is drawn
+    in.
+    Attribute: Parameter values The frame values.
+    */
+    action SetFrameValues(ShaderFrameValues values)
+        frameValues = values
+    end
+
+    /*
+    This action adds a value to the record. A mapping adds values in its
+    CaptureValues action, when the record begins, so the record keeps
+    them as they were then, and reads them back in BeginDraw.
+    Attribute: Parameter value The value to keep.
+    */
+    action AddValue(number value)
+        if valueCount >= values:GetSize()
+            values:SetSize(valueCount + 1)
+        end
+        values:Set(valueCount, value)
+        valueCount = valueCount + 1
+    end
+
+    /*
+    This action returns a value the record keeps.
+    Attribute: Parameter index The value's place, counted from 0 in the order added.
+    Attribute: Returns The value.
+    */
+    action GetValue(integer index) returns number
+        if index < 0 or index >= valueCount
+            alert("There is no captured value at " + index + ": the record holds " + valueCount + ".")
+        end
+        return values:Get(index)
+    end
+
+    /*
+    This action returns how many values the record keeps.
+    Attribute: Returns The number of values.
+    */
+    action GetValueCount returns integer
+        return valueCount
     end
 end

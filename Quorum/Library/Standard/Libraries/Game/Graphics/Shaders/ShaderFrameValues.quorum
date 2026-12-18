@@ -1,0 +1,167 @@
+package Libraries.Game.Graphics.Shaders
+
+use Libraries.Compute.Matrix4
+use Libraries.Compute.Vector3
+use Libraries.Containers.Number32BitArray
+use Libraries.Game.Graphics.Camera
+use Libraries.Game.GameStateManager
+use Libraries.Game.GameDisplay
+
+/*
+The ShaderFrameValues class holds the values the engine gives every 2D
+shader for a frame and a pass: the camera's matrix and position, the time,
+the size of the screen in pixels, the time since the last frame, and the
+frame's number. A 2D painter fills it when it begins.
+
+The values are kept as one block, laid out by GLSL's std140 rules. The
+block starts as the Vulkan 3D camera block does (the matrix, the camera's
+position, the time and the screen size), so shaders of both kinds read
+these by the same names. On Vulkan the block is the 2D camera uniform. On
+OpenGL each value is its own uniform, named by the *_UNIFORM constants,
+until the OpenGL plugin has uniform blocks.
+
+Attribute: Example
+    use Libraries.Game.Graphics.Shaders.ShaderFrameValues
+
+    ShaderFrameValues values
+    output "The block holds " + values:BLOCK_VALUES + " numbers."
+*/
+class ShaderFrameValues
+    // Where each value starts in the block, counted in 32-bit numbers.
+    public constant integer MATRIX_OFFSET = 0
+    public constant integer MATRIX_VALUES = 16
+    public constant integer CAMERA_POSITION_OFFSET = 16
+    public constant integer TIME_OFFSET = 19
+    public constant integer SCREEN_SIZE_OFFSET = 20
+    public constant integer FRAME_TIME_OFFSET = 22
+    public constant integer FRAME_NUMBER_OFFSET = 23
+    // The numbers in the block. A std140 block is a whole number of 16 bytes.
+    public constant integer BLOCK_VALUES = 24
+
+    // The bytes in one number of the block.
+    public constant integer BYTES_PER_VALUE = 4
+
+    // The block's type and instance names and its members' names, in a
+    // shader on Vulkan.
+    public constant text BLOCK_TYPE = "Camera"
+    public constant text BLOCK_NAME = "camera"
+    public constant text MATRIX_MEMBER = "projectionViewMatrix"
+    public constant text CAMERA_POSITION_MEMBER = "cameraPosition"
+    public constant text TIME_MEMBER = "time"
+    public constant text SCREEN_SIZE_MEMBER = "screenSize"
+    public constant text FRAME_TIME_MEMBER = "frameTime"
+    public constant text FRAME_NUMBER_MEMBER = "frameNumber"
+
+    // The uniforms' names on OpenGL. The matrix keeps the name the
+    // engine's own 2D shaders use.
+    public constant text MATRIX_UNIFORM = "u_projTrans"
+    public constant text CAMERA_POSITION_UNIFORM = "u_cameraPosition"
+    public constant text TIME_UNIFORM = "u_time"
+    public constant text SCREEN_SIZE_UNIFORM = "u_screenSize"
+    public constant text FRAME_TIME_UNIFORM = "u_frameTime"
+    public constant text FRAME_NUMBER_UNIFORM = "u_frameNumber"
+
+    // The item's texture, on OpenGL: a 2D painter binds it to this texture
+    // unit and sets this sampler uniform to the unit. (On Vulkan, items find
+    // their textures in the bindless texture table.)
+    public constant text ITEM_TEXTURE_UNIFORM = "u_texture"
+    public constant integer ITEM_TEXTURE_UNIT = 0
+
+    Number32BitArray block
+    Matrix4 matrix
+    number lastTime = -1
+    number frameNumber = 0
+
+    on create
+        block:SetSize(BLOCK_VALUES)
+    end
+
+    /*
+    This action fills the values for a pass. The time comes from the game's
+    display, and the frame number counts each new time it gives.
+    Attribute: Parameter camera The pass's camera.
+    Attribute: Parameter width The screen's width in pixels.
+    Attribute: Parameter height The screen's height in pixels.
+    */
+    action Fill(Camera camera, number width, number height)
+        matrix = camera:GetCombinedMatrix()
+        WriteMatrix(matrix)
+        Vector3 position = camera:GetPosition()
+        block:Set(CAMERA_POSITION_OFFSET, position:GetX())
+        block:Set(CAMERA_POSITION_OFFSET + 1, position:GetY())
+        block:Set(CAMERA_POSITION_OFFSET + 2, position:GetZ())
+        block:Set(SCREEN_SIZE_OFFSET, width)
+        block:Set(SCREEN_SIZE_OFFSET + 1, height)
+
+        GameStateManager manager
+        GameDisplay display = manager:GetGameDisplay()
+        number time = 0
+        number frameTime = 0
+        if display not= undefined
+            time = display:GetSecondsSinceStart()
+            frameTime = display:GetSecondsBetweenFrames()
+        end
+        if time not= lastTime
+            if lastTime >= 0
+                frameNumber = frameNumber + 1
+            end
+            lastTime = time
+        end
+        block:Set(TIME_OFFSET, time)
+        block:Set(FRAME_TIME_OFFSET, frameTime)
+        block:Set(FRAME_NUMBER_OFFSET, frameNumber)
+    end
+
+    // Column by column, as GLSL reads a mat4.
+    private action WriteMatrix(Matrix4 source)
+        integer place = MATRIX_OFFSET
+        place = Put(place, source:row0column0)
+        place = Put(place, source:row1column0)
+        place = Put(place, source:row2column0)
+        place = Put(place, source:row3column0)
+        place = Put(place, source:row0column1)
+        place = Put(place, source:row1column1)
+        place = Put(place, source:row2column1)
+        place = Put(place, source:row3column1)
+        place = Put(place, source:row0column2)
+        place = Put(place, source:row1column2)
+        place = Put(place, source:row2column2)
+        place = Put(place, source:row3column2)
+        place = Put(place, source:row0column3)
+        place = Put(place, source:row1column3)
+        place = Put(place, source:row2column3)
+        place = Put(place, source:row3column3)
+    end
+
+    private action Put(integer place, number value) returns integer
+        block:Set(place, value)
+        return place + 1
+    end
+
+    /*
+    This action returns the values as a block, in std140 order, ready to
+    copy into a uniform buffer. The painter that fills it owns it: don't
+    change it.
+    Attribute: Returns The block of BLOCK_VALUES numbers.
+    */
+    action GetBlock returns Number32BitArray
+        return block
+    end
+
+    /*
+    This action returns the camera's combined matrix from the last fill.
+    Attribute: Returns The matrix, or undefined before the first fill.
+    */
+    action GetMatrix returns Matrix4
+        return matrix
+    end
+
+    /*
+    This action returns one number of the block.
+    Attribute: Parameter offset Where the number is, such as TIME_OFFSET.
+    Attribute: Returns The number.
+    */
+    action GetValue(integer offset) returns number
+        return block:Get(offset)
+    end
+end

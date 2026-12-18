@@ -39,8 +39,6 @@ class BatchingShaderMapping2DOpenGL is ShaderMapping
 
     Array<integer> vertexLocations = undefined
 
-    integer projectionTransformID = -1
-    integer textureID = -1
 
     boolean meshInitialized = false
 
@@ -106,17 +104,8 @@ openGL:SetDepthMask(true)
         openGL:SetDepthFunction(constants:GL_LEQUAL)
         openGL:DisableProperty(constants:GL_CULL_FACE)
         end
-
-            OpenGLShaderProgram glProgram = cast(OpenGLShaderProgram, program:GetShaderProgramStrategy())
-// Grab and cache the input IDs if we don't already have them.
-        if projectionTransformID < 0
-            projectionTransformID = glProgram:GetShaderInputLocation("u_projTrans")
-            textureID = glProgram:GetShaderInputLocation("u_texture")
-        end
-
-        // TO-DO: Replace hard-coded values with references to constants
-        glProgram:SetShaderInputMatrix(projectionTransformID, camera:GetCombinedMatrix())
-        glProgram:SetShaderInput(textureID, 0)
+        // The painter gives the program the camera's matrix, the item
+        // texture's unit and the other frame values when the program begins.
     end
 
     action End(ShaderProgram program)

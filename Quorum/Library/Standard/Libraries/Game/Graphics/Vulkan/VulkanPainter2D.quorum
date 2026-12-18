@@ -26,6 +26,8 @@ use Libraries.Game.Graphics.DrawRecordList2D
 use Libraries.Compute.Vector3
 use Libraries.Game.Graphics.Texture
 use Libraries.Game.Graphics.Timing.GraphicsTimer
+use Libraries.Game.Graphics.Shaders.ShaderMapping
+use Libraries.Game.Graphics.Shaders.ShaderFrameValues
 
 class VulkanPainter2D is Painter2D
 
@@ -59,6 +61,15 @@ class VulkanPainter2D is Painter2D
     */
     VulkanDrawRecordList2D records
 
+    // The record the current items go into. It begins with its first
+    // item, so its mapping can capture that item's values, and is
+    // finished by Flush.
+    VulkanDrawRecord2D openRecord = undefined
+
+    // The engine's values for this layer: the camera's matrix, the time and
+    // the screen's size. They fill the camera uniform buffer.
+    ShaderFrameValues frameValues
+
     // The texture of the last item added to the current batch.
     Texture currentTexture = undefined
     
@@ -90,12 +101,6 @@ class VulkanPainter2D is Painter2D
 // The sampler used to access 2D textures.
 VulkanSampler immutableSampler = undefined
     
-// An internal array used to transfer data from Matrix4 objects to mapped memory.
-    Number32BitArray matrix4Array
-    
-on create
-        matrix4Array:SetSize(16)
-    end
 
     action IsRenderPassValid returns boolean
         return renderPass not= undefined
@@ -252,6 +257,7 @@ VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
     
     action Begin
         records:Empty()
+        openRecord = undefined
         VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
         // Abort if rendering is paused due to window minimization.
         if graphics:IsRenderingPaused()
@@ -332,9 +338,9 @@ Layer layer = layers:Next()
 
             integer counter = 0
             repeat while counter < graphics:GetSwapchain():GetImageCount()
-                // These buffers are for a 4x4 matrix of floats, so 4 bytes * 16 values.
+                // Each buffer holds the frame values block.
                 VulkanBuffer buffer
-                buffer:CreateMappableBuffer(device, 4 * 16, constants:BUFFER_USAGE_UNIFORM_BUFFER_BIT)
+                buffer:CreateMappableBuffer(device, frameValues:BYTES_PER_VALUE * frameValues:BLOCK_VALUES, constants:BUFFER_USAGE_UNIFORM_BUFFER_BIT)
                 cameraBuffers:Add(buffer)
 
                 VulkanNumber32BitMappedMemory mapping = buffer:MapToNumber32BitMemory()
@@ -409,8 +415,15 @@ VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
 VulkanNumber32BitMappedMemory currentCameraMapping = cameraMappings:Get(currentSwapchainIndex)
         VulkanDescriptorSet currentCameraDescriptor = cameraDescriptors:Get(currentSwapchainIndex)
         
-Number32BitArray projectionViewMatrix = MatrixToArray(camera:GetCombinedMatrix())
-        currentCameraMapping:Set(projectionViewMatrix)
+        // Ensure that, if no viewport dimensions were set, we get reasonable defaults from the swapchain.
+        if viewportWidth = 0
+            viewportWidth = swapchain:GetImageWidth()
+        end
+        if viewportHeight = 0
+            viewportHeight = swapchain:GetImageHeight()
+        end
+        frameValues:Fill(camera, viewportWidth, viewportHeight)
+        currentCameraMapping:Set(frameValues:GetBlock())
         
         VulkanTextureManager textureManager = graphics:GetTextureManager()
 
@@ -450,14 +463,6 @@ BindPipelineCommand bindPipeline
                 
             end
 
-            // Ensure that, if no viewport dimensions were set, we get reasonable defaults from the swapchain.
-            if viewportWidth = 0
-                viewportWidth = swapchain:GetImageWidth()
-            end
-            if viewportHeight = 0
-                viewportHeight = swapchain:GetImageHeight()
-            end
-            
             SetViewportCommand setViewport
             setViewport:SetPosition(viewportX, swapchain:GetImageHeight() - viewportY)
             setViewport:SetSize(viewportWidth, -viewportHeight)
@@ -548,7 +553,9 @@ BindDescriptorSetCommand descriptorBind
             texturesBind:SetSetIndex(1)
             commandBuffer:Record(texturesBind)
             end
-            mapping:Begin(currentProgram, camera, commandBuffer, currentSwapchainIndex)
+            record:SetCommandBuffer(commandBuffer)
+            record:SetSwapchainIndex(currentSwapchainIndex)
+            mapping:BeginDraw(record)
 
             commandBuffer:Record(drawCommand)
 
@@ -665,6 +672,16 @@ or (currentBatch:IsTextureCompatible(texture) = false)
             currentStartIndex = currentBatch:GetIndexWritePosition()
         end
 
+        // The mapping decides whether the item's values let it share the
+        // open record's draw.
+        ShaderMapping mapping = requestedProgram:GetShaderMapping()
+        if openRecord not= undefined and not mapping:CanShareBatch(openRecord, drawable)
+            Flush()
+        end
+        if openRecord = undefined
+            OpenRecord(mapping, drawable)
+        end
+
         boolean result = currentBatch:Add(drawable:GetDrawableShape())
         currentTexture = texture
         needsFlush = true
@@ -677,15 +694,12 @@ VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
             return now
         end
         
-        if currentBatch = undefined or needsFlush = false
+        if currentBatch = undefined or needsFlush = false or openRecord = undefined
             return now
         end
 
-        ShaderProgram program = currentBatch:GetProgram()
-        VulkanDrawRecord2D record = cast(VulkanDrawRecord2D, records:Add())
-        record:SetBatch(currentBatch)
-        record:SetProgram(program)
-        record:SetMapping(program:GetShaderMapping())
+        VulkanDrawRecord2D record = openRecord
+        openRecord = undefined
         record:SetTexture(currentTexture)
         record:SetTextureGroup(currentBatch:GetTextureGroupID())
         record:SetFirstIndex(currentStartIndex)
@@ -699,6 +713,20 @@ VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
         needsFlush = false
     end
     
+    /*
+    This action begins a record for the current batch with its first item,
+    and lets the mapping capture that item's values.
+    */
+    private action OpenRecord(ShaderMapping mapping, Drawable drawable)
+        openRecord = cast(VulkanDrawRecord2D, records:Add())
+        openRecord:SetBatch(currentBatch)
+        openRecord:SetProgram(currentBatch:GetProgram())
+        openRecord:SetMapping(mapping)
+        openRecord:SetCamera(camera)
+        openRecord:SetFrameValues(frameValues)
+        mapping:CaptureValues(openRecord, drawable)
+    end
+
     action Draw(Drawable drawable)
         AddToBatch(drawable)
     end
@@ -715,25 +743,6 @@ VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
         end
     end
     
-private action MatrixToArray(Matrix4 matrix) returns Number32BitArray
-        matrix4Array:Set(0, matrix:row0column0)
-        matrix4Array:Set(1, matrix:row1column0)
-        matrix4Array:Set(2, matrix:row2column0)
-        matrix4Array:Set(3, matrix:row3column0)
-        matrix4Array:Set(4, matrix:row0column1)
-        matrix4Array:Set(5, matrix:row1column1)
-        matrix4Array:Set(6, matrix:row2column1)
-        matrix4Array:Set(7, matrix:row3column1)
-        matrix4Array:Set(8, matrix:row0column2)
-        matrix4Array:Set(9, matrix:row1column2)
-        matrix4Array:Set(10, matrix:row2column2)
-        matrix4Array:Set(11, matrix:row3column2)
-        matrix4Array:Set(12, matrix:row0column3)
-        matrix4Array:Set(13, matrix:row1column3)
-        matrix4Array:Set(14, matrix:row2column3)
-        matrix4Array:Set(15, matrix:row3column3)
-        return matrix4Array
-    end
     
     action SetViewport(integer x, integer y, integer width, integer height)
         viewportX = x

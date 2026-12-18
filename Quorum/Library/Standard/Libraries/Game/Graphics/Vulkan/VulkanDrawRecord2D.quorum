@@ -1,6 +1,7 @@
 package Libraries.Game.Graphics.Vulkan
 
 use Libraries.Game.Graphics.DrawRecord2D
+use Libraries.Game.Graphics.Vulkan.VulkanCommandBuffer
 
 /*
 The VulkanDrawRecord2D class is a draw record that also knows which of the
@@ -10,6 +11,8 @@ batch buffers and records its draw.
 */
 class VulkanDrawRecord2D is DrawRecord2D
     VulkanPainter2DBatch batch = undefined
+    VulkanCommandBuffer commandBuffer = undefined
+    integer swapchainIndex = 0
 
     /*
     This action empties the record so it can be used for another draw.
@@ -17,6 +20,8 @@ class VulkanDrawRecord2D is DrawRecord2D
     action Reset
         parent:DrawRecord2D:Reset()
         batch = undefined
+        commandBuffer = undefined
+        swapchainIndex = 0
     end
 
     /*
@@ -34,5 +39,40 @@ class VulkanDrawRecord2D is DrawRecord2D
     */
     action SetBatch(VulkanPainter2DBatch painterBatch)
         batch = painterBatch
+    end
+
+    /*
+    This action returns the command buffer the record's draw is recorded
+    into. It is set when the layer ends, just before the draw is recorded.
+    Attribute: Returns The command buffer.
+    */
+    action GetCommandBuffer returns VulkanCommandBuffer
+        return commandBuffer
+    end
+
+    /*
+    This action sets the command buffer the record's draw is recorded into.
+    Attribute: Parameter buffer The command buffer.
+    */
+    action SetCommandBuffer(VulkanCommandBuffer buffer)
+        commandBuffer = buffer
+    end
+
+    /*
+    This action returns which swapchain image's resources the record's draw
+    uses.
+    Attribute: Returns The swapchain image's index.
+    */
+    action GetSwapchainIndex returns integer
+        return swapchainIndex
+    end
+
+    /*
+    This action sets which swapchain image's resources the record's draw
+    uses.
+    Attribute: Parameter index The swapchain image's index.
+    */
+    action SetSwapchainIndex(integer index)
+        swapchainIndex = index
     end
 end

@@ -8,8 +8,15 @@ use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
 use Libraries.Game.Graphics.Camera
 use Libraries.Game.Graphics.Vulkan.VulkanCommandBuffer
 use Libraries.Containers.Number32BitArray
+use Libraries.Game.Graphics.DrawRecord2D
+use Libraries.Game.Graphics.Vulkan.VulkanDrawRecord2D
 
 class VulkanShaderMapping is ShaderMapping
+    /*
+    The words a Vulkan 2D vertex adds after the base 2D vertex: the index
+    of the item's texture in the bindless texture table.
+    */
+    public constant integer TEXTURE_INDEX_SIZE = 1
     
     boolean useDefaultResources2D = false
     boolean useDefaultResources3D = false
@@ -29,9 +36,40 @@ end
 action Begin(ShaderProgram program, Camera camera)
 end
 
+    /*
+    This action prepares a record's draw, just before the Vulkan 2D painter
+    records it. By default, it calls the per-draw Begin action with the
+    record's program, camera, command buffer and swapchain image, so a
+    mapping can record push constants or bind its own descriptor sets there.
+    Attribute: Parameter record The record about to be drawn.
+    */
+    action BeginDraw(DrawRecord2D record)
+        VulkanDrawRecord2D vulkanRecord = cast(VulkanDrawRecord2D, record)
+        Begin(record:GetProgram(), record:GetCamera(), vulkanRecord:GetCommandBuffer(), vulkanRecord:GetSwapchainIndex())
+    end
+
     action End(ShaderProgram program)
 end
     
+    /*
+    This action returns how many words each vertex of a 2D item drawn with
+    this mapping holds: the base 2D vertex and the texture index. A mapping
+    that adds its own words returns a larger size.
+    Attribute: Returns The words in one vertex.
+    */
+    action GetVertexSize returns integer
+        return parent:ShaderMapping:GetVertexSize() + TEXTURE_INDEX_SIZE
+    end
+
+    /*
+    This action returns true: on Vulkan, each 2D vertex holds the index of
+    its item's texture, after the base 2D vertex.
+    Attribute: Returns True.
+    */
+    action UsesTextureIndex returns boolean
+        return true
+    end
+
     action UsesDefaultResources2D returns boolean
         return useDefaultResources2D
     end

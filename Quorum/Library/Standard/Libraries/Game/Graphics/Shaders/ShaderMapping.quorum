@@ -5,20 +5,41 @@ use Libraries.Game.Graphics.Renderable
 use Libraries.Game.Graphics.Camera
 use Libraries.Game.Graphics.Mesh
 use Libraries.Game.Graphics.DrawableShape
+use Libraries.Game.Graphics.DrawRecord2D
 use Libraries.Containers.Array
 use Libraries.Game.Graphics.VertexAttributes
 use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
 
 class ShaderMapping
+    /*
+    The words in a 2D vertex on every backend: the position (x, y and z),
+    the color, and the texture coordinates (u and v). A backend's mapping
+    may add words after these, such as Vulkan's texture index.
+    */
+    public constant integer BASE_VERTEX_SIZE_2D = 6
 
     blueprint action Begin(ShaderProgram program, Camera camera)
 
     blueprint action End(ShaderProgram program)
 
+    /*
+    This action returns how many words each vertex of a 2D item drawn with
+    this mapping holds. By default, it is the base 2D vertex.
+    Attribute: Returns The words in one vertex.
+    */
     action GetVertexSize returns integer
-        // The default vertex size for a 2D shader.
         // TO-DO: Figure out what this needs to be for 3D (that problem gets more complicated due to optional components)
-        return 6
+        return BASE_VERTEX_SIZE_2D
+    end
+
+    /*
+    This action returns true if each vertex of a 2D item drawn with this
+    mapping holds the index of the item's texture, in the word after the
+    base 2D vertex. By default, it returns false.
+    Attribute: Returns True if the vertices hold a texture index.
+    */
+    action UsesTextureIndex returns boolean
+        return false
     end
 
     action MapInputs(ShaderProgram program, Renderable renderable)
@@ -106,5 +127,45 @@ class ShaderMapping
     */
     action CanEverIncludeInBatch(ShaderProgram program, Drawable drawable) returns boolean
         return true
+    end
+
+    /*
+    This action returns true if an item can be drawn in the same draw as
+    the items already in a record. A 2D painter asks it of the record's
+    mapping on both backends, after its own checks (program, mapping,
+    texture, clip rectangle and room) have passed. A mapping whose items
+    carry values that are the same for a whole draw, such as uniforms or
+    push constants, returns false when the item's values differ from those
+    the record captured. By default, it returns true.
+    Attribute: Parameter record The open record, which holds the values CaptureValues captured.
+    Attribute: Parameter drawable The item that would join it.
+    Attribute: Returns True if the item can share the record's draw.
+    */
+    action CanShareBatch(DrawRecord2D record, Drawable drawable) returns boolean
+        return true
+    end
+
+    /*
+    This action keeps the values a draw needs from the first item of a
+    record, by adding them to the record with its AddValue action. A 2D
+    painter calls it on both backends when a record begins. Values kept here
+    are drawn as they were when the item was drawn, even if the item changes
+    before the draw is made (Vulkan makes its draws when the layer ends).
+    By default, it keeps nothing.
+    Attribute: Parameter record The record that is beginning.
+    Attribute: Parameter drawable The record's first item.
+    */
+    action CaptureValues(DrawRecord2D record, Drawable drawable)
+    end
+
+    /*
+    This action prepares the program to draw one record, just before the
+    draw: on OpenGL by setting uniforms and binding textures, on Vulkan by
+    recording commands, such as push constants. It reads values from the
+    record, which holds the values CaptureValues kept, the camera and the
+    engine's frame values. By default, it does nothing.
+    Attribute: Parameter record The record about to be drawn.
+    */
+    action BeginDraw(DrawRecord2D record)
     end
 end

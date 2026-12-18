@@ -6,6 +6,7 @@ use Libraries.Containers.Array
 use Libraries.Containers.HashTable
 use Libraries.Containers.AbstractConceptTree.ConceptTreeWalker
 use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.ShaderFrameValues
 use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
 use Libraries.Game.Graphics.Shaders.Generation.BackendKind
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
@@ -71,6 +72,7 @@ class GLSLWriter is ShaderListener
     ShaderResource resources
     ShaderProvidedValue providedValues
     ShaderOperations operations
+    ShaderFrameValues frameValues
     integer backend = 1
     InputLayout layout = undefined
     integer stage = 0
@@ -556,16 +558,18 @@ class GLSLWriter is ShaderListener
     action ExitResource(ResourceNode node)
         if node:GetResource() = resources:CAMERA
             if HasTextureTable()
-                Push("layout(set = 0, binding = 0) uniform Camera" + lf + "{" + lf + "    mat4 projectionViewMatrix;" + lf + "} camera;", STATEMENT)
+                // The engine's frame values block. A shader declares only
+                // the members it reads, which std140 allows for the start of a block.
+                Push("layout(set = 0, binding = 0) uniform " + frameValues:BLOCK_TYPE + lf + "{" + lf + "    mat4 " + frameValues:MATRIX_MEMBER + ";" + lf + "} " + frameValues:BLOCK_NAME + ";", STATEMENT)
             else
-                Push("uniform mat4 " + layout:PROJECTION_UNIFORM + ";", STATEMENT)
+                Push("uniform mat4 " + frameValues:MATRIX_UNIFORM + ";", STATEMENT)
             end
         elseif node:GetResource() = resources:ITEM_TEXTURE
             usesItemTexture = true
             if HasTextureTable()
                 Push("layout(set = 0, binding = 1) uniform sampler immutableSampler;" + lf + "layout(set = 1, binding = 0) uniform texture2D globalTextures[];", STATEMENT)
             else
-                Push("uniform sampler2D " + layout:TEXTURE_UNIFORM + ";", STATEMENT)
+                Push("uniform sampler2D " + frameValues:ITEM_TEXTURE_UNIFORM + ";", STATEMENT)
             end
         else
             alert("GLSLWriter doesn't know the resource " + node:GetResource() + ".")
@@ -844,9 +848,9 @@ class GLSLWriter is ShaderListener
 
     private action GetCameraName returns text
         if HasTextureTable()
-            return "camera.projectionViewMatrix"
+            return frameValues:BLOCK_NAME + "." + frameValues:MATRIX_MEMBER
         end
-        return layout:PROJECTION_UNIFORM
+        return frameValues:MATRIX_UNIFORM
     end
 
     action ExitResourceRead(ResourceReadNode node)
@@ -856,7 +860,7 @@ class GLSLWriter is ShaderListener
             if HasTextureTable()
                 Push("nonuniformEXT(sampler2D(globalTextures[" + GetPassOrInput(stages:TEXTURE_INDEX_NAME) + "], immutableSampler))", PRIMARY)
             else
-                Push(layout:TEXTURE_UNIFORM, PRIMARY)
+                Push(frameValues:ITEM_TEXTURE_UNIFORM, PRIMARY)
             end
         else
             alert("GLSLWriter doesn't know the resource " + node:GetResource() + ".")
