@@ -208,6 +208,28 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     // Values updated in GetLineDrawables. These are used to quickly find the x, y coordinates related to a character index.
     number lineBeginningX = 0
     number glyphWidth = 0
+
+    /*
+    Measured widths of lines, by each line's text, kept by
+    CalculateRegionWidth for the font with the identifier measuredFontIdentifier.
+    An edit leaves most lines' text the same, so finding the widest line
+    again measures only the lines that changed. Each recalculation keeps
+    only the lines the text has then, so old lines don't pile up.
+    */
+    HashTable<text, number> lineWidthsByText = undefined
+    text measuredFontIdentifier = ""
+
+    /*
+    The positions of the characters of the line GetCharacterX measured last,
+    with what they were measured for: the text, the line, the line's size
+    and the font. Screen readers ask for every character of a line in turn,
+    so the line is measured once, not once for each character.
+    */
+    Number64BitArray positionedLine = undefined
+    MultipleLineText positionedText = undefined
+    integer positionedLineIndex = -1
+    integer positionedLineSize = -1
+    text positionedFontIdentifier = ""
     number startLineY = 0
 
     // The line height padding can be used to give extra vertical space to each line. Both pixel and percentage padding can be used.
@@ -978,16 +1000,62 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     end
 
     /*
-        This action estimates the x position of a character in the text area. It
-        uses one fixed width for every character, so it is exact only for fonts
-        where all characters are the same width.
+        This action returns the x position of a character in the text area,
+        where the box draws it, with each character as wide as the font
+        draws it. The first character asked for on a line measures the line;
+        later ones on the same line use those positions.
 
         Attribute: Parameter index The index of the character in the whole text.
 
-        Attribute: Returns The estimated x position of the character.
+        Attribute: Returns The x position of the character.
     */
     action GetCharacterX(integer index) returns number
-        return lineBeginningX + (index - textValue:CharacterIndexFromLineIndex(textValue:LineIndexFromCharacterIndex(index))) * glyphWidth
+        if font = undefined
+            return lineBeginningX
+        end
+        integer lineIndex = textValue:LineIndexFromCharacterIndex(index)
+        integer column = index - textValue:CharacterIndexFromLineIndex(lineIndex)
+        MultipleLineText line = textValue:GetLine(lineIndex)
+        text fontIdentifier = font:GetIdentifier()
+        boolean measured = positionedLine not= undefined and positionedText = textValue and positionedLineIndex = lineIndex
+        if not measured or positionedLineSize not= line:GetSize() or positionedFontIdentifier not= fontIdentifier
+            positionedLine = font:GetUnshapedCharacterPositions(WithoutLineSeparator(line:GetText()))
+            positionedText = textValue
+            positionedLineIndex = lineIndex
+            positionedLineSize = line:GetSize()
+            positionedFontIdentifier = fontIdentifier
+        end
+        // A position past the line's last character, such as its line
+        // separator's, is the end of the line.
+        if column >= positionedLine:GetSize()
+            column = positionedLine:GetSize() - 1
+        end
+        if column < 0
+            column = 0
+        end
+        return lineBeginningX + positionedLine:Get(column)
+    end
+
+    // Returns a line's text without the line separator at its end, if it has one.
+    private action WithoutLineSeparator(text line) returns text
+        text separator = GetLineSeparator()
+        if line:EndsWith(separator)
+            return line:GetSubtext(0, line:GetSize() - separator:GetSize())
+        end
+        return line
+    end
+
+    /*
+    Returns how wide a line's text is in the box's font, with each character
+    as wide as the font draws it, from the widths CalculateRegionWidth kept
+    when it has the line's text, and otherwise by measuring it.
+    */
+    private action MeasureLineText(text lineText) returns number
+        if lineWidthsByText not= undefined and measuredFontIdentifier = font:GetIdentifier() and lineWidthsByText:HasKey(lineText)
+            return lineWidthsByText:GetValue(lineText)
+        end
+        Number64BitArray positions = font:GetUnshapedCharacterPositions(WithoutLineSeparator(lineText))
+        return positions:Get(positions:GetSize() - 1)
     end
 
     /*
@@ -2576,23 +2644,13 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     end
 
     /*
-    Calculates the width of the region by finding the longest line. Potentially
-    expensive depending on how it needs to be calculated.
+    Calculates the width of the region by finding the widest line, measured
+    in the box's font. Lines whose text was measured the last time keep that
+    width, so only new and changed lines are measured: the time is in
+    proportion to the number of lines, plus the length of the changed ones.
+    All of the text is in one font.
     */
     private action CalculateRegionWidth
-        /*
-        The ideal long-term solution is to have each line in the
-        MultipleLineText class maintain its width, which is updated during
-        changes. Then finding the width is O(n) for n lines. Currently that
-        class only maintains text for monospaced fonts, so we calculate from
-        that for now.
-
-        This approach only works due to the constrained conditions of the first
-        version of this TextBox:
-            - All of the text is styled with a single font.
-            - The text is monospaced. If it isn't, we attempt to err on the side
-              of too much space, rather than not enough.
-        */
         Array<MultipleLineText> lines = textValue:GetLines()
         
         LayoutProperties properties = GetDefaultLayoutProperties()
@@ -2601,35 +2659,42 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
             font:SetSize(cast(integer, properties:GetFontSize() * properties:GetInterfaceScale()))
         end
 
-        /*
-        For monospaced fonts, this choice is arbitrary. For non-monospaced
-        fonts, W is typically one of the broadest characters, but this is
-        imprecise at best. This approach is only meant as a short-term solution
-        to quickly calculate the width of lines. MultipleLineText will handle
-        this more elegantly in the future.
-        */
-        number glyphWidth = font:GetGlyph("W"):horizontalAdvance
+        // The kept widths are only for the font they were measured in.
+        text fontIdentifier = font:GetIdentifier()
+        if measuredFontIdentifier not= fontIdentifier
+            lineWidthsByText = undefined
+        end
+
+        HashTable<text, number> keptWidths
         number width = -1
 
         integer counter = 0
         repeat while counter < lines:GetSize()
-            number lineWidth = lines:Get(counter):GetWidth() * glyphWidth
+            text lineText = lines:Get(counter):GetText()
+            number lineWidth = 0
+            if keptWidths:HasKey(lineText)
+                lineWidth = keptWidths:GetValue(lineText)
+            else
+                lineWidth = MeasureLineText(lineText)
+                keptWidths:Add(lineText, lineWidth)
+            end
             if lineWidth > width
                 width = lineWidth
             end
             counter = counter + 1
         end
 
+        lineWidthsByText = keptWidths
+        measuredFontIdentifier = fontIdentifier
         scrollRegionWidth = width + leftCharacterPadding
     end
 
     /*
-        This action estimates the width of one line by multiplying the number of
-        characters by the width of the letter W.
+        This action returns the width of one line, measured in the box's font.
 
         Attribute: Parameter index The index of the line.
 
-        Attribute: Returns The estimated width of the line in pixels.
+        Attribute: Returns The width of the line in pixels.
     */
     private action GetLineWidth(integer index) returns number
         /*
@@ -2640,17 +2705,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
         end
 
         MultipleLineText line = textValue:GetLine(index)
-        
-        /*
-        For monospaced fonts, this choice is arbitrary. For non-monospaced
-        fonts, W is typically one of the broadest characters, but this is
-        imprecise at best. This approach is only meant as a short-term solution
-        to quickly calculate the width of lines. MultipleLineText will handle
-        this more elegantly in the future.
-        */
-        number glyphWidth = font:GetGlyph("W"):horizontalAdvance
-
-        return glyphWidth * line:GetWidth()
+        return MeasureLineText(line:GetText())
     end
 
     /*

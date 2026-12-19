@@ -4,6 +4,7 @@ use Libraries.Interface.Layouts.LayoutProperties
 use Libraries.Containers.Array
 use Libraries.Interface.Controls.Blocks.Block
 use Libraries.Game.Graphics.Font
+use Libraries.Containers.Number64BitArray
 use Libraries.Containers.MultipleLineText
 use Libraries.Interface.Layouts.ManualLayout
 use Libraries.Interface.Events.TextChangeEvent
@@ -78,6 +79,10 @@ class CodeEditor is ScrollableLineControl, GutterListener, BlockEnvironment
 
 
     boolean shouldCalculateWidth = true
+
+    // How many characters' widths GetLineWidth adds to a line's measured
+    // width, for the padding and edges of the blocks around its code.
+    constant integer LINE_WIDTH_ALLOWANCE = 5
     boolean shouldCalculateHeight = true
     boolean shouldCalculateNavigationIndices = true
     boolean shouldRegenerateBlocks = true
@@ -733,8 +738,23 @@ detailsHeight = singleBlock:GetVisibleDetailLabelsHeight()
         // Using the raw text is quick and dirty, but not guaranteed to match up with more complex blocks.
         // The constant "5" is added to provide extra space for enclosing structures, but is inflexible.
         // A better implementation here depends on a better data structure for the blocks/nodes.
+        // The raw text is measured in the editor's font, so fonts whose
+        // characters differ in width get a width that fits; measuring takes
+        // time in proportion to the line's length.
         MultipleLineText line = rawCode:GetLine(lineIndex)
-        return GetDefaultGlyphWidth() * (line:GetSize() + 5)
+        text lineText = line:GetText()
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        text carriageReturn = ""
+        carriageReturn = carriageReturn:GetCarriageReturn()
+        if lineText:EndsWith(lineFeed)
+            lineText = lineText:GetSubtext(0, lineText:GetSize() - 1)
+        end
+        if lineText:EndsWith(carriageReturn)
+            lineText = lineText:GetSubtext(0, lineText:GetSize() - 1)
+        end
+        Number64BitArray positions = GetFont():GetUnshapedCharacterPositions(lineText)
+        return positions:Get(positions:GetSize() - 1) + GetDefaultGlyphWidth() * LINE_WIDTH_ALLOWANCE
     end
 
     action GetTotalContentHeight returns number

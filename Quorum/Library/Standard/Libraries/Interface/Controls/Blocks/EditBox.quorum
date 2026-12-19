@@ -16,6 +16,7 @@ use Libraries.Interface.Controls.Blocks.Palette.BlockPalette
 use Libraries.Interface.Controls.Blocks.Palette.BlockPaletteItem
 use Libraries.Containers.Array
 use Libraries.Game.Graphics.Label
+use Libraries.Game.Graphics.Font
 use Libraries.Interface.Controls.PopupMenu
 use Libraries.Interface.Controls.MenuItem
 use Libraries.Interface.Behaviors.Blocks.EditRegionCutToClipboardBehavior
@@ -153,21 +154,14 @@ Array<Label> bottomLabels = GetBottomLabels()
             end
         end
 
-        if GetLineCount() > 1
-            MultipleLineText value = GetMultipleLineText()
-            integer textLength = 0
-            integer i = 0
-            repeat while i < value:GetLineCount()
-                integer currentLength = value:GetLine(i):GetSize()
-                if currentLength > textLength
-                    textLength = currentLength
-                end
-                i = i + 1
-            end
-            length = textLength * glyphWidth + GetLeftCharacterPadding() * 2
-        else
-            length = GetSize() * glyphWidth + GetLeftCharacterPadding() * 2
+        // The widest line's width in the font the box draws it with. Before
+        // this was measured, it was the longest line's number of characters
+        // times one glyph's width, which fit only monospaced fonts.
+        Font measuringFont = GetFont()
+        if editor not= undefined
+            measuringFont = editor:GetFont()
         end
+        length = GetShownTextWidth(measuringFont, GetText()) + GetLeftCharacterPadding() * 2
 
         if length < glyphWidth + GetLeftCharacterPadding()
             length = glyphWidth + GetLeftCharacterPadding()
@@ -280,6 +274,11 @@ if GetBlock() is SingleLineBlock
             if IsSelected()
                 editor:UpdateSelectionCursor()
             end
+        elseif not added:IsEmpty()
+            // As many characters as before, but different ones can be wider
+            // or narrower, so the width is measured again.
+            UpdateLength()
+            GetBlock():Resize()
         end
 
         if editor not= undefined and newLines not= 0

@@ -15,6 +15,7 @@ use Libraries.System.File
 use Libraries.Game.Graphics.Font
 use Libraries.Game.Graphics.Label
 use Libraries.Game.Graphics.Color
+use Libraries.Containers.Number64BitArray
 
 class EditRegion is BlockItem
 
@@ -34,11 +35,69 @@ class EditRegion is BlockItem
     Array<Label> topLabels = undefined
     Array<Label> bottomLabels = undefined
 
+    /*
+    The last width GetShownTextWidth measured, with the text and the font
+    (by its identifier, which includes its size) it was measured for. Every
+    layout asks for the width, so a text and font measured once aren't
+    measured again until one of them changes.
+    */
+    text measuredText = undefined
+    text measuredFontIdentifier = undefined
+    number measuredWidth = 0
+
     on create
         SetCornerPixelRounding(4, 4, 4, 4)
     end
 
     blueprint action Setup(text name, integer relativeStartIndex, integer relativeEndIndex)
+
+    /*
+    This action returns how wide a text is when this region draws it in a
+    font: the width of its widest line, with each character as wide as the
+    font draws it. Fonts whose characters differ in width, not only
+    monospaced ones, get a width that fits their text. Measuring takes time
+    in proportion to the text's length; asking again for the same text and
+    font returns the kept width at once.
+
+    Attribute: Parameter font The font the text is drawn in.
+    Attribute: Parameter value The text, which may have more than one line.
+    Attribute: Returns The width of the text's widest line, in pixels.
+    */
+    action GetShownTextWidth(Font font, text value) returns number
+        if font = undefined or value = undefined
+            return 0
+        end
+        text fontIdentifier = font:GetIdentifier()
+        if measuredText not= undefined and value = measuredText and fontIdentifier = measuredFontIdentifier
+            return measuredWidth
+        end
+
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        text carriageReturn = ""
+        carriageReturn = carriageReturn:GetCarriageReturn()
+
+        number widest = 0
+        Array<text> lines = value:Split(lineFeed)
+        integer index = 0
+        repeat while index < lines:GetSize()
+            text line = lines:Get(index)
+            if line:EndsWith(carriageReturn)
+                line = line:GetSubtext(0, line:GetSize() - 1)
+            end
+            Number64BitArray positions = font:GetUnshapedCharacterPositions(line)
+            number width = positions:Get(positions:GetSize() - 1)
+            if width > widest
+                widest = width
+            end
+            index = index + 1
+        end
+
+        measuredText = value
+        measuredFontIdentifier = fontIdentifier
+        measuredWidth = widest
+        return widest
+    end
     
     blueprint action SetupAsPlaceholder(text name, text code)
 
