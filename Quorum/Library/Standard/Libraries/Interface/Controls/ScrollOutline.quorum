@@ -1,0 +1,146 @@
+package Libraries.Interface.Controls
+
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Painter2D
+use Libraries.Interface.Layouts.LayoutProperties
+use Libraries.Interface.Views.ControlShaderView
+use Libraries.Interface.Views.View2D
+
+/*
+    The ScrollOutline class draws a ScrollableControl's box: its background,
+    border and rounded corners. It fills the whole control and sits under
+    the content and the scroll bars, so the bars are inside the border. It
+    draws with the colors, border and states (such as focus) of the
+    control's scroll region, which used to draw the box itself but is
+    narrowed to leave room for the bars. While the outline draws, the
+    region's own view is drawn clear, so the box is drawn once.
+
+    A ScrollableControl makes and places its outline; programs don't need
+    to use this class directly.
+
+    Attribute: Example
+    use Libraries.Interface.Controls.ScrollOutline
+    use Libraries.Interface.Controls.Control
+
+    Control region
+    ScrollOutline outline
+    outline:SetRegion(region)
+*/
+class ScrollOutline is Control
+    // The scroll region whose look this outline draws.
+    Control region = undefined
+
+    // Given to the region's view in place of the region, so the region's
+    // view draws nothing: it is clear, with no border.
+    Control clearSurface
+
+    on create
+        SetName("Scroll Outline")
+        SetFocusable(false)
+        SetAcceptsMouseInput(false)
+        SetAccessibilityCode(parent:Item:NOT_ACCESSIBLE)
+
+        Color clear
+        clear:SetColor(0, 0, 0, 0)
+        clearSurface:SetBackgroundColor(clear)
+        clearSurface:SetBorderThickness(0)
+    end
+
+    /*
+        This action sets the scroll region whose background, border and
+        rounded corners this outline draws.
+
+        Attribute: Parameter scrollRegion The ScrollableControl's scroll region.
+
+        Attribute: Example
+        use Libraries.Interface.Controls.ScrollOutline
+        use Libraries.Interface.Controls.Control
+
+        Control region
+        ScrollOutline outline
+        outline:SetRegion(region)
+    */
+    action SetRegion(Control scrollRegion)
+        region = scrollRegion
+    end
+
+    /*
+        This action returns the scroll region this outline draws for, or
+        undefined if none was set.
+
+        Attribute: Returns The scroll region.
+    */
+    action GetRegion returns Control
+        return region
+    end
+
+    /*
+        This action makes the view that draws the box, the first time, then
+        loads the rest of the outline's graphics. The game engine calls it as
+        needed.
+
+        Attribute: Parameter properties The layout properties to load the graphics from.
+    */
+    action LoadGraphics(LayoutProperties properties)
+        if GetView2D() = undefined
+            ControlShaderView view
+            view:SetName("Scroll Outline View")
+            view:Initialize()
+            SetView2D(view)
+        end
+
+        parent:Control:LoadGraphics(properties)
+    end
+
+    /*
+        This action draws the outline. Each time, it makes sure its view
+        draws with the region's colors and the region's view draws clear. A
+        region with no view, or a view of another kind, draws its own box as
+        before, and the outline draws nothing.
+
+        Attribute: Parameter painter The painter that draws the frame.
+    */
+    action QueueForDrawing(Painter2D painter)
+        if not DrawsForRegion()
+            return now
+        end
+        parent:Control:QueueForDrawing(painter)
+    end
+
+    /*
+        This action points the outline's view at the region and the region's
+        view at the clear surface. It returns true if both views are the
+        kind that can do this.
+    */
+    private action DrawsForRegion returns boolean
+        if region = undefined
+            return false
+        end
+
+        View2D regionView = region:GetView2D()
+        View2D ownView = GetView2D()
+        if not (regionView is ControlShaderView)
+            return false
+        end
+        if not (ownView is ControlShaderView)
+            return false
+        end
+
+        // Held as Objects so they can be compared with the views' shader data.
+        Object clearData = clearSurface
+        Object regionData = region
+
+        ControlShaderView regionDrawable = cast(ControlShaderView, regionView)
+        Object regionShaderData = regionDrawable:GetShaderData()
+        if regionShaderData not= clearData
+            regionDrawable:SetShaderData(clearSurface)
+        end
+
+        ControlShaderView ownDrawable = cast(ControlShaderView, ownView)
+        Object ownShaderData = ownDrawable:GetShaderData()
+        if ownShaderData not= regionData
+            ownDrawable:SetShaderData(region)
+        end
+        return true
+    end
+end

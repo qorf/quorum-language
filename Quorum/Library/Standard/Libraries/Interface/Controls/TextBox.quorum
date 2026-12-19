@@ -413,16 +413,16 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     /*
     The text is drawn with this box's own font. When the layout properties
     name a different font, such as a block's font chosen in the options or a
-    font loaded from a file with SetFont, this makes the box's own font a
-    copy of it, so the box keeps setting its own size without resizing the
-    shared one. Copying, rather than loading the font again by name, keeps
-    fonts loaded from files working, since only system fonts load by name.
+    font loaded from a file with SetFont, this loads that font into the box's
+    own font, so the box keeps setting its own size without resizing the
+    shared one. It loads the chosen font itself, not its name, so fonts
+    loaded from files work too, since only system fonts load by name.
     */
     private action UseChosenFont(LayoutProperties currentProperties)
         Font chosen = currentProperties:GetFont()
         if chosen not= undefined
             if chosen:GetName() not= font:GetName()
-                font = chosen:Copy()
+                font:LoadFont(chosen)
             end
         end
     end
@@ -470,7 +470,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
 
         integer maxDescent = 0
         if IsPositioningOnBaseLine() = false
-            maxDescent = font:GetMaximumDescent()
+            maxDescent = font:GetDescentCenteredInLine()
         end
         
         background:Empty()
@@ -712,7 +712,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
 
         integer maxDescent = 0
         if IsPositioningOnBaseLine() = false
-            maxDescent = font:GetMaximumDescent()
+            maxDescent = font:GetDescentCenteredInLine()
         end
 
         number lineHeight = GetLineHeight()
@@ -4085,7 +4085,7 @@ Resize()
 
             integer maxDescent = 0
             if IsPositioningOnBaseLine() = false
-                maxDescent = font:GetMaximumDescent()
+                maxDescent = font:GetDescentCenteredInLine()
             end
 
             number targetY = GetLineY(styleEndLine) - maxDescent - GetSelectionYOffset()

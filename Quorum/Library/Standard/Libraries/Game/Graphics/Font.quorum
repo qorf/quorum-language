@@ -166,6 +166,44 @@ class Font
         name = fontFile:GetNameNoExtension()
     end
     
+    /*
+    This action loads the same font as another Font: the same font file, or
+    the same system font. This font keeps its own size, angle, border and
+    style, so a control can draw in a chosen font at its own size without
+    changing the chosen one.
+
+    Attribute: Parameter source The Font whose font file or system font to load.
+
+    Attribute: Example
+
+        use Libraries.Game.Graphics.Font
+        use Libraries.System.File
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                File file
+                file:SetPath("CustomFont.ttf")
+                Font chosen
+                chosen:LoadFont(file)
+
+                Font larger
+                larger:SetSize(32)
+                larger:LoadFont(chosen)
+            end
+        end
+    */
+    action LoadFont(Font source)
+        needToRecalculateID = true
+        isSystemFont = source:isSystemFont
+        fontName = source:fontName
+        name = source:name
+    end
+
     /*This action gets the name of the font, including the file extension.
 
 Attribute: Example
@@ -1126,6 +1164,44 @@ Attribute: Example
     action GetMaximumDescent returns integer
         FontManager manager = gameStateManager:GetFontManager()
         return manager:GetMaximumDescent(me)
+    end
+
+    /*
+    This action returns the descent to place text with so it looks centered
+    in its line. Some fonts' lines are taller than their letters need: the
+    line height has empty space beyond the ascent and descent. Text placed
+    with GetMaximumDescent sits at the bottom of the line, with all of that
+    space above it. This descent goes half of that space lower, so text
+    placed with it is raised by half and the space is shared above and
+    below. When the line has no empty space, it is GetMaximumDescent. Like
+    GetMaximumDescent, it is zero or below.
+
+    Attribute: Returns The descent that centers text in its line.
+
+    Attribute: Example
+
+        use Libraries.Game.Graphics.Font
+        use Libraries.Game.Game
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Font font
+                font:LoadFont("Arial")
+                output "Centered descent: " + font:GetDescentCenteredInLine()
+            end
+        end
+    */
+    action GetDescentCenteredInLine returns integer
+        integer descent = GetMaximumDescent()
+        integer emptySpace = GetLineHeight() - GetMaximumAscent() + descent
+        if emptySpace <= 0
+            return descent
+        end
+        return descent - cast(integer, emptySpace / 2)
     end
 
     action GetUnderlinePosition returns integer

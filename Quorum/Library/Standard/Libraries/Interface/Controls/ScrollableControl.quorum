@@ -41,6 +41,9 @@ use Libraries.Compute.BitwiseOperations
 class ScrollableControl is Control
 
     Control scrollableRegion = undefined
+    // Draws the box at the control's full size, under the content and the
+    // bars, so the bars are inside its border.
+    ScrollOutline outline
     ScrollBarTrack horizontalBar
     ScrollBarControl horizontalControl
     ScrollBarTrack verticalBar
@@ -89,6 +92,10 @@ class ScrollableControl is Control
         scrollableRegion:SetPercentageHeight(1)
 
         SetClipping(true)
+
+        outline:SetRegion(scrollableRegion)
+        outline:SetPercentageWidth(1)
+        outline:SetPercentageHeight(1)
 
         ManualLayout layout
         parent:Control:SetLayout(layout)
@@ -144,6 +151,8 @@ class ScrollableControl is Control
         horizontalControlProperties:SetPercentageY(0)
         horizontalControlProperties:SetPercentageHeight(1)
 
+        // The outline is first, so it is drawn under everything else.
+        parent:Control:Add(outline)
         parent:Control:Add(scrollableRegion)
         parent:Control:Add(verticalBar)
         parent:Control:Add(horizontalBar)
@@ -301,6 +310,43 @@ class ScrollableControl is Control
     end
 
     /*
+    How far, in points before the interface scale, one end of a scroll bar
+    stays in from the edge it points at. It is at least the border on that
+    edge. Next to a rounded corner, the bar's own rounded end stays far
+    enough in that its curve is inside the inner edge of the outline's
+    curve, so the track's color goes as close to the corner as it can.
+
+    Attribute: Parameter endBorder The border on the edge the bar's end points at.
+    Attribute: Parameter sideBorder The border along the side the bar runs beside.
+    Attribute: Parameter cornerRounding The control's rounding of that corner, in points.
+    Attribute: Returns How far in the bar's end stays.
+    */
+    private action GetEndInset(number endBorder, number sideBorder, number cornerRounding) returns number
+        number inset = endBorder
+        if not (cornerRounding > 0)
+            return inset
+        end
+
+        number border = endBorder
+        if sideBorder > border
+            border = sideBorder
+        end
+        number endRadius = BAR_ROUNDING * barThickness / 2.0
+        number innerRadius = cornerRounding - border
+
+        // A rounded end as wide as the curve, or wider, waits until the
+        // corner is behind it.
+        number needed = cornerRounding
+        if innerRadius >= endRadius
+            needed = cornerRounding - endRadius
+        end
+        if needed > inset
+            inset = needed
+        end
+        return inset
+    end
+
+    /*
     The Resize action is used to recalculate the size and position of Controls
     that are being controlled by a Layout. Calling Resize on an Item2D won't
     have a direct effect on it, but if the Item's children hierarchy contains
@@ -318,44 +364,52 @@ class ScrollableControl is Control
         boolean verticalVisible = (verticalViewRatio < 1.0 and verticalMode = VISIBLE_IF_NEEDED) or verticalMode = ALWAYS_VISIBLE
         boolean horizontalVisible = (horizontalViewRatio < 1.0 and horizontalMode = VISIBLE_IF_NEEDED) or horizontalMode = ALWAYS_VISIBLE
         /*
-        The bars stay inside the control's own outline, such as a Dialog
-        page's sides and rounded bottom, so they never cover it. ManualLayout
+        The bars stay inside the outline's border, such as a Dialog page's
+        sides and rounded bottom, so they never cover it. Their ends go as
+        close to a rounded corner as their own rounded ends allow. When both
+        bars show, the corner between them is the outline's. ManualLayout
         scales sizes but not positions, so the positions are scaled here.
         */
         number scale = GetInterfaceScale()
-        number leftInset = GetOutlineInset(GetDefaultLayoutProperties():LEFT)
-        number rightInset = GetOutlineInset(GetDefaultLayoutProperties():RIGHT)
-        number topInset = GetOutlineInset(GetDefaultLayoutProperties():TOP)
-        number bottomInset = GetOutlineInset(GetDefaultLayoutProperties():BOTTOM)
-        if bottomInset > 0 or rightInset > 0
-            // The vertical bar ends above the rounded corner.
-            number cornerRounding = GetBottomRightPixelRounding()
-            if bottomInset < cornerRounding
-                bottomInset = cornerRounding
-            end
+        LayoutProperties sides = GetDefaultLayoutProperties()
+        number leftInset = GetOutlineInset(sides:LEFT)
+        number rightInset = GetOutlineInset(sides:RIGHT)
+        number topInset = GetOutlineInset(sides:TOP)
+        number bottomInset = GetOutlineInset(sides:BOTTOM)
+
+        number verticalTop = GetEndInset(topInset, rightInset, GetTopRightPixelRounding())
+        number verticalBottom = bottomInset
+        if not horizontalVisible
+            verticalBottom = GetEndInset(bottomInset, rightInset, GetBottomRightPixelRounding())
         end
+        number horizontalLeft = GetEndInset(leftInset, bottomInset, GetBottomLeftPixelRounding())
+        number horizontalRight = rightInset
+        if not verticalVisible
+            horizontalRight = GetEndInset(rightInset, bottomInset, GetBottomRightPixelRounding())
+        end
+
         verticalBar:SetPixelX(-rightInset * scale)
-        verticalBar:SetPixelY(-topInset * scale)
-        horizontalBar:SetPixelX(leftInset * scale)
+        verticalBar:SetPixelY(-verticalTop * scale)
+        horizontalBar:SetPixelX(horizontalLeft * scale)
         horizontalBar:SetPixelY(bottomInset * scale)
 
-        number barHeight = height - (topInset + bottomInset) * scale
-        number barWidth = width - (leftInset + rightInset) * scale
+        number barHeight = height - (verticalTop + verticalBottom) * scale
+        number barWidth = width - (horizontalLeft + horizontalRight) * scale
         /*
         If both bars are visible, we need to offset the total size of the bars so they can't overlap
         in the bottom right corner. Otherwise, if only one is visible, they're allowed to use the whole
         side of the spreadsheet view, less the outline.
         */
         if verticalVisible and horizontalVisible
-            verticalBar:SetPixelHeight(-barThickness - topInset - bottomInset)
-            horizontalBar:SetPixelWidth(-barThickness - leftInset - rightInset)
+            verticalBar:SetPixelHeight(-barThickness - verticalTop - verticalBottom)
+            horizontalBar:SetPixelWidth(-barThickness - horizontalLeft - horizontalRight)
             barHeight = barHeight - barThickness * scale
             barWidth = barWidth - barThickness * scale
             verticalViewRatio = barHeight / totalHeight
             horizontalViewRatio = barWidth / totalWidth
         else
-            verticalBar:SetPixelHeight(-topInset - bottomInset)
-            horizontalBar:SetPixelWidth(-leftInset - rightInset)
+            verticalBar:SetPixelHeight(-verticalTop - verticalBottom)
+            horizontalBar:SetPixelWidth(-horizontalLeft - horizontalRight)
         end
 
         if verticalViewRatio > 1.0
@@ -394,24 +448,13 @@ class ScrollableControl is Control
             scrollableRegion:SetPixelY(0)
         end
         
-        // if the scroll pane is attempting to use corner rounding passthrough the values or 
-        // remove the rounding if it bar would be visible
-        // this assumes that the scrollable control is going to have the rounding values
+        // The region keeps the control's corner rounding, with or without
+        // the bars: the outline draws the box with the region's look at the
+        // control's full size, so its corners stay round beside the bars.
         scrollableRegion:SetTopLeftPixelRounding(GetTopLeftPixelRounding())
-        if horizontalVisible
-            scrollableRegion:SetBottomRightPixelRounding(0)
-            scrollableRegion:SetBottomLeftPixelRounding(0)
-        else
-            scrollableRegion:SetBottomRightPixelRounding(GetBottomRightPixelRounding())
-            scrollableRegion:SetBottomLeftPixelRounding(GetBottomLeftPixelRounding())
-        end
-        if verticalVisible
-            scrollableRegion:SetBottomRightPixelRounding(0)
-            scrollableRegion:SetTopRightPixelRounding(0)
-        else
-            scrollableRegion:SetBottomRightPixelRounding(GetBottomRightPixelRounding())
-            scrollableRegion:SetTopRightPixelRounding(GetTopRightPixelRounding())
-        end
+        scrollableRegion:SetTopRightPixelRounding(GetTopRightPixelRounding())
+        scrollableRegion:SetBottomLeftPixelRounding(GetBottomLeftPixelRounding())
+        scrollableRegion:SetBottomRightPixelRounding(GetBottomRightPixelRounding())
 
         // The RefreshPaneView action will call the parent resize, so layouts will be applied then.
         RefreshPaneView(GetScrollPercentageX(), GetScrollPercentageY(), false)
