@@ -371,15 +371,17 @@ GameStateManager manager
     */
     /*
     The text is drawn with this field's own font. When the layout properties
-    name a different font, such as a block's font chosen in the options, this
-    loads that font by name into the field's own font, so the field keeps
-    setting its own size without resizing the shared one.
+    name a different font, such as a block's font chosen in the options or a
+    font loaded from a file with SetFont, this makes the field's own font a
+    copy of it, so the field keeps setting its own size without resizing the
+    shared one. Copying, rather than loading the font again by name, keeps
+    fonts loaded from files working, since only system fonts load by name.
     */
     private action UseChosenFont(LayoutProperties currentProperties)
         Font chosen = currentProperties:GetFont()
         if chosen not= undefined
             if chosen:GetName() not= font:GetName()
-                font:LoadFont(chosen:GetName())
+                font = chosen:Copy()
             end
         end
     end

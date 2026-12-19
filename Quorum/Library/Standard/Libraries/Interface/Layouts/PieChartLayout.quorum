@@ -6,6 +6,9 @@ use Libraries.Interface.Controls.Charts.PieChart
 use Libraries.Interface.Controls.Charts.Graphics.PieBox
 use Libraries.Interface.Controls.Charts.Graphics.PieSlice
 use Libraries.Interface.Controls.ControlLabel
+use Libraries.Interface.Controls.Charts.ChartLabel
+use Libraries.Interface.Item2D
+use Libraries.Interface.Item
 use Libraries.Game.Graphics.Label
 use Libraries.Interface.Layouts.LayoutProperties
 use Libraries.Game.Graphics.Drawable
@@ -192,13 +195,17 @@ maxRadialOffset = slice:GetRadialOffset() + chart:GetDefaultRadialOffset()
                             end
                         end
 
-                        // A label over a pattern gets a clear area in the slice's color, 
-                        // shaped like its letters, so the pattern's marks don't cross them.
-                        if annotationPlacement = "INSIDE_SLICE" and clearArea > 0
-                            label:SetFontOutlineColor(color)
-                            label:SetFontOutlineThickness(clearArea)
-                        elseif label:GetFontOutlineThickness() > 0
+                        // A label over a pattern sits on a clear area in the slice's color, 
+                        // shaped like its letters, so the pattern's marks don't cross them. 
+                        // The clear area is its own label, drawn first: outlining the label 
+                        // itself would draw each letter's outline over the letter before it.
+                        if label:GetFontOutlineThickness() > 0
                             label:SetFontOutlineThickness(0)
+                        end
+                        if annotationPlacement = "INSIDE_SLICE" and clearArea > 0
+                            ShowClearArea(slice, label, color, clearArea)
+                        else
+                            RemoveClearArea(slice)
                         end
 
                         if annotationPlacement not= "INSIDE_SLICE"
@@ -245,6 +252,9 @@ maxRadialOffset = slice:GetRadialOffset() + chart:GetDefaultRadialOffset()
                         if slice:IsSmall()
                             label:Hide()
                         end
+                        if not label:IsShowing()
+                            HideClearArea(slice)
+                        end
                     end
                 end
 // Account for the remaining half of the arc
@@ -272,6 +282,82 @@ maxRadialOffset = slice:GetRadialOffset() + chart:GetDefaultRadialOffset()
         end
         PatternOptionConstants patternOptions
         return patternOptions:LABEL_CLEAR_AREA_WIDTH * label:GetInterfaceScale()
+    end
+
+    /*
+        This action draws a clear area under a label inside a patterned slice:
+        a second label with the same text, size and position, in the slice's
+        color, outlined in that color by the clear area's width. It goes just
+        before the label in the label's container, so it is drawn first and 
+        the label's letters are drawn over all of it. The slice keeps it (see
+        PieSlice:GetClearAreaLabel), so later layouts reuse it.
+
+        Attribute: Parameter slice The slice the label is in.
+        Attribute: Parameter label The slice's label, already placed.
+        Attribute: Parameter color The slice's color.
+        Attribute: Parameter clearArea The clear area's width, in pixels.
+    */
+    private action ShowClearArea(PieSlice slice, ControlLabel label, Color color, number clearArea)
+        Item2D container = label:GetParent()
+        if container = undefined
+            return now
+        end
+
+        ChartLabel clearAreaLabel = slice:GetClearAreaLabel()
+        if clearAreaLabel = undefined
+            ChartLabel madeLabel
+            madeLabel:SetFocusable(false)
+            madeLabel:SetAccessibilityCode(madeLabel:parent:Item:NOT_ACCESSIBLE)
+            clearAreaLabel = madeLabel
+            slice:SetClearAreaLabel(clearAreaLabel)
+        end
+
+        Array<Item2D> children = container:GetChildren()
+        integer areaIndex = children:GetFirstLocation(clearAreaLabel)
+        if areaIndex < 0 or areaIndex > children:GetFirstLocation(label)
+            Item2D previousContainer = clearAreaLabel:GetParent()
+            if previousContainer not= undefined
+                boolean removed = previousContainer:Remove(clearAreaLabel)
+            end
+            container:Add(children:GetFirstLocation(label), clearAreaLabel)
+        end
+
+        clearAreaLabel:SetText(label:GetText())
+        clearAreaLabel:SetFontSize(label:GetFontSize())
+        clearAreaLabel:SetFontColor(color)
+        clearAreaLabel:SetFontOutlineColor(color)
+        clearAreaLabel:SetFontOutlineThickness(clearArea)
+        clearAreaLabel:SetPosition(label:GetX(), label:GetY())
+        clearAreaLabel:Show()
+    end
+
+    /*
+        This action hides a slice's clear area, if it has one, while its label
+        is hidden, as it is while the slice is selected. The clear area keeps
+        its outline, so writers still outline the label's letters.
+
+        Attribute: Parameter slice The slice.
+    */
+    private action HideClearArea(PieSlice slice)
+        ChartLabel clearAreaLabel = slice:GetClearAreaLabel()
+        if clearAreaLabel not= undefined
+            clearAreaLabel:Hide()
+        end
+    end
+
+    /*
+        This action turns off a slice's clear area, if it has one: its label
+        is outside the slice or isn't over a pattern. The clear area is hidden
+        and loses its outline, so writers don't outline the label either.
+
+        Attribute: Parameter slice The slice.
+    */
+    private action RemoveClearArea(PieSlice slice)
+        ChartLabel clearAreaLabel = slice:GetClearAreaLabel()
+        if clearAreaLabel not= undefined
+            clearAreaLabel:SetFontOutlineThickness(0)
+            clearAreaLabel:Hide()
+        end
     end
 
     /*

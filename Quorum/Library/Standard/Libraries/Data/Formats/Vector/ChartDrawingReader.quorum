@@ -1008,7 +1008,8 @@ class ChartDrawingReader
     end
 
     /*
-        An item's annotation, if the chart shows it, as decoration.
+        An item's annotation, if the chart shows it, as decoration. A pie
+        slice's label over a pattern is outlined by its clear area.
 
         Attribute: Parameter item The chart item.
         Attribute: Parameter chart The chart, which can show every item's
@@ -1018,8 +1019,34 @@ class ChartDrawingReader
         if item:ShowAnnotation() or chart:ShowAnnotations()
             ChartLabel annotation = item:GetAnnotation()
             if annotation not= undefined and annotation:IsShowing()
-                AddLabel(annotation, annotation, false, false)
+                VectorText labelText = AddLabel(annotation, annotation, false, false)
+                if item is PieSlice
+                    PieSlice slice = cast(PieSlice, item)
+                    OutlineWithClearArea(labelText, slice)
+                end
             end
+        end
+    end
+
+    /*
+        Outlines a pie slice's label text with the slice's clear area, if
+        it has one: an outline of the letters in the slice's color, drawn
+        under them so the slice's pattern stays away from them. On screen
+        the clear area is its own label, drawn before the slice's label
+        (see PieSlice:GetClearAreaLabel); here it is the text's outline.
+
+        Attribute: Parameter labelText The slice label's text in the drawing.
+        Attribute: Parameter slice The slice.
+    */
+    private action OutlineWithClearArea(VectorText labelText, PieSlice slice)
+        ChartLabel clearArea = slice:GetClearAreaLabel()
+        if clearArea = undefined
+            return now
+        end
+        ColorGroup outlineGroup = clearArea:GetFontOutlineColor()
+        if clearArea:GetFontOutlineThickness() > 0 and outlineGroup not= undefined
+            Color outlineColor = outlineGroup:GetBottomLeft()
+            labelText:SetOutline(outlineColor:GetRed(), outlineColor:GetGreen(), outlineColor:GetBlue(), clearArea:GetFontOutlineThickness())
         end
     end
 
@@ -2364,10 +2391,7 @@ class ChartDrawingReader
         if color not= undefined
             result:SetFill(color:GetRed(), color:GetGreen(), color:GetBlue())
         end
-        /*
-            A label over a pattern has a clear area, an outline of its
-            letters in the color under it (see PieChartLayout).
-        */
+        // A label with its own outline keeps it (a pie slice's clear area is added by OutlineWithClearArea).
         ColorGroup outlineGroup = label:GetFontOutlineColor()
         if label:GetFontOutlineThickness() > 0 and outlineGroup not= undefined
             Color outlineColor = outlineGroup:GetBottomLeft()

@@ -322,7 +322,7 @@ number innerEndX = originPointX + innerRadius * math:Cosine(math:DegreesToRadian
                             labelSVG:SetFontFamily("Arial")
                             labelSVG:SetFill(cast(Color, label:GetFontColor()))
                             labelSVG:SetFillOpacity(cast(Color, label:GetFontColor()))
-                            AddLabelOutline(labelSVG, label)
+                            AddLabelOutline(labelSVG, pieBox:Get(i))
                             if HasAccessibility()
                                 labelSVG:SetID(slice:GetID() + "_annotation")
                                 labelSVG:SetStyleClass("quorum-chart-text")
@@ -568,7 +568,7 @@ number innerEndX = originPointX + innerRadius * math:Cosine(math:DegreesToRadian
                                 labelSVG:SetFontFamily("Arial")
                                 labelSVG:SetFill(cast(Color, label:GetFontColor()))
                                 labelSVG:SetFillOpacity(cast(Color, label:GetFontColor()))
-                                AddLabelOutline(labelSVG, label)
+                                AddLabelOutline(labelSVG, pieBox:Get(i))
                                 if HasAccessibility()
                                     labelSVG:SetID(canvas:GetID() + "_" + label:GetHashCode())
                                     labelSVG:SetStyleClass("quorum-chart-text")
@@ -712,16 +712,22 @@ if pieBox:Get(i):IsSmall()
     end
 
     /*
-        This action outlines an SVG label's letters as its chart label's
-        outline does on the screen, so it has the same clear area: drawn
-        under the letters, in the label's outline color, reaching its
-        outline thickness past their edges. Labels inside a patterned slice
-        have one, so the pattern's marks don't cross them.
+        This action outlines an SVG label's letters as its slice's clear area
+        does on the screen (see PieSlice:GetClearAreaLabel): drawn under the
+        letters, in the clear area's color, reaching its outline thickness
+        past their edges. Labels inside a patterned slice have one, so the
+        pattern's marks don't cross them; it keeps its outline while it is
+        hidden for a selected slice. SVG draws the whole outline under
+        the whole text, so one outlined label is enough here.
 
         Attribute: Parameter labelSVG The SVG label being written.
-        Attribute: Parameter label The chart label it is written from.
+        Attribute: Parameter slice The slice the label belongs to.
     */
-    private action AddLabelOutline(Label labelSVG, ChartLabel label)
+    private action AddLabelOutline(Label labelSVG, PieSlice slice)
+        ChartLabel label = slice:GetClearAreaLabel()
+        if label = undefined
+            return now
+        end
         if label:GetFontOutlineThickness() <= 0 or label:GetFontOutlineColor() = undefined
             return now
         end

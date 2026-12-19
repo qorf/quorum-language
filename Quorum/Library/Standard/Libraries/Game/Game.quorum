@@ -913,6 +913,15 @@ if gl20 is OpenGLManager
     action ContinueGame
         gameInput:ProcessInputEvents()
         DispatchFileChanges()
+
+        // The tooltips' show delay and grace time, and hiding a tooltip
+        // when its control goes away or the focus leaves it. This runs
+        // before the layers update, so a tooltip shown now is laid out
+        // before it is first drawn, not a frame later at its old spot.
+        if tooltipManager not= undefined
+            tooltipManager:Update(GetSecondsBetweenFrames())
+        end
+
         UpdateAll()
         
         number seconds = GetSecondsBetweenFrames()
@@ -923,12 +932,6 @@ if gl20 is OpenGLManager
         end
         UpdateFollowingCameras(seconds)
         UpdateAfterPhysics(seconds)
-
-        // The tooltips' show delay and grace time, and hiding a tooltip
-        // when its control goes away or the focus leaves it.
-        if tooltipManager not= undefined
-            tooltipManager:Update(seconds)
-        end
 
         if accessibility not= undefined
             accessibility:Update()

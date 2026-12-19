@@ -2,6 +2,7 @@ package Libraries.Interface.Controls.Charts.Graphics
 use Libraries.Compute.Math
 use Libraries.Game.Graphics.Color
 use Libraries.Interface.Controls.Charts.PieChart
+use Libraries.Interface.Controls.Charts.ChartLabel
 
 /*
 The PieSlice class is a Wedge (ChartDrawable) that stores information 
@@ -32,6 +33,13 @@ class PieSlice is Wedge
     Color wedgeColor = undefined
     number annotationLabelX = -1
     number annotationLabelY = -1
+
+    /*
+        The clear area drawn under this slice's label when the label sits
+        inside the slice over a pattern, or undefined if it has none. See
+        GetClearAreaLabel.
+    */
+    ChartLabel clearAreaLabel = undefined
 
     /*
     This action returns the actual value associated with this slice.
@@ -131,6 +139,53 @@ action BeginMouseOver
 
     action GetAnnotationLabelY returns number
         return annotationLabelY
+    end
+
+    /*
+        This action returns the clear area drawn under this slice's label: a
+        copy of the label's text in the slice's color, outlined in the same
+        color, so the slice's pattern isn't drawn near the letters. It is
+        drawn just before the label, so every letter of the label is drawn
+        over the whole clear area. PieChartLayout makes it the first time a
+        label sits inside a patterned slice, and hides it when the label
+        moves out of the slice or is hidden.
+
+        Attribute: Returns The clear area label, or undefined if this slice
+        never needed one.
+
+        Attribute: Example
+
+            use Libraries.Interface.Controls.Charts.Graphics.PieSlice
+            use Libraries.Interface.Controls.Charts.ChartLabel
+
+            PieSlice slice
+            ChartLabel clearArea = slice:GetClearAreaLabel()
+            if clearArea = undefined
+                output "This slice's label has no clear area."
+            end
+    */
+    action GetClearAreaLabel returns ChartLabel
+        return clearAreaLabel
+    end
+
+    /*
+        This action sets the clear area drawn under this slice's label (see
+        GetClearAreaLabel). PieChartLayout calls it; most programs don't
+        need to.
+
+        Attribute: Parameter label The clear area label, or undefined for none.
+
+        Attribute: Example
+
+            use Libraries.Interface.Controls.Charts.Graphics.PieSlice
+            use Libraries.Interface.Controls.Charts.ChartLabel
+
+            PieSlice slice
+            ChartLabel clearArea
+            slice:SetClearAreaLabel(clearArea)
+    */
+    action SetClearAreaLabel(ChartLabel label)
+        clearAreaLabel = label
     end
 
     action GetWedgeColor returns Color
