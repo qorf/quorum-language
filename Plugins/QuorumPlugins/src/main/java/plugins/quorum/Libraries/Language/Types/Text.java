@@ -299,6 +299,13 @@ public class Text {
         value.SetValue(self);
         return value.SplitIntoLines();
     }
+
+    // Join is written once, in Text.quorum; a primitive text hands it a Text.
+    public static String PrimitiveJoin(String self, Array_ pieces) {
+        quorum.Libraries.Language.Types.Text value = new quorum.Libraries.Language.Types.Text();
+        value.SetValue(self);
+        return value.Join(pieces);
+    }
     
     public static boolean PrimitiveEquals(String self, Object_ obj) {//throws Error{
         if(self == null){

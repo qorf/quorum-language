@@ -315,3 +315,7 @@ String.prototype.Split$quorum_text$quorum_boolean = function(value, keep) {
 String.prototype.Split$quorum_text = function(value) {
     return global_Text_Of_(this.valueOf()).Split$quorum_text(value);
 };
+// Join is written once, in Text.quorum, as Split is.
+String.prototype.Join$quorum_Libraries_Containers_Array = function(pieces) {
+    return global_Text_Of_(this.valueOf()).Join$quorum_Libraries_Containers_Array(pieces);
+};
