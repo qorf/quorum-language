@@ -727,6 +727,50 @@ class Text is Object
     end
 
     /*
+        This action joins pieces of text into one, with this text between
+        each piece and the next. It undoes Split: joining the pieces Split
+        gave, with the same delimiter, gives back the text (except for the
+        empty pieces Split leaves off the end). No pieces give "", and one
+        piece gives that piece alone.
+
+        Attribute: Parameter pieces The pieces, in order. None of them may be undefined.
+        Attribute: Returns The pieces joined, with this text between each two.
+
+        Attribute: Example
+        use Libraries.Containers.Array
+        Array<text> fruits
+        fruits:Add("apple")
+        fruits:Add("pear")
+        fruits:Add("plum")
+        text separator = ", "
+        // apple, pear, plum
+        output separator:Join(fruits)
+    */
+    action Join(Array<text> pieces) returns text
+        if pieces = undefined
+            UndefinedObjectError error
+            error:SetErrorMessage("Join needs pieces to join, but they were undefined.")
+            alert(error)
+        end
+        text joined = ""
+        integer index = 0
+        repeat while index < pieces:GetSize()
+            text piece = pieces:Get(index)
+            if piece = undefined
+                UndefinedObjectError error
+                error:SetErrorMessage("Join can't join piece " + index + ", because it was undefined.")
+                alert(error)
+            end
+            if index > 0
+                joined = joined + value
+            end
+            joined = joined + piece
+            index = index + 1
+        end
+        return joined
+    end
+
+    /*
         The one Split. Each delimiter is found by the native IndexOf, starting
         after the last one, and each piece is copied once by the native
         GetSubtext, so the text is scanned once and each piece costs one
