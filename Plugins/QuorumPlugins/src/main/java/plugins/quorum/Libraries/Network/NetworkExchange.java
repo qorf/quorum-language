@@ -28,6 +28,7 @@ import java.util.Base64;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
+import quorum.Libraries.Containers.ByteArray_;
 import quorum.Libraries.Containers.HashTable;
 import quorum.Libraries.Containers.HashTable_;
 import quorum.Libraries.Containers.Iterator_;
@@ -45,6 +46,8 @@ public class NetworkExchange {
     private String ENCODING = "UTF-8";
     private HttpExchange exchange;
     private URI uri;
+    // What HttpExchange.sendResponseHeaders takes as the length of an answer with no body.
+    private static final long NO_BODY = -1;
     private static final char[] HEX_ARRAY = "0123456789ABCDEF".toCharArray();
         
     public void SendResponseHeaders(int code, String response) throws IOException {
@@ -132,6 +135,27 @@ public class NetworkExchange {
             out.write(buffer, 0, count);
         }
         out.close();
+    }
+
+    /**
+     * Sends the status and the bytes as the whole answer, unchanged. The
+     * headers must already be set.
+     *
+     * @param code the status, such as 200
+     * @param response the bytes; an empty or undefined ByteArray sends no body
+     * @throws IOException if the answer can't be sent
+     */
+    public void SendBinaryResponse(int code, ByteArray_ response) throws IOException {
+        byte[] raw = plugins.quorum.Libraries.Containers.ByteArray.ToJavaBytes(response);
+        long length = raw.length;
+        if (raw.length == 0) {
+            // A length of 0 would mean a body of unknown length.
+            length = NO_BODY;
+        }
+        exchange.sendResponseHeaders(code, length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(raw);
+        }
     }
 
     public String HashPassword(String password) {

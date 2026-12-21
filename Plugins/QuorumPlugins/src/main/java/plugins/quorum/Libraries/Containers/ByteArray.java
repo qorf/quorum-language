@@ -232,6 +232,35 @@ public class ByteArray {
     }
     
     /**
+     * Returns the bytes of any Quorum ByteArray as a Java array, for writing
+     * them to a file or a network. A ByteArray that was never given a size,
+     * or an undefined one, gives an empty array.
+     *
+     * @param array the ByteArray, or a class that inherits from it
+     * @return its bytes, never null
+     */
+    public static byte[] ToJavaBytes(ByteArray_ array) {
+        if (array == null) {
+            return new byte[0];
+        }
+        if (array instanceof quorum.Libraries.Containers.ByteArray) {
+            // The usual case: use the plugin's array directly.
+            byte[] raw = ((quorum.Libraries.Containers.ByteArray) array).plugin_.getBytes();
+            if (raw == null) {
+                return new byte[0];
+            }
+            return raw;
+        }
+        // A class that inherits from ByteArray: go through its actions.
+        int size = array.GetSize();
+        byte[] copy = new byte[size];
+        for (int i = 0; i < size; i++) {
+            copy[i] = (byte) array.Get(i);
+        }
+        return copy;
+    }
+
+    /**
      * @return the bytes
      */
     public byte[] getBytes() {

@@ -1,42 +1,379 @@
 package Libraries.Network
 use Libraries.Containers.HashTable
 use Libraries.Containers.List
+use Libraries.Containers.ByteArray
 
+/*
+    NetworkExchange is one request to a WebServer, and the way to answer
+    it. The server gives a new one to a NetworkExchangeListener's
+    ResponseReceived for every request. Read what was asked for with
+    GetPath, GetParameters and GetHeaders. Then answer once: set the
+    headers with SetResponseHeaders, and send either text, with
+    SendResponseHeaders and then SendResponse, or bytes, with
+    SendBinaryResponse.
+
+    It also has a few tools a server needs: random keys for sessions,
+    password hashes, and hashes and encodings of text.
+
+    Attribute: Example
+    use Libraries.Containers.HashTable
+    use Libraries.Containers.List
+    use Libraries.Network.NetworkExchange
+    use Libraries.Network.NetworkExchangeListener
+    use Libraries.Network.WebServer
+
+    class Main is NetworkExchangeListener
+        action Main
+            WebServer server
+            server:Create(8080)
+            server:Add("/", me)
+            server:Start()
+        end
+
+        action ResponseReceived(NetworkExchange exchange)
+            List<text> type
+            type:Add("text/plain; charset=UTF-8")
+            HashTable<text, List<text>> headers
+            headers:Add("Content-Type", type)
+            exchange:SetResponseHeaders(headers)
+            text answer = "You asked for " + exchange:GetPath()
+            exchange:SendResponseHeaders(200, answer)
+            exchange:SendResponse(answer)
+        end
+    end
+*/
 class NetworkExchange
 
+    /*
+        Makes a new random key for a session, such as one kept in a
+        cookie. It is 32 random bytes from a secure random number
+        generator, written as 64 hexadecimal digits in capitals.
+
+        Attribute: Returns The key.
+
+        Attribute: Example
+        use Libraries.Network.NetworkExchange
+        NetworkExchange exchange
+        output exchange:GenerateSessionKey()
+    */
     system action GenerateSessionKey returns text
 
+    /*
+        Makes a new random key for resetting a password, such as one sent
+        in a link. It is 25 random bytes from a secure random number
+        generator, written as 50 hexadecimal digits in capitals.
+
+        Attribute: Returns The key.
+
+        Attribute: Example
+        use Libraries.Network.NetworkExchange
+        NetworkExchange exchange
+        output exchange:GenerateResetKey()
+    */
     system action GenerateResetKey returns text
 
+    /*
+        Returns the headers of the answer, as they are set so far. Each
+        header's name has a list of its values.
+
+        Attribute: Returns The headers.
+
+        Attribute: Example
+        use Libraries.Containers.HashTable
+        use Libraries.Containers.List
+        use Libraries.Network.NetworkExchange
+        use Libraries.Network.NetworkExchangeListener
+
+        class Answer is NetworkExchangeListener
+            action ResponseReceived(NetworkExchange exchange)
+                HashTable<text, List<text>> headers = exchange:GetResponseHeaders()
+                output headers:GetSize()
+            end
+        end
+    */
     system action GetResponseHeaders returns HashTable<text, List<text>>
 
+    /*
+        Sets the headers of the answer, replacing any set before. Each
+        header's name has a list of its values. Call it before sending
+        anything.
+
+        Attribute: Parameter table The headers, such as "Content-Type"
+            with the value "text/html; charset=UTF-8".
+
+        Attribute: Example
+        use Libraries.Containers.HashTable
+        use Libraries.Containers.List
+        use Libraries.Network.NetworkExchange
+        use Libraries.Network.NetworkExchangeListener
+
+        class Answer is NetworkExchangeListener
+            action ResponseReceived(NetworkExchange exchange)
+                List<text> type
+                type:Add("text/html; charset=UTF-8")
+                HashTable<text, List<text>> headers
+                headers:Add("Content-Type", type)
+                exchange:SetResponseHeaders(headers)
+                text page = "<p>Hello</p>"
+                exchange:SendResponseHeaders(200, page)
+                exchange:SendResponse(page)
+            end
+        end
+    */
     system action SetResponseHeaders(HashTable<text, List<text>> table)
 
+    /*
+        Sends the status and the headers of a text answer, with the
+        answer's length. Give it the same text as SendResponse, which
+        sends the text itself, and call that next. Both turn the text into
+        bytes as Java is set up to, so start Java with
+        -Dfile.encoding=UTF-8 if the text can have letters outside
+        English. To send bytes that aren't text, use SendBinaryResponse
+        instead of both.
+
+        Attribute: Parameter code The status, such as 200 for an answer or
+            404 for an address that isn't there.
+        Attribute: Parameter response The text that SendResponse will send.
+
+        Attribute: Example
+        use Libraries.Network.NetworkExchange
+        use Libraries.Network.NetworkExchangeListener
+
+        class Answer is NetworkExchangeListener
+            action ResponseReceived(NetworkExchange exchange)
+                text answer = "Hello"
+                exchange:SendResponseHeaders(200, answer)
+                exchange:SendResponse(answer)
+            end
+        end
+    */
     system action SendResponseHeaders(integer code, text response)
 
+    /*
+        Sends the text of the answer, in UTF-8, and ends the answer. Call
+        SendResponseHeaders with the same text first.
+
+        Attribute: Parameter response The text.
+
+        Attribute: Example
+        use Libraries.Network.NetworkExchange
+        use Libraries.Network.NetworkExchangeListener
+
+        class Answer is NetworkExchangeListener
+            action ResponseReceived(NetworkExchange exchange)
+                text answer = "Hello"
+                exchange:SendResponseHeaders(200, answer)
+                exchange:SendResponse(answer)
+            end
+        end
+    */
     system action SendResponse(text response)
 
+    /*
+        Sends the status and the whole answer as bytes, such as a PDF or a
+        ZIP file. SendResponseHeaders and SendResponse send only text, and
+        would change bytes that aren't text. Set the headers first with
+        SetResponseHeaders, including the Content-Type, then call this once,
+        in place of SendResponseHeaders and SendResponse.
+
+        Attribute: Parameter status The status, such as 200.
+        Attribute: Parameter body The bytes to send. An empty ByteArray
+            sends no body.
+
+        Attribute: Example
+        use Libraries.Containers.ByteArray
+        use Libraries.Containers.HashTable
+        use Libraries.Containers.List
+        use Libraries.Data.Compression.ZipArchiveWriter
+        use Libraries.Network.NetworkExchange
+        use Libraries.Network.NetworkExchangeListener
+
+        class HelloZip is NetworkExchangeListener
+            action ResponseReceived(NetworkExchange exchange)
+                ZipArchiveWriter zip
+                zip:AddText("hello.txt", "Hello, World!")
+                List<text> type
+                type:Add("application/zip")
+                HashTable<text, List<text>> headers
+                headers:Add("Content-Type", type)
+                exchange:SetResponseHeaders(headers)
+                exchange:SendBinaryResponse(200, zip:GetBytes())
+            end
+        end
+    */
+    system action SendBinaryResponse(integer status, ByteArray body)
+
+    /*
+        Hashes a password with bcrypt, a slow hash made for passwords, so
+        it can be kept instead of the password. Each hash has its own
+        random salt, so the same password gives a different hash each
+        time. Check a password against it with VerifyPassword.
+
+        Attribute: Parameter password The password.
+        Attribute: Returns The hash, about 60 characters, starting with $2y$10$.
+
+        Attribute: Example
+        use Libraries.Network.NetworkExchange
+        NetworkExchange exchange
+        text hash = exchange:HashPassword("correct horse battery staple")
+        output exchange:VerifyPassword("correct horse battery staple", hash)
+    */
     system action HashPassword(text password) returns text
 
+    /*
+        Says whether a password is the one a hash from HashPassword was
+        made from.
+
+        Attribute: Parameter password The password to check.
+        Attribute: Parameter hash The hash kept for it.
+        Attribute: Returns Whether they match.
+
+        Attribute: Example
+        use Libraries.Network.NetworkExchange
+        NetworkExchange exchange
+        text hash = exchange:HashPassword("correct horse battery staple")
+        output exchange:VerifyPassword("wrong", hash)
+    */
     system action VerifyPassword(text password, text hash) returns boolean
 
+    /*
+        Encodes text to put in a web address's query or a form, in UTF-8.
+        Letters, digits and . - * _ stay as they are, a space becomes +,
+        and everything else becomes % and two hexadecimal digits for each
+        byte.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The encoded text, such as "fish+%26+chips" for "fish & chips".
+
+        Attribute: Example
+        use Libraries.Network.NetworkExchange
+        NetworkExchange exchange
+        output "search.html?words=" + exchange:URLEncodeValue("fish & chips")
+    */
     system action URLEncodeValue(text value) returns text
 
+    /*
+        Encodes text in Base64, which writes any bytes with only letters,
+        digits, + and /. The text is turned into bytes as Java is set up
+        to, which is UTF-8 when Java starts with -Dfile.encoding=UTF-8.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The encoded text, such as "SGVsbG8=" for "Hello".
+
+        Attribute: Example
+        use Libraries.Network.NetworkExchange
+        NetworkExchange exchange
+        output exchange:Base64EncodeValue("Hello")
+    */
     system action Base64EncodeValue(text value) returns text
 
+    /*
+        Hashes text with a hash Java knows, such as SHA-256. The text is
+        hashed as UTF-8, so every computer gives the same hash. Don't use
+        it for passwords: use HashPassword.
+
+        Attribute: Parameter algorithm The hash's name in Java, such as
+            SHA-256 or SHA-512. A name Java doesn't know stops the program
+            with an error.
+        Attribute: Parameter value The text.
+        Attribute: Returns The hash, in hexadecimal digits in small letters, two for each byte.
+
+        Attribute: Example
+        use Libraries.Network.NetworkExchange
+        NetworkExchange exchange
+        output exchange:HashString("SHA-256", "Hello")
+    */
     system action HashString(text algorithm, text value) returns text
 
+    /*
+        Returns the request's headers. Each header's name has a list of its
+        values. Names have a capital first letter and the rest small, such
+        as Content-type, whatever the browser sent.
+
+        Attribute: Returns The headers.
+
+        Attribute: Example
+        use Libraries.Containers.HashTable
+        use Libraries.Containers.List
+        use Libraries.Network.NetworkExchange
+        use Libraries.Network.NetworkExchangeListener
+
+        class Answer is NetworkExchangeListener
+            action ResponseReceived(NetworkExchange exchange)
+                HashTable<text, List<text>> headers = exchange:GetHeaders()
+                if headers:HasKey("Cookie")
+                    output headers:GetValue("Cookie"):Get(0)
+                end
+            end
+        end
+    */
     system action GetHeaders returns HashTable<text, List<text>>
 
+    /*
+        Returns the values the request sent, decoded, by name. For a form
+        sent with POST, they are read from the request's body, so call
+        this only once for such a request. Otherwise they are read from the
+        address's query, after the ?. A name with no value has "". If a
+        name is sent more than once, the last value is kept.
+
+        Attribute: Returns The values, such as "name" with the value "Ada".
+
+        Attribute: Example
+        use Libraries.Containers.HashTable
+        use Libraries.Network.NetworkExchange
+        use Libraries.Network.NetworkExchangeListener
+
+        class Answer is NetworkExchangeListener
+            action ResponseReceived(NetworkExchange exchange)
+                HashTable<text, text> values = exchange:GetParameters()
+                if values:HasKey("name")
+                    output values:GetValue("name")
+                end
+            end
+        end
+    */
     system action GetParameters returns HashTable<text,text>
 
+    /*
+        Returns the request's query, the part of its address after the ?,
+        decoded, such as "name=Ada".
+
+        Attribute: Returns The query, or undefined if the address has none.
+    */
     system action GetQuery returns text
 
+    /*
+        Returns the path of the request's address, decoded, such as
+        /index.html.
+
+        Attribute: Returns The path.
+    */
     system action GetPath returns text
-    
+
+    /*
+        Returns where the request came from: the address and port of the
+        computer that sent it, such as /127.0.0.1:52144. It is not the
+        name of the server that was asked for.
+
+        Attribute: Returns The address and port.
+    */
     system action GetHost returns text
-    
+
+    /*
+        Returns the port written in the request's address. Browsers send
+        only the path, so this is usually -1.
+
+        Attribute: Returns The port, or -1 if the address has none.
+    */
     system action GetPort returns integer
-    
+
+    /*
+        Returns the server's name and port as written in the request's
+        address, such as example.com:8080. Browsers send only the path, so
+        this is usually undefined. The Host header has the name the
+        browser asked for.
+
+        Attribute: Returns The name and port, or undefined if the address has none.
+    */
     system action GetAuthority returns text
 end

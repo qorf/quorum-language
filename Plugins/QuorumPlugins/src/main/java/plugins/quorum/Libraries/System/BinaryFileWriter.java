@@ -44,20 +44,8 @@ public class BinaryFileWriter {
             throw MakeError("The ByteArray to write is undefined", null);
         }
         try {
-            if (bytes instanceof quorum.Libraries.Containers.ByteArray) {
-                // The usual case: write the plugin's array directly. A new
-                // ByteArray that was never given a size has no array yet.
-                byte[] raw = ((quorum.Libraries.Containers.ByteArray) bytes).plugin_.getBytes();
-                if (raw != null) {
-                    stream.write(raw, 0, raw.length);
-                }
-            } else {
-                // A class that inherits from ByteArray: go through its actions.
-                int size = bytes.GetSize();
-                for (int i = 0; i < size; i++) {
-                    stream.write(bytes.Get(i));
-                }
-            }
+            byte[] raw = plugins.quorum.Libraries.Containers.ByteArray.ToJavaBytes(bytes);
+            stream.write(raw, 0, raw.length);
         } catch (IOException exception) {
             throw MakeError("I could not write to " + openPath, exception);
         }
