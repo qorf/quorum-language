@@ -2440,7 +2440,10 @@ actLink:SetClassAttribute("hover:underline text-sm")
         elseif value = "Libraries.Language.Types.Number"
             fakeConstructor:Append("this.value = optional == null ? 0.0: optional;")
         elseif value = "Libraries.Language.Types.Text"
-            fakeConstructor:Append("this.value = optional == null ? " + quote + quote + ": optional;")
+            // A new Text starts as "". A text put in a container is wrapped
+            // with new Text_(false, value), and keeps its value even when
+            // that is undefined, as it does on Java.
+            fakeConstructor:Append("this.value = optional == null && parents !== false ? " + quote + quote + ": optional;")
         end
 
         //All objects need a global hash now, not just the parent. This makes the file larger,
