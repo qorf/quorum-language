@@ -119,6 +119,18 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     constant integer GENERAL_PUNCTUATION_LAST = 8303
 
     /*
+        A page number's size, as a share of the size of body text, and how
+        far up the bottom margin its baseline sits, as a share of the margin.
+    */
+    constant number PAGE_NUMBER_SIZE_SHARE = 0.9
+    constant number PAGE_NUMBER_HEIGHT_SHARE = 0.5
+
+    /*
+        No table header rows are repeated at the top of a page.
+    */
+    constant integer NO_UNIT = -1
+
+    /*
         Numbers are written with at most three decimal places.
     */
     constant integer FIXED_SCALE = 1000
@@ -206,6 +218,24 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     NumberArrayBuilder unitBottoms
     IntegerArrayBuilder unitPages
     NumberArrayBuilder pageTops
+
+    /*
+        Page numbers and repeated header rows (see SetPageNumbers and
+        SetRepeatsTableHeaders). For each page, the first and last pieces of
+        the layout drawn again at its top, or NO_UNIT.
+    */
+    boolean hasPageNumbers = false
+    text wordsBeforePage = ""
+    text wordsBeforeCount = ""
+    boolean repeatsTableHeaders = false
+    IntegerArrayBuilder pageFirstRepeated
+    IntegerArrayBuilder pageLastRepeated
+
+    /*
+        Whether what is being drawn repeats something already in the file's
+        structure, so it must be an artifact.
+    */
+    boolean isRepeating = false
 
     /*
         The page being drawn.
@@ -731,6 +761,45 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     end
 
     /*
+        Writes each page's number, and how many pages there are, in the
+        middle of its bottom margin. By default pages have no numbers.
+        Screen readers skip them, since a PDF reader says the page itself.
+
+        Attribute: Parameter beforePage What goes before the page's number.
+        Attribute: Parameter beforeCount What goes between it and the number of pages.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentWriter
+
+        PortableDocumentWriter writer
+        writer:SetPageNumbers("Page ", " of ")
+    */
+    action SetPageNumbers(text beforePage, text beforeCount)
+        hasPageNumbers = true
+        wordsBeforePage = beforePage
+        wordsBeforeCount = beforeCount
+    end
+
+    /*
+        Sets whether a table that goes on to another page starts there with
+        its header rows again. Only header rows at the top of a table are
+        repeated. Screen readers skip the repeated rows, since the table's
+        own header rows already name its columns. By default they aren't
+        repeated.
+
+        Attribute: Parameter value Whether to repeat them.
+
+        Attribute: Example
+        use Libraries.Data.Formats.PortableDocument.PortableDocumentWriter
+
+        PortableDocumentWriter writer
+        writer:SetRepeatsTableHeaders(true)
+    */
+    action SetRepeatsTableHeaders(boolean value)
+        repeatsTableHeaders = value
+    end
+
+    /*
         Sets the language used when a document doesn't give one, such as
         "en-US". Markdown files can't say their language, and PDF/UA needs
         one so screen readers use the right voice.
@@ -990,12 +1059,16 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         integer page = 0
         repeat while page < pageCount
             BeginPage(pageObjects:Get(page), pageTops:Get(page))
+            DrawRepeatedHeader(pageFirstRepeated:Get(page), pageLastRepeated:Get(page))
             integer u = 0
             repeat while u < unitKinds:GetSize()
                 if unitPages:Get(u) = page
                     DrawUnit(u)
                 end
                 u = u + 1
+            end
+            if hasPageNumbers
+                DrawPageNumber(page + 1, pageCount)
             end
             pageContents:Add(content:ToText())
             pageResources:Add(Resources())
@@ -1147,6 +1220,9 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         unitBottoms:Empty()
         unitPages:Empty()
         pageTops:Empty()
+        pageFirstRepeated:Empty()
+        pageLastRepeated:Empty()
+        isRepeating = false
         parentTreeEntries:Empty()
         nextParentKey = 0
         imageCount = 0
@@ -1448,7 +1524,8 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         Splits the layout into pieces that can't be split across pages: a
         line, a table row or a divider. Then gives each a page, starting a
         new page when a piece doesn't fit or after a page break, keeping the
-        space above the first block after a page break.
+        space above the first block after a page break. A page that starts
+        inside a table leaves room for the header rows it repeats, if any.
     */
     private action BreakPages
         integer lineCursor = 0
@@ -1493,9 +1570,32 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         integer page = 0
         boolean pageEmpty = true
         boolean breakWanted = false
-        pageTops:Add(0)
+        AddPage(0, NO_UNIT, NO_UNIT)
+        /*
+            The header rows at the top of the table the last piece was in.
+        */
+        DocumentNode table = undefined
+        integer firstHeader = NO_UNIT
+        integer lastHeader = NO_UNIT
         integer u = 0
         repeat while u < unitKinds:GetSize()
+            TableRow row = RowOfUnit(u)
+            boolean isHeader = false
+            if row = undefined
+                table = undefined
+                firstHeader = NO_UNIT
+                lastHeader = NO_UNIT
+            else
+                if row:GetParentNode() not= table
+                    table = row:GetParentNode()
+                    firstHeader = u
+                    lastHeader = NO_UNIT
+                end
+                isHeader = row:IsHeader() and (firstHeader = u or lastHeader = u - 1)
+                if isHeader
+                    lastHeader = u
+                end
+            end
             if unitKinds:Get(u) = PAGE_BREAK_UNIT
                 breakWanted = true
                 unitPages:Set(u, page)
@@ -1507,7 +1607,20 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
                     if breakWanted
                         top = top - SpaceAboveUnit(u)
                     end
-                    pageTops:Add(top)
+                    integer firstRepeated = NO_UNIT
+                    integer lastRepeated = NO_UNIT
+                    if repeatsTableHeaders and not isHeader and lastHeader not= NO_UNIT
+                        number headerHeight = unitBottoms:Get(lastHeader) - unitTops:Get(firstHeader)
+                        /*
+                            A row too tall to fit under them goes without.
+                        */
+                        if unitBottoms:Get(u) - top + headerHeight <= usable
+                            top = top - headerHeight
+                            firstRepeated = firstHeader
+                            lastRepeated = lastHeader
+                        end
+                    end
+                    AddPage(top, firstRepeated, lastRepeated)
                 end
                 breakWanted = false
                 pageEmpty = false
@@ -1515,6 +1628,81 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
             end
             u = u + 1
         end
+    end
+
+    /*
+        Adds a page to those BreakPages is making.
+
+        Attribute: Parameter top The layout coordinate at the top of its content area.
+        Attribute: Parameter firstRepeated The first header row it repeats, or NO_UNIT.
+        Attribute: Parameter lastRepeated The last header row it repeats, or NO_UNIT.
+    */
+    private action AddPage(number top, integer firstRepeated, integer lastRepeated)
+        pageTops:Add(top)
+        pageFirstRepeated:Add(firstRepeated)
+        pageLastRepeated:Add(lastRepeated)
+    end
+
+    /*
+        Returns the table row a piece of the layout is.
+
+        Attribute: Parameter unit The piece's index.
+        Attribute: Returns The row, or undefined if the piece isn't one.
+    */
+    private action RowOfUnit(integer unit) returns TableRow
+        if unitKinds:Get(unit) not= ROW_UNIT
+            return undefined
+        end
+        DocumentNode cell = blocks:Get(unitFirst:Get(unit)):GetNode()
+        if cell = undefined
+            return undefined
+        end
+        DocumentNode row = cell:GetParentNode()
+        if row is TableRow
+            return cast(TableRow, row)
+        end
+        return undefined
+    end
+
+    /*
+        Draws a table's header rows again at the top of the current page, as
+        an artifact, since the table's structure already has them.
+
+        Attribute: Parameter first The first header row, or NO_UNIT for none.
+        Attribute: Parameter last The last header row.
+    */
+    private action DrawRepeatedHeader(integer first, integer last)
+        if first = NO_UNIT
+            return now
+        end
+        number top = pageTop
+        pageTop = unitTops:Get(first)
+        isRepeating = true
+        integer unit = first
+        repeat while unit <= last
+            DrawUnit(unit)
+            unit = unit + 1
+        end
+        isRepeating = false
+        pageTop = top
+    end
+
+    /*
+        Draws the current page's number in the middle of its bottom margin,
+        as an artifact.
+
+        Attribute: Parameter page The page's number, from 1.
+        Attribute: Parameter pageCount How many pages there are.
+    */
+    private action DrawPageNumber(integer page, integer pageCount)
+        TextLayoutFont font
+        font:SetSize(baseSize * PAGE_NUMBER_SIZE_SHARE)
+        text words = wordsBeforePage + page + wordsBeforeCount + pageCount
+        number left = (pageWidth - 2 * margin - measurer:GetWidth(words, font)) / 2
+        number baseline = pageTop + pageHeight - 2 * margin + margin * (1 - PAGE_NUMBER_HEIGHT_SHARE)
+        BeginPaginationArtifact()
+        DrawText(words, font, "", left, baseline)
+        EndMarked()
     end
 
     /*
@@ -1649,7 +1837,11 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
         if lineTarget = element
             return now
         end
-        BeginMarked(element, element:GetType())
+        if isRepeating
+            BeginPaginationArtifact()
+        else
+            BeginMarked(element, element:GetType())
+        end
         lineTarget = element
     end
 
@@ -1730,6 +1922,16 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     private action BeginArtifact
         EndLineContent()
         Emit(objects:Name(ARTIFACT) + " " + pdf:OPERATOR_BEGIN_MARKED_CONTENT)
+    end
+
+    /*
+        Begins content that is there only because the document is split into
+        pages, such as a page number or a table's repeated header row. Screen
+        readers skip it (ISO 32000-1, 14.8.2.2.2).
+    */
+    private action BeginPaginationArtifact
+        EndLineContent()
+        Emit(objects:Name(ARTIFACT) + " << " + objects:Entry(pdf:KEY_TYPE, objects:Name(pdf:NAME_PAGINATION)) + " >> " + pdf:OPERATOR_BEGIN_MARKED_CONTENT_PROPERTIES)
     end
 
     /*
@@ -1832,7 +2034,11 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
             TextLayoutFont markerFont = block:GetMarkerFont()
             number markerWidth = measurer:GetWidth(block:GetMarker(), markerFont)
             number markerX = line:GetLeft() - markerWidth - baseSize * MARKER_GAP
-            BeginMarked(label, label:GetType())
+            if isRepeating
+                BeginPaginationArtifact()
+            else
+                BeginMarked(label, label:GetType())
+            end
             DrawText(block:GetMarker(), markerFont, "", markerX, baseline)
             EndMarked()
         end
@@ -1842,7 +2048,12 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
             TextLayoutPiece piece = pieces:Get(i)
             TextLayoutRun run = piece:GetRun()
             if run:IsPicture()
-                DrawPicture(piece, baseline, element)
+                /*
+                    A picture is drawn once, with its description.
+                */
+                if not isRepeating
+                    DrawPicture(piece, baseline, element)
+                end
             else
                 DrawPiece(piece, baseline, element, blockIndex)
             end
@@ -1889,7 +2100,7 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
 
         PortableDocumentElement target = element
         text address = run:GetLinkAddress()
-        boolean external = not address:IsEmpty() and IsExternalLink(address)
+        boolean external = not isRepeating and not address:IsEmpty() and IsExternalLink(address)
         if external
             if linkElement = undefined or linkRun not= run or linkBlock not= blockIndex
                 linkElement = NewElement(pdf:NAME_LINK, element)
