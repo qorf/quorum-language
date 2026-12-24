@@ -44,18 +44,9 @@ class TaggedDocumentLayoutBuilder is DocumentLayoutBuilder
     constant text DISC_NUMBERING = "Disc"
     constant text DECIMAL_NUMBERING = "Decimal"
     /*
-        The attribute owner for table attributes, such as Scope, ColSpan
-        and RowSpan (ISO 32000-1, 14.8.5.7).
+        Table attributes (ISO 32000-1, 14.8.5.7): ColSpan and RowSpan say
+        how many columns and rows a cell spans.
     */
-    constant text TABLE_OWNER = "Table"
-    /*
-        Table attributes (ISO 32000-1, 14.8.5.7): Scope says which cells
-        a header cell heads, its Column or its Row; ColSpan and RowSpan
-        say how many columns and rows a cell spans.
-    */
-    constant text SCOPE = "Scope"
-    constant text COLUMN_SCOPE = "Column"
-    constant text ROW_SCOPE = "Row"
     constant text COLUMN_SPAN = "ColSpan"
     constant text ROW_SPAN = "RowSpan"
     /*
@@ -560,10 +551,10 @@ class TaggedDocumentLayoutBuilder is DocumentLayoutBuilder
         PortableDocumentElement cellElement = undefined
         if row:IsHeader()
             cellElement = NewElement(constants:ROLE_TABLE_HEADER, rowElement)
-            attributes = " " + objects:Entry(SCOPE, objects:Name(COLUMN_SCOPE))
+            attributes = " " + objects:Entry(pdf:KEY_SCOPE, objects:Name(pdf:NAME_COLUMN_SCOPE))
         elseif cell:IsHeader()
             cellElement = NewElement(constants:ROLE_TABLE_HEADER, rowElement)
-            attributes = " " + objects:Entry(SCOPE, objects:Name(ROW_SCOPE))
+            attributes = " " + objects:Entry(pdf:KEY_SCOPE, objects:Name(pdf:NAME_ROW_SCOPE))
         else
             cellElement = NewElement(constants:ROLE_TABLE_DATA, rowElement)
         end
@@ -574,7 +565,7 @@ class TaggedDocumentLayoutBuilder is DocumentLayoutBuilder
             attributes = attributes + " " + objects:Entry(ROW_SPAN, "" + cell:GetRowSpan())
         end
         if not attributes:IsEmpty()
-            cellElement:AddEntries(objects:Entry(pdf:KEY_ATTRIBUTES, "<< " + objects:Entry(pdf:KEY_ATTRIBUTE_OWNER, objects:Name(TABLE_OWNER)) + attributes + " >>"))
+            cellElement:AddEntries(objects:Entry(pdf:KEY_ATTRIBUTES, "<< " + objects:Entry(pdf:KEY_ATTRIBUTE_OWNER, objects:Name(pdf:NAME_TABLE_OWNER)) + attributes + " >>"))
         end
         return cellElement
     end

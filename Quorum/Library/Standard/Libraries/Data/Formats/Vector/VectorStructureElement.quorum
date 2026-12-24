@@ -36,6 +36,9 @@ class VectorStructureElement
     text actualText = ""
     Array<VectorStructureElement> children
     VectorStructureElement parentElement = undefined
+    // What a table's header cell names. An element names one or neither.
+    boolean columnHeader = false
+    boolean rowHeader = false
     boolean boxed = false
     number boxLeft = 0
     number boxTop = 0
@@ -218,6 +221,67 @@ class VectorStructureElement
     */
     action SetActualText(text value)
         actualText = value
+    end
+
+    /*
+        Says that this element, a table's header cell (TH), names every cell
+        in its column, as the cells in a table's first row often do. A
+        screen reader can then say the name with each of those cells. An
+        element names a column or a row, whichever was set last.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorDrawing
+        use Libraries.Data.Formats.Vector.VectorStructureElement
+
+        VectorDrawing drawing
+        VectorStructureElement table = drawing:GetStructure():AddElement("Table")
+        VectorStructureElement names = table:AddElement("TR")
+        VectorStructureElement price = names:AddElement("TH")
+        price:SetColumnHeader()
+    */
+    action SetColumnHeader
+        columnHeader = true
+        rowHeader = false
+    end
+
+    /*
+        Returns whether this element names every cell in its column.
+
+        Attribute: Returns True if SetColumnHeader was called last.
+    */
+    action IsColumnHeader returns boolean
+        return columnHeader
+    end
+
+    /*
+        Says that this element, a table's header cell (TH), names every cell
+        in its row, as the first cell of each row often does. A screen
+        reader can then say the name with each of those cells. An element
+        names a column or a row, whichever was set last.
+
+        Attribute: Example
+        use Libraries.Data.Formats.Vector.VectorDrawing
+        use Libraries.Data.Formats.Vector.VectorStructureElement
+
+        VectorDrawing drawing
+        VectorStructureElement table = drawing:GetStructure():AddElement("Table")
+        VectorStructureElement row = table:AddElement("TR")
+        VectorStructureElement description = row:AddElement("TH")
+        description:SetRowHeader()
+        row:AddElement("TD")
+    */
+    action SetRowHeader
+        rowHeader = true
+        columnHeader = false
+    end
+
+    /*
+        Returns whether this element names every cell in its row.
+
+        Attribute: Returns True if SetRowHeader was called last.
+    */
+    action IsRowHeader returns boolean
+        return rowHeader
     end
 
     /*

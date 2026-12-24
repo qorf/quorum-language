@@ -2647,7 +2647,8 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
     /*
         Adds a drawing structure element's entries to its PDF element: its
         title, alternate description and actual text, a layout bounding box if
-        it has a box, and for a list in PDF 2.0 its numbering.
+        it has a box, what it names if it is a table's header cell, and for a
+        list in PDF 2.0 its numbering.
 
         Attribute: Parameter structure The drawing's structure element.
         Attribute: Parameter part The PDF element.
@@ -2670,6 +2671,11 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
             number bottom = DrawingY(structure:GetBoxTop() + structure:GetBoxHeight())
             attributes:Add("<< " + objects:Entry(pdf:KEY_ATTRIBUTE_OWNER, objects:Name(pdf:NAME_LAYOUT_OWNER)) + " " + BoundingBox(left, bottom, right, top) + " >>")
         end
+        if structure:IsColumnHeader()
+            attributes:Add(HeaderScope(pdf:NAME_COLUMN_SCOPE))
+        elseif structure:IsRowHeader()
+            attributes:Add(HeaderScope(pdf:NAME_ROW_SCOPE))
+        end
         if IsVersion2() and structure:GetTag() = pdf:NAME_LIST
             /*
                 PDF/UA-2 asks lists whose items have labels to say how they
@@ -2691,6 +2697,17 @@ class PortableDocumentWriter is VectorPainter, DocumentWriter
             end
             part:AddEntries(list + " ]")
         end
+    end
+
+    /*
+        Returns the table attribute that says what a header cell names, so
+        a screen reader can say it with each cell it names.
+
+        Attribute: Parameter scope NAME_COLUMN_SCOPE or NAME_ROW_SCOPE.
+        Attribute: Returns The attribute dictionary.
+    */
+    private action HeaderScope(text scope) returns text
+        return "<< " + objects:Entry(pdf:KEY_ATTRIBUTE_OWNER, objects:Name(pdf:NAME_TABLE_OWNER)) + " " + objects:Entry(pdf:KEY_SCOPE, objects:Name(scope)) + " >>"
     end
 
     /*
