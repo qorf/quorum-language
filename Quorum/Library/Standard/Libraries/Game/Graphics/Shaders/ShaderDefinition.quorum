@@ -3,6 +3,9 @@ package Libraries.Game.Graphics.Shaders
 use Libraries.Containers.Array
 use Libraries.Containers.HashTable
 use Libraries.Game.Graphics.Color
+use Libraries.Compute.Vector2
+use Libraries.Compute.Vector3
+use Libraries.Compute.Vector4
 use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
 use Libraries.Game.Graphics.Shaders.Programs.GeneratedComputeProgram
 use Libraries.Game.Graphics.Shaders.Generation.Kinds.ShaderKindTemplates
@@ -71,6 +74,8 @@ class ShaderDefinition is ShaderCompositeBuilder
     Array<InputDeclaration> inputs
     HashTable<text, InputDeclaration> inputsByName
     ShaderProgram program = undefined
+    // The group of shared values items use when they have none of their own, made when first asked for.
+    SharedShaderInputs defaultSharedInputs = undefined
 
     action GetName returns text
         return name
@@ -477,6 +482,226 @@ class ShaderDefinition is ShaderCompositeBuilder
     end
 
     /*
+    This action declares a shared value: one value for a group of items,
+    rather than one per item. Items without a group of their own share the
+    shader's default group, set with SetSharedInput; a group made with
+    CreateSharedInputs can give some items other values. Like every input,
+    it can be read in each stage, with Input. Shared values are sent with
+    each draw, so a shader's shared values must fit in 128 bytes, which is
+    eight Vector4 or Color values. A group that doesn't set it has zero of
+    its type (white for a Color).
+    Attribute: Parameter inputName The input's name. It must start with a letter and use only letters, digits and underscores.
+    Attribute: Parameter valueType The type, from ShaderValueType.
+    Attribute: Returns The declaration, which can be changed further.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+    ShaderValueType types
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("strength", types:NUMBER)
+    wave:SetSharedInput("strength", 4.0)
+    */
+    action AddSharedInput(text inputName, integer valueType) returns InputDeclaration
+        InputDeclaration declaration = AddInput(inputName, valueType)
+        InputFrequency frequencies
+        declaration:SetFrequency(frequencies:SHARED)
+        return declaration
+    end
+
+    /*
+    This action declares a shared value with a default, which a group that
+    doesn't set it has.
+    Attribute: Parameter inputName The input's name.
+    Attribute: Parameter defaultValue The default, whose type is the input's type.
+    Attribute: Returns The declaration, which can be changed further.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValue
+
+    ShaderValue gentle
+    gentle:SetNumber(0.25)
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("strength", gentle)
+    */
+    action AddSharedInput(text inputName, ShaderValue defaultValue) returns InputDeclaration
+        InputDeclaration declaration = AddSharedInput(inputName, defaultValue:GetType())
+        ShaderValue copy
+        copy:CopyFrom(defaultValue)
+        declaration:SetDefaultValue(copy)
+        return declaration
+    end
+
+    /*
+    This action sets a Number shared input's value in the shader's default
+    group, which every item drawn with this shader uses unless it is given
+    a group of its own (SetSharedShaderInputs).
+    Attribute: Parameter inputName The input's name, declared with AddSharedInput.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+    ShaderValueType types
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("value", types:NUMBER)
+    wave:SetSharedInput("value", 0.5)
+    */
+    action SetSharedInput(text inputName, number value)
+        GetDefaultSharedInputs():Set(inputName, value)
+    end
+
+    /*
+    This action sets an Integer shared input's value in the shader's default
+    group, which every item drawn with this shader uses unless it is given
+    a group of its own (SetSharedShaderInputs).
+    Attribute: Parameter inputName The input's name, declared with AddSharedInput.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+    ShaderValueType types
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("value", types:INTEGER)
+    wave:SetSharedInput("value", 3)
+    */
+    action SetSharedInput(text inputName, integer value)
+        GetDefaultSharedInputs():Set(inputName, value)
+    end
+
+    /*
+    This action sets a Boolean shared input's value in the shader's default
+    group, which every item drawn with this shader uses unless it is given
+    a group of its own (SetSharedShaderInputs).
+    Attribute: Parameter inputName The input's name, declared with AddSharedInput.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+    ShaderValueType types
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("value", types:BOOLEAN)
+    wave:SetSharedInput("value", true)
+    */
+    action SetSharedInput(text inputName, boolean value)
+        GetDefaultSharedInputs():Set(inputName, value)
+    end
+
+    /*
+    This action sets a Vector2 shared input's value in the shader's default
+    group, which every item drawn with this shader uses unless it is given
+    a group of its own (SetSharedShaderInputs).
+    Attribute: Parameter inputName The input's name, declared with AddSharedInput.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Compute.Vector2
+
+    ShaderValueType types
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("value", types:VECTOR2)
+    Vector2 value
+    value:SetX(1)
+    value:SetY(2)
+    wave:SetSharedInput("value", value)
+    */
+    action SetSharedInput(text inputName, Vector2 value)
+        GetDefaultSharedInputs():Set(inputName, value)
+    end
+
+    /*
+    This action sets a Vector3 shared input's value in the shader's default
+    group, which every item drawn with this shader uses unless it is given
+    a group of its own (SetSharedShaderInputs).
+    Attribute: Parameter inputName The input's name, declared with AddSharedInput.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Compute.Vector3
+
+    ShaderValueType types
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("value", types:VECTOR3)
+    Vector3 value
+    value:SetX(1)
+    value:SetY(2)
+    value:SetZ(3)
+    wave:SetSharedInput("value", value)
+    */
+    action SetSharedInput(text inputName, Vector3 value)
+        GetDefaultSharedInputs():Set(inputName, value)
+    end
+
+    /*
+    This action sets a Vector4 shared input's value in the shader's default
+    group, which every item drawn with this shader uses unless it is given
+    a group of its own (SetSharedShaderInputs).
+    Attribute: Parameter inputName The input's name, declared with AddSharedInput.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Compute.Vector4
+
+    ShaderValueType types
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("value", types:VECTOR4)
+    Vector4 value
+    value:SetX(1)
+    value:SetY(2)
+    value:SetZ(3)
+    value:SetW(4)
+    wave:SetSharedInput("value", value)
+    */
+    action SetSharedInput(text inputName, Vector4 value)
+        GetDefaultSharedInputs():Set(inputName, value)
+    end
+
+    /*
+    This action sets a Color shared input's value in the shader's default
+    group, which every item drawn with this shader uses unless it is given
+    a group of its own (SetSharedShaderInputs).
+    Attribute: Parameter inputName The input's name, declared with AddSharedInput.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Color
+
+    ShaderValueType types
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("value", types:COLOR)
+    Color value
+    value:SetColor(1, 0, 0, 1)
+    wave:SetSharedInput("value", value)
+    */
+    action SetSharedInput(text inputName, Color value)
+        GetDefaultSharedInputs():Set(inputName, value)
+    end
+
+    /*
     This action declares an object number with a default.
     */
     action AddNumberInput(text inputName, number defaultValue) returns InputDeclaration
@@ -554,6 +779,63 @@ class ShaderDefinition is ShaderCompositeBuilder
         ShaderInputs result
         result:Bind(me)
         return result
+    end
+
+    /*
+    This action returns the shader's default group of shared values, which
+    every item drawn with this shader uses unless it is given a group of its
+    own. SetSharedInput sets its values.
+    Attribute: Returns The default group, bound to this shader.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.SharedShaderInputs
+
+    ShaderValueType types
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("strength", types:NUMBER)
+    SharedShaderInputs defaults = wave:GetDefaultSharedInputs()
+    defaults:Set("strength", 4.0)
+    */
+    action GetDefaultSharedInputs returns SharedShaderInputs
+        if defaultSharedInputs = undefined
+            SharedShaderInputs group
+            group:Bind(me)
+            defaultSharedInputs = group
+        end
+        return defaultSharedInputs
+    end
+
+    /*
+    This action makes a new group of shared values for this shader, so
+    some items can draw with other values than the default group's. Give
+    it to items with their SetSharedShaderInputs action. Every Set on it is
+    checked against the shader's shared inputs.
+    Attribute: Returns The new group, bound to this shader.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.SharedShaderInputs
+
+    ShaderValueType types
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("strength", types:NUMBER)
+    SharedShaderInputs strong = wave:CreateSharedInputs()
+    strong:Set("strength", 12.0)
+    Drawable flag
+    flag:LoadFilledRectangle(100, 60)
+    flag:SetShaderProgram(wave:Compile())
+    flag:SetSharedShaderInputs(strong)
+    */
+    action CreateSharedInputs returns SharedShaderInputs
+        SharedShaderInputs group
+        group:Bind(me)
+        return group
     end
 
     /*

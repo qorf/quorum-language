@@ -60,6 +60,10 @@ class DrawRecord2D
     // Only the first valueCount numbers are in use.
     Number32BitArray values
     integer valueCount = 0
+    // The object the values were captured from, such as a group of shared
+    // values, and its version then, so later items can be compared with it.
+    Object valueSource = undefined
+    integer valueSourceVersion = 0
 
     /*
     This action empties the record so it can be used for another draw.
@@ -68,6 +72,8 @@ class DrawRecord2D
         camera = undefined
         frameValues = undefined
         valueCount = 0
+        valueSource = undefined
+        valueSourceVersion = 0
         program = undefined
         mapping = undefined
         texture = undefined
@@ -337,5 +343,43 @@ class DrawRecord2D
     */
     action GetValueCount returns integer
         return valueCount
+    end
+
+    /*
+    This action records which object a mapping captured the record's values
+    from, and that object's version then, so the mapping's CanShareBatch
+    action can tell whether a later item's values come from the same object,
+    unchanged. A mapping that captures a group of shared shader values gives
+    the group and its version.
+    Attribute: Parameter source The object the values came from.
+    Attribute: Parameter version The object's version when they were captured.
+    Attribute: Example
+        use Libraries.Game.Graphics.DrawRecord2D
+        use Libraries.Game.Graphics.Shaders.SharedShaderInputs
+        SharedShaderInputs group
+        DrawRecord2D record
+        record:SetValueSource(group, group:GetVersion())
+    */
+    action SetValueSource(Object source, integer version)
+        valueSource = source
+        valueSourceVersion = version
+    end
+
+    /*
+    This action returns the object the record's values were captured from,
+    or undefined if the mapping didn't say.
+    Attribute: Returns The object the values came from, or undefined.
+    */
+    action GetValueSource returns Object
+        return valueSource
+    end
+
+    /*
+    This action returns the version the record's value source had when its
+    values were captured.
+    Attribute: Returns The source's version then.
+    */
+    action GetValueSourceVersion returns integer
+        return valueSourceVersion
     end
 end

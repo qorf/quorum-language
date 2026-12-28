@@ -14,6 +14,7 @@ use Libraries.Game.Graphics.Shaders.Generation.BackendKind
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
 use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.RunValueSlot
+use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
 use Libraries.Game.Graphics.Shaders.Tree.ShaderListener
 use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
 use Libraries.Game.Graphics.Shaders.Tree.ShaderOperation
@@ -556,6 +557,37 @@ class GLSLWriter is ShaderListener
         Push("layout(push_constant) uniform " + layout:RUN_BLOCK_TYPE + lf + Braced(body) + " " + layout:RUN_BLOCK + ";", STATEMENT)
     end
 
+    // The values sent with each draw, the shader's shared inputs: on
+    // Vulkan, push constants at the offsets the layout gives them; on
+    // OpenGL, a uniform for each. Integers and Booleans are sent as
+    // integers.
+    action ExitDrawValues(DrawValuesNode node)
+        Array<ShaderBlockMember> members = layout:GetDrawValues():GetMembers()
+        text body = ""
+        integer i = 0
+        repeat while i < members:GetSize()
+            ShaderBlockMember member = members:Get(i)
+            text typeName = "int"
+            if not member:IsInteger()
+                typeName = GetTypeName(valueTypes:ToShaderType(member:GetValueType()))
+            end
+            if i > 0
+                body = body + lf
+            end
+            if IsVulkan()
+                body = body + "layout(offset = " + (member:GetWordOffset() * layout:WORD_BYTES) + ") " + typeName + " " + layout:INPUT_ACCESSOR_PREFIX + member:GetName() + ";"
+            else
+                body = body + "uniform " + typeName + " " + layout:DRAW_VALUE_UNIFORM_PREFIX + member:GetName() + ";"
+            end
+            i = i + 1
+        end
+        if IsVulkan()
+            Push("layout(push_constant) uniform " + layout:DRAW_VALUES_BLOCK_TYPE + lf + Braced(body) + " " + layout:DRAW_VALUES_BLOCK + ";", STATEMENT)
+        else
+            Push(body, STATEMENT)
+        end
+    end
+
     action ExitStageOutput(StageOutputNode node)
         stageOutputs:Add(node:GetOutputName(), node)
         if node:GetBindingName() = ""
@@ -773,6 +805,11 @@ class GLSLWriter is ShaderListener
             WriteRunValueRead(node:GetParameterName())
             return now
         end
+        ShaderBlockMember drawValue = GetDrawValue(node:GetParameterName())
+        if drawValue not= undefined
+            WriteDrawValueRead(drawValue)
+            return now
+        end
         InputSlot slot = GetSlot(node:GetParameterName())
         text stored = ""
         if node:HasCorner()
@@ -804,6 +841,28 @@ class GLSLWriter is ShaderListener
             Push(member + " != 0", EQUALITY)
         else
             Push(member, PRIMARY)
+        end
+    end
+
+    // The draw value with a name, or undefined if the input isn't one.
+    private action GetDrawValue(text name) returns ShaderBlockMember
+        if layout = undefined
+            return undefined
+        end
+        return layout:GetDrawValues():GetMember(name)
+    end
+
+    // A shared input is read from the draw values: a push constant on
+    // Vulkan, a uniform on OpenGL. Booleans are sent as integers.
+    private action WriteDrawValueRead(ShaderBlockMember member)
+        text stored = layout:DRAW_VALUE_UNIFORM_PREFIX + member:GetName()
+        if IsVulkan()
+            stored = layout:DRAW_VALUES_BLOCK + "." + layout:INPUT_ACCESSOR_PREFIX + member:GetName()
+        end
+        if member:GetValueType() = valueTypes:BOOLEAN
+            Push(stored + " != 0", EQUALITY)
+        else
+            Push(stored, PRIMARY)
         end
     end
 

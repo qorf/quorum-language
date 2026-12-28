@@ -1,0 +1,248 @@
+package Libraries.Game.Graphics.Shaders
+
+use Libraries.Compute.Vector2
+use Libraries.Compute.Vector3
+use Libraries.Compute.Vector4
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Texture
+
+/*
+The ShadedItem class lists the actions every item drawn with a generated
+shader has for giving that shader its values: the item's own inputs, set
+by name, and the group of shared values it draws with. Each kind of item
+that can be drawn with a generated shader inherits it, so the actions are
+the same on every one of them. Drawable is one.
+
+Values per vertex aren't part of it, since each kind of item stores its
+vertices its own way: a Drawable sets them with its SetShaderVertexInputs
+and SetShaderCornerInputs actions.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Drawable
+use Libraries.Game.Graphics.Shaders.ShadedItem
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.SharedShaderInputs
+
+ShaderValueType types
+ShaderDefinition wave
+wave:SetName("Wave")
+wave:AddInput("speed", types:NUMBER)
+wave:AddSharedInput("strength", types:NUMBER)
+SharedShaderInputs strong = wave:CreateSharedInputs()
+strong:Set("strength", 12.0)
+
+Drawable flag
+flag:LoadFilledRectangle(100, 60)
+flag:SetShaderProgram(wave:Compile())
+ShadedItem item = flag
+item:SetShaderInput("speed", 2.0)
+item:SetSharedShaderInputs(strong)
+*/
+class ShadedItem
+    /*
+    This action returns the item's own shader inputs, making them the first
+    time it is asked for them.
+    Attribute: Returns The item's inputs.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Shaders.ShadedItem
+
+    Drawable sprite
+    sprite:LoadFilledRectangle(100, 100)
+    ShadedItem item = sprite
+    item:GetShaderInputs():Set("strength", 0.5)
+    */
+    blueprint action GetShaderInputs returns ShaderInputs
+
+    /*
+    This action returns the item's own shader inputs without making them.
+    Attribute: Returns The inputs, or undefined if the item has none.
+    */
+    blueprint action GetShaderInputsIfSet returns ShaderInputs
+
+    /*
+    This action sets a Number input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Shaders.ShadedItem
+
+    Drawable sprite
+    sprite:LoadFilledRectangle(100, 100)
+    ShadedItem item = sprite
+    item:SetShaderInput("strength", 0.5)
+    */
+    blueprint action SetShaderInput(text name, number value)
+
+    /*
+    This action sets an Integer input of the item's generated shader. An
+    integer can also set a Number input.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Shaders.ShadedItem
+
+    Drawable sprite
+    sprite:LoadFilledRectangle(100, 100)
+    ShadedItem item = sprite
+    item:SetShaderInput("steps", 4)
+    */
+    blueprint action SetShaderInput(text name, integer value)
+
+    /*
+    This action sets a Boolean input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Shaders.ShadedItem
+
+    Drawable sprite
+    sprite:LoadFilledRectangle(100, 100)
+    ShadedItem item = sprite
+    item:SetShaderInput("inverted", true)
+    */
+    blueprint action SetShaderInput(text name, boolean value)
+
+    /*
+    This action sets a Vector2 input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Compute.Vector2
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Shaders.ShadedItem
+
+    Drawable sprite
+    sprite:LoadFilledRectangle(100, 100)
+    Vector2 offset
+    offset:SetX(4)
+    offset:SetY(2)
+    ShadedItem item = sprite
+    item:SetShaderInput("offset", offset)
+    */
+    blueprint action SetShaderInput(text name, Vector2 value)
+
+    /*
+    This action sets a Vector3 input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Compute.Vector3
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Shaders.ShadedItem
+
+    Drawable sprite
+    sprite:LoadFilledRectangle(100, 100)
+    Vector3 light
+    light:SetX(1)
+    light:SetY(1)
+    light:SetZ(0.5)
+    ShadedItem item = sprite
+    item:SetShaderInput("light", light)
+    */
+    blueprint action SetShaderInput(text name, Vector3 value)
+
+    /*
+    This action sets a Vector4 input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Compute.Vector4
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Shaders.ShadedItem
+
+    Drawable sprite
+    sprite:LoadFilledRectangle(100, 100)
+    Vector4 area
+    area:SetX(0)
+    area:SetY(0)
+    area:SetZ(0.5)
+    area:SetW(0.5)
+    ShadedItem item = sprite
+    item:SetShaderInput("area", area)
+    */
+    blueprint action SetShaderInput(text name, Vector4 value)
+
+    /*
+    This action sets a Color input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter value The value.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Color
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Shaders.ShadedItem
+
+    Drawable sprite
+    sprite:LoadFilledRectangle(100, 100)
+    Color red
+    red:SetColor(1, 0, 0, 1)
+    ShadedItem item = sprite
+    item:SetShaderInput("tint", red)
+    */
+    blueprint action SetShaderInput(text name, Color value)
+
+    /*
+    This action sets a texture input of the item's generated shader.
+    Attribute: Parameter name The input's name, as the shader declares it.
+    Attribute: Parameter texture The texture.
+    */
+    blueprint action SetShaderTexture(text name, Texture texture)
+
+    /*
+    This action returns the group of shared values the item draws with, or
+    undefined if it has none and draws with its shader's default group.
+    Attribute: Returns The item's group, or undefined.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Shaders.ShadedItem
+
+    Drawable sprite
+    sprite:LoadFilledRectangle(100, 100)
+    ShadedItem item = sprite
+    output item:GetSharedShaderInputs() = undefined     // true: the shader's default group
+    */
+    blueprint action GetSharedShaderInputs returns SharedShaderInputs
+
+    /*
+    This action gives the item a group of shared values, made by its
+    shader's CreateSharedInputs action, to draw with instead of the shader's
+    default group. Pass undefined to go back to the default group. Items
+    that share a group can be drawn together; each change of group from one
+    item to the next costs a draw.
+    Attribute: Parameter inputs The group, or undefined.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Shaders.ShadedItem
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.SharedShaderInputs
+
+    ShaderValueType types
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("strength", types:NUMBER)
+    SharedShaderInputs strong = wave:CreateSharedInputs()
+    strong:Set("strength", 12.0)
+    Drawable flag
+    flag:LoadFilledRectangle(100, 60)
+    flag:SetShaderProgram(wave:Compile())
+    ShadedItem item = flag
+    item:SetSharedShaderInputs(strong)
+    */
+    blueprint action SetSharedShaderInputs(SharedShaderInputs inputs)
+end

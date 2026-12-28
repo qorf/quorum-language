@@ -12,6 +12,15 @@ use Libraries.Game.Graphics.Shaders.ShaderDefinition
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
 use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.VertexInputWriter
+use Libraries.Game.Graphics.Shaders.Generation.Support.DrawValuesWriter
+use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
+use Libraries.Game.Graphics.Shaders.Generation.Kinds.Drawable2DKind
+use Libraries.Game.Graphics.DrawRecord2D
+use Libraries.Game.Graphics.Vulkan.VulkanConstants
+use Libraries.Game.Graphics.Vulkan.VulkanDrawRecord2D
+use Libraries.Game.Graphics.Vulkan.VulkanPushConstantBuffer
+use Libraries.Game.Graphics.Vulkan.VulkanPushConstantRange
+use Libraries.Game.Graphics.Vulkan.Commands.SetPushConstantsCommand
 
 /*
 The DataDrivenMapping2DVulkan class connects a generated 2D shader to
@@ -20,12 +29,19 @@ the standard 2D inputs and resources (AddDefaultInfo2D), then one vertex
 input per moved value, in layout order. It checks that the offsets the
 pipeline creator returns are the ones the layout planned, so the shader
 and the vertex data can't disagree. Each item's values are written into its
-vertices by VertexInputWriter.
+vertices by VertexInputWriter. The shader's shared inputs are kept in each
+draw's record by DrawValuesWriter and recorded as push constants just
+before the draw, in a push-constant range every stage can read.
 */
 class DataDrivenMapping2DVulkan is VulkanShaderMapping
     ShaderDefinition definition = undefined
     InputLayout layout = undefined
     VertexInputWriter writer
+    DrawValuesWriter drawValuesWriter
+    VulkanConstants constants
+    // The draw values' push constants, made when first needed, and the stages that read them.
+    VulkanPushConstantBuffer drawValueData = undefined
+    integer drawValueStages = 0
 
     on create
         UseDefaultResources2D(true)
@@ -57,10 +73,94 @@ class DataDrivenMapping2DVulkan is VulkanShaderMapping
             layout:CheckOffset(slot, creator:AddVertexInput(slot:GetVulkanFormat()), "Vulkan pipeline", definition:GetName())
             i = i + 1
         end
+        if not layout:GetDrawValues():IsEmpty()
+            drawValueStages = constants:SHADER_STAGE_VERTEX_BIT + constants:SHADER_STAGE_FRAGMENT_BIT
+            Drawable2DKind kind
+            if kind:UsesGeometry(definition)
+                drawValueStages = drawValueStages + constants:SHADER_STAGE_GEOMETRY_BIT
+            end
+            VulkanPushConstantRange range
+            range:SetSize(layout:GetDrawValues():GetByteCount())
+            range:SetStage(drawValueStages)
+            range:Create()
+            creator:SetPushConstantRange(range)
+        end
         return creator:Finish()
     end
 
     action SetVertexData(ShaderProgram program, Drawable drawable, DrawableShape shape)
         writer:Write(definition, layout, drawable, shape)
+    end
+
+    /*
+    This action keeps the record's shared values, from its first item's
+    group. Vulkan records its draws when the layer ends, so the draw uses
+    the values as they were when the item was drawn, even if the group
+    changes before then.
+    Attribute: Parameter record The record that is beginning.
+    Attribute: Parameter drawable The record's first item.
+    */
+    action CaptureValues(DrawRecord2D record, Drawable drawable)
+        drawValuesWriter:Capture(definition, layout, record, drawable)
+    end
+
+    /*
+    This action returns true if an item uses the same group of shared
+    values as the record, unchanged since the record began.
+    Attribute: Parameter record The open record.
+    Attribute: Parameter drawable The item that would join it.
+    Attribute: Returns True if the item can share the record's draw.
+    */
+    action CanShareBatch(DrawRecord2D record, Drawable drawable) returns boolean
+        return drawValuesWriter:CanShare(definition, layout, record, drawable)
+    end
+
+    /*
+    This action records the shared values the record kept as push
+    constants, at the offsets the layout gives them, just before the record
+    is drawn. Integers and Booleans are sent as integers.
+    Attribute: Parameter record The record about to be drawn.
+    */
+    action BeginDraw(DrawRecord2D record)
+        parent:VulkanShaderMapping:BeginDraw(record)
+        Array<ShaderBlockMember> members = layout:GetDrawValues():GetMembers()
+        if members:IsEmpty()
+            return now
+        end
+        if drawValueData = undefined
+            VulkanPushConstantBuffer data
+            data:Create(layout:GetDrawValues():GetByteCount())
+            drawValueData = data
+        end
+        drawValueData:ResetWritePosition()
+        integer written = 0
+        integer index = 0
+        integer i = 0
+        repeat while i < members:GetSize()
+            ShaderBlockMember member = members:Get(i)
+            // The padding std140 puts before the value.
+            repeat while written < member:GetWordOffset()
+                drawValueData:AddNumber32Bit(0)
+                written = written + 1
+            end
+            integer component = 0
+            repeat while component < member:GetWordCount()
+                if member:IsInteger()
+                    drawValueData:AddInteger32Bit(cast(integer, record:GetValue(index)))
+                else
+                    drawValueData:AddNumber32Bit(record:GetValue(index))
+                end
+                index = index + 1
+                written = written + 1
+                component = component + 1
+            end
+            i = i + 1
+        end
+        VulkanDrawRecord2D vulkanRecord = cast(VulkanDrawRecord2D, record)
+        SetPushConstantsCommand push
+        push:SetData(drawValueData)
+        push:SetPipelineLayout(vulkanRecord:GetBatch():GetPipeline():GetInfo():GetLayout())
+        push:SetStageFlags(drawValueStages)
+        vulkanRecord:GetCommandBuffer():Record(push)
     end
 end

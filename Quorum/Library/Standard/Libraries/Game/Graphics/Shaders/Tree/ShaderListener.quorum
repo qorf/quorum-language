@@ -18,6 +18,7 @@ use Libraries.Game.Graphics.Shaders.Tree.Declarations.ResourceNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.BufferNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.GeometryLayoutNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.RunValuesNode
+use Libraries.Game.Graphics.Shaders.Tree.Declarations.DrawValuesNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.WorkGroupSizeNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.VariableNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.AssignNode
@@ -574,6 +575,37 @@ class ShaderListener is ConceptListener, ShaderVisitor
     Attribute: Parameter node The node.
     */
     action ExitRunValues(RunValuesNode node)
+        Exit(node)
+    end
+
+    /*
+    This action calls EnterDrawValues or ExitDrawValues, as the walk enters or leaves the node.
+    Don't override it.
+    Attribute: Parameter node The node.
+    */
+    action VisitDrawValues(DrawValuesNode node)
+        if IsEntering()
+            EnterDrawValues(node)
+        else
+            ExitDrawValues(node)
+        end
+    end
+
+    /*
+    This action is called when the walk enters a DrawValuesNode, before its
+    children. By default it calls Enter.
+    Attribute: Parameter node The node.
+    */
+    action EnterDrawValues(DrawValuesNode node)
+        Enter(node)
+    end
+
+    /*
+    This action is called when the walk leaves a DrawValuesNode, after its
+    children. By default it calls Exit.
+    Attribute: Parameter node The node.
+    */
+    action ExitDrawValues(DrawValuesNode node)
         Exit(node)
     end
 

@@ -25,6 +25,8 @@ use Libraries.Game.Graphics.Shaders.ShaderMapping
 use Libraries.Game.Graphics.Shaders.ShaderInputs
 use Libraries.Game.Graphics.Shaders.ShaderValue
 use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+use Libraries.Game.Graphics.Shaders.ShadedItem
+use Libraries.Game.Graphics.Shaders.SharedShaderInputs
 use Libraries.Game.Graphics.Shaders.Programs.GeneratedShaderProgram
 use Libraries.Game.Graphics.Shaders.Generation.ShaderInputsVertexUpdater
 use Libraries.Compute.Vector3
@@ -64,7 +66,7 @@ use Libraries.Compute.Vector4
 
         end
 */
-class Drawable is TextureRegion, Item2D
+class Drawable is TextureRegion, Item2D, ShadedItem
 
     private ColorGroup colorGroup = undefined
     private boolean useCustomColor = false
@@ -96,6 +98,10 @@ class Drawable is TextureRegion, Item2D
     */
     ShaderInputs shaderInputs = undefined
     ShaderInputsVertexUpdater shaderInputsUpdater = undefined
+
+    // The group of shared shader values the item draws with, or undefined
+    // for its shader's default group.
+    SharedShaderInputs sharedShaderInputs = undefined
 
     // The mesh used to render this object to the screen.
     Mesh mesh = undefined
@@ -2382,6 +2388,52 @@ GameStateManager manager
     */
     action SetShaderTexture(text name, Texture texture)
         GetShaderInputs():SetTexture(name, texture)
+    end
+
+    /*
+    This action returns the group of shared values the item draws with, or
+    undefined if it has none and draws with its shader's default group.
+    Attribute: Returns The item's group, or undefined.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+
+    Drawable sprite
+    sprite:LoadFilledRectangle(100, 100)
+    output sprite:GetSharedShaderInputs() = undefined     // true: the shader's default group
+    */
+    action GetSharedShaderInputs returns SharedShaderInputs
+        return sharedShaderInputs
+    end
+
+    /*
+    This action gives the item a group of shared values, made by its
+    shader's CreateSharedInputs action, to draw with instead of the shader's
+    default group. Pass undefined to go back to the default group. Items
+    that share a group can be drawn together; each change of group from one
+    item to the next costs a draw. The group must be for the shader the item
+    is drawn with, which is checked when the item is drawn.
+    Attribute: Parameter inputs The group, or undefined.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.SharedShaderInputs
+
+    ShaderValueType types
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("strength", types:NUMBER)
+    SharedShaderInputs strong = wave:CreateSharedInputs()
+    strong:Set("strength", 12.0)
+    Drawable flag
+    flag:LoadFilledRectangle(100, 60)
+    flag:SetShaderProgram(wave:Compile())
+    flag:SetSharedShaderInputs(strong)
+    */
+    action SetSharedShaderInputs(SharedShaderInputs inputs)
+        sharedShaderInputs = inputs
     end
 
     action GetShaderMapping returns ShaderMapping

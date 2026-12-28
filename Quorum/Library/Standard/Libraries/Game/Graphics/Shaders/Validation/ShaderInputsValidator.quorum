@@ -26,6 +26,9 @@ The rules:
     A per-vertex input takes per-vertex values, and any other input a
     single value. Per-vertex values must fit the input's type; whether
     their count matches the item's vertices is checked when it is drawn.
+    A shared input is set on shared inputs (SharedShaderInputs), and every
+    other input on an item's inputs. Each kind of inputs is asked only for
+    the required inputs that belong on it.
 */
 class ShaderInputsValidator
     ShaderValueType types
@@ -44,7 +47,7 @@ class ShaderInputsValidator
         integer i = 0
         repeat while i < declarations:GetSize()
             InputDeclaration declaration = declarations:Get(i)
-            if declaration:IsRequired() and not inputs:Has(declaration:GetName())
+            if declaration:IsRequired() and BelongsOn(declaration, inputs) and not inputs:Has(declaration:GetName())
                 problems:Add("The shader " + Quote(shader:GetName()) + " needs a value for " + Quote(declaration:GetName()) + " (" + types:GetName(declaration:GetValueType()) + "), but none was set.")
             end
             i = i + 1
@@ -96,6 +99,10 @@ class ShaderInputsValidator
         end
         if declaration:GetKind() not= kinds:VALUE
             return "The input " + Quote(name) + " of the shader " + Quote(shader:GetName()) + " is a " + kinds:GetName(declaration:GetKind()) + ", not a value. Use SetTexture for textures."
+        end
+        text placement = CheckPlacement(shader, inputs, declaration)
+        if placement not= ""
+            return placement
         end
         if declaration:GetFrequency() = frequencies:VERTEX
             return "The input " + Quote(name) + " of the shader " + Quote(shader:GetName()) + " is set per vertex: use SetShaderVertexInputs or SetShaderCornerInputs on the item, or SetPerVertex on its inputs."
@@ -149,6 +156,13 @@ class ShaderInputsValidator
         if declaration:GetKind() not= kinds:VALUE
             return "The input " + Quote(name) + " of the shader " + Quote(shader:GetName()) + " is a " + kinds:GetName(declaration:GetKind()) + ", not a value, so it can't be set per vertex."
         end
+        if inputs:IsShared()
+            return "Shared inputs hold one value for every item in their group, so " + Quote(name) + " of the shader " + Quote(shader:GetName()) + " can't be set per vertex on them. Set per-vertex values on each item, with SetShaderVertexInputs."
+        end
+        text placement = CheckPlacement(shader, inputs, declaration)
+        if placement not= ""
+            return placement
+        end
         if declaration:GetFrequency() not= frequencies:VERTEX
             return "The input " + Quote(name) + " of the shader " + Quote(shader:GetName()) + " has one value for the whole item: set it with SetShaderInput, not per vertex. To give it a value at each vertex, declare it with AddVertexInput."
         end
@@ -161,6 +175,42 @@ class ShaderInputsValidator
             return "The shader " + Quote(shader:GetName()) + " expects " + Quote(name) + " to be " + Article(types:GetName(expected)) + " at each vertex, " + size + " numbers per vertex, but it was given " + values:GetComponentCount() + " numbers, which isn't a whole number of vertices."
         end
         return ""
+    end
+
+    /*
+    This action checks that a value is set on the right kind of inputs:
+    a shared input's on shared inputs, and every other input's on an
+    item's inputs.
+    Attribute: Parameter shader The shader.
+    Attribute: Parameter inputs The inputs the value is set on.
+    Attribute: Parameter declaration The shader's declaration of the input.
+    Attribute: Returns The problem, or "" if there is none.
+    */
+    private action CheckPlacement(ShaderDefinition shader, ShaderInputs inputs, InputDeclaration declaration) returns text
+        boolean sharedInput = declaration:GetFrequency() = frequencies:SHARED
+        if sharedInput and not inputs:IsShared()
+            return "The input " + Quote(declaration:GetName()) + " of the shader " + Quote(shader:GetName()) + " is shared by every item using it: set it with SetSharedInput on the shader, or on a SharedShaderInputs, not on the item."
+        end
+        if inputs:IsShared() and not sharedInput
+            return "The input " + Quote(declaration:GetName()) + " of the shader " + Quote(shader:GetName()) + " isn't shared: each item sets its own, with SetShaderInput. Declare it with AddSharedInput to share it."
+        end
+        return ""
+    end
+
+    /*
+    This action says whether a declared input is set on a kind of inputs:
+    shared inputs on shared inputs, and per-item and per-vertex inputs on
+    an item's inputs.
+    Attribute: Parameter declaration The shader's declaration of the input.
+    Attribute: Parameter inputs The inputs.
+    Attribute: Returns True if the input belongs on the inputs.
+    */
+    private action BelongsOn(InputDeclaration declaration, ShaderInputs inputs) returns boolean
+        integer frequency = declaration:GetFrequency()
+        if inputs:IsShared()
+            return frequency = frequencies:SHARED
+        end
+        return frequency = frequencies:OBJECT or frequency = frequencies:VERTEX
     end
 
     // What per-vertex values were given as, for messages.

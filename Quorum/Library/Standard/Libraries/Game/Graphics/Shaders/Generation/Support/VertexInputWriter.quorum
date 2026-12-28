@@ -7,6 +7,7 @@ use Libraries.Game.Graphics.Drawable
 use Libraries.Game.Graphics.DrawableShape
 use Libraries.Game.Graphics.Shaders.ShaderDefinition
 use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
 use Libraries.Game.Graphics.Shaders.ShaderInputs
 use Libraries.Game.Graphics.Shaders.ShaderValue
 use Libraries.Game.Graphics.Shaders.ShaderVertexValues
@@ -23,6 +24,7 @@ order, and their count must match the shape's vertices. A per-vertex input
 the item doesn't set has its default in every vertex.
 */
 class VertexInputWriter
+    InputFrequency frequencies
     /*
     This action writes an item's input values into each of its vertices,
     where the layout places them. Values the item doesn't set use the
@@ -130,7 +132,7 @@ class VertexInputWriter
         integer i = 0
         repeat while i < declarations:GetSize()
             InputDeclaration declaration = declarations:Get(i)
-            if declaration:IsRequired()
+            if declaration:IsRequired() and (declaration:GetFrequency() = frequencies:OBJECT or declaration:GetFrequency() = frequencies:VERTEX)
                 alert("The shader " + definition:GetName() + " needs a value for " + declaration:GetName() + ", but the item drawn with it has no shader inputs. Set " + declaration:GetName() + " on the item with SetShaderInput.")
             end
             i = i + 1

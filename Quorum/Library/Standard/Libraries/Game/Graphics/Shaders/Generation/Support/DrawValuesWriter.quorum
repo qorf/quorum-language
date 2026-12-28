@@ -1,0 +1,134 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Drawable
+use Libraries.Game.Graphics.DrawRecord2D
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderValue
+use Libraries.Game.Graphics.Shaders.SharedShaderInputs
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+
+/*
+The DrawValuesWriter class keeps the values a generated 2D shader is sent
+with each draw, its shared inputs, in the draw's record. The mappings of
+both backends use it, so they capture and compare the same way:
+    - Capture adds each draw value of the record's first item's group of
+      shared values to the record, in the layout's order, with no padding.
+      An item without a group uses its shader's default group, and a value
+      the group doesn't set uses its declaration's default.
+    - CanShare says whether a later item can join the record's draw: only
+      if it uses the same group, unchanged since the record captured it.
+A shader without shared inputs captures nothing, and every item can share
+its draws, as before shared inputs existed.
+
+Attribute: Example
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.DrawRecord2D
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+    use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+    use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+    use Libraries.Game.Graphics.Shaders.Generation.Kinds.Drawable2DKind
+    use Libraries.Game.Graphics.Shaders.Generation.Support.DrawValuesWriter
+    use Libraries.Game.Graphics.Shaders.Generation.Support.LayoutPlanner
+    use Libraries.Game.Graphics.Shaders.Generation.Support.VertexCopyPlanner
+    ShaderValueType types
+    BackendKind backends
+    ShaderDefinition wave
+    wave:SetName("Wave")
+    wave:AddSharedInput("strength", types:NUMBER)
+    wave:SetSharedInput("strength", 4.0)
+    Drawable2DKind kind
+    VertexCopyPlanner vertexCopy
+    InputLayout layout = vertexCopy:Start(backends:GLSL_410)
+    LayoutPlanner planner
+    planner:Plan(wave, layout, kind)
+    Drawable flag
+    DrawRecord2D record
+    DrawValuesWriter writer
+    writer:Capture(wave, layout, record, flag)
+    output record:GetValue(0)     // 4
+*/
+class DrawValuesWriter
+    /*
+    This action returns the group of shared values an item draws with: its
+    own, or its shader's default group if it has none.
+    Attribute: Parameter definition The shader the item is drawn with.
+    Attribute: Parameter drawable The item.
+    Attribute: Returns The item's group.
+    Attribute: Example
+        use Libraries.Game.Graphics.Drawable
+        use Libraries.Game.Graphics.Shaders.ShaderDefinition
+        use Libraries.Game.Graphics.Shaders.SharedShaderInputs
+        use Libraries.Game.Graphics.Shaders.Generation.Support.DrawValuesWriter
+        ShaderDefinition wave
+        wave:SetName("Wave")
+        Drawable flag
+        DrawValuesWriter writer
+        SharedShaderInputs group = writer:GetGroup(wave, flag)
+        output group = wave:GetDefaultSharedInputs()     // true
+    */
+    action GetGroup(ShaderDefinition definition, Drawable drawable) returns SharedShaderInputs
+        SharedShaderInputs group = drawable:GetSharedShaderInputs()
+        if group = undefined
+            return definition:GetDefaultSharedInputs()
+        end
+        ShaderDefinition owner = group:GetDefinition()
+        if owner not= undefined and owner not= definition
+            alert("These shared inputs were made for " + owner:GetName() + ", but the item is drawn with " + definition:GetName() + ". Make the group with " + definition:GetName() + "'s CreateSharedInputs action.")
+        end
+        return group
+    end
+
+    /*
+    This action adds a record's draw values to it, from its first item's
+    group of shared values, after checking the group against the shader.
+    It does nothing for a shader without shared inputs.
+    Attribute: Parameter definition The shader the record's items are drawn with.
+    Attribute: Parameter layout Where the shader reads each value.
+    Attribute: Parameter record The record that is beginning.
+    Attribute: Parameter drawable The record's first item.
+    */
+    action Capture(ShaderDefinition definition, InputLayout layout, DrawRecord2D record, Drawable drawable)
+        Array<ShaderBlockMember> members = layout:GetDrawValues():GetMembers()
+        if members:IsEmpty()
+            return now
+        end
+        SharedShaderInputs group = GetGroup(definition, drawable)
+        group:Check(definition)
+        record:SetValueSource(group, group:GetVersion())
+        integer i = 0
+        repeat while i < members:GetSize()
+            ShaderBlockMember member = members:Get(i)
+            ShaderValue value = group:Get(member:GetName())
+            if value = undefined
+                value = member:GetDeclaration():GetDefaultValue()
+            end
+            integer component = 0
+            repeat while component < member:GetWordCount()
+                record:AddValue(value:GetComponent(component))
+                component = component + 1
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+    This action says whether an item can join a record's draw: it can if
+    the shader has no shared inputs, or if the item uses the group the
+    record captured its values from, unchanged since.
+    Attribute: Parameter definition The shader the record's items are drawn with.
+    Attribute: Parameter layout Where the shader reads each value.
+    Attribute: Parameter record The open record.
+    Attribute: Parameter drawable The item that would join it.
+    Attribute: Returns True if the item can share the record's draw.
+    */
+    action CanShare(ShaderDefinition definition, InputLayout layout, DrawRecord2D record, Drawable drawable) returns boolean
+        if layout:GetDrawValues():IsEmpty()
+            return true
+        end
+        SharedShaderInputs group = GetGroup(definition, drawable)
+        Object source = group
+        return record:GetValueSource() = source and record:GetValueSourceVersion() = group:GetVersion()
+    end
+end

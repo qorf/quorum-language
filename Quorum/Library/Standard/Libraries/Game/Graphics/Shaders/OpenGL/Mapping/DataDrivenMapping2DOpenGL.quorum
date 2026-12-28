@@ -12,6 +12,10 @@ use Libraries.Game.Graphics.Shaders.ShaderDefinition
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
 use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.VertexInputWriter
+use Libraries.Game.Graphics.Shaders.Generation.Support.DrawValuesWriter
+use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
+use Libraries.Game.Graphics.Shaders.OpenGL.OpenGLShaderProgram
+use Libraries.Game.Graphics.DrawRecord2D
 
 /*
 The DataDrivenMapping2DOpenGL class connects a generated 2D shader to
@@ -19,7 +23,8 @@ Quorum's OpenGL 2D painter, drawing items in batches. It builds the batch
 mesh's vertex attributes from the InputLayout (the standard 2D attributes,
 then one attribute per moved value) and checks their offsets against the
 layout. Each item's values are written into its vertices by
-VertexInputWriter.
+VertexInputWriter. The shader's shared inputs are kept in each draw's
+record by DrawValuesWriter and set as uniforms just before the draw.
 
 Its mesh depends on the layout, which Setup gives it after it is created,
 so it initializes the mesh on first use.
@@ -31,6 +36,11 @@ class DataDrivenMapping2DOpenGL is BatchingShaderMapping2DOpenGL
     ShaderDefinition definition = undefined
     InputLayout layout = undefined
     VertexInputWriter writer
+    DrawValuesWriter drawValuesWriter
+    // How many components a uniform of each size sets.
+    public constant integer ONE_COMPONENT = 1
+    public constant integer TWO_COMPONENTS = 2
+    public constant integer THREE_COMPONENTS = 3
 
     /*
     This action gives the mapping its shader's definition and layout. Call
@@ -83,5 +93,62 @@ class DataDrivenMapping2DOpenGL is BatchingShaderMapping2DOpenGL
 
     action SetVertexData(ShaderProgram program, Drawable drawable, DrawableShape shape)
         writer:Write(definition, layout, drawable, shape)
+    end
+
+    /*
+    This action keeps the record's shared values, from its first item's
+    group, so the draw uses them as they were when the item was drawn.
+    Attribute: Parameter record The record that is beginning.
+    Attribute: Parameter drawable The record's first item.
+    */
+    action CaptureValues(DrawRecord2D record, Drawable drawable)
+        drawValuesWriter:Capture(definition, layout, record, drawable)
+    end
+
+    /*
+    This action returns true if an item uses the same group of shared
+    values as the record, unchanged since the record began.
+    Attribute: Parameter record The open record.
+    Attribute: Parameter drawable The item that would join it.
+    Attribute: Returns True if the item can share the record's draw.
+    */
+    action CanShareBatch(DrawRecord2D record, Drawable drawable) returns boolean
+        return drawValuesWriter:CanShare(definition, layout, record, drawable)
+    end
+
+    /*
+    This action sets each shared value the record kept as a uniform of the
+    program, which is in use, just before the record is drawn. A uniform the
+    shader compiler removed, because no stage uses it, is skipped.
+    Attribute: Parameter record The record about to be drawn.
+    */
+    action BeginDraw(DrawRecord2D record)
+        Array<ShaderBlockMember> members = layout:GetDrawValues():GetMembers()
+        if members:IsEmpty()
+            return now
+        end
+        OpenGLShaderProgram program = cast(OpenGLShaderProgram, record:GetProgram():GetShaderProgramStrategy())
+        integer index = 0
+        integer i = 0
+        repeat while i < members:GetSize()
+            ShaderBlockMember member = members:Get(i)
+            text uniform = layout:DRAW_VALUE_UNIFORM_PREFIX + member:GetName()
+            integer size = member:GetWordCount()
+            if program:HasShaderInput(uniform)
+                if member:IsInteger()
+                    program:SetShaderInput(uniform, cast(integer, record:GetValue(index)))
+                elseif size = ONE_COMPONENT
+                    program:SetShaderInput(uniform, record:GetValue(index))
+                elseif size = TWO_COMPONENTS
+                    program:SetShaderInput(uniform, record:GetValue(index), record:GetValue(index + 1))
+                elseif size = THREE_COMPONENTS
+                    program:SetShaderInput(uniform, record:GetValue(index), record:GetValue(index + 1), record:GetValue(index + 2))
+                else
+                    program:SetShaderInput(uniform, record:GetValue(index), record:GetValue(index + 1), record:GetValue(index + 2), record:GetValue(index + 3))
+                end
+            end
+            index = index + size
+            i = i + 1
+        end
     end
 end

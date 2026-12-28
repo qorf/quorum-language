@@ -1,0 +1,61 @@
+package Libraries.Game.Graphics.Shaders
+
+/*
+The SharedShaderInputs class holds the values of a shader's shared inputs,
+those declared with AddSharedInput, for a group of items. Every item
+given the group draws with its values, and changing a value changes every
+item in the group. An item without a group uses its shader's default
+group, which the shader's SetSharedInput action sets.
+
+A group is made for one shader with the shader's CreateSharedInputs
+action, and each Set is checked against that shader's shared inputs. A
+value for an input that isn't shared is an error: it belongs on each
+item, with SetShaderInput.
+
+Shared values are sent with each draw, so items that share a group can be
+drawn together, and each change from one group to another costs a draw.
+Share one group between items rather than making several with equal
+values: two groups are drawn apart even when their values are the same.
+A value that differs from item to item belongs on the item instead.
+
+Attribute: Example
+
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Drawable
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.SharedShaderInputs
+
+ShaderValueType types
+ShaderDefinition wave
+wave:SetName("Wave")
+wave:AddSharedInput("strength", types:NUMBER)
+wave:Fragment()
+wave:OutputColor(wave:Vector(wave:Input("strength"), wave:Number(0), wave:Number(0), wave:Number(1)))
+
+// Every item drawn with Wave and no group of its own:
+wave:SetSharedInput("strength", 0.25)
+
+// A group of items with a stronger wave:
+SharedShaderInputs strong = wave:CreateSharedInputs()
+strong:Set("strength", 1.0)
+Drawable flag
+flag:LoadFilledRectangle(100, 60)
+flag:SetShaderProgram(wave:Compile())
+flag:SetSharedShaderInputs(strong)
+*/
+class SharedShaderInputs is ShaderInputs
+    /*
+    This action says whether these inputs are shared by a group of items.
+    Attribute: Returns True: shared inputs belong to a group of items, not to one item.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.SharedShaderInputs
+
+    SharedShaderInputs group
+    output group:IsShared()     // true
+    */
+    action IsShared returns boolean
+        return true
+    end
+end
