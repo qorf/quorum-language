@@ -537,6 +537,61 @@ class ShaderDefinition is ShaderCompositeBuilder
     end
 
     /*
+    This action declares a global value: one value for the whole game,
+    read by every shader that declares it, such as a night tint over
+    everything. It is set on the game's ShaderGlobals, from the
+    ShaderManager's GetGlobals action, not on items or the shader. A global
+    has the same type in every shader that declares it. Until it is set,
+    it has its default, or zero of its type (white for a Color). Integers
+    and Booleans are stored as numbers, which hold whole numbers exactly up
+    to 16,777,216.
+    Attribute: Parameter inputName The global's name. It must start with a letter and use only letters, digits and underscores.
+    Attribute: Parameter valueType The type, from ShaderValueType.
+    Attribute: Returns The declaration, which can be changed further.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValueType
+
+    ShaderValueType types
+    ShaderDefinition dusk
+    dusk:SetName("Dusk")
+    dusk:AddGlobalInput("night", types:COLOR)
+    */
+    action AddGlobalInput(text inputName, integer valueType) returns InputDeclaration
+        InputDeclaration declaration = AddInput(inputName, valueType)
+        InputFrequency frequencies
+        declaration:SetFrequency(frequencies:GLOBAL)
+        return declaration
+    end
+
+    /*
+    This action declares a global value with a default, which it has until
+    it is set. The first shader generated with the global gives the
+    default.
+    Attribute: Parameter inputName The global's name.
+    Attribute: Parameter defaultValue The default, whose type is the global's type.
+    Attribute: Returns The declaration, which can be changed further.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.ShaderValue
+
+    ShaderValue clear
+    clear:SetNumber(0)
+    ShaderDefinition fog
+    fog:SetName("Fog")
+    fog:AddGlobalInput("density", clear)
+    */
+    action AddGlobalInput(text inputName, ShaderValue defaultValue) returns InputDeclaration
+        InputDeclaration declaration = AddGlobalInput(inputName, defaultValue:GetType())
+        ShaderValue copy
+        copy:CopyFrom(defaultValue)
+        declaration:SetDefaultValue(copy)
+        return declaration
+    end
+
+    /*
     This action sets a Number shared input's value in the shader's default
     group, which every item drawn with this shader uses unless it is given
     a group of its own (SetSharedShaderInputs).

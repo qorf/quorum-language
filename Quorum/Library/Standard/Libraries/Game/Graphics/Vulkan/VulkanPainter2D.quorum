@@ -16,6 +16,7 @@ use Libraries.Game.Graphics.Shaders.Shader
 use Libraries.Game.Graphics.Shaders.ShaderManager
 use Libraries.Containers.Number32BitArray
 use Libraries.Containers.Integer32BitArray
+use Libraries.Language.Types.Integer
 use Libraries.Containers.HashTable
 use Libraries.Game.Graphics.DrawableShape
 use Libraries.Compute.Matrix4
@@ -28,6 +29,9 @@ use Libraries.Game.Graphics.Texture
 use Libraries.Game.Graphics.Timing.GraphicsTimer
 use Libraries.Game.Graphics.Shaders.ShaderMapping
 use Libraries.Game.Graphics.Shaders.ShaderFrameValues
+use Libraries.Game.Graphics.Shaders.ShaderGlobals
+use Libraries.Game.Graphics.Shaders.ShaderBindings
+use Libraries.Game.Graphics.Vulkan.VulkanDescriptorResourcesInfo
 
 class VulkanPainter2D is Painter2D
 
@@ -95,8 +99,34 @@ class VulkanPainter2D is Painter2D
 // Resources for the Camera uniform.
     Array<VulkanBuffer> cameraBuffers
     Array<VulkanNumber32BitMappedMemory> cameraMappings
-    Array<VulkanDescriptorSet> cameraDescriptors
     Camera camera = undefined
+
+    // The descriptor sets holding the camera and the globals, and the
+    // layout they were made with. A painter normally records once a frame
+    // and uses the first set of each swapchain image. If it records again
+    // in the same frame, its first set is already bound in the frame's
+    // commands and can't be changed, so each further record that frame
+    // gets a set of its own, made when first needed and kept. A set's
+    // place is its record's number in the frame times the image count,
+    // plus the image.
+    Array<VulkanDescriptorSet> cameraDescriptors
+    VulkanDescriptorSetLayout descriptorLayout = undefined
+    integer lastRecordedFrame = -1
+    integer recordsInFrame = 0
+
+    // The game's global shader values, in a buffer for each swapchain
+    // image, at binding 2 of the camera's set. Each buffer starts small and
+    // is replaced by a larger one when the globals outgrow it; the old one
+    // is retired. A buffer is written when the globals' version differs
+    // from the one it holds. descriptorGlobals says which buffer each set
+    // points at, so a set is pointed at a new buffer before it is bound.
+    Array<VulkanBuffer> globalsBuffers
+    Array<VulkanNumber32BitMappedMemory> globalsMappings
+    Integer32BitArray globalsVersions
+    Integer32BitArray globalsBufferBytes
+    Array<VulkanBuffer> descriptorGlobals
+    integer lastSwapchainIndex = 0
+    ShaderBindings bindings
     
 // The sampler used to access 2D textures.
 VulkanSampler immutableSampler = undefined
@@ -307,6 +337,7 @@ Layer layer = layers:Next()
 // Create a structure for the uniforms. We'll need this for the projection matrix (i.e. the camera).
             // Define how our uniforms will be laid out.
             VulkanDescriptorSetLayout descriptorLayout
+            me:descriptorLayout = descriptorLayout
             Array<VulkanDescriptorSetLayoutBinding> descriptorBindings            
 
             // Describe the binding of the uniform buffers.
@@ -329,15 +360,39 @@ Layer layer = layers:Next()
             samplerBinding:SetImmutableSamplers(immutableSamplers)
             descriptorBindings:Add(samplerBinding)
 
+            // Describe the binding of the global values block, read by
+            // generated shaders in the same stages as the camera.
+            VulkanDescriptorSetLayoutBinding globalsBinding
+            globalsBinding:SetBinding(bindings:VULKAN_GLOBAL_VALUES_BINDING)
+            globalsBinding:SetDescriptorType(constants:DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+            globalsBinding:SetDescriptorCount(1)
+            globalsBinding:SetStageFlags(graphics:GetCameraStages2D())
+            descriptorBindings:Add(globalsBinding)
+
             descriptorLayout:Create(device, descriptorBindings)
+
+            // Record the device's uniform block limit. A limit too large
+            // for an integer reads as negative, so it is taken as the
+            // largest integer.
+            ShaderGlobals globals = gameState:GetShaderGlobals()
+            integer deviceLimit = graphics:GetPhysicalDeviceLimits():GetMaxUniformBufferRange()
+            if deviceLimit < 0
+                Integer largest
+                deviceLimit = largest:GetMaximumValue()
+            end
+            globals:SetDeviceLimit(deviceLimit)
+
+            integer imageCount = graphics:GetSwapchain():GetImageCount()
+            globalsVersions:SetSize(imageCount)
+            globalsVersions:Fill(-1)
+            globalsBufferBytes:SetSize(imageCount)
+            globalsBufferBytes:Fill(0)
             
 // Create the buffers for the uniforms. We'll need to know how many images the swapchain has for this.
             // This is because we'll need separate buffers for each swapchain image, so each image can be done in parallel.
             // Once the buffers are made, we can also combine them together with the layouts to create our final DescriptorSets.
-            VulkanDescriptorSetManager descriptorSetManager = graphics:GetDescriptorSetManager()
-
             integer counter = 0
-            repeat while counter < graphics:GetSwapchain():GetImageCount()
+            repeat while counter < imageCount
                 // Each buffer holds the frame values block.
                 VulkanBuffer buffer
                 buffer:CreateMappableBuffer(device, frameValues:BYTES_PER_VALUE * frameValues:BLOCK_VALUES, constants:BUFFER_USAGE_UNIFORM_BUFFER_BIT)
@@ -346,13 +401,15 @@ Layer layer = layers:Next()
                 VulkanNumber32BitMappedMemory mapping = buffer:MapToNumber32BitMemory()
                 cameraMappings:Add(mapping)
 
-                VulkanDescriptorResourcesInfo cameraResourcesInfo
-                cameraResourcesInfo:SetDescriptorType(constants:DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-                cameraResourcesInfo:AddBufferInfo(cameraBuffers:Get(counter), 0, cameraBuffers:Get(counter):GetSize())
+                globalsBuffers:Add(undefined)
+                globalsMappings:Add(undefined)
+                MakeGlobalsBuffer(counter)
 
-                VulkanDescriptorSet set = descriptorSetManager:CreateDescriptorSet(descriptorLayout, cameraResourcesInfo)
-                cameraDescriptors:Add(set)
-
+                counter = counter + 1
+            end
+            counter = 0
+            repeat while counter < imageCount
+                VulkanDescriptorSet set = MakeDescriptorSet(counter)
                 counter = counter + 1
             end
         end
@@ -367,6 +424,136 @@ Layer layer = layers:Next()
         clipHeight = -1
     end
     
+    /*
+    This action makes a swapchain image's buffer for the global shader
+    values, as large as the globals placed so far need, and retires the
+    buffer it replaces. Draws already recorded keep reading the old buffer
+    until their frame finishes, and Retire frees it only then.
+    */
+    private action MakeGlobalsBuffer(integer swapchainIndex)
+        VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
+        VulkanConstants constants
+        integer bytes = gameState:GetShaderGlobals():GetBufferBytes()
+        VulkanBuffer buffer
+        buffer:CreateMappableBuffer(graphics:GetDevice(), bytes, constants:BUFFER_USAGE_UNIFORM_BUFFER_BIT)
+        VulkanBuffer old = globalsBuffers:Get(swapchainIndex)
+        if old not= undefined
+            graphics:Retire(old)
+        end
+        globalsBuffers:Set(swapchainIndex, buffer)
+        globalsMappings:Set(swapchainIndex, buffer:MapToNumber32BitMemory())
+        globalsBufferBytes:Set(swapchainIndex, bytes)
+        globalsVersions:Set(swapchainIndex, -1)
+    end
+
+    /*
+    This action makes the next descriptor set, for the swapchain image
+    given, holding that image's camera buffer and globals buffer, and adds
+    it to cameraDescriptors.
+    */
+    private action MakeDescriptorSet(integer swapchainIndex) returns VulkanDescriptorSet
+        VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
+        VulkanConstants constants
+        VulkanBuffer cameraBuffer = cameraBuffers:Get(swapchainIndex)
+        VulkanDescriptorResourcesInfo cameraResourcesInfo
+        cameraResourcesInfo:SetDescriptorType(constants:DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+        cameraResourcesInfo:AddBufferInfo(cameraBuffer, 0, cameraBuffer:GetSize())
+
+        Array<VulkanDescriptorResourcesInfo> resourcesInfo
+        resourcesInfo:Add(cameraResourcesInfo)
+        resourcesInfo:Add(GetGlobalsResourcesInfo(swapchainIndex))
+        VulkanDescriptorSet set = graphics:GetDescriptorSetManager():CreateDescriptorSet(descriptorLayout, resourcesInfo)
+        cameraDescriptors:Add(set)
+        descriptorGlobals:Add(globalsBuffers:Get(swapchainIndex))
+        return set
+    end
+
+    // The resource information pointing binding 2 at a swapchain image's
+    // globals buffer.
+    private action GetGlobalsResourcesInfo(integer swapchainIndex) returns VulkanDescriptorResourcesInfo
+        VulkanConstants constants
+        VulkanBuffer buffer = globalsBuffers:Get(swapchainIndex)
+        VulkanDescriptorResourcesInfo info
+        info:SetDescriptorType(constants:DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+        info:SetDestinationBinding(bindings:VULKAN_GLOBAL_VALUES_BINDING)
+        info:AddBufferInfo(buffer, 0, globalsBufferBytes:Get(swapchainIndex))
+        return info
+    end
+
+    /*
+    This action returns the descriptor set for this record of the frame,
+    on a swapchain image, before it is bound. It grows the image's globals
+    buffer first if the globals have outgrown it, then points the set at
+    the image's current buffer if it points at an older one. The set
+    isn't bound anywhere in this frame yet, and the frame that last bound
+    it has finished, so changing it is allowed.
+    */
+    private action PrepareDescriptorSet(integer swapchainIndex) returns VulkanDescriptorSet
+        VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
+        integer frame = graphics:GetFrameNumber()
+        if frame not= lastRecordedFrame
+            lastRecordedFrame = frame
+            recordsInFrame = 0
+        end
+        integer imageCount = globalsBuffers:GetSize()
+        integer index = recordsInFrame * imageCount + swapchainIndex
+        recordsInFrame = recordsInFrame + 1
+        lastSwapchainIndex = swapchainIndex
+
+        if globalsBufferBytes:Get(swapchainIndex) < gameState:GetShaderGlobals():GetBufferBytes()
+            MakeGlobalsBuffer(swapchainIndex)
+        end
+
+        repeat while cameraDescriptors:GetSize() <= index
+            VulkanDescriptorSet made = MakeDescriptorSet(cameraDescriptors:GetSize() mod imageCount)
+        end
+
+        VulkanDescriptorSet set = cameraDescriptors:Get(index)
+        VulkanBuffer current = globalsBuffers:Get(swapchainIndex)
+        Object pointedAt = descriptorGlobals:Get(index)
+        if not pointedAt:Equals(current)
+            set:LinkResources(GetGlobalsResourcesInfo(swapchainIndex))
+            descriptorGlobals:Set(index, current)
+        end
+        return set
+    end
+
+    /*
+    This action returns the size of the buffer holding the game's global
+    shader values for the swapchain image this painter last recorded. The
+    buffers grow as globals are placed.
+
+    Attribute: Returns The size in bytes, 0 before the painter first draws.
+
+    Attribute: Example
+    // In a game drawn with Vulkan:
+    // VulkanPainter2D painter = cast(VulkanPainter2D, GetCurrentLayer2D():GetPainter())
+    // output painter:GetGlobalValuesBufferBytes()
+    */
+    action GetGlobalValuesBufferBytes returns integer
+        if globalsBufferBytes:GetSize() = 0
+            return 0
+        end
+        return globalsBufferBytes:Get(lastSwapchainIndex)
+    end
+
+    /*
+    This action writes the game's global shader values into a swapchain
+    image's buffer, if they have changed since it was last written. The
+    image's earlier frame has finished, so its buffer is free to write.
+    */
+    private action WriteGlobals(integer swapchainIndex)
+        ShaderGlobals globals = gameState:GetShaderGlobals()
+        if globalsVersions:Get(swapchainIndex) = globals:GetVersion()
+            return now
+        end
+        Number32BitArray data = globals:GetData()
+        if data:GetSize() > 0
+            globalsMappings:Get(swapchainIndex):Set(data)
+        end
+        globalsVersions:Set(swapchainIndex, globals:GetVersion())
+    end
+
     action End
 VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
         // Abort if rendering is paused due to window minimization.
@@ -413,7 +600,7 @@ VulkanGraphics graphics = cast(VulkanGraphics, gameState:GetGameGraphics())
         
         camera:Update()
 VulkanNumber32BitMappedMemory currentCameraMapping = cameraMappings:Get(currentSwapchainIndex)
-        VulkanDescriptorSet currentCameraDescriptor = cameraDescriptors:Get(currentSwapchainIndex)
+        VulkanDescriptorSet currentCameraDescriptor = PrepareDescriptorSet(currentSwapchainIndex)
         
         // Ensure that, if no viewport dimensions were set, we get reasonable defaults from the swapchain.
         if viewportWidth = 0
@@ -424,6 +611,7 @@ VulkanNumber32BitMappedMemory currentCameraMapping = cameraMappings:Get(currentS
         end
         frameValues:Fill(camera, viewportWidth, viewportHeight)
         currentCameraMapping:Set(frameValues:GetBlock())
+        WriteGlobals(currentSwapchainIndex)
         
         VulkanTextureManager textureManager = graphics:GetTextureManager()
 

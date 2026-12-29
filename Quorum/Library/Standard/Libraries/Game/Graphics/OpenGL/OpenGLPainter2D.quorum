@@ -23,6 +23,7 @@ use Libraries.Game.Graphics.DrawRecord2D
 use Libraries.Game.Graphics.DrawRecordList2D
 use Libraries.Game.Graphics.Shaders.ShaderFrameValues
 use Libraries.Game.Graphics.Shaders.ShaderBindings
+use Libraries.Game.Graphics.Shaders.ShaderGlobals
 use Libraries.Game.Graphics.Shaders.OpenGL.OpenGLShaderProgram
 
 /*
@@ -155,8 +156,20 @@ class OpenGLPainter2D is Painter2D
 
     // The uniform buffer holding the frame values, and the numbers sent to it.
     constant integer NO_BUFFER = -1
+    // The bytes in each number a uniform buffer holds.
+    constant integer BYTES_PER_NUMBER = 4
     integer frameBufferID = NO_BUFFER
     Number32BitBuffer frameData
+
+    // The uniform buffer holding the game's global shader values, the
+    // numbers sent to it, its size in bytes, and the globals' version when
+    // they were sent. It starts small and grows as globals are placed.
+    // Each program's global values block is connected to it when the
+    // program begins.
+    integer globalsBufferID = NO_BUFFER
+    Number32BitBuffer globalsData
+    integer globalsBufferBytes = 0
+    integer globalsVersion = -1
 
     // The camera viewing the scene
     Camera camera = undefined
@@ -466,6 +479,7 @@ class OpenGLPainter2D is Painter2D
         end
         frameValues:Fill(camera, screenWidth, screenHeight)
         UploadFrameValues()
+        UploadGlobals()
 
         if isClipping
             UpdateClipping()
@@ -632,6 +646,7 @@ class OpenGLPainter2D is Painter2D
 
             currentProgram = candidate
             currentProgram:Begin()
+            EnsureGlobalsFit()
             SetFrameUniforms(currentProgram)
             currentMapping = undefined
         end
@@ -724,9 +739,70 @@ class OpenGLPainter2D is Painter2D
     end
 
     /*
+    This action sends the game's global shader values to their uniform
+    buffer when they have changed, and binds the buffer to the globals'
+    binding point. The buffer is made the first time, after the device's
+    uniform block limit is checked, and made larger whenever the globals
+    outgrow it. OpenGL keeps the old contents for draws already made.
+    */
+    private action UploadGlobals
+        OpenGLManager graphics = GetGraphics()
+        ShaderGlobals globals = manager:GetShaderGlobals()
+        if globalsBufferID = NO_BUFFER
+            globals:SetDeviceLimit(graphics:GetGraphicsInteger(constants:GL_MAX_UNIFORM_BLOCK_SIZE))
+            globalsBufferID = graphics:CreateBuffer()
+        end
+        integer neededBytes = globals:GetBufferBytes()
+        if globalsBufferBytes < neededBytes
+            globalsBufferBytes = neededBytes
+            globalsData:SetSize(globalsBufferBytes / BYTES_PER_NUMBER)
+            globalsVersion = -1
+        end
+        graphics:BindBuffer(constants:GL_UNIFORM_BUFFER, globalsBufferID)
+        if globalsVersion not= globals:GetVersion()
+            Number32BitArray data = globals:GetData()
+            if data:GetSize() > 0
+                globalsData:Set(0, data, 0, data:GetSize())
+            end
+            graphics:SetBuffer(constants:GL_UNIFORM_BUFFER, globalsData, constants:GL_DYNAMIC_DRAW)
+            globalsVersion = globals:GetVersion()
+        end
+        graphics:BindBufferBase(constants:GL_UNIFORM_BUFFER, bindings:GLOBAL_VALUES_BINDING, globalsBufferID)
+    end
+
+    /*
+    This action makes sure the globals' buffer holds every global placed so
+    far, before a program draws. A shader generated while the layer is
+    being queued can place globals after the layer began, and OpenGL draws
+    during queueing, so this runs each time a program begins. When the
+    buffer is large enough, it sends nothing, so values set during the
+    layer wait for the next one.
+    */
+    private action EnsureGlobalsFit
+        if globalsBufferBytes < manager:GetShaderGlobals():GetBufferBytes()
+            UploadGlobals()
+        end
+    end
+
+    /*
+    This action returns the size of the buffer holding the game's global
+    shader values, which grows as globals are placed.
+
+    Attribute: Returns The size in bytes, 0 before the painter first draws.
+
+    Attribute: Example
+    // In a game drawn with OpenGL:
+    // OpenGLPainter2D painter = cast(OpenGLPainter2D, GetCurrentLayer2D():GetPainter())
+    // output painter:GetGlobalValuesBufferBytes()
+    */
+    action GetGlobalValuesBufferBytes returns integer
+        return globalsBufferBytes
+    end
+
+    /*
     This action gives a program the engine's values: it connects the
-    program's frame values block, if it has one, to the block's binding
-    point, and sets the frame values it declares as separate uniforms, and
+    program's frame values block and global values block, if it has them,
+    to their binding points, and sets the frame values it declares as separate uniforms, and
     the item texture's unit. OpenGL keeps a program's uniforms and block
     bindings, so this is done once each time a program begins.
     */
@@ -736,6 +812,10 @@ class OpenGLPainter2D is Painter2D
         integer blockIndex = graphics:GetUniformBlockIndex(glProgram:GetID(), frameValues:BLOCK_TYPE)
         if blockIndex not= constants:GL_INVALID_INDEX
             graphics:SetUniformBlockBinding(glProgram:GetID(), blockIndex, bindings:FRAME_VALUES_BINDING)
+        end
+        integer globalsIndex = graphics:GetUniformBlockIndex(glProgram:GetID(), bindings:GLOBAL_VALUES_BLOCK_TYPE)
+        if globalsIndex not= constants:GL_INVALID_INDEX
+            graphics:SetUniformBlockBinding(glProgram:GetID(), globalsIndex, bindings:GLOBAL_VALUES_BINDING)
         end
         if glProgram:HasShaderInput(frameValues:MATRIX_UNIFORM)
             glProgram:SetShaderInputMatrix(frameValues:MATRIX_UNIFORM, frameValues:GetMatrix())
@@ -824,6 +904,11 @@ class OpenGLPainter2D is Painter2D
         if frameBufferID not= NO_BUFFER
             GetGraphics():DeleteBuffer(frameBufferID)
             frameBufferID = NO_BUFFER
+        end
+        if globalsBufferID not= NO_BUFFER
+            GetGraphics():DeleteBuffer(globalsBufferID)
+            globalsBufferID = NO_BUFFER
+            globalsBufferBytes = 0
         end
     end
 

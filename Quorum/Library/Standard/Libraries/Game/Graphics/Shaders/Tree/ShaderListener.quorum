@@ -19,6 +19,7 @@ use Libraries.Game.Graphics.Shaders.Tree.Declarations.BufferNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.GeometryLayoutNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.RunValuesNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.DrawValuesNode
+use Libraries.Game.Graphics.Shaders.Tree.Declarations.GlobalValuesNode
 use Libraries.Game.Graphics.Shaders.Tree.Declarations.WorkGroupSizeNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.VariableNode
 use Libraries.Game.Graphics.Shaders.Tree.Statements.AssignNode
@@ -606,6 +607,37 @@ class ShaderListener is ConceptListener, ShaderVisitor
     Attribute: Parameter node The node.
     */
     action ExitDrawValues(DrawValuesNode node)
+        Exit(node)
+    end
+
+    /*
+    This action calls EnterGlobalValues or ExitGlobalValues, as the walk enters or leaves the node.
+    Don't override it.
+    Attribute: Parameter node The node.
+    */
+    action VisitGlobalValues(GlobalValuesNode node)
+        if IsEntering()
+            EnterGlobalValues(node)
+        else
+            ExitGlobalValues(node)
+        end
+    end
+
+    /*
+    This action is called when the walk enters a GlobalValuesNode, before its
+    children. By default it calls Enter.
+    Attribute: Parameter node The node.
+    */
+    action EnterGlobalValues(GlobalValuesNode node)
+        Enter(node)
+    end
+
+    /*
+    This action is called when the walk leaves a GlobalValuesNode, after its
+    children. By default it calls Exit.
+    Attribute: Parameter node The node.
+    */
+    action ExitGlobalValues(GlobalValuesNode node)
         Exit(node)
     end
 

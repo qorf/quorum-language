@@ -15,6 +15,7 @@ use Libraries.Game.Graphics.Shaders.Generation.InputLayout
 use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.RunValueSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
+use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockLayout
 use Libraries.Game.Graphics.Shaders.Tree.ShaderListener
 use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
 use Libraries.Game.Graphics.Shaders.Tree.ShaderOperation
@@ -588,6 +589,38 @@ class GLSLWriter is ShaderListener
         end
     end
 
+    /*
+    This action declares the game's global values: a std140 uniform block
+    with the globals up to the shader's last one, each at the place the
+    game's globals gave it. On Vulkan it names its descriptor set and
+    binding; on OpenGL, the painter connects it to its binding point by its
+    type name. Integers and Booleans are stored as numbers.
+    Attribute: Parameter node The declaration.
+    */
+    action ExitGlobalValues(GlobalValuesNode node)
+        ShaderBlockLayout block = layout:GetGlobalValues()
+        Array<ShaderBlockMember> members = block:GetMembers()
+        text body = ""
+        integer i = 0
+        repeat while i < members:GetSize()
+            ShaderBlockMember member = members:Get(i)
+            integer storedType = member:GetValueType()
+            if member:IsInteger()
+                storedType = valueTypes:NUMBER
+            end
+            if i > 0
+                body = body + lf
+            end
+            body = body + GetTypeName(valueTypes:ToShaderType(storedType)) + " " + layout:INPUT_ACCESSOR_PREFIX + member:GetName() + ";"
+            i = i + 1
+        end
+        text qualifiers = "std140"
+        if IsVulkan()
+            qualifiers = qualifiers + ", set = " + block:GetVulkanSet() + ", binding = " + block:GetVulkanBinding()
+        end
+        Push("layout(" + qualifiers + ") uniform " + block:GetTypeName() + lf + Braced(body) + " " + block:GetName() + ";", STATEMENT)
+    end
+
     action ExitStageOutput(StageOutputNode node)
         stageOutputs:Add(node:GetOutputName(), node)
         if node:GetBindingName() = ""
@@ -810,6 +843,11 @@ class GLSLWriter is ShaderListener
             WriteDrawValueRead(drawValue)
             return now
         end
+        ShaderBlockMember globalValue = GetGlobalValue(node:GetParameterName())
+        if globalValue not= undefined
+            WriteGlobalValueRead(globalValue)
+            return now
+        end
         InputSlot slot = GetSlot(node:GetParameterName())
         text stored = ""
         if node:HasCorner()
@@ -861,6 +899,30 @@ class GLSLWriter is ShaderListener
         end
         if member:GetValueType() = valueTypes:BOOLEAN
             Push(stored + " != 0", EQUALITY)
+        else
+            Push(stored, PRIMARY)
+        end
+    end
+
+    // The global with a name, or undefined if the input isn't one. The
+    // block also holds globals of other shaders, placed before this
+    // shader's last one, so a name this shader stores in its vertices is
+    // read from there.
+    private action GetGlobalValue(text name) returns ShaderBlockMember
+        if layout = undefined or layout:GetSlot(name) not= undefined
+            return undefined
+        end
+        return layout:GetGlobalValues():GetMember(name)
+    end
+
+    // A global is read from the global values block. Integers and
+    // Booleans are stored there as numbers.
+    private action WriteGlobalValueRead(ShaderBlockMember member)
+        text stored = layout:GetGlobalValues():GetName() + "." + layout:INPUT_ACCESSOR_PREFIX + member:GetName()
+        if member:GetValueType() = valueTypes:BOOLEAN
+            Push(stored + " != 0.0", EQUALITY)
+        elseif member:GetValueType() = valueTypes:INTEGER
+            Push("int(" + stored + ")", PRIMARY)
         else
             Push(stored, PRIMARY)
         end

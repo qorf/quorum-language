@@ -12,6 +12,7 @@ use Libraries.Interface.Accessibility
 use Libraries.Interface.Options.InterfaceOptions
 use Libraries.Game.Graphics.SharedTextureManager
 use Libraries.Game.Graphics.Shaders.ShaderManager
+use Libraries.Game.Graphics.Shaders.ShaderGlobals
 use Libraries.Game.Graphics.Vulkan.VulkanGraphics
 use Libraries.Compute.Hardware.HardwareComputeDevice
 use Libraries.Compute.Hardware.Vulkan.VulkanComputeDevice
@@ -29,6 +30,7 @@ shared class GameStateManager
     // the program's one compute device, made the first time it is asked for
     HardwareComputeDevice computeDevice = undefined
     boolean lookedForComputeDevice = false
+    ShaderGlobals shaderGlobals = undefined
     
     /*
     This action is used by the engine to store a reference to the currently
@@ -255,6 +257,27 @@ shared class GameStateManager
         else
             return undefined
         end
+    end
+
+    /*
+    This action returns the game's global shader values, which every
+    shader that declares them reads. There is one for the program, made the
+    first time it is asked for, so shaders can be generated before a game
+    starts. Most programs reach it through the ShaderManager's GetGlobals.
+    Attribute: Returns The global shader values.
+    Attribute: Example
+        use Libraries.Game.GameStateManager
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        GameStateManager gameState
+        ShaderGlobals globals = gameState:GetShaderGlobals()
+        globals:Set("fade", 0.5)
+    */
+    action GetShaderGlobals returns ShaderGlobals
+        if shaderGlobals = undefined
+            ShaderGlobals made
+            shaderGlobals = made
+        end
+        return shaderGlobals
     end
 
     /*

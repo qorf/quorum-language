@@ -10,6 +10,7 @@ use Libraries.Game.Graphics.Shaders.ShaderFrameValues
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
 use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
+use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockLayout
 use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
 use Libraries.Game.Graphics.Shaders.Tree.ShaderType
 use Libraries.Game.Graphics.Shaders.Tree.ShaderTypes
@@ -128,7 +129,7 @@ class Drawable2DKind is ShaderKindTemplate
 
     /*
     This action checks that every value input changes per item or per
-    vertex or is shared, the frequencies 2D shaders draw so far, and that a geometry
+    vertex, or is shared or global, the frequencies 2D shaders draw, and that a geometry
     stage has said what it emits, and that it can't emit more vertices in
     one run than it said, when that can be counted (ShaderEmitCounter).
     Attribute: Parameter definition The shader.
@@ -265,9 +266,9 @@ class Drawable2DKind is ShaderKindTemplate
 
     /*
     This action stops with a message if the definition has a value input
-    that 2D shaders can't draw yet: global values are planned, but only
-    values per item, per vertex and shared are drawn so far. A per-vertex
-    Boolean is refused, since it can't be blended.
+    that 2D shaders can't draw: they draw values per item, per vertex,
+    shared and global. A per-vertex Boolean is refused, since it can't be
+    blended.
     Attribute: Parameter definition The shader.
     */
     private action CheckFrequencies(ShaderDefinition definition)
@@ -277,8 +278,8 @@ class Drawable2DKind is ShaderKindTemplate
             InputDeclaration declared = inputs:Get(i)
             integer frequency = declared:GetFrequency()
             if declared:GetKind() = inputKinds:VALUE
-                if frequency not= frequencies:OBJECT and frequency not= frequencies:VERTEX and frequency not= frequencies:SHARED
-                    alert("I can't generate the shader " + definition:GetName() + ": its input " + declared:GetName() + " has the " + frequencies:GetName(frequency) + " frequency, but 2D shaders can only draw values that change per item or per vertex, or are shared, so far.")
+                if frequency not= frequencies:OBJECT and frequency not= frequencies:VERTEX and frequency not= frequencies:SHARED and frequency not= frequencies:GLOBAL
+                    alert("I can't generate the shader " + definition:GetName() + ": its input " + declared:GetName() + " has the " + frequencies:GetName(frequency) + " frequency, but 2D shaders can only draw values that change per item or per vertex, or are shared or global.")
                 elseif frequency = frequencies:VERTEX and declared:GetValueType() = valueTypes:BOOLEAN
                     alert("I can't generate the shader " + definition:GetName() + ": its input " + declared:GetName() + " is a per-vertex Boolean, which can't be blended between vertices. Declare it as a Number to blend it, or as an Integer.")
                 end
@@ -353,6 +354,13 @@ class Drawable2DKind is ShaderKindTemplate
             end
             fragment:GetInterface():Add(factory:DrawValues())
         end
+        if not layout:GetGlobalValues():IsEmpty()
+            vertex:GetInterface():Add(factory:GlobalValues())
+            if geometry
+                geometryStage:GetInterface():Add(factory:GlobalValues())
+            end
+            fragment:GetInterface():Add(factory:GlobalValues())
+        end
         return program
     end
 
@@ -409,7 +417,7 @@ class Drawable2DKind is ShaderKindTemplate
 
         ShaderNode functions = stage:GetFunctions()
         if accessors
-            AddAccessors(layout, functions)
+            AddAccessors(definition, layout, functions)
         end
         AddCalledFunctions(definition, definition:GetVertexBlock(), functions)
 
@@ -519,7 +527,7 @@ class Drawable2DKind is ShaderKindTemplate
 
         ShaderNode functions = stage:GetFunctions()
         if accessors
-            AddAccessors(layout, functions)
+            AddAccessors(definition, layout, functions)
         end
         AddCalledFunctions(definition, statements, functions)
         AddCopies(statements, stage:GetEntry():GetShaderChild(0))
@@ -542,7 +550,7 @@ class Drawable2DKind is ShaderKindTemplate
 
         ShaderNode functions = stage:GetFunctions()
         if accessors
-            AddAccessors(layout, functions)
+            AddAccessors(definition, layout, functions)
             FunctionNode texture = factory:Function(layout:PROVIDED_ACCESSOR_PREFIX + "texture", types:Vector(4))
             factory:AddParameter(texture, "coordinates", types:Vector(2))
             texture:GetBlock():Add(factory:Return(factory:Sample(factory:ResourceRead(resources:ITEM_TEXTURE), factory:VariableRead("coordinates", types:Vector(2)))))
@@ -561,19 +569,11 @@ class Drawable2DKind is ShaderKindTemplate
     end
 
     // Adds input_name() for each input, and provided_name() for each provided value, in the layout.
-    private action AddAccessors(InputLayout layout, ShaderNode functions)
-        Array<ShaderBlockMember> members = layout:GetDrawValues():GetMembers()
-        integer i = 0
-        repeat while i < members:GetSize()
-            ShaderBlockMember member = members:Get(i)
-            ShaderType memberType = valueTypes:ToShaderType(member:GetValueType())
-            FunctionNode memberAccessor = factory:Function(layout:INPUT_ACCESSOR_PREFIX + member:GetName(), memberType)
-            memberAccessor:GetBlock():Add(factory:Return(factory:ParameterRead(member:GetName(), memberType)))
-            functions:Add(memberAccessor)
-            i = i + 1
-        end
+    private action AddAccessors(ShaderDefinition definition, InputLayout layout, ShaderNode functions)
+        AddBlockAccessors(definition, layout:GetDrawValues(), layout, functions)
+        AddBlockAccessors(definition, layout:GetGlobalValues(), layout, functions)
         Array<InputSlot> slots = layout:GetSlots()
-        i = 0
+        integer i = 0
         repeat while i < slots:GetSize()
             InputSlot slot = slots:Get(i)
             ShaderType type = valueTypes:ToShaderType(slot:GetDeclaration():GetValueType())
@@ -586,6 +586,25 @@ class Drawable2DKind is ShaderKindTemplate
             end
             accessor:GetBlock():Add(factory:Return(value))
             functions:Add(accessor)
+            i = i + 1
+        end
+    end
+
+    // Adds an accessor for each value of a block the shader declares, with
+    // the block's frequency. The global block also holds other shaders'
+    // globals, which get none.
+    private action AddBlockAccessors(ShaderDefinition definition, ShaderBlockLayout block, InputLayout layout, ShaderNode functions)
+        Array<ShaderBlockMember> members = block:GetMembers()
+        integer i = 0
+        repeat while i < members:GetSize()
+            ShaderBlockMember member = members:Get(i)
+            InputDeclaration declared = definition:GetInput(member:GetName())
+            if declared not= undefined and declared:GetFrequency() = member:GetDeclaration():GetFrequency()
+                ShaderType memberType = valueTypes:ToShaderType(member:GetValueType())
+                FunctionNode accessor = factory:Function(layout:INPUT_ACCESSOR_PREFIX + member:GetName(), memberType)
+                accessor:GetBlock():Add(factory:Return(factory:ParameterRead(member:GetName(), memberType)))
+                functions:Add(accessor)
+            end
             i = i + 1
         end
     end

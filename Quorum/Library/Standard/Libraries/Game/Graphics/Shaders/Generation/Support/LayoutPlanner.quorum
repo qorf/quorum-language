@@ -9,15 +9,21 @@ use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
 use Libraries.Game.Graphics.Shaders.Definitions.InputKind
 use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
 use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.ShaderGlobals
+use Libraries.Game.GameStateManager
+use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
 
 /*
 The LayoutPlanner class decides how each value input of a ShaderDefinition
 reaches the shader, and records it in an InputLayout. It asks the kind of
 shader which route each input takes (ShaderKindTemplate's GetRoute), then:
 
-    - adds draw values to the layout's draw values block, and global
-      values to its global values block, each at the offset the block's
-      rules give;
+    - adds draw values to the layout's draw values block, at the offsets
+      the block's rules give;
+    - gives each global value its place in the game's block of globals
+      (ShaderGlobals), then copies that block into the layout's global
+      values block, up to the shader's last global, so every shader reads
+      each global at the same place;
     - hands inputs on any other route back to the kind to place (its
       PlaceInput), such as the 2D kind's copy into the vertices;
     - stops with a message for an input the kind can't deliver, or draw
@@ -51,6 +57,36 @@ class LayoutPlanner
     InputKind kinds
     InputFrequency frequencies
     ShaderKind shaderKinds
+    ShaderGlobals globals = undefined
+    integer lastGlobalOffset = -1
+
+    /*
+    This action sets the globals the planner places global values in. By
+    default, it uses the game's (GameStateManager's GetShaderGlobals).
+    Attribute: Parameter shaderGlobals The globals.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        use Libraries.Game.Graphics.Shaders.Generation.Support.LayoutPlanner
+        ShaderGlobals separate
+        LayoutPlanner planner
+        planner:SetGlobals(separate)
+    */
+    action SetGlobals(ShaderGlobals shaderGlobals)
+        globals = shaderGlobals
+    end
+
+    /*
+    This action returns the globals the planner places global values in:
+    the ones given to SetGlobals, or the game's.
+    Attribute: Returns The globals.
+    */
+    action GetGlobals returns ShaderGlobals
+        if globals = undefined
+            GameStateManager gameState
+            globals = gameState:GetShaderGlobals()
+        end
+        return globals
+    end
 
     /*
     This action places each value input of a definition in a layout, on the
@@ -80,6 +116,7 @@ class LayoutPlanner
         output layout:GetSlot("fade"):GetVertexOffset()     // 7
     */
     action Plan(ShaderDefinition definition, InputLayout layout, ShaderKindTemplate kind)
+        lastGlobalOffset = -1
         Array<InputDeclaration> declarations = definition:GetInputs()
         integer i = 0
         repeat while i < declarations:GetSize()
@@ -90,6 +127,7 @@ class LayoutPlanner
             i = i + 1
         end
         CheckDrawValues(definition, layout)
+        CopyGlobals(layout)
     end
 
     private action PlaceValue(ShaderDefinition definition, InputLayout layout, ShaderKindTemplate kind, InputDeclaration declaration)
@@ -97,11 +135,29 @@ class LayoutPlanner
         if route = routes:DRAW_VALUES
             layout:GetDrawValues():Add(declaration)
         elseif route = routes:GLOBAL_BLOCK
-            layout:GetGlobalValues():Add(declaration)
+            integer offset = GetGlobals():Declare(definition, declaration):GetWordOffset()
+            if offset > lastGlobalOffset
+                lastGlobalOffset = offset
+            end
         elseif route = routes:NONE
             alert("The input " + declaration:GetName() + " of the shader " + definition:GetName() + " has the " + frequencies:GetName(declaration:GetFrequency()) + " frequency, which a " + shaderKinds:GetName(kind:GetKind()) + " shader can't deliver.")
         else
             kind:PlaceInput(layout, declaration, route)
+        end
+    end
+
+    // Copies the game's globals into the layout, in order, up to the
+    // shader's last one. The layout's block gives each the same offset, as
+    // it follows the same rules from the same start.
+    private action CopyGlobals(InputLayout layout)
+        if lastGlobalOffset < 0
+            return now
+        end
+        Array<ShaderBlockMember> members = GetGlobals():GetBlock():GetMembers()
+        integer i = 0
+        repeat while i < members:GetSize() and members:Get(i):GetWordOffset() <= lastGlobalOffset
+            layout:GetGlobalValues():Add(members:Get(i):GetDeclaration())
+            i = i + 1
         end
     end
 

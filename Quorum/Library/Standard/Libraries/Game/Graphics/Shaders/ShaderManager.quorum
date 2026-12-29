@@ -3,6 +3,8 @@ package Libraries.Game.Graphics.Shaders
 use Libraries.Containers.HashTable
 use Libraries.Containers.Array
 use Libraries.Game.Graphics.Mesh
+use Libraries.Game.GameStateManager
+use Libraries.Game.Graphics.Shaders.ShaderGlobals
 use Libraries.Containers.Iterator
 use Libraries.Game.GameStateManager
 use Libraries.Game.Graphics.Shaders.OpenGL.Vertex.DefaultVertexShader2DOpenGL
@@ -487,6 +489,33 @@ CopyFromSamplerFragmentShaderVulkan shader
 
     action RemoveReloadableMesh(Mesh mesh)
         reloadableMeshes:Remove(mesh)
+    end
+
+    /*
+    This action returns the game's global shader values: one value for
+    each name, read by every shader that declares it with AddGlobalInput.
+    Attribute: Returns The global shader values.
+    Attribute: Example
+        use Libraries.Game.Game
+        use Libraries.Game.Graphics.Color
+        use Libraries.Game.Graphics.Shaders.ShaderManager
+
+        class Main is Game
+            action Main
+                StartGame()
+            end
+
+            action CreateGame
+                Color night
+                night:SetColor(0.4, 0.4, 0.8, 1)
+                ShaderManager shaders = GetShaderManager()
+                shaders:GetGlobals():Set("night", night)
+            end
+        end
+    */
+    action GetGlobals returns ShaderGlobals
+        GameStateManager gameState
+        return gameState:GetShaderGlobals()
     end
 
     action ReloadMeshes

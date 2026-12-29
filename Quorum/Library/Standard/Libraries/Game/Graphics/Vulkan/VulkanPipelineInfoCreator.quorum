@@ -720,7 +720,7 @@ class VulkanPipelineInfoCreator
     - A texture index value, stored as a 32-bit unsigned integer.
 
     It also adds a transparency-enabled color blend attachment and dynamic scissor and viewport states.
-    Finally, it adds descriptor layouts for the default 2D camera, sampler, and global textures.
+    Finally, it adds descriptor layouts for the default 2D camera, sampler, global shader values and global textures.
 
     If using these values, this action should be called before adding additional vertex inputs or descriptors.
     If using this inside a VulkanShaderMapping, that mapping should also call "UseDefaultResources2D(true)".
@@ -764,6 +764,12 @@ class VulkanPipelineInfoCreator
         VulkanSampler immutableSampler = textureManager:GetDefaultSampler()
         immutableSamplers:Add(immutableSampler)
         samplerBinding:SetImmutableSamplers(immutableSamplers)
+
+        // Add the game's global shader values, a uniform buffer read by
+        // generated shaders in the same stages as the camera. It takes the
+        // next binding, 2 (ShaderBindings' VULKAN_GLOBAL_VALUES_BINDING),
+        // as the painter's set does.
+        AddDescriptorSetLayoutBinding(graphics:GetCameraStages2D(), constants:DESCRIPTOR_TYPE_UNIFORM_BUFFER)
 
         // We also need the descriptor set layout for the global textures. The texture manager holds onto that layout, so go fetch it.
         // Now, add the pre-existing layout to the set of layouts used by the pipeline we're making.

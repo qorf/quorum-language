@@ -1,0 +1,488 @@
+package Libraries.Game.Graphics.Shaders
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Number32BitArray
+use Libraries.Compute.Vector2
+use Libraries.Compute.Vector3
+use Libraries.Compute.Vector4
+use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockLayout
+use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
+
+/*
+The ShaderGlobals class holds the game's global shader values: one value
+for each name, read by every shader that declares it with AddGlobalInput,
+such as a night tint over the whole game. The game has one, from the
+ShaderManager's GetGlobals action.
+
+Every generated 2D shader reads its globals from one block of values the
+painters send once, when they change. Each global gets its place in the
+block the first time a shader that declares it is generated, after the
+globals before it, and keeps it. So a global can be declared at any time,
+even while the game runs, and shaders generated earlier keep reading the
+globals they know. A global has one type in every shader that declares
+it. The block holds at most MAXIMUM_BYTES, the size every graphics device
+is guaranteed to allow: 1024 Vector4 or Color values.
+
+The painters' buffers start small and grow as globals are placed: each is
+GetBufferBytes long, MINIMUM_BUFFER_BYTES at first, doubling each time
+the block outgrows it, up to MAXIMUM_BYTES.
+
+Integers and Booleans are stored as numbers, which hold whole numbers
+exactly up to 16,777,216.
+
+Attribute: Example
+    use Libraries.Game.Game
+    use Libraries.Game.Graphics.Color
+    use Libraries.Game.Graphics.Shaders.ShaderGlobals
+    use Libraries.Game.Graphics.Shaders.ShaderManager
+
+    class Main is Game
+        action Main
+            StartGame()
+        end
+
+        action CreateGame
+            Color night
+            night:SetColor(0.4, 0.4, 0.8, 1)
+            ShaderManager shaders = GetShaderManager()
+            ShaderGlobals globals = shaders:GetGlobals()
+            globals:Set("night", night)
+        end
+    end
+*/
+class ShaderGlobals
+    // The most bytes the block can hold: the uniform block size OpenGL,
+    // OpenGL ES and Vulkan guarantee every device allows.
+    public constant integer MAXIMUM_BYTES = 16384
+
+    // The size of a painter's first buffer for the block, and how much
+    // larger each new buffer is when the block outgrows the last one.
+    public constant integer MINIMUM_BUFFER_BYTES = 256
+    public constant integer BUFFER_GROWTH_FACTOR = 2
+
+    // GetDeviceLimit's answer before a painter has asked the device.
+    public constant integer UNKNOWN_LIMIT = -1
+
+    HashTable<text, ShaderValue> values
+    HashTable<text, InputDeclaration> declarations
+    HashTable<text, text> declaringShaders
+    ShaderBlockLayout block
+    Number32BitArray data
+    integer version = 0
+    integer dataVersion = -1
+    integer deviceLimit = UNKNOWN_LIMIT
+    ShaderValueType types
+
+    /*
+    This action sets a Number global.
+    Attribute: Parameter name The global's name.
+    Attribute: Parameter value The value.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        globals:Set("fade", 0.5)
+    */
+    action Set(text name, number value)
+        ShaderValue item
+        item:SetNumber(value)
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets an Integer global. An integer can also set a Number global.
+    Attribute: Parameter name The global's name.
+    Attribute: Parameter value The value.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        globals:Set("level", 3)
+    */
+    action Set(text name, integer value)
+        ShaderValue item
+        item:SetInteger(value)
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets a Boolean global.
+    Attribute: Parameter name The global's name.
+    Attribute: Parameter value The value.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        globals:Set("raining", true)
+    */
+    action Set(text name, boolean value)
+        ShaderValue item
+        item:SetBoolean(value)
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets a Vector2 global.
+    Attribute: Parameter name The global's name.
+    Attribute: Parameter value The value.
+    Attribute: Example
+        use Libraries.Compute.Vector2
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        Vector2 wind
+        wind:Set(2, 0)
+        ShaderGlobals globals
+        globals:Set("wind", wind)
+    */
+    action Set(text name, Vector2 value)
+        ShaderValue item
+        item:SetVector2(value:GetX(), value:GetY())
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets a Vector3 global.
+    Attribute: Parameter name The global's name.
+    Attribute: Parameter value The value.
+    Attribute: Example
+        use Libraries.Compute.Vector3
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        Vector3 sun
+        sun:Set(0, 1, 0)
+        ShaderGlobals globals
+        globals:Set("sun", sun)
+    */
+    action Set(text name, Vector3 value)
+        ShaderValue item
+        item:SetVector3(value:GetX(), value:GetY(), value:GetZ())
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets a Vector4 global.
+    Attribute: Parameter name The global's name.
+    Attribute: Parameter value The value.
+    Attribute: Example
+        use Libraries.Compute.Vector4
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        Vector4 area
+        area:Set(0, 0, 800, 600)
+        ShaderGlobals globals
+        globals:Set("area", area)
+    */
+    action Set(text name, Vector4 value)
+        ShaderValue item
+        item:SetVector4(value:GetX(), value:GetY(), value:GetZ(), value:GetW())
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets a Color global.
+    Attribute: Parameter name The global's name.
+    Attribute: Parameter value The value.
+    Attribute: Example
+        use Libraries.Game.Graphics.Color
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        Color night
+        night:SetColor(0.4, 0.4, 0.8, 1)
+        ShaderGlobals globals
+        globals:Set("night", night)
+    */
+    action Set(text name, Color value)
+        ShaderValue item
+        item:SetColor(value)
+        SetValue(name, item)
+    end
+
+    /*
+    This action sets a global to a ShaderValue. The value is copied. If a
+    shader that declares the global has been generated, the value must have
+    its type. A global can also be set before any shader declares it; its
+    type is checked when one does.
+    Attribute: Parameter name The global's name.
+    Attribute: Parameter value The value.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        use Libraries.Game.Graphics.Shaders.ShaderValue
+        ShaderValue fade
+        fade:SetNumber(0.5)
+        ShaderGlobals globals
+        globals:SetValue("fade", fade)
+    */
+    action SetValue(text name, ShaderValue value)
+        ShaderValue copy
+        copy:CopyFrom(value)
+        if declarations:HasKey(name)
+            InputDeclaration declaration = declarations:GetValue(name)
+            if not Accepts(declaration:GetValueType(), copy:GetType())
+                alert("The global " + Quote(name) + " is " + Article(types:GetName(declaration:GetValueType())) + " in the shader " + Quote(declaringShaders:GetValue(name)) + ", but it was given " + Article(types:GetName(copy:GetType())) + ".")
+            end
+        end
+        values:Set(name, copy)
+        version = version + 1
+    end
+
+    /*
+    This action returns the value a global was set to.
+    Attribute: Parameter name The global's name.
+    Attribute: Returns The value, or undefined if it hasn't been set.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        globals:Set("fade", 0.5)
+        output globals:Get("fade"):GetX()     // 0.5
+    */
+    action Get(text name) returns ShaderValue
+        if values:HasKey(name)
+            return values:GetValue(name)
+        end
+        return undefined
+    end
+
+    /*
+    This action says whether a global has been set.
+    Attribute: Parameter name The global's name.
+    Attribute: Returns True if it has been set.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        output globals:Has("fade")     // false
+    */
+    action Has(text name) returns boolean
+        return values:HasKey(name)
+    end
+
+    /*
+    This action says whether a shader that declares a global has been
+    generated, so the global has its place in the block.
+    Attribute: Parameter name The global's name.
+    Attribute: Returns True if the global has its place.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        output globals:IsDeclared("night")     // false until a shader declaring it is generated
+    */
+    action IsDeclared(text name) returns boolean
+        return declarations:HasKey(name)
+    end
+
+    /*
+    This action returns a number that changes each time a global is set or
+    gets its place, so the painters know when to send the block again.
+    Attribute: Returns The version.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        integer before = globals:GetVersion()
+        globals:Set("fade", 0.5)
+        output globals:GetVersion() > before     // true
+    */
+    action GetVersion returns integer
+        return version
+    end
+
+    /*
+    This action gives a shader's global its place in the block, the first
+    time a shader declaring it is generated. A global already placed keeps
+    its place, and must have the same type. Generating a shader does this
+    for each of its globals.
+    Attribute: Parameter definition The shader being generated.
+    Attribute: Parameter declaration Its declaration of the global.
+    Attribute: Returns The global's place in the block.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderDefinition
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        use Libraries.Game.Graphics.Shaders.ShaderValueType
+        use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+
+        ShaderValueType types
+        ShaderDefinition fog
+        fog:SetName("Fog")
+        InputDeclaration density = fog:AddGlobalInput("density", types:NUMBER)
+        ShaderGlobals globals
+        output globals:Declare(fog, density):GetWordOffset()     // 0: the first global
+    */
+    action Declare(ShaderDefinition definition, InputDeclaration declaration) returns ShaderBlockMember
+        text name = declaration:GetName()
+        if declarations:HasKey(name)
+            InputDeclaration known = declarations:GetValue(name)
+            if known:GetValueType() not= declaration:GetValueType()
+                alert("The global " + Quote(name) + " is " + Article(types:GetName(known:GetValueType())) + " in the shader " + Quote(declaringShaders:GetValue(name)) + " but " + Article(types:GetName(declaration:GetValueType())) + " in " + Quote(definition:GetName()) + ". A global has one type in every shader that declares it.")
+            end
+            return block:GetMember(name)
+        end
+        ShaderValue set = Get(name)
+        if set not= undefined and not Accepts(declaration:GetValueType(), set:GetType())
+            alert("The global " + Quote(name) + " was set to " + Article(types:GetName(set:GetType())) + ", but the shader " + Quote(definition:GetName()) + " declares it as " + Article(types:GetName(declaration:GetValueType())) + ".")
+        end
+        ShaderBlockMember member = block:Add(declaration)
+        if block:GetByteCount() > MAXIMUM_BYTES
+            alert("The global " + Quote(name) + " of the shader " + Quote(definition:GetName()) + " doesn't fit: the game's globals can take at most " + MAXIMUM_BYTES + " bytes.")
+        end
+        declarations:Add(name, declaration)
+        declaringShaders:Add(name, definition:GetName())
+        version = version + 1
+        return member
+    end
+
+    /*
+    This action returns the block of globals: each placed global, in the
+    order of its place.
+    Attribute: Returns The block.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        output globals:GetBlock():IsEmpty()     // true until a shader declaring a global is generated
+    */
+    action GetBlock returns ShaderBlockLayout
+        return block
+    end
+
+    /*
+    This action returns how many bytes the placed globals take, rounded up
+    to a whole Vector4, as std140 rounds a block. A painter's buffer must
+    be at least this large for every shader to read its globals.
+    Attribute: Returns The size in bytes, 0 if no global has its place.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        output globals:GetBlockSize()     // 0 until a shader declaring a global is generated
+    */
+    action GetBlockSize returns integer
+        integer vectorBytes = block:VECTOR_ALIGNMENT_WORDS * block:WORD_BYTES
+        integer bytes = block:GetByteCount()
+        return ((bytes + vectorBytes - 1) / vectorBytes) * vectorBytes
+    end
+
+    /*
+    This action returns how large a painter's buffer should be for a block
+    of a given size: MINIMUM_BUFFER_BYTES, doubled until it holds the
+    block, and never more than MAXIMUM_BYTES.
+    Attribute: Parameter blockBytes The block's size in bytes.
+    Attribute: Returns The buffer's size in bytes.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        output globals:GetBufferBytes(300)     // 512
+    */
+    action GetBufferBytes(integer blockBytes) returns integer
+        integer bytes = MINIMUM_BUFFER_BYTES
+        repeat while bytes < blockBytes and bytes < MAXIMUM_BYTES
+            bytes = bytes * BUFFER_GROWTH_FACTOR
+        end
+        if bytes > MAXIMUM_BYTES
+            return MAXIMUM_BYTES
+        end
+        return bytes
+    end
+
+    /*
+    This action returns how large a painter's buffer should be for the
+    globals placed so far. A painter whose buffer is smaller makes a new
+    one of this size before it draws.
+    Attribute: Returns The buffer's size in bytes.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        output globals:GetBufferBytes()     // 256 at first
+    */
+    action GetBufferBytes returns integer
+        return GetBufferBytes(GetBlockSize())
+    end
+
+    /*
+    This action returns the block's contents, for a painter to send: each
+    placed global's value, or its default if it hasn't been set, at its
+    place, as numbers. The array is GetBlockSize bytes long, so it fits in
+    any buffer GetBufferBytes long; a painter sends it to the start of its
+    buffer.
+    Attribute: Returns The contents, one number per word.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        output globals:GetData():GetSize()     // 0 until a shader declaring a global is generated
+    */
+    action GetData returns Number32BitArray
+        if dataVersion = version
+            return data
+        end
+        integer words = GetBlockSize() / block:WORD_BYTES
+        if data:GetSize() not= words
+            data:SetSize(words)
+        end
+        // Fill refuses an empty array, which is what the data is before
+        // any global has its place.
+        if words > 0
+            data:Fill(0)
+        end
+        Array<ShaderBlockMember> members = block:GetMembers()
+        integer i = 0
+        repeat while i < members:GetSize()
+            ShaderBlockMember member = members:Get(i)
+            ShaderValue value = Get(member:GetName())
+            if value = undefined
+                value = member:GetDeclaration():GetDefaultValue()
+            end
+            integer component = 0
+            repeat while component < member:GetWordCount()
+                data:Set(member:GetWordOffset() + component, value:GetComponent(component))
+                component = component + 1
+            end
+            i = i + 1
+        end
+        dataVersion = version
+        return data
+    end
+
+    /*
+    This action records the largest uniform block the graphics device
+    allows, as a painter reads it when it first draws. A device that allows
+    less than MAXIMUM_BYTES doesn't meet the OpenGL or Vulkan standard, and
+    is reported, since the game's globals might not fit.
+    Attribute: Parameter bytes The device's limit in bytes.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        globals:SetDeviceLimit(65536)
+        output globals:GetDeviceLimit()     // 65536
+    */
+    action SetDeviceLimit(integer bytes)
+        deviceLimit = bytes
+        if bytes < MAXIMUM_BYTES
+            alert("The graphics device allows uniform blocks of only " + bytes + " bytes, less than the " + MAXIMUM_BYTES + " bytes every device is meant to allow, so the game's global shader values might not fit.")
+        end
+    end
+
+    /*
+    This action returns the largest uniform block the graphics device
+    allows, as a painter recorded it.
+    Attribute: Returns The limit in bytes, or UNKNOWN_LIMIT before a painter has drawn.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.ShaderGlobals
+        ShaderGlobals globals
+        output globals:GetDeviceLimit()     // -1, UNKNOWN_LIMIT, until a painter draws
+    */
+    action GetDeviceLimit returns integer
+        return deviceLimit
+    end
+
+    // Whether a value of one type can set a global of another: the same
+    // type, or an integer for a number.
+    private action Accepts(integer declared, integer given) returns boolean
+        return declared = given or (declared = types:NUMBER and given = types:INTEGER)
+    end
+
+    private action Quote(text value) returns text
+        text quote = ""
+        quote = quote:GetDoubleQuote()
+        return quote + value + quote
+    end
+
+    private action Article(text typeName) returns text
+        text first = typeName:GetSubtext(0, 1)
+        first = first:ToLowerCase()
+        if first = "a" or first = "e" or first = "i" or first = "o" or first = "u"
+            return "an " + typeName
+        end
+        return "a " + typeName
+    end
+end

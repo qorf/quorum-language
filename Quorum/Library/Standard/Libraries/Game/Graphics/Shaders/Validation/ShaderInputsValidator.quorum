@@ -26,9 +26,10 @@ The rules:
     A per-vertex input takes per-vertex values, and any other input a
     single value. Per-vertex values must fit the input's type; whether
     their count matches the item's vertices is checked when it is drawn.
-    A shared input is set on shared inputs (SharedShaderInputs), and every
-    other input on an item's inputs. Each kind of inputs is asked only for
-    the required inputs that belong on it.
+    A shared input is set on shared inputs (SharedShaderInputs), a global
+    on the game's ShaderGlobals, and every other input on an item's inputs.
+    Each kind of inputs is asked only for the required inputs that belong
+    on it, so a global is never asked of an item or a group.
 */
 class ShaderInputsValidator
     ShaderValueType types
@@ -179,14 +180,17 @@ class ShaderInputsValidator
 
     /*
     This action checks that a value is set on the right kind of inputs:
-    a shared input's on shared inputs, and every other input's on an
-    item's inputs.
+    a shared input's on shared inputs, a per-item or per-vertex input's on
+    an item's inputs, and a global's on neither.
     Attribute: Parameter shader The shader.
     Attribute: Parameter inputs The inputs the value is set on.
     Attribute: Parameter declaration The shader's declaration of the input.
     Attribute: Returns The problem, or "" if there is none.
     */
     private action CheckPlacement(ShaderDefinition shader, ShaderInputs inputs, InputDeclaration declaration) returns text
+        if declaration:GetFrequency() = frequencies:GLOBAL
+            return "The input " + Quote(declaration:GetName()) + " of the shader " + Quote(shader:GetName()) + " is global, one value for the game: set it on the ShaderManager's GetGlobals, not on an item or a group."
+        end
         boolean sharedInput = declaration:GetFrequency() = frequencies:SHARED
         if sharedInput and not inputs:IsShared()
             return "The input " + Quote(declaration:GetName()) + " of the shader " + Quote(shader:GetName()) + " is shared by every item using it: set it with SetSharedInput on the shader, or on a SharedShaderInputs, not on the item."
