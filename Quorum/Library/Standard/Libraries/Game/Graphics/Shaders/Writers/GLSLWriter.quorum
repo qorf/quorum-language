@@ -18,6 +18,7 @@ use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
 use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockLayout
 use Libraries.Game.Graphics.Shaders.Tree.ShaderListener
 use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
+use Libraries.Game.Graphics.Shaders.Generation.Support.TextureInputSlot
 use Libraries.Game.Graphics.Shaders.Tree.ShaderOperation
 use Libraries.Game.Graphics.Shaders.Tree.ShaderOperations
 use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
@@ -416,8 +417,16 @@ class GLSLWriter is ShaderListener
 
     // Declarations
 
+    // A texture input is a sampler uniform where textures are bound one by
+    // one. With a texture table, it is only an index, declared with the
+    // passed values or the draw values.
     action ExitParameter(ParameterNode node)
-        Push("", STATEMENT)
+        TextureInputSlot texture = GetTextureInput(node:GetParameterName())
+        if texture = undefined or HasTextureTable()
+            Push("", STATEMENT)
+            return now
+        end
+        Push("uniform sampler2D " + texture:GetUniformName() + ";", STATEMENT)
     end
 
     action ExitStageInput(StageInputNode node)
@@ -838,6 +847,11 @@ class GLSLWriter is ShaderListener
             WriteRunValueRead(node:GetParameterName())
             return now
         end
+        TextureInputSlot texture = GetTextureInput(node:GetParameterName())
+        if texture not= undefined
+            WriteTextureInputRead(texture)
+            return now
+        end
         ShaderBlockMember drawValue = GetDrawValue(node:GetParameterName())
         if drawValue not= undefined
             WriteDrawValueRead(drawValue)
@@ -865,6 +879,33 @@ class GLSLWriter is ShaderListener
         else
             Push(stored, PRIMARY)
         end
+    end
+
+    // The texture input with a name, or undefined if the input isn't one.
+    private action GetTextureInput(text name) returns TextureInputSlot
+        if layout = undefined
+            return undefined
+        end
+        return layout:GetTexture(name)
+    end
+
+    // A texture input is read through its sampler uniform, or from the
+    // texture table at its index: a value passed from the item's vertices
+    // for a texture per item, or a draw value for a shared one. Only the
+    // first can differ within a draw, so only it needs nonuniformEXT.
+    private action WriteTextureInputRead(TextureInputSlot texture)
+        if not HasTextureTable()
+            Push(texture:GetUniformName(), PRIMARY)
+        elseif texture:IsShared()
+            Push(GetTableRead(layout:DRAW_VALUES_BLOCK + "." + layout:INPUT_ACCESSOR_PREFIX + texture:GetName()), PRIMARY)
+        else
+            Push("nonuniformEXT(" + GetTableRead(GetStoredName(GetSlot(texture:GetName()))) + ")", PRIMARY)
+        end
+    end
+
+    // Reads a texture from the texture table, with the sampler every texture shares.
+    private action GetTableRead(text index) returns text
+        return "sampler2D(globalTextures[" + index + "], immutableSampler)"
     end
 
     // A compute shader's input is a member of the run's values. Integers
@@ -1004,7 +1045,7 @@ class GLSLWriter is ShaderListener
             Push(GetCameraName(), PRIMARY)
         elseif node:GetResource() = resources:ITEM_TEXTURE
             if HasTextureTable()
-                Push("nonuniformEXT(sampler2D(globalTextures[" + GetPassOrInput(stages:TEXTURE_INDEX_NAME) + "], immutableSampler))", PRIMARY)
+                Push("nonuniformEXT(" + GetTableRead(GetPassOrInput(stages:TEXTURE_INDEX_NAME)) + ")", PRIMARY)
             else
                 Push(bindings:ITEM_TEXTURE_UNIFORM, PRIMARY)
             end

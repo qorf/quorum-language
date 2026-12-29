@@ -14,6 +14,9 @@ use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.VertexInputWriter
 use Libraries.Game.Graphics.Shaders.Generation.Support.DrawValuesWriter
 use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
+use Libraries.Game.Graphics.Shaders.Generation.Support.TextureInputBinder
+use Libraries.Game.Graphics.Shaders.Generation.Support.TextureInputSlot
+use Libraries.Game.Graphics.Shaders.ShaderBindings
 use Libraries.Game.Graphics.Shaders.OpenGL.OpenGLShaderProgram
 use Libraries.Game.Graphics.DrawRecord2D
 
@@ -24,7 +27,9 @@ mesh's vertex attributes from the InputLayout (the standard 2D attributes,
 then one attribute per moved value) and checks their offsets against the
 layout. Each item's values are written into its vertices by
 VertexInputWriter. The shader's shared inputs are kept in each draw's
-record by DrawValuesWriter and set as uniforms just before the draw.
+record by DrawValuesWriter and set as uniforms just before the draw. Its
+texture inputs are kept there by TextureInputBinder, and bound to their
+texture units then.
 
 Its mesh depends on the layout, which Setup gives it after it is created,
 so it initializes the mesh on first use.
@@ -37,6 +42,8 @@ class DataDrivenMapping2DOpenGL is BatchingShaderMapping2DOpenGL
     InputLayout layout = undefined
     VertexInputWriter writer
     DrawValuesWriter drawValuesWriter
+    TextureInputBinder textureBinder
+    ShaderBindings bindings
     // How many components a uniform of each size sets.
     public constant integer ONE_COMPONENT = 1
     public constant integer TWO_COMPONENTS = 2
@@ -97,32 +104,62 @@ class DataDrivenMapping2DOpenGL is BatchingShaderMapping2DOpenGL
 
     /*
     This action keeps the record's shared values, from its first item's
-    group, so the draw uses them as they were when the item was drawn.
+    group, and its texture inputs' textures, so the draw uses them as they
+    were when the item was drawn.
     Attribute: Parameter record The record that is beginning.
     Attribute: Parameter drawable The record's first item.
     */
     action CaptureValues(DrawRecord2D record, Drawable drawable)
         drawValuesWriter:Capture(definition, layout, record, drawable)
+        textureBinder:Capture(definition, layout, record, drawable)
     end
 
     /*
     This action returns true if an item uses the same group of shared
-    values as the record, unchanged since the record began.
+    values as the record, unchanged since the record began, and has the
+    same textures for its texture inputs.
     Attribute: Parameter record The open record.
     Attribute: Parameter drawable The item that would join it.
     Attribute: Returns True if the item can share the record's draw.
     */
     action CanShareBatch(DrawRecord2D record, Drawable drawable) returns boolean
-        return drawValuesWriter:CanShare(definition, layout, record, drawable)
+        return drawValuesWriter:CanShare(definition, layout, record, drawable) and textureBinder:CanShare(definition, layout, record, drawable)
     end
 
     /*
     This action sets each shared value the record kept as a uniform of the
-    program, which is in use, just before the record is drawn. A uniform the
-    shader compiler removed, because no stage uses it, is skipped.
+    program, which is in use, and binds its texture inputs, just before the
+    record is drawn. A uniform the shader compiler removed, because no stage
+    uses it, is skipped.
     Attribute: Parameter record The record about to be drawn.
     */
     action BeginDraw(DrawRecord2D record)
+        SetDrawValues(record)
+        BindTextures(record)
+    end
+
+    // Binds each texture to its unit, and tells its sampler which unit that
+    // is. The item's texture goes last: that leaves its unit the active one,
+    // which the painter binds the next item's texture to.
+    private action BindTextures(DrawRecord2D record)
+        Array<TextureInputSlot> textures = layout:GetTextures()
+        if textures:IsEmpty()
+            return now
+        end
+        OpenGLShaderProgram program = cast(OpenGLShaderProgram, record:GetProgram():GetShaderProgramStrategy())
+        integer i = 0
+        repeat while i < textures:GetSize()
+            TextureInputSlot slot = textures:Get(i)
+            if program:HasShaderInput(slot:GetUniformName())
+                record:GetInputTexture(i):Bind(slot:GetTextureUnit())
+                program:SetShaderInput(slot:GetUniformName(), slot:GetTextureUnit())
+            end
+            i = i + 1
+        end
+        record:GetTexture():Bind(bindings:ITEM_TEXTURE_UNIT)
+    end
+
+    private action SetDrawValues(DrawRecord2D record)
         Array<ShaderBlockMember> members = layout:GetDrawValues():GetMembers()
         if members:IsEmpty()
             return now

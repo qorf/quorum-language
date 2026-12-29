@@ -1,0 +1,148 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Drawable
+use Libraries.Game.Graphics.DrawRecord2D
+use Libraries.Game.Graphics.Texture
+use Libraries.Game.Graphics.Shaders.ShaderDefinition
+use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+
+/*
+The TextureInputBinder class works out which textures an item's texture
+inputs draw with, for the mappings that connect generated 2D shaders to
+the painters.
+
+OpenGL binds textures for each draw. So a record keeps its first item's
+textures (Capture), and an item joins the record only if its own textures
+are the same ones (CanShare).
+
+Vulkan reads every texture from one table, so items with different
+textures share a draw. But the table is in groups, and a draw reads one
+group: an item is drawn only once its textures are in the table, and they
+must be in the same group as the item's own texture (AreReady). A group
+holds as many textures as the graphics card lets a shader read, from about
+a hundred on some to a million or more on others, so most games have one.
+
+Attribute: Example
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.DrawRecord2D
+    use Libraries.Game.Graphics.Texture
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Generation.BackendKind
+    use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+    use Libraries.Game.Graphics.Shaders.Generation.Kinds.Drawable2DKind
+    use Libraries.Game.Graphics.Shaders.Generation.Support.LayoutPlanner
+    use Libraries.Game.Graphics.Shaders.Generation.Support.TextureInputBinder
+    use Libraries.Game.Graphics.Shaders.Generation.Support.VertexCopyPlanner
+
+    BackendKind backends
+    ShaderDefinition masked
+    masked:SetName("Masked")
+    masked:AddTextureInput("mask")
+    Drawable2DKind kind
+    VertexCopyPlanner vertexCopy
+    InputLayout layout = vertexCopy:Start(backends:GLSL_410)
+    LayoutPlanner planner
+    planner:Plan(masked, layout, kind)
+    Texture mask
+    Drawable sprite
+    sprite:SetShaderTexture("mask", mask)
+    DrawRecord2D record
+    TextureInputBinder binder
+    binder:Capture(masked, layout, record, sprite)
+    output binder:CanShare(masked, layout, record, sprite)     // true
+*/
+class TextureInputBinder
+    DrawValuesWriter drawValues
+    TextureInputReader reader
+
+    /*
+    This action returns the texture an item draws a texture input with:
+    its own, or its group's for a shared one, or a white texture if none
+    is set.
+    Attribute: Parameter definition The shader the item is drawn with.
+    Attribute: Parameter slot The texture input.
+    Attribute: Parameter drawable The item.
+    Attribute: Returns The texture.
+    */
+    action GetTexture(ShaderDefinition definition, TextureInputSlot slot, Drawable drawable) returns Texture
+        if slot:IsShared()
+            return reader:GetTexture(slot:GetDeclaration(), drawValues:GetGroup(definition, drawable))
+        end
+        return reader:GetTexture(slot:GetDeclaration(), drawable:GetShaderInputsIfSet())
+    end
+
+    /*
+    This action adds the texture of each texture input to a record, from
+    its first item, in the layout's order.
+    Attribute: Parameter definition The shader the record's items are drawn with.
+    Attribute: Parameter layout The shader's layout.
+    Attribute: Parameter record The record that is beginning.
+    Attribute: Parameter drawable The record's first item.
+    */
+    action Capture(ShaderDefinition definition, InputLayout layout, DrawRecord2D record, Drawable drawable)
+        Array<TextureInputSlot> slots = layout:GetTextures()
+        integer i = 0
+        repeat while i < slots:GetSize()
+            record:AddInputTexture(GetTexture(definition, slots:Get(i), drawable))
+            i = i + 1
+        end
+    end
+
+    /*
+    This action says whether an item's own textures are the ones a record
+    captured, so it can join the record's draw. Shared textures aren't
+    compared here: they change only with the item's group, which
+    DrawValuesWriter compares.
+    Attribute: Parameter definition The shader the record's items are drawn with.
+    Attribute: Parameter layout The shader's layout.
+    Attribute: Parameter record The open record.
+    Attribute: Parameter drawable The item that would join it.
+    Attribute: Returns True if the textures are the same.
+    */
+    action CanShare(ShaderDefinition definition, InputLayout layout, DrawRecord2D record, Drawable drawable) returns boolean
+        Array<TextureInputSlot> slots = layout:GetTextures()
+        integer i = 0
+        repeat while i < slots:GetSize()
+            TextureInputSlot slot = slots:Get(i)
+            if not slot:IsShared() and GetTexture(definition, slot, drawable) not= record:GetInputTexture(i)
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+    This action says whether every texture an item's texture inputs draw
+    with is in Vulkan's texture table yet: a new texture is put there when
+    the next frame begins. It stops with a message if one is in another
+    group than the item's own texture, since a draw can read only one.
+    Attribute: Parameter definition The shader the item is drawn with.
+    Attribute: Parameter layout The shader's layout.
+    Attribute: Parameter drawable The item.
+    Attribute: Returns True if the item can be drawn.
+    */
+    action AreReady(ShaderDefinition definition, InputLayout layout, Drawable drawable) returns boolean
+        Array<TextureInputSlot> slots = layout:GetTextures()
+        if slots:IsEmpty()
+            return true
+        end
+        Texture itemTexture = drawable:GetTexture()
+        if itemTexture = undefined or itemTexture:GetVulkanTextureIndex() < 0
+            return false
+        end
+        integer i = 0
+        repeat while i < slots:GetSize()
+            Texture texture = GetTexture(definition, slots:Get(i), drawable)
+            if texture:GetVulkanTextureIndex() < 0
+                return false
+            end
+            if texture:GetVulkanTextureGroupIndex() not= itemTexture:GetVulkanTextureGroupIndex()
+                alert("The texture given to " + slots:Get(i):GetName() + " of the shader " + definition:GetName() + " can't be drawn with the item's own texture: this graphics card reads textures in groups, and the two are in different groups. Load fewer textures, or load these two one after the other.")
+            end
+            i = i + 1
+        end
+        return true
+    end
+end

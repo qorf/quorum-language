@@ -1,0 +1,124 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+
+/*
+The TextureInputSlot class records how a texture input reaches a 2D shader
+on OpenGL: the texture unit its texture is bound to for each draw, and the
+sampler uniform that reads it. On Vulkan, a shader finds the texture by its
+place in the table of every loaded texture instead, and that place travels
+as a number: in the item's vertices for a texture per item, or with the
+draw's values for a shared one.
+
+LayoutPlanner makes one for each texture input a shader declares, on every
+backend.
+
+Attribute: Example
+    use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+    use Libraries.Game.Graphics.Shaders.Generation.Support.TextureInputSlot
+
+    InputDeclaration mask
+    mask:SetName("mask")
+    TextureInputSlot slot
+    slot:SetDeclaration(mask)
+    slot:SetTextureUnit(1)
+    output slot:Describe()
+*/
+class TextureInputSlot
+    InputDeclaration declaration = undefined
+    integer textureUnit = 0
+    text uniformName = ""
+
+    /*
+    This action returns the input this slot delivers.
+    Attribute: Returns The declaration.
+    */
+    action GetDeclaration returns InputDeclaration
+        return declaration
+    end
+
+    /*
+    This action sets the input this slot delivers.
+    Attribute: Parameter value The declaration.
+    */
+    action SetDeclaration(InputDeclaration value)
+        declaration = value
+    end
+
+    /*
+    This action returns the input's name.
+    Attribute: Returns The name.
+    */
+    action GetName returns text
+        return declaration:GetName()
+    end
+
+    /*
+    This action returns the OpenGL texture unit the texture is bound to.
+    Attribute: Returns The texture unit.
+    */
+    action GetTextureUnit returns integer
+        return textureUnit
+    end
+
+    /*
+    This action sets the OpenGL texture unit the texture is bound to.
+    Attribute: Parameter value The texture unit.
+    */
+    action SetTextureUnit(integer value)
+        textureUnit = value
+    end
+
+    /*
+    This action returns the name of the OpenGL sampler uniform that reads
+    the texture.
+    Attribute: Returns The uniform's name.
+    */
+    action GetUniformName returns text
+        return uniformName
+    end
+
+    /*
+    This action sets the name of the OpenGL sampler uniform that reads the
+    texture.
+    Attribute: Parameter value The uniform's name.
+    */
+    action SetUniformName(text value)
+        uniformName = value
+    end
+
+    /*
+    This action says whether a group of items shares the texture, rather
+    than each item having its own.
+    Attribute: Returns True for a shared texture.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+        use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+        use Libraries.Game.Graphics.Shaders.Generation.Support.TextureInputSlot
+
+        InputFrequency frequencies
+        InputDeclaration noise
+        noise:SetName("noise")
+        noise:SetFrequency(frequencies:SHARED)
+        TextureInputSlot slot
+        slot:SetDeclaration(noise)
+        output slot:IsShared()     // true
+    */
+    action IsShared returns boolean
+        InputFrequency frequencies
+        return declaration:GetFrequency() = frequencies:SHARED
+    end
+
+    /*
+    This action describes the slot in words, for generation reports.
+    Attribute: Returns A line such as "mask: texture, one per item, unit 1 on OpenGL".
+    */
+    action Describe returns text
+        text owner = "one per item"
+        if IsShared()
+            owner = "shared"
+        end
+        return GetName() + ": texture, " + owner + ", unit " + textureUnit + " on OpenGL"
+    end
+end

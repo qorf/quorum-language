@@ -18,7 +18,8 @@ before it. A per-vertex value takes the same room as a value per item; the
 item writes each vertex's own value into it, and the fragment stage sees
 it blended between the vertices, except for an Integer. Storage: numbers, integers and booleans take one 32-bit number;
 vectors take one number per component; a Color is packed into one 32-bit
-word as four bytes, like the vertex color. On Vulkan, each value also gets
+word as four bytes, like the vertex color. On Vulkan, a texture input takes
+one unsigned integer, its texture's place in the texture table. There, each value also gets
 the next vertex input location and the next location for its pass to the
 later stages.
 
@@ -148,7 +149,11 @@ class VertexCopyPlanner
         InputSlot slot
         slot:SetDeclaration(declaration)
         integer type = declaration:GetValueType()
-        if type = types:COLOR
+        if declaration:IsTexture()
+            slot:SetWordCount(1)
+            slot:SetStorageType("uint")
+            slot:SetVulkanFormat(vulkan:FORMAT_R32_UINT)
+        elseif type = types:COLOR
             slot:SetWordCount(1)
             slot:SetStorageType("vec4")
             slot:SetPackedColor(true)

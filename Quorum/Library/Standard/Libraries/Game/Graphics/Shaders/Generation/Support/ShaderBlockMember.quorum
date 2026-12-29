@@ -95,7 +95,8 @@ class ShaderBlockMember
 
     /*
     This action says whether the value is stored as an integer: true for
-    Integer and Boolean inputs, which the shader reads as an int.
+    Integer and Boolean inputs, which the shader reads as an int, and for a
+    texture's place in the texture table.
     Attribute: Returns True if the value is stored as an integer.
     */
     action IsInteger returns boolean
@@ -127,7 +128,11 @@ class ShaderBlockMember
     */
     action Describe returns text
         ShaderValueType types
-        text result = GetName() + " (" + types:GetName(GetValueType()) + "): words " + wordOffset + " to " + (wordOffset + wordCount - 1)
+        text typeName = types:GetName(GetValueType())
+        if declaration:IsTexture()
+            typeName = "texture index"
+        end
+        text result = GetName() + " (" + typeName + "): words " + wordOffset + " to " + (wordOffset + wordCount - 1)
         if integerValue
             result = result + ", as an integer"
         end

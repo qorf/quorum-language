@@ -14,6 +14,7 @@ use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.VertexInputWriter
 use Libraries.Game.Graphics.Shaders.Generation.Support.DrawValuesWriter
 use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
+use Libraries.Game.Graphics.Shaders.Generation.Support.TextureInputBinder
 use Libraries.Game.Graphics.Shaders.Generation.Kinds.Drawable2DKind
 use Libraries.Game.Graphics.DrawRecord2D
 use Libraries.Game.Graphics.Vulkan.VulkanConstants
@@ -31,13 +32,16 @@ pipeline creator returns are the ones the layout planned, so the shader
 and the vertex data can't disagree. Each item's values are written into its
 vertices by VertexInputWriter. The shader's shared inputs are kept in each
 draw's record by DrawValuesWriter and recorded as push constants just
-before the draw, in a push-constant range every stage can read.
+before the draw, in a push-constant range every stage can read. A texture
+input is its texture's place in the texture table, sent like any other
+value: in the vertices, or with the shared inputs if it is shared.
 */
 class DataDrivenMapping2DVulkan is VulkanShaderMapping
     ShaderDefinition definition = undefined
     InputLayout layout = undefined
     VertexInputWriter writer
     DrawValuesWriter drawValuesWriter
+    TextureInputBinder textureBinder
     VulkanConstants constants
     // The draw values' push constants, made when first needed, and the stages that read them.
     VulkanPushConstantBuffer drawValueData = undefined
@@ -90,6 +94,16 @@ class DataDrivenMapping2DVulkan is VulkanShaderMapping
 
     action SetVertexData(ShaderProgram program, Drawable drawable, DrawableShape shape)
         writer:Write(definition, layout, drawable, shape)
+    end
+
+    /*
+    This action says whether every texture the item's shader reads is in
+    the texture table yet.
+    Attribute: Parameter drawable The item.
+    Attribute: Returns True if the item can be drawn in this frame.
+    */
+    action IsReadyToDraw(Drawable drawable) returns boolean
+        return textureBinder:AreReady(definition, layout, drawable)
     end
 
     /*

@@ -3,6 +3,7 @@ package Libraries.Game.Graphics.Shaders
 use Libraries.Containers.Array
 use Libraries.Containers.HashTable
 use Libraries.Game.Graphics.Color
+use Libraries.Game.Graphics.Texture
 use Libraries.Compute.Vector2
 use Libraries.Compute.Vector3
 use Libraries.Compute.Vector4
@@ -785,14 +786,90 @@ class ShaderDefinition is ShaderCompositeBuilder
     end
 
     /*
-    This action declares a texture input. Texture inputs are recorded and
-    their names are checked, but for now items draw with their own texture.
+    This action declares a texture input: a texture each item sets with
+    SetShaderTexture, besides its own. The fragment stage reads it with
+    Sample. An item that doesn't set it reads white. A 2D shader can have
+    15 texture inputs, the shared ones included.
+    On OpenGL, items with different textures are drawn apart. On Vulkan,
+    they can still be drawn together.
+    Attribute: Parameter inputName The input's name. It must start with a letter and use only letters, digits and underscores.
+    Attribute: Returns The declaration, which can be changed further.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Texture
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+
+    // Draws items through a mask: a black pixel of the mask is clear.
+    ShaderDefinition masked
+    masked:SetName("Masked")
+    masked:AddTextureInput("mask")
+    masked:Fragment()
+    masked:OutputColor(masked:Multiply(masked:ItemColor(), masked:Sample(masked:Input("mask"), masked:TextureCoordinates())))
+
+    Texture circle
+    circle:LoadFromFile("circle.png")
+    Drawable sprite
+    sprite:Load("photo.png")
+    sprite:SetShaderProgram(masked:Compile())
+    sprite:SetShaderTexture("mask", circle)
     */
     action AddTextureInput(text inputName) returns InputDeclaration
         InputDeclaration declaration = AddInput(inputName, 0)
         InputKind kinds
         declaration:SetKind(kinds:TEXTURE)
         return declaration
+    end
+
+    /*
+    This action declares a shared texture: one texture for a group of items,
+    rather than one per item. Items without a group of their own share the
+    shader's default group, set with SetSharedTexture; a group made with
+    CreateSharedInputs can give some items another texture. The fragment
+    stage reads it with Sample. A group that doesn't set it reads white.
+    Attribute: Parameter inputName The input's name. It must start with a letter and use only letters, digits and underscores.
+    Attribute: Returns The declaration, which can be changed further.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Texture
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+
+    ShaderDefinition paper
+    paper:SetName("Paper")
+    paper:AddSharedTextureInput("grain")
+    paper:Fragment()
+    paper:OutputColor(paper:Multiply(paper:ItemColor(), paper:Sample(paper:Input("grain"), paper:TextureCoordinates())))
+    Texture grain
+    grain:LoadFromFile("grain.png")
+    paper:SetSharedTexture("grain", grain)
+    */
+    action AddSharedTextureInput(text inputName) returns InputDeclaration
+        InputDeclaration declaration = AddTextureInput(inputName)
+        InputFrequency frequencies
+        declaration:SetFrequency(frequencies:SHARED)
+        return declaration
+    end
+
+    /*
+    This action sets a shared texture in the shader's default group, which
+    every item drawn with this shader uses unless it is given a group of its
+    own (SetSharedShaderInputs).
+    Attribute: Parameter inputName The input's name, declared with AddSharedTextureInput.
+    Attribute: Parameter texture The texture.
+    Attribute: Example
+
+    use Libraries.Game.Graphics.Texture
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+
+    ShaderDefinition paper
+    paper:SetName("Paper")
+    paper:AddSharedTextureInput("grain")
+    Texture grain
+    grain:LoadFromFile("grain.png")
+    paper:SetSharedTexture("grain", grain)
+    */
+    action SetSharedTexture(text inputName, Texture texture)
+        GetDefaultSharedInputs():SetTexture(inputName, texture)
     end
 
     /*

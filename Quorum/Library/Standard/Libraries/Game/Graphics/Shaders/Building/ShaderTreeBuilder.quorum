@@ -1074,6 +1074,9 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     vector or Color is blended between the triangle's vertices; a per-vertex
     Integer can't be read there. In a geometry stage, a per-vertex input
     reads the first corner's value: read the others with InputAtCorner.
+
+    A texture input is read in the fragment stage, with Sample, as in
+    shader:Sample(shader:Input("mask"), shader:TextureCoordinates()).
     Attribute: Parameter inputName The input's name.
     Attribute: Returns The value.
     Attribute: Example
@@ -1090,6 +1093,13 @@ class ShaderTreeBuilder is ShaderOperationBuilder
     ShaderExpression strength = shader:Input("strength")
     */
     action Input(text inputName) returns ShaderExpression
+        InputDeclaration texture = GetInput(inputName)
+        if texture not= undefined and texture:IsTexture()
+            if stage not= stages:FRAGMENT
+                Fail("the input " + inputName + " is a texture, which only the fragment stage of a drawn item reads: read it after Fragment().")
+            end
+            return Reference(factory:ParameterRead(inputName, types:Texture2D()))
+        end
         InputDeclaration declaration = GetValueInput(inputName)
         InputFrequency frequencies
         if stage = stages:FRAGMENT and declaration:GetFrequency() = frequencies:VERTEX and declaration:GetValueType() = valueTypes:INTEGER
@@ -1169,7 +1179,7 @@ class ShaderTreeBuilder is ShaderOperationBuilder
             Fail("the input " + inputName + " is a buffer: read its elements with BufferElement.")
         end
         if declaration:GetKind() not= kinds:VALUE
-            Fail("the input " + inputName + " is a texture. Shaders read the item's own texture with ItemColor() or ItemTexture() so far.")
+            Fail("the input " + inputName + " is a texture, not a value: read it in the fragment stage, with Sample.")
         end
         return declaration
     end

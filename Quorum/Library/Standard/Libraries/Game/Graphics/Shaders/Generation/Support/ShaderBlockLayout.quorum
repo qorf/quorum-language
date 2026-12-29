@@ -58,7 +58,8 @@ class ShaderBlockLayout
 
     /*
     This action adds a value to the end of the block, at the first place
-    its type allows.
+    its type allows. A texture input adds one integer: the texture's place
+    in Vulkan's texture table.
     Attribute: Parameter declaration The input to add.
     Attribute: Returns The value's member, with its offset.
     Attribute: Example
@@ -79,12 +80,15 @@ class ShaderBlockLayout
     */
     action Add(InputDeclaration declaration) returns ShaderBlockMember
         integer type = declaration:GetValueType()
-        integer size = GetTypeWordCount(type)
+        integer size = 1
+        if not declaration:IsTexture()
+            size = GetTypeWordCount(type)
+        end
         ShaderBlockMember member
         member:SetDeclaration(declaration)
         member:SetWordOffset(RoundUp(wordCount, GetAlignment(size)))
         member:SetWordCount(size)
-        member:SetInteger(type = types:INTEGER or type = types:BOOLEAN)
+        member:SetInteger(type = types:INTEGER or type = types:BOOLEAN or declaration:IsTexture())
         members:Add(member)
         wordCount = member:GetWordOffset() + size
         return member

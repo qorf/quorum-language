@@ -49,7 +49,7 @@ class ShaderInputsValidator
         repeat while i < declarations:GetSize()
             InputDeclaration declaration = declarations:Get(i)
             if declaration:IsRequired() and BelongsOn(declaration, inputs) and not inputs:Has(declaration:GetName())
-                problems:Add("The shader " + Quote(shader:GetName()) + " needs a value for " + Quote(declaration:GetName()) + " (" + types:GetName(declaration:GetValueType()) + "), but none was set.")
+                problems:Add("The shader " + Quote(shader:GetName()) + " needs a value for " + Quote(declaration:GetName()) + " (" + GetTypeName(declaration) + "), but none was set.")
             end
             i = i + 1
         end
@@ -188,6 +188,9 @@ class ShaderInputsValidator
     Attribute: Returns The problem, or "" if there is none.
     */
     private action CheckPlacement(ShaderDefinition shader, ShaderInputs inputs, InputDeclaration declaration) returns text
+        if declaration:IsTexture()
+            return CheckTexturePlacement(shader, inputs, declaration)
+        end
         if declaration:GetFrequency() = frequencies:GLOBAL
             return "The input " + Quote(declaration:GetName()) + " of the shader " + Quote(shader:GetName()) + " is global, one value for the game: set it on the ShaderManager's GetGlobals, not on an item or a group."
         end
@@ -199,6 +202,26 @@ class ShaderInputsValidator
             return "The input " + Quote(declaration:GetName()) + " of the shader " + Quote(shader:GetName()) + " isn't shared: each item sets its own, with SetShaderInput. Declare it with AddSharedInput to share it."
         end
         return ""
+    end
+
+    // A shared texture is set on shared inputs, and any other on an item's inputs.
+    private action CheckTexturePlacement(ShaderDefinition shader, ShaderInputs inputs, InputDeclaration declaration) returns text
+        boolean sharedInput = declaration:GetFrequency() = frequencies:SHARED
+        if sharedInput and not inputs:IsShared()
+            return "The texture " + Quote(declaration:GetName()) + " of the shader " + Quote(shader:GetName()) + " is shared by every item using it: set it with SetSharedTexture on the shader, or SetTexture on a SharedShaderInputs, not on the item."
+        end
+        if inputs:IsShared() and not sharedInput
+            return "The texture " + Quote(declaration:GetName()) + " of the shader " + Quote(shader:GetName()) + " isn't shared: each item sets its own, with SetShaderTexture. Declare it with AddSharedTextureInput to share it."
+        end
+        return ""
+    end
+
+    // What a declared input holds: its type's name, or its kind's if it isn't a value.
+    private action GetTypeName(InputDeclaration declaration) returns text
+        if declaration:GetKind() not= kinds:VALUE
+            return kinds:GetName(declaration:GetKind())
+        end
+        return types:GetName(declaration:GetValueType())
     end
 
     /*
@@ -228,8 +251,9 @@ class ShaderInputsValidator
     end
 
     /*
-    This action checks a texture's name, returning a sentence describing the
-    problem, or "" if there is none.
+    This action checks that a texture is set for a texture input, and on
+    the right kind of inputs, returning a sentence describing the problem,
+    or "" if there is none.
     */
     action CheckTextureName(ShaderDefinition shader, ShaderInputs inputs, text name) returns text
         InputDeclaration declaration = shader:GetInput(name)
@@ -237,9 +261,9 @@ class ShaderInputsValidator
             return CheckUndeclared(shader, inputs, name)
         end
         if declaration:GetKind() not= kinds:TEXTURE
-            return "The input " + Quote(name) + " of the shader " + Quote(shader:GetName()) + " is " + Article(types:GetName(declaration:GetValueType())) + ", not a texture."
+            return "The input " + Quote(name) + " of the shader " + Quote(shader:GetName()) + " is " + Article(GetTypeName(declaration)) + ", not a texture."
         end
-        return ""
+        return CheckPlacement(shader, inputs, declaration)
     end
 
     /*
@@ -322,11 +346,7 @@ class ShaderInputsValidator
             if i > 0
                 result = result + ", "
             end
-            text typeName = types:GetName(declaration:GetValueType())
-            if declaration:GetKind() not= kinds:VALUE
-                typeName = kinds:GetName(declaration:GetKind())
-            end
-            result = result + declaration:GetName() + " (" + typeName + ")"
+            result = result + declaration:GetName() + " (" + GetTypeName(declaration) + ")"
             i = i + 1
         end
         return result + "."

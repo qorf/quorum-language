@@ -4,7 +4,9 @@ use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.ComputeBufferSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.RunValueSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockLayout
+use Libraries.Game.Graphics.Shaders.Generation.Support.TextureInputSlot
 use Libraries.Game.Graphics.Shaders.ShaderBindings
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
 use Libraries.Containers.Array
 
 /*
@@ -18,6 +20,10 @@ Values that aren't in the vertices are in blocks: the draw values, sent
 once for each draw (as push constants on Vulkan), and the global values,
 which every shader of the game shares. Each block records its values'
 offsets and where it is connected.
+
+Texture inputs are listed too, each with the texture unit and uniform it
+uses on OpenGL. On Vulkan, the place of each in the texture table is also
+one of the values above.
 
 A compute shader has no vertices. Its layout holds its buffers, each at a
 binding, and the block of values each run is given: the run's size and
@@ -93,6 +99,12 @@ class InputLayout
     // prefix and the input's name.
     public constant text DRAW_VALUE_UNIFORM_PREFIX = "draw_"
 
+    // On OpenGL, each texture input is a sampler uniform, named with this
+    // prefix and the input's name. A fragment stage can read 16 textures on
+    // every graphics card, and the item's own is one of them.
+    public constant text TEXTURE_UNIFORM_PREFIX = "u_in_"
+    public constant integer MAXIMUM_TEXTURE_INPUTS = 15
+
     integer backend = 0
     integer baseVertexSize = BASE_VERTEX_SIZE
     Array<InputSlot> slots
@@ -102,6 +114,7 @@ class InputLayout
     integer runNumberCount = 0
     ShaderBlockLayout drawValues
     ShaderBlockLayout globalValues
+    Array<TextureInputSlot> textures
 
     on create
         ShaderBindings bindings
@@ -236,6 +249,79 @@ class InputLayout
     */
     action GetGlobalValues returns ShaderBlockLayout
         return globalValues
+    end
+
+    /*
+    This action adds a texture input, on the next texture unit after the
+    ones already added.
+    Attribute: Parameter declaration The texture input.
+    Attribute: Returns The input's slot.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+        use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+
+        InputDeclaration mask
+        mask:SetName("mask")
+        InputLayout layout
+        output layout:AddTexture(mask):GetTextureUnit()     // 1: the item's texture is on unit 0
+    */
+    action AddTexture(InputDeclaration declaration) returns TextureInputSlot
+        ShaderBindings bindings
+        TextureInputSlot slot
+        slot:SetDeclaration(declaration)
+        slot:SetTextureUnit(bindings:FIRST_TEXTURE_INPUT_UNIT + textures:GetSize())
+        slot:SetUniformName(TEXTURE_UNIFORM_PREFIX + declaration:GetName())
+        textures:Add(slot)
+        return slot
+    end
+
+    /*
+    This action returns the shader's texture inputs, in the order they were
+    declared.
+    Attribute: Returns The texture inputs' slots.
+    */
+    action GetTextures returns Array<TextureInputSlot>
+        return textures
+    end
+
+    /*
+    This action finds a texture input by name.
+    Attribute: Parameter name The input's name.
+    Attribute: Returns The slot, or undefined.
+    */
+    action GetTexture(text name) returns TextureInputSlot
+        integer i = 0
+        repeat while i < textures:GetSize()
+            if textures:Get(i):GetName() = name
+                return textures:Get(i)
+            end
+            i = i + 1
+        end
+        return undefined
+    end
+
+    /*
+    This action says whether the shader has shared inputs, values or
+    textures, so that only items of one group can be drawn together.
+    Attribute: Returns True if the shader has a shared input.
+    Attribute: Example
+        use Libraries.Game.Graphics.Shaders.Generation.InputLayout
+
+        InputLayout layout
+        output layout:HasSharedInputs()     // false: it has no inputs yet
+    */
+    action HasSharedInputs returns boolean
+        if not drawValues:IsEmpty()
+            return true
+        end
+        integer i = 0
+        repeat while i < textures:GetSize()
+            if textures:Get(i):IsShared()
+                return true
+            end
+            i = i + 1
+        end
+        return false
     end
 
     /*
@@ -379,6 +465,11 @@ class InputLayout
         end
         if not globalValues:IsEmpty()
             result = result + lf + "  " + globalValues:Describe()
+        end
+        i = 0
+        repeat while i < textures:GetSize()
+            result = result + lf + "  " + textures:Get(i):Describe()
+            i = i + 1
         end
         return result
     end

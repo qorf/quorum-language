@@ -3,6 +3,7 @@ package Libraries.Game.Graphics
 use Libraries.Game.Graphics.Shaders.Programs.ShaderProgram
 use Libraries.Game.Graphics.Shaders.ShaderMapping
 use Libraries.Game.Graphics.Shaders.ShaderFrameValues
+use Libraries.Containers.Array
 use Libraries.Containers.Number32BitArray
 
 /*
@@ -60,6 +61,9 @@ class DrawRecord2D
     // Only the first valueCount numbers are in use.
     Number32BitArray values
     integer valueCount = 0
+    // The textures the mapping captured for the shader's texture inputs,
+    // besides the item's own.
+    Array<Texture> inputTextures
     // The object the values were captured from, such as a group of shared
     // values, and its version then, so later items can be compared with it.
     Object valueSource = undefined
@@ -72,6 +76,7 @@ class DrawRecord2D
         camera = undefined
         frameValues = undefined
         valueCount = 0
+        inputTextures:Empty()
         valueSource = undefined
         valueSourceVersion = 0
         program = undefined
@@ -343,6 +348,41 @@ class DrawRecord2D
     */
     action GetValueCount returns integer
         return valueCount
+    end
+
+    /*
+    This action adds a texture to the record, for one of its shader's
+    texture inputs. A mapping that binds textures for each draw adds them in
+    its CaptureValues action, and binds them in BeginDraw.
+    Attribute: Parameter inputTexture The texture.
+    Attribute: Example
+        use Libraries.Game.Graphics.DrawRecord2D
+        use Libraries.Game.Graphics.Texture
+        Texture mask
+        DrawRecord2D record
+        record:AddInputTexture(mask)
+        output record:GetInputTextureCount()     // 1
+    */
+    action AddInputTexture(Texture inputTexture)
+        inputTextures:Add(inputTexture)
+    end
+
+    /*
+    This action returns a texture the record keeps for a texture input.
+    Attribute: Parameter index The texture's place, counted from 0 in the order added.
+    Attribute: Returns The texture.
+    */
+    action GetInputTexture(integer index) returns Texture
+        return inputTextures:Get(index)
+    end
+
+    /*
+    This action returns how many textures the record keeps for texture
+    inputs.
+    Attribute: Returns The number of textures.
+    */
+    action GetInputTextureCount returns integer
+        return inputTextures:GetSize()
     end
 
     /*

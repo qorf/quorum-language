@@ -10,6 +10,7 @@ use Libraries.Game.Graphics.Shaders.ShaderFrameValues
 use Libraries.Game.Graphics.Shaders.Generation.InputLayout
 use Libraries.Game.Graphics.Shaders.Generation.Support.InputSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockMember
+use Libraries.Game.Graphics.Shaders.Generation.Support.TextureInputSlot
 use Libraries.Game.Graphics.Shaders.Generation.Support.ShaderBlockLayout
 use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
 use Libraries.Game.Graphics.Shaders.Tree.ShaderType
@@ -43,7 +44,8 @@ puts a definition's statements into a whole shader tree, with what every
 - the vertex stage runs the definition's vertex statements on a copy of
   the position, passes the standard values on, and transforms the position
   by the camera;
-- the fragment stage reads the passed values and the item's texture, runs
+- the fragment stage reads the passed values, the item's texture and the
+  texture inputs, runs
   the definition's fragment statements, and outputs a color.
 
 A definition with geometry statements also has a geometry stage, between
@@ -62,7 +64,8 @@ shader: the vertex color times the texture's color.
 
 Statements written in GLSL with Code read values through accessor
 functions, such as input_tint(), provided_textureCoordinates(), provided_vertexColor(),
-provided_texture(coordinates) and provided_itemSize(). They are added only when a
+provided_texture(coordinates) and provided_itemSize(), and for a texture
+input named mask, input_mask(coordinates) in the fragment stage. They are added only when a
 stage has such code.
 
 A writer for a graphics system, such as GLSLWriter, turns the tree into
@@ -217,10 +220,14 @@ class Drawable2DKind is ShaderKindTemplate
         - a value per item or per vertex is copied into the item's
           vertices, so items with different values still share a batch;
         - a shared value is sent with each draw;
-        - a global value is read from the block every shader shares.
+        - a global value is read from the block every shader shares;
+        - a texture, per item or shared, is bound for each draw on OpenGL.
+          On Vulkan its place in the texture table is sent as a value: in
+          the vertices for a texture per item, and with each draw for a
+          shared one.
     Any other frequency can't be delivered to a 2D shader.
     Attribute: Parameter declaration The input.
-    Attribute: Parameter backend A BackendKind constant. 2D shaders route values the same way on every backend.
+    Attribute: Parameter backend A BackendKind constant. Values take the same route on every backend; textures don't.
     Attribute: Returns A ShaderInputRoute constant.
     Attribute: Example
         use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
@@ -237,9 +244,16 @@ class Drawable2DKind is ShaderKindTemplate
     */
     action GetRoute(InputDeclaration declaration, integer backend) returns integer
         integer frequency = declaration:GetFrequency()
-        if declaration:GetKind() not= inputKinds:VALUE
+        if declaration:IsTexture()
+            if frequency not= frequencies:OBJECT and frequency not= frequencies:SHARED
+                return routes:NONE
+            elseif backend not= backends:VULKAN_GLSL_450
+                return routes:TEXTURE_BINDING
+            end
+        elseif declaration:GetKind() not= inputKinds:VALUE
             return routes:NONE
-        elseif frequency = frequencies:OBJECT or frequency = frequencies:VERTEX
+        end
+        if frequency = frequencies:OBJECT or frequency = frequencies:VERTEX
             return routes:VERTEX_COPY
         elseif frequency = frequencies:SHARED
             return routes:DRAW_VALUES
@@ -268,7 +282,7 @@ class Drawable2DKind is ShaderKindTemplate
     This action stops with a message if the definition has a value input
     that 2D shaders can't draw: they draw values per item, per vertex,
     shared and global. A per-vertex Boolean is refused, since it can't be
-    blended.
+    blended. A texture is per item or shared.
     Attribute: Parameter definition The shader.
     */
     private action CheckFrequencies(ShaderDefinition definition)
@@ -283,6 +297,8 @@ class Drawable2DKind is ShaderKindTemplate
                 elseif frequency = frequencies:VERTEX and declared:GetValueType() = valueTypes:BOOLEAN
                     alert("I can't generate the shader " + definition:GetName() + ": its input " + declared:GetName() + " is a per-vertex Boolean, which can't be blended between vertices. Declare it as a Number to blend it, or as an Integer.")
                 end
+            elseif declared:IsTexture() and frequency not= frequencies:OBJECT and frequency not= frequencies:SHARED
+                alert("I can't generate the shader " + definition:GetName() + ": its texture input " + declared:GetName() + " has the " + frequencies:GetName(frequency) + " frequency, but 2D shaders can only read textures that change per item or are shared.")
             end
             i = i + 1
         end
@@ -387,6 +403,8 @@ class Drawable2DKind is ShaderKindTemplate
             return types:Vector(3)
         elseif storage = "vec4"
             return types:Vector(4)
+        elseif slot:IsTextureIndex()
+            return types:UnsignedInteger()
         end
         return types:Number()
     end
@@ -546,6 +564,7 @@ class Drawable2DKind is ShaderKindTemplate
         ShaderNode interface = stage:GetInterface()
         AddPasses(layout, interface, geometry)
         interface:Add(factory:Resource(resources:ITEM_TEXTURE))
+        AddTextures(layout, interface)
         interface:Add(factory:StageOutput(stages:COLOR_OUTPUT_NAME, layout:COLOR_OUTPUT, layout:COLOR_OUTPUT_LOCATION, types:Vector(4)))
 
         ShaderNode functions = stage:GetFunctions()
@@ -561,6 +580,7 @@ class Drawable2DKind is ShaderKindTemplate
             FunctionNode color = factory:Function(layout:PROVIDED_ACCESSOR_PREFIX + "vertexColor", types:Vector(4))
             color:GetBlock():Add(factory:Return(factory:ProvidedValue(providedValues:VERTEX_COLOR)))
             functions:Add(color)
+            AddTextureAccessors(layout, functions)
         end
         AddCalledFunctions(definition, statements, functions)
 
@@ -568,7 +588,31 @@ class Drawable2DKind is ShaderKindTemplate
         AddFrameValuesIfRead(stage)
     end
 
-    // Adds input_name() for each input, and provided_name() for each provided value, in the layout.
+    // Declares each texture input. How it is read is up to the writer.
+    private action AddTextures(InputLayout layout, ShaderNode interface)
+        Array<TextureInputSlot> textures = layout:GetTextures()
+        integer i = 0
+        repeat while i < textures:GetSize()
+            interface:Add(factory:Parameter(textures:Get(i):GetName(), textures:Get(i):GetDeclaration():GetValueType()))
+            i = i + 1
+        end
+    end
+
+    // Adds input_name(coordinates) for each texture input, which samples it.
+    private action AddTextureAccessors(InputLayout layout, ShaderNode functions)
+        Array<TextureInputSlot> textures = layout:GetTextures()
+        integer i = 0
+        repeat while i < textures:GetSize()
+            text name = textures:Get(i):GetName()
+            FunctionNode accessor = factory:Function(layout:INPUT_ACCESSOR_PREFIX + name, types:Vector(4))
+            factory:AddParameter(accessor, "coordinates", types:Vector(2))
+            accessor:GetBlock():Add(factory:Return(factory:Sample(factory:ParameterRead(name, types:Texture2D()), factory:VariableRead("coordinates", types:Vector(2)))))
+            functions:Add(accessor)
+            i = i + 1
+        end
+    end
+
+    // Adds input_name() for each value input, and provided_name() for each provided value, in the layout.
     private action AddAccessors(ShaderDefinition definition, InputLayout layout, ShaderNode functions)
         AddBlockAccessors(definition, layout:GetDrawValues(), layout, functions)
         AddBlockAccessors(definition, layout:GetGlobalValues(), layout, functions)
@@ -576,16 +620,18 @@ class Drawable2DKind is ShaderKindTemplate
         integer i = 0
         repeat while i < slots:GetSize()
             InputSlot slot = slots:Get(i)
-            ShaderType type = valueTypes:ToShaderType(slot:GetDeclaration():GetValueType())
-            FunctionNode accessor = factory:Function(slot:GetAccessorName(), type)
-            ShaderNode value = undefined
-            if slot:IsProvidedValue()
-                value = factory:ProvidedValue(providedValues:ITEM_SIZE)
-            else
-                value = factory:ParameterRead(slot:GetName(), type)
+            if not slot:IsTextureIndex()
+                ShaderType type = valueTypes:ToShaderType(slot:GetDeclaration():GetValueType())
+                FunctionNode accessor = factory:Function(slot:GetAccessorName(), type)
+                ShaderNode value = undefined
+                if slot:IsProvidedValue()
+                    value = factory:ProvidedValue(providedValues:ITEM_SIZE)
+                else
+                    value = factory:ParameterRead(slot:GetName(), type)
+                end
+                accessor:GetBlock():Add(factory:Return(value))
+                functions:Add(accessor)
             end
-            accessor:GetBlock():Add(factory:Return(value))
-            functions:Add(accessor)
             i = i + 1
         end
     end
@@ -599,7 +645,7 @@ class Drawable2DKind is ShaderKindTemplate
         repeat while i < members:GetSize()
             ShaderBlockMember member = members:Get(i)
             InputDeclaration declared = definition:GetInput(member:GetName())
-            if declared not= undefined and declared:GetFrequency() = member:GetDeclaration():GetFrequency()
+            if declared not= undefined and not declared:IsTexture() and declared:GetFrequency() = member:GetDeclaration():GetFrequency()
                 ShaderType memberType = valueTypes:ToShaderType(member:GetValueType())
                 FunctionNode accessor = factory:Function(layout:INPUT_ACCESSOR_PREFIX + member:GetName(), memberType)
                 accessor:GetBlock():Add(factory:Return(factory:ParameterRead(member:GetName(), memberType)))

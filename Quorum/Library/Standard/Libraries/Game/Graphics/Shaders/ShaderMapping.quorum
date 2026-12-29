@@ -146,6 +146,20 @@ class ShaderMapping
     end
 
     /*
+    This action says whether an item can be drawn yet. The Vulkan 2D
+    painter asks it before it writes the item's vertices, and leaves the
+    item out of the frame if it can't: a mapping whose shader reads
+    textures besides the item's own returns false until they are loaded. On
+    OpenGL, textures are loaded at once, so its painter doesn't ask. By
+    default, it returns true.
+    Attribute: Parameter drawable The item.
+    Attribute: Returns True if the item can be drawn in this frame.
+    */
+    action IsReadyToDraw(Drawable drawable) returns boolean
+        return true
+    end
+
+    /*
     This action keeps the values a draw needs from the first item of a
     record, by adding them to the record with its AddValue action. A 2D
     painter calls it on both backends when a record begins. Values kept here

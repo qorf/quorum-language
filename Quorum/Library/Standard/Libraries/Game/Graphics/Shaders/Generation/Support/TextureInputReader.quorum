@@ -1,0 +1,46 @@
+package Libraries.Game.Graphics.Shaders.Generation.Support
+
+use Libraries.Game.GameStateManager
+use Libraries.Game.Graphics.SharedTextureManager
+use Libraries.Game.Graphics.Texture
+use Libraries.Game.Graphics.Shaders.ShaderInputs
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+
+/*
+The TextureInputReader class finds the texture a texture input has: the
+one set on an item's or a group's inputs, or a plain white texture if none
+is set, so a shader that multiplies by an input nobody set draws as if it
+weren't there.
+
+Attribute: Example
+    use Libraries.Game.Graphics.Drawable
+    use Libraries.Game.Graphics.Texture
+    use Libraries.Game.Graphics.Shaders.ShaderDefinition
+    use Libraries.Game.Graphics.Shaders.Generation.Support.TextureInputReader
+
+    ShaderDefinition masked
+    masked:SetName("Masked")
+    masked:AddTextureInput("mask")
+    Drawable sprite
+    TextureInputReader reader
+    Texture mask = reader:GetTexture(masked:GetInput("mask"), sprite:GetShaderInputsIfSet())
+*/
+class TextureInputReader
+    /*
+    This action returns the texture an input has.
+    Attribute: Parameter declaration The texture input.
+    Attribute: Parameter inputs The inputs it would be set on, or undefined if there are none.
+    Attribute: Returns The texture set, or a white texture if none is.
+    */
+    action GetTexture(InputDeclaration declaration, ShaderInputs inputs) returns Texture
+        if inputs not= undefined
+            Texture texture = inputs:GetTexture(declaration:GetName())
+            if texture not= undefined
+                return texture
+            end
+        end
+        GameStateManager gameState
+        SharedTextureManager sharedTextures = gameState:GetSharedTextureManager()
+        return sharedTextures:GetUnitTexture()
+    end
+end

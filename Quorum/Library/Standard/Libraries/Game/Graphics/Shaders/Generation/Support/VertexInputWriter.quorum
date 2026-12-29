@@ -11,6 +11,8 @@ use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
 use Libraries.Game.Graphics.Shaders.ShaderInputs
 use Libraries.Game.Graphics.Shaders.ShaderValue
 use Libraries.Game.Graphics.Shaders.ShaderVertexValues
+use Libraries.Game.Graphics.Texture
+use Libraries.Game.NumberUtilities
 
 /*
 The VertexInputWriter class writes an item's input values into every
@@ -22,9 +24,15 @@ is drawn. Inputs the item doesn't set use their declared defaults.
 A per-vertex input's values go one into each vertex, in the shape's vertex
 order, and their count must match the shape's vertices. A per-vertex input
 the item doesn't set has its default in every vertex.
+
+On Vulkan, an item's texture inputs are written too: each as its texture's
+place in the texture table, an integer kept bit for bit in the number.
 */
 class VertexInputWriter
     InputFrequency frequencies
+    TextureInputReader textures
+    NumberUtilities numbers
+
     /*
     This action writes an item's input values into each of its vertices,
     where the layout places them. Values the item doesn't set use the
@@ -51,14 +59,16 @@ class VertexInputWriter
             if inputs not= undefined and slot:IsPerVertex()
                 vertexValues = inputs:GetPerVertex(slot:GetName())
             end
-            if vertexValues not= undefined
+            if slot:IsTextureIndex()
+                WriteTextureIndex(slot, inputs, shape)
+            elseif vertexValues not= undefined
                 WritePerVertex(slot, vertexValues, shape)
             elseif slot:IsProvidedValue()
                 value = GetProvidedValueData(slot, layout, drawable)
             elseif inputs not= undefined
                 value = inputs:Get(slot:GetName())
             end
-            if vertexValues = undefined
+            if vertexValues = undefined and not slot:IsTextureIndex()
                 if value = undefined
                     value = slot:GetDeclaration():GetDefaultValue()
                 end
@@ -94,6 +104,14 @@ class VertexInputWriter
             shape:SetDataForAllVertices(offset + component, value:GetComponent(component))
             component = component + 1
         end
+    end
+
+    // Writes a texture's place in its group of the texture table. A texture
+    // that has none yet is written again once it does: the painter doesn't
+    // draw the item before then.
+    private action WriteTextureIndex(InputSlot slot, ShaderInputs inputs, DrawableShape shape)
+        Texture texture = textures:GetTexture(slot:GetDeclaration(), inputs)
+        shape:SetDataForAllVertices(slot:GetVertexOffset(), numbers:EncodeIntegerAsNumber(texture:GetVulkanTextureLocalIndex()))
     end
 
     // Writes each vertex's own value, after checking there is one for each vertex.

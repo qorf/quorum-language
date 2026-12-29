@@ -18,6 +18,10 @@ both backends use it, so they capture and compare the same way:
       the group doesn't set uses its declaration's default.
     - CanShare says whether a later item can join the record's draw: only
       if it uses the same group, unchanged since the record captured it.
+A shared texture's draw value is its place in Vulkan's texture table. On
+OpenGL, TextureInputBinder keeps shared textures in the record instead, but
+the group is still compared here.
+
 A shader without shared inputs captures nothing, and every item can share
 its draws, as before shared inputs existed.
 
@@ -50,6 +54,8 @@ Attribute: Example
     output record:GetValue(0)     // 4
 */
 class DrawValuesWriter
+    TextureInputReader textures
+
     /*
     This action returns the group of shared values an item draws with: its
     own, or its shader's default group if it has none.
@@ -91,7 +97,7 @@ class DrawValuesWriter
     */
     action Capture(ShaderDefinition definition, InputLayout layout, DrawRecord2D record, Drawable drawable)
         Array<ShaderBlockMember> members = layout:GetDrawValues():GetMembers()
-        if members:IsEmpty()
+        if not layout:HasSharedInputs()
             return now
         end
         SharedShaderInputs group = GetGroup(definition, drawable)
@@ -100,14 +106,18 @@ class DrawValuesWriter
         integer i = 0
         repeat while i < members:GetSize()
             ShaderBlockMember member = members:Get(i)
-            ShaderValue value = group:Get(member:GetName())
-            if value = undefined
-                value = member:GetDeclaration():GetDefaultValue()
-            end
-            integer component = 0
-            repeat while component < member:GetWordCount()
-                record:AddValue(value:GetComponent(component))
-                component = component + 1
+            if member:GetDeclaration():IsTexture()
+                record:AddValue(textures:GetTexture(member:GetDeclaration(), group):GetVulkanTextureLocalIndex())
+            else
+                ShaderValue value = group:Get(member:GetName())
+                if value = undefined
+                    value = member:GetDeclaration():GetDefaultValue()
+                end
+                integer component = 0
+                repeat while component < member:GetWordCount()
+                    record:AddValue(value:GetComponent(component))
+                    component = component + 1
+                end
             end
             i = i + 1
         end
@@ -124,7 +134,7 @@ class DrawValuesWriter
     Attribute: Returns True if the item can share the record's draw.
     */
     action CanShare(ShaderDefinition definition, InputLayout layout, DrawRecord2D record, Drawable drawable) returns boolean
-        if layout:GetDrawValues():IsEmpty()
+        if not layout:HasSharedInputs()
             return true
         end
         SharedShaderInputs group = GetGroup(definition, drawable)

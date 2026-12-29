@@ -829,6 +829,14 @@ DrawableShape shape = drawable:GetDrawableShape()
             vulkanProgram:CreatePipeline(renderPass)
         end
 
+        // An item whose shader reads a texture that isn't loaded yet waits for
+        // a later frame, and its vertices are written again then.
+        ShaderMapping mapping = requestedProgram:GetShaderMapping()
+        if not mapping:IsReadyToDraw(drawable)
+            shape:RequestUpdate()
+            return now
+        end
+
         boolean updated = false
         if shape:NeedsUpdate()
             shape:UpdateVertices()
@@ -869,7 +877,6 @@ or (currentBatch:IsTextureCompatible(texture) = false)
 
         // The mapping decides whether the item's values let it share the
         // open record's draw.
-        ShaderMapping mapping = requestedProgram:GetShaderMapping()
         if openRecord not= undefined and not mapping:CanShareBatch(openRecord, drawable)
             Flush()
         end
