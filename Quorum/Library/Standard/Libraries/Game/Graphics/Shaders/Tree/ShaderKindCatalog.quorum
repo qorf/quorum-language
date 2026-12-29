@@ -132,14 +132,19 @@ class ShaderKindCatalog is ConceptKindCatalog
     end
 
     /*
-    This action adds the kind of box that reads a shader input.
+    This action adds the kind of box that reads a shader input. A
+    texture's box is wired into Sample, and works in the fragment stage.
+    Any other input's works in every stage.
     Attribute: Parameter inputName The input's name, as declared.
-    Attribute: Parameter type The type it reads as.
+    Attribute: Parameter type The type it reads as, which is Texture2D for a texture.
     Attribute: Returns The kind, whose key is "shader.input." and the name.
     */
     action AddInputKind(text inputName, ShaderType type) returns ConceptKind
         ConceptKind kind = Make(INPUT_KEY_PREFIX + inputName, "Input: " + inputName, "Inputs", "Reads the shader's input " + inputName + ".", factory:ParameterRead(inputName, type))
         AddValueOutput(kind, type:GetName(), type:IsAnyVector())
+        if type:GetName() = types:Texture2D():GetName()
+            SetStages(kind, FRAGMENT_ONLY)
+        end
         return kind
     end
 
@@ -203,7 +208,7 @@ class ShaderKindCatalog is ConceptKindCatalog
 
     /*
     This action says whether a kind of box works in a stage. A kind added
-    without stages, such as an input's, works in every stage.
+    without stages, such as a value input's, works in every stage.
     Attribute: Parameter key The kind's key.
     Attribute: Parameter stage A ShaderStage constant.
     Attribute: Returns True if the kind works in the stage.

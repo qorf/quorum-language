@@ -10,6 +10,7 @@ use Libraries.Containers.AbstractConceptTree.ConceptGraphProblem
 use Libraries.Containers.AbstractConceptTree.ConceptGraphToTree
 use Libraries.Game.Graphics.Shaders.ShaderDefinition
 use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
 use Libraries.Game.Graphics.Shaders.Definitions.InputKind
 use Libraries.Game.Graphics.Shaders.Tree.ShaderNode
 use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
@@ -274,8 +275,8 @@ class ShaderGraphDocument
 
     /*
     This action adds an input, declared in this order by ToDefinition.
-    A value input also adds its kind of box, "shader.input." and its name, to
-    the catalog, and a buffer is added to the catalog's buffers. Whether it
+    A value or texture input also adds its kind of box, "shader.input." and
+    its name, to the catalog, and a buffer is added to the catalog's buffers. Whether it
     has a default is given separately, because a declaration's
     GetDefaultValue gives zero when it has none.
     Attribute: Parameter declaration The input.
@@ -289,6 +290,8 @@ class ShaderGraphDocument
         InputKind kinds
         if declaration:GetKind() = kinds:VALUE
             catalog:AddInputKind(declaration:GetName(), valueTypes:ToShaderType(declaration:GetValueType()))
+        elseif declaration:IsTexture()
+            catalog:AddInputKind(declaration:GetName(), types:Texture2D())
         elseif declaration:GetKind() = kinds:DATA_BUFFER or declaration:GetKind() = kinds:WRITABLE_BUFFER
             catalog:AddBuffer(declaration:GetName(), valueTypes:ToShaderType(declaration:GetValueType()), declaration:GetKind() = kinds:WRITABLE_BUFFER)
         end
@@ -457,24 +460,10 @@ class ShaderGraphDocument
         check
             definition:SetName(name)
             definition:SetKind(kind)
-            InputKind kinds
             integer i = 0
             repeat while i < inputs:GetSize()
                 InputDeclaration declaration = inputs:Get(i)
-                InputDeclaration declared = undefined
-                if declaration:GetKind() = kinds:TEXTURE
-                    declared = definition:AddTextureInput(declaration:GetName())
-                elseif declaration:GetKind() = kinds:DATA_BUFFER
-                    declared = definition:AddBufferInput(declaration:GetName(), declaration:GetValueType())
-                elseif declaration:GetKind() = kinds:WRITABLE_BUFFER
-                    declared = definition:AddWritableBufferInput(declaration:GetName(), declaration:GetValueType())
-                elseif declaration:IsRequired()
-                    declared = definition:AddRequiredInput(declaration:GetName(), declaration:GetValueType())
-                elseif HasDefault(declaration:GetName())
-                    declared = definition:AddInput(declaration:GetName(), declaration:GetDefaultValue())
-                else
-                    declared = definition:AddInput(declaration:GetName(), declaration:GetValueType())
-                end
+                InputDeclaration declared = Declare(definition, declaration)
                 if declaration:GetDescription() not= ""
                     declared:SetDescription(declaration:GetDescription())
                 end
@@ -495,6 +484,40 @@ class ShaderGraphDocument
             return undefined
         end
         return definition
+    end
+
+    // Declares an input on the definition, with the action for what it is and how often it changes.
+    private action Declare(ShaderDefinition definition, InputDeclaration declaration) returns InputDeclaration
+        InputKind kinds
+        InputFrequency frequencies
+        text inputName = declaration:GetName()
+        integer frequency = declaration:GetFrequency()
+        integer valueType = declaration:GetValueType()
+        if declaration:IsTexture()
+            if frequency = frequencies:SHARED
+                return definition:AddSharedTextureInput(inputName)
+            end
+            return definition:AddTextureInput(inputName)
+        elseif declaration:GetKind() = kinds:DATA_BUFFER
+            return definition:AddBufferInput(inputName, valueType)
+        elseif declaration:GetKind() = kinds:WRITABLE_BUFFER
+            return definition:AddWritableBufferInput(inputName, valueType)
+        end
+        InputDeclaration declared = undefined
+        if frequency = frequencies:VERTEX
+            declared = definition:AddVertexInput(inputName, valueType)
+        elseif frequency = frequencies:SHARED
+            declared = definition:AddSharedInput(inputName, valueType)
+        elseif frequency = frequencies:GLOBAL
+            declared = definition:AddGlobalInput(inputName, valueType)
+        else
+            declared = definition:AddInput(inputName, valueType)
+        end
+        if HasDefault(inputName)
+            declared:SetDefaultValue(declaration:GetDefaultValue())
+        end
+        declared:SetRequired(declaration:IsRequired())
+        return declared
     end
 
     private action ApplySettings(ShaderDefinition definition)

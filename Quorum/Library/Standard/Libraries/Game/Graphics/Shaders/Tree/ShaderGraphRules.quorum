@@ -98,6 +98,19 @@ class ShaderGraphRules is ConceptGraphRules
     end
 
     /*
+    This action says whether a box's value can be stored in a variable. A
+    texture can't: a shader has no variables that hold one.
+    */
+    action CanShare(ConceptGraphNode box) returns boolean
+        ConceptPortDescription value = box:GetKind():GetOutput("value")
+        if value = undefined
+            return true
+        end
+        ShaderTypes types
+        return value:GetTypeKey() not= types:Texture2D():GetName()
+    end
+
+    /*
     This action says why a graph of this stage can't have a kind of box:
     one that only works in other stages.
     */

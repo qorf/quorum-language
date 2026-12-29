@@ -1,0 +1,361 @@
+package Libraries.Game.Graphics.Shaders.Graphs
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.AbstractConceptTree.ConceptConnection
+use Libraries.Containers.AbstractConceptTree.ConceptGraph
+use Libraries.Containers.AbstractConceptTree.ConceptGraphNode
+use Libraries.Containers.AbstractConceptTree.ConceptJson
+use Libraries.Data.Formats.JavaScriptObjectNotation
+use Libraries.Game.Graphics.Shaders.ShaderValue
+use Libraries.Game.Graphics.Shaders.ShaderValueType
+use Libraries.Game.Graphics.Shaders.Definitions.InputDeclaration
+use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+use Libraries.Game.Graphics.Shaders.Definitions.InputKind
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderKind
+use Libraries.Game.Graphics.Shaders.Definitions.ShaderPrimitive
+use Libraries.Game.Graphics.Shaders.Tree.ShaderGraphRules
+use Libraries.Game.Graphics.Shaders.Tree.ShaderStage
+use Libraries.System.File
+
+/*
+The ShaderGraphWriter class writes a ShaderGraphDocument as a shader graph
+file, the JSON that ShaderGraphReader reads. It always writes the newest
+version of the format, so reading an old file and writing it brings it up
+to date. Reading the result gives a document that makes the same shader.
+
+Entries that would only repeat what the reader assumes are left out, such
+as an input's "item" frequency and a wire's "value" output. Each input,
+node and wire is on a line of its own, so changes are easy to compare.
+Comments, the entries whose keys start with _, aren't part of a document,
+so they aren't kept.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphDocument
+use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphReader
+use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphWriter
+
+ShaderGraphReader reader
+ShaderGraphDocument document = reader:ReadPath("TintedSprite.shadergraph.json")
+ShaderGraphWriter writer
+output writer:ToText(document)
+*/
+class ShaderGraphWriter
+    // How far the entries of the file, of an object in it, and so on, are indented.
+    private constant text INDENT = "  "
+    // What a wire leaves from when the file doesn't say.
+    private constant text DEFAULT_OUTPUT = "value"
+    // What the id of a box that has none starts with.
+    private constant text ID_START = "box"
+
+    ShaderGraphReader format
+    ShaderGraphFrequency frequencyNames
+    ShaderValueType valueTypes
+    ShaderPrimitive primitives
+    ShaderStage stages
+    ShaderKind shaderKinds
+    InputKind inputKinds
+    InputFrequency frequencies
+    ConceptJson json
+
+    /*
+    This action writes a document to a file, replacing what the file held.
+    Attribute: Parameter document The document.
+    Attribute: Parameter file The file.
+    Attribute: Example
+    use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphDocument
+    use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphReader
+    use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphWriter
+    use Libraries.System.File
+
+    ShaderGraphReader reader
+    ShaderGraphDocument document = reader:ReadPath("TintedSprite.shadergraph.json")
+    File copy
+    copy:SetPath("Copy.shadergraph.json")
+    ShaderGraphWriter writer
+    writer:Write(document, copy)
+    */
+    action Write(ShaderGraphDocument document, File file)
+        file:Write(ToText(document))
+    end
+
+    /*
+    This action writes a document as JSON text.
+    Attribute: Parameter document The document.
+    Attribute: Returns The JSON.
+    Attribute: Example
+    use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphDocument
+    use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphWriter
+
+    ShaderGraphDocument document
+    document:SetName("Plain")
+    ShaderGraphWriter writer
+    output writer:ToText(document)
+    */
+    action ToText(ShaderGraphDocument document) returns text
+        Array<text> entries
+        entries:Add(Entry("format", json:Quote(format:FORMAT)))
+        entries:Add(Entry("version", "" + format:VERSION))
+        entries:Add(Entry("name", json:Quote(document:GetName())))
+        entries:Add(Entry("kind", json:Quote(shaderKinds:GetName(document:GetKind()))))
+        if document:GetDescription() not= ""
+            entries:Add(Entry("description", json:Quote(document:GetDescription())))
+        end
+        Array<InputDeclaration> declarations = document:GetInputs()
+        if not declarations:IsEmpty()
+            Array<text> inputs
+            integer i = 0
+            repeat while i < declarations:GetSize()
+                inputs:Add(WriteInput(document, declarations:Get(i)))
+                i = i + 1
+            end
+            entries:Add(Entry("inputs", Lines("[", inputs, "]", 1)))
+        end
+        Array<text> graphs
+        Array<integer> stageList = document:GetStages()
+        integer s = 0
+        repeat while s < stageList:GetSize()
+            integer stage = stageList:Get(s)
+            if document:GetGraph(stage) not= undefined
+                graphs:Add(Entry(stages:GetKey(stage), WriteStage(document, stage)))
+            end
+            s = s + 1
+        end
+        entries:Add(Entry("stages", Lines("{", graphs, "}", 1)))
+        return Lines("{", entries, "}", 0) + LineFeed()
+    end
+
+    private action WriteInput(ShaderGraphDocument document, InputDeclaration declaration) returns text
+        Array<text> entries
+        entries:Add(Entry("name", json:Quote(declaration:GetName())))
+        if declaration:GetKind() = inputKinds:DATA_BUFFER or declaration:GetKind() = inputKinds:WRITABLE_BUFFER
+            entries:Add(Entry("buffer", json:Quote(valueTypes:GetName(declaration:GetValueType()))))
+            if declaration:GetKind() = inputKinds:WRITABLE_BUFFER
+                entries:Add(Entry("writable", "true"))
+            end
+        else
+            if declaration:IsTexture()
+                entries:Add(Entry("type", json:Quote(format:TEXTURE_TYPE)))
+            else
+                entries:Add(Entry("type", json:Quote(valueTypes:GetName(declaration:GetValueType()))))
+            end
+            if declaration:GetFrequency() not= frequencies:OBJECT
+                entries:Add(Entry("frequency", json:Quote(frequencyNames:GetName(declaration:GetFrequency()))))
+            end
+            if document:HasDefault(declaration:GetName())
+                entries:Add(Entry("default", WriteValue(declaration:GetDefaultValue())))
+            elseif declaration:IsRequired()
+                entries:Add(Entry("required", "true"))
+            end
+        end
+        if declaration:GetDescription() not= ""
+            entries:Add(Entry("description", json:Quote(declaration:GetDescription())))
+        end
+        return OnOneLine("{", entries, "}")
+    end
+
+    // A default value, as the reader takes it: a number, true or false, or an array of components.
+    private action WriteValue(ShaderValue value) returns text
+        integer type = value:GetType()
+        if type = valueTypes:NUMBER
+            return "" + value:GetX()
+        elseif type = valueTypes:INTEGER
+            return "" + cast(integer, value:GetX())
+        elseif type = valueTypes:BOOLEAN
+            return "" + (value:GetX() not= 0)
+        end
+        Array<text> components
+        integer size = valueTypes:ToShaderType(type):GetSize()
+        integer i = 0
+        repeat while i < size
+            components:Add("" + value:GetComponent(i))
+            i = i + 1
+        end
+        return OnOneLine("[", components, "]")
+    end
+
+    private action WriteStage(ShaderGraphDocument document, integer stage) returns text
+        ConceptGraph graph = document:GetGraph(stage)
+        HashTable<integer, text> ids = NameBoxes(document, graph)
+        Array<text> entries
+        text settings = WriteStageSettings(document, stage)
+        if settings not= ""
+            entries:Add(Entry("settings", settings))
+        end
+        Array<text> nodes
+        Array<ConceptGraphNode> boxes = graph:GetNodes()
+        integer i = 0
+        repeat while i < boxes:GetSize()
+            nodes:Add(WriteNode(boxes:Get(i), ids:GetValue(boxes:Get(i):GetIdentifier()), document:GetRules(stage)))
+            i = i + 1
+        end
+        // Inside the file, its stages and the stage.
+        integer depth = 3
+        entries:Add(Entry("nodes", Lines("[", nodes, "]", depth)))
+        Array<text> wires
+        Array<ConceptConnection> connections = graph:GetConnections()
+        i = 0
+        repeat while i < connections:GetSize()
+            wires:Add(WriteWire(connections:Get(i), ids))
+            i = i + 1
+        end
+        if not wires:IsEmpty()
+            entries:Add(Entry("wires", Lines("[", wires, "]", depth)))
+        end
+        return Lines("{", entries, "}", depth - 1)
+    end
+
+    // A stage's settings, or "" if it has none.
+    private action WriteStageSettings(ShaderGraphDocument document, integer stage) returns text
+        Array<text> entries
+        if stage = stages:GEOMETRY
+            entries:Add(Entry("input", json:Quote(primitives:GetKey(document:GetGeometryInput()))))
+            if document:GetGeometryOutput() not= 0
+                entries:Add(Entry("output", json:Quote(primitives:GetKey(document:GetGeometryOutput()))))
+                entries:Add(Entry("maximumVertices", "" + document:GetGeometryMaximumVertices()))
+            end
+            if document:GetGeometryInvocations() not= 1
+                entries:Add(Entry("invocations", "" + document:GetGeometryInvocations()))
+            end
+        elseif stage = stages:COMPUTE and document:GetWorkGroupSizeX() > 0
+            Array<text> sizes
+            sizes:Add("" + document:GetWorkGroupSizeX())
+            sizes:Add("" + document:GetWorkGroupSizeY())
+            sizes:Add("" + document:GetWorkGroupSizeZ())
+            entries:Add(Entry("workGroupSize", OnOneLine("[", sizes, "]")))
+        end
+        if entries:IsEmpty()
+            return ""
+        end
+        return OnOneLine("{", entries, "}")
+    end
+
+    // Each box's id, by its identifier: the one it was read with, or a new one, such as "box4".
+    private action NameBoxes(ShaderGraphDocument document, ConceptGraph graph) returns HashTable<integer, text>
+        HashTable<integer, text> ids
+        Array<text> taken
+        Array<ConceptGraphNode> boxes = graph:GetNodes()
+        integer i = 0
+        repeat while i < boxes:GetSize()
+            text id = document:GetIdentifier(boxes:Get(i))
+            if id not= ""
+                ids:Add(boxes:Get(i):GetIdentifier(), id)
+                taken:Add(id)
+            end
+            i = i + 1
+        end
+        integer count = 1
+        i = 0
+        repeat while i < boxes:GetSize()
+            if not ids:HasKey(boxes:Get(i):GetIdentifier())
+                repeat while taken:Has(ID_START + count)
+                    count = count + 1
+                end
+                ids:Add(boxes:Get(i):GetIdentifier(), ID_START + count)
+                count = count + 1
+            end
+            i = i + 1
+        end
+        return ids
+    end
+
+    private action WriteNode(ConceptGraphNode box, text id, ShaderGraphRules rules) returns text
+        Array<text> entries
+        entries:Add(Entry("id", json:Quote(id)))
+        entries:Add(Entry("kind", json:Quote(box:GetKind():GetKey())))
+        if box:GetLabel() not= ""
+            entries:Add(Entry("label", json:Quote(box:GetLabel())))
+        end
+        JavaScriptObjectNotation settings = rules:WriteSettings(box)
+        if settings not= undefined
+            Array<text> written
+            Array<text> keys = json:GetKeys(settings)
+            integer i = 0
+            repeat while i < keys:GetSize()
+                written:Add(Entry(keys:Get(i), WriteSetting(json:GetEntry(settings, keys:Get(i)))))
+                i = i + 1
+            end
+            entries:Add(Entry("settings", OnOneLine("{", written, "}")))
+        end
+        if box:HasPosition()
+            entries:Add(Entry("position", "[" + box:GetX() + ", " + box:GetY() + "]"))
+        end
+        Array<text> shown = box:GetShownOutputs()
+        if not shown:IsEmpty()
+            Array<text> outputs
+            integer i = 0
+            repeat while i < shown:GetSize()
+                outputs:Add(json:Quote(shown:Get(i)))
+                i = i + 1
+            end
+            entries:Add(Entry("outputs", OnOneLine("[", outputs, "]")))
+        end
+        return OnOneLine("{", entries, "}")
+    end
+
+    private action WriteSetting(JavaScriptObjectNotation setting) returns text
+        if setting:IsInteger()
+            return "" + setting:GetInteger()
+        elseif setting:IsNumber()
+            return "" + setting:GetNumber()
+        elseif setting:IsBoolean()
+            return "" + setting:GetBoolean()
+        end
+        return json:Quote(setting:GetText())
+    end
+
+    private action WriteWire(ConceptConnection connection, HashTable<integer, text> ids) returns text
+        Array<text> entries
+        entries:Add(Entry("from", json:Quote(ids:GetValue(connection:GetFromNode():GetIdentifier()))))
+        if connection:GetFromPort() not= DEFAULT_OUTPUT
+            entries:Add(Entry("output", json:Quote(connection:GetFromPort())))
+        end
+        entries:Add(Entry("to", json:Quote(ids:GetValue(connection:GetToNode():GetIdentifier()))))
+        entries:Add(Entry("input", json:Quote(connection:GetToPort())))
+        return OnOneLine("{", entries, "}")
+    end
+
+    private action Entry(text key, text value) returns text
+        return json:Quote(key) + ": " + value
+    end
+
+    // Items on one line, such as {"id": "uv", "kind": "shader.textureCoordinates"}.
+    private action OnOneLine(text start, Array<text> items, text finish) returns text
+        text result = start
+        integer i = 0
+        repeat while i < items:GetSize()
+            if i > 0
+                result = result + ", "
+            end
+            result = result + items:Get(i)
+            i = i + 1
+        end
+        return result + finish
+    end
+
+    // Items on a line each, inside something already indented by a number of steps.
+    private action Lines(text start, Array<text> items, text finish, integer depth) returns text
+        if items:IsEmpty()
+            return start + finish
+        end
+        text space = ""
+        repeat depth times
+            space = space + INDENT
+        end
+        text result = start
+        integer i = 0
+        repeat while i < items:GetSize()
+            if i > 0
+                result = result + ","
+            end
+            result = result + LineFeed() + space + INDENT + items:Get(i)
+            i = i + 1
+        end
+        return result + LineFeed() + space + finish
+    end
+
+    private action LineFeed returns text
+        text line = ""
+        return line:GetLineFeed()
+    end
+end

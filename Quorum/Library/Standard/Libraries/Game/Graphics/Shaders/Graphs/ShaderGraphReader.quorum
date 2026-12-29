@@ -25,7 +25,7 @@ The ShaderGraphReader class reads a shader graph file, a JSON document
 whose "format" is "quorum-shader-graph", into a ShaderGraphDocument:
 
     {
-      "format": "quorum-shader-graph", "version": 2, "name": "Tinted Sprite",
+      "format": "quorum-shader-graph", "version": 3, "name": "Tinted Sprite",
       "kind": "Drawable2D",
       "inputs": [ { "name": "tint", "type": "Color", "default": [1, 1, 1, 1] } ],
       "stages": { "fragment": { "nodes": [ ... ], "wires": [ ... ] } }
@@ -41,11 +41,16 @@ Version 2 adds:
 - Buffer inputs of a Compute shader, such as {"name": "numbers",
   "buffer": "Number", "writable": true}, with an element type of Number,
   Integer, Vector2 or Vector4.
-Version 1 files are read as before: a Drawable2D shader with a vertex
-graph, a fragment graph, or both.
+Version 3 adds an input's "frequency", how often it can change: "item",
+when it is left out, "vertex", "shared" or "global". A texture is "item" or
+"shared". See ShaderGraphFrequency.
+Version 1 and 2 files are read as before. A version 1 file is a Drawable2D
+shader with a vertex graph, a fragment graph, or both. The inputs of both
+are set per item.
 
 Each stage's graph is read by ConceptGraphReader with the shader kind
-catalog, which has a kind for each input, "shader.input." and its name.
+catalog, which has a kind for each value and texture input,
+"shader.input." and its name.
 Everything wrong is collected as a problem starting with where it is in the
 file, such as "inputs[1]: ..." or "stages.fragment.wires[3]: ...".
 
@@ -60,9 +65,11 @@ end
 */
 class ShaderGraphReader
     public constant text FORMAT = "quorum-shader-graph"
-    public constant integer VERSION = 2
+    public constant integer VERSION = 3
     // The first version with a kind, stage settings and buffers.
     public constant integer KIND_VERSION = 2
+    // The first version whose inputs have a frequency.
+    public constant integer FREQUENCY_VERSION = 3
 
     // Records the problems outside the stages, through ConceptGraphReader's Problem and CheckKeys.
     ConceptGraphReader notes = undefined
@@ -72,6 +79,7 @@ class ShaderGraphReader
     ShaderValueType valueTypes
     ShaderKind shaderKinds
     ShaderPrimitive primitives
+    ShaderGraphFrequency frequencyNames
     integer fileVersion = 0
 
     // A texture input's type in a saved graph. Value types use ShaderValueType's names.
@@ -448,6 +456,9 @@ class ShaderGraphReader
         if fileVersion >= KIND_VERSION
             inputKeys = inputKeys + ",buffer,writable"
         end
+        if fileVersion >= FREQUENCY_VERSION
+            inputKeys = inputKeys + ",frequency"
+        end
         notes:CheckKeys(value, place, inputKeys, "an input")
         JavaScriptObjectNotation nameValue = json:GetEntry(value, "name")
         if nameValue = undefined or not json:IsText(nameValue) or not json:IsName(nameValue:GetText())
@@ -489,8 +500,12 @@ class ShaderGraphReader
         InputDeclaration declaration
         InputKind kinds
         InputFrequency frequencies
+        integer frequency = ReadFrequency(value, inputName, place)
+        if frequency = 0
+            return now
+        end
         declaration:SetName(inputName)
-        declaration:SetFrequency(frequencies:OBJECT)
+        declaration:SetFrequency(frequency)
         declaration:SetKind(kinds:VALUE)
         declaration:SetValueType(valueType)
 
@@ -515,14 +530,25 @@ class ShaderGraphReader
         if typeName = TEXTURE_TYPE
             declaration:SetKind(kinds:TEXTURE)
             declaration:SetValueType(valueTypes:NONE)
+            if frequency not= frequencies:OBJECT and frequency not= frequencies:SHARED
+                notes:Problem(undefined, "", place, "The texture input '" + inputName + "' can't have the frequency " + Quote(frequencyNames:GetName(frequency)) + ": a texture is " + Quote(frequencyNames:ITEM) + " or " + Quote(frequencyNames:SHARED_BY_GROUP) + ".")
+            end
             if required or defaultValue not= undefined
                 notes:Problem(undefined, "", place, "The texture input '" + inputName + "' can't have a default or be required: an item that doesn't set it reads white.")
             end
             document:AddInput(declaration, false)
             return now
         end
+        if frequency = frequencies:VERTEX and valueType = valueTypes:BOOLEAN
+            notes:Problem(undefined, "", place, "The Boolean input '" + inputName + "' can't be set per vertex, because it can't be blended between vertices. Make it a Number to blend it, or an Integer.")
+            return now
+        end
+        if required and frequency = frequencies:GLOBAL
+            notes:Problem(undefined, "", place, "The global input '" + inputName + "' can't be required: no item or group sets it. Give it a default instead, for games that don't set it.")
+            return now
+        end
         if required and defaultValue not= undefined
-            notes:Problem(undefined, "", place, "The input '" + inputName + "' is required and has a default. A required input must be set by every item, so it has no default; give one or the other.")
+            notes:Problem(undefined, "", place, "The input '" + inputName + "' is required and has a default. A required input must always be set, so it has no default; give one or the other.")
             return now
         end
         declaration:SetRequired(required)
@@ -537,9 +563,36 @@ class ShaderGraphReader
         document:AddInput(declaration, defaultValue not= undefined)
     end
 
+    // How often an input can change, an InputFrequency constant, or 0 with a problem.
+    private action ReadFrequency(JavaScriptObjectNotation value, text inputName, text place) returns integer
+        JavaScriptObjectNotation frequencyValue = json:GetEntry(value, "frequency")
+        if frequencyValue = undefined or fileVersion < FREQUENCY_VERSION
+            return frequencyNames:FromName(frequencyNames:ITEM)
+        end
+        if json:IsText(frequencyValue)
+            integer frequency = frequencyNames:FromName(frequencyValue:GetText())
+            if frequency not= 0
+                return frequency
+            end
+        end
+        text message = "The " + Quote("frequency") + " of '" + inputName + "' should be " + json:JoinList(frequencyNames:GetNames(), "or") + "."
+        if json:IsText(frequencyValue)
+            text closest = json:FindClosest(frequencyValue:GetText(), frequencyNames:GetNames())
+            if closest not= ""
+                message = message + " Did you mean '" + closest + "'?"
+            end
+        end
+        notes:Problem(undefined, "", place, message)
+        return 0
+    end
+
     private action ReadBuffer(ShaderGraphDocument document, JavaScriptObjectNotation value, text inputName, JavaScriptObjectNotation bufferValue, text place)
         if document:GetKind() not= shaderKinds:COMPUTE
             notes:Problem(undefined, "", place, "The input '" + inputName + "' is a buffer, and buffers are for Compute shaders: give the file " + Quote("kind") + ": " + Quote(shaderKinds:GetName(shaderKinds:COMPUTE)) + ".")
+            return now
+        end
+        if json:GetEntry(value, "frequency") not= undefined
+            notes:Problem(undefined, "", place, "The buffer '" + inputName + "' takes no " + Quote("frequency") + ": only value and texture inputs have one.")
             return now
         end
         if json:GetEntry(value, "type") not= undefined or json:GetEntry(value, "default") not= undefined or json:GetEntry(value, "required") not= undefined

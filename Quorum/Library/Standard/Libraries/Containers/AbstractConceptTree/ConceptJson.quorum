@@ -199,6 +199,26 @@ class ConceptJson
     end
 
     /*
+    This action writes text as JSON does: in double quotes, with a
+    backslash before the characters that need one.
+    Attribute: Parameter value The text.
+    Attribute: Returns The text in quotes.
+    Attribute: Example
+    use Libraries.Containers.AbstractConceptTree.ConceptJson
+
+    ConceptJson json
+    output json:Quote("tint")
+    */
+    action Quote(text value) returns text
+        // Written as an object with one entry, of which the value is kept.
+        JavaScriptObjectNotation holder
+        holder:Add("value", value)
+        text written = holder:ToText()
+        text entry = written:GetSubtext(written:IndexOf(":") + 1, written:GetSize() - 1)
+        return entry:Trim()
+    end
+
+    /*
     This action says whether text is a name: a letter followed by letters,
     digits and underscores.
     Attribute: Parameter name The text.

@@ -82,7 +82,7 @@ class ConceptGraphToTree
         i = 0
         repeat while i < order:GetSize()
             ConceptGraphNode box = order:Get(i)
-            if IsShared(graph, box, reached)
+            if rules:CanShare(box) and IsShared(graph, box, reached)
                 sharedBoxes:Add(box:GetIdentifier(), true)
                 text label = box:GetLabel()
                 if label not= ""
@@ -260,6 +260,11 @@ class ConceptGraphToTree
                     child:SetOriginPort(connection:GetFromPort())
                 elseif trees:HasKey(source:GetIdentifier())
                     child = trees:GetValue(source:GetIdentifier())
+                    if not rules:CanShare(source)
+                        // Each use gets a copy, because a node has one parent.
+                        child = child:CopyTree()
+                        MarkOrigin(child, source, "")
+                    end
                 end
                 ConceptPortDescription outputPort = source:GetKind():GetOutput(connection:GetFromPort())
                 if child not= undefined and outputPort not= undefined and outputPort:GetPart() not= ""

@@ -1,0 +1,98 @@
+package Libraries.Game.Graphics.Shaders.Graphs
+
+use Libraries.Containers.Array
+use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+
+/*
+The ShaderGraphFrequency class names how often an input can change, as a
+shader graph file writes it in an input's "frequency":
+- "item", when it is left out: each item sets its own value;
+- "vertex": an item sets a value for each of its vertices;
+- "shared": a group of items shares one value;
+- "global": the whole game has one value.
+Each stands for an InputFrequency constant.
+
+Attribute: Example
+use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphFrequency
+
+InputFrequency frequencies
+ShaderGraphFrequency names
+output names:GetName(frequencies:OBJECT)    // item
+*/
+class ShaderGraphFrequency
+    public constant text ITEM = "item"
+    public constant text VERTEX = "vertex"
+    public constant text SHARED_BY_GROUP = "shared"
+    public constant text GLOBAL = "global"
+
+    InputFrequency frequencies
+
+    /*
+    This action returns the name a file gives a frequency.
+    Attribute: Parameter frequency An InputFrequency constant.
+    Attribute: Returns The name, or "" if a graph's inputs can't have the frequency.
+    Attribute: Example
+    use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+    use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphFrequency
+
+    InputFrequency frequencies
+    ShaderGraphFrequency names
+    output names:GetName(frequencies:VERTEX)    // vertex
+    */
+    action GetName(integer frequency) returns text
+        if frequency = frequencies:OBJECT
+            return ITEM
+        elseif frequency = frequencies:VERTEX
+            return VERTEX
+        elseif frequency = frequencies:SHARED
+            return SHARED_BY_GROUP
+        elseif frequency = frequencies:GLOBAL
+            return GLOBAL
+        end
+        return ""
+    end
+
+    /*
+    This action returns the frequency a name in a file stands for.
+    Attribute: Parameter name The name, such as "shared".
+    Attribute: Returns An InputFrequency constant, or 0 if no frequency has the name.
+    Attribute: Example
+    use Libraries.Game.Graphics.Shaders.Definitions.InputFrequency
+    use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphFrequency
+
+    InputFrequency frequencies
+    ShaderGraphFrequency names
+    output names:FromName("global") = frequencies:GLOBAL    // true
+    */
+    action FromName(text name) returns integer
+        if name = ITEM
+            return frequencies:OBJECT
+        elseif name = VERTEX
+            return frequencies:VERTEX
+        elseif name = SHARED_BY_GROUP
+            return frequencies:SHARED
+        elseif name = GLOBAL
+            return frequencies:GLOBAL
+        end
+        return 0
+    end
+
+    /*
+    This action returns every name, from the most often changed to the least.
+    Attribute: Returns The names.
+    Attribute: Example
+    use Libraries.Game.Graphics.Shaders.Graphs.ShaderGraphFrequency
+
+    ShaderGraphFrequency names
+    output names:GetNames():GetSize()    // 4
+    */
+    action GetNames returns Array<text>
+        Array<text> names
+        names:Add(VERTEX)
+        names:Add(ITEM)
+        names:Add(SHARED_BY_GROUP)
+        names:Add(GLOBAL)
+        return names
+    end
+end
