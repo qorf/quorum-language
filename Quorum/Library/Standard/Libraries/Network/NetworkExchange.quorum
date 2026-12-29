@@ -335,6 +335,36 @@ class NetworkExchange
     system action GetParameters returns HashTable<text,text>
 
     /*
+        Returns the values the request sent, as GetParameters does, but
+        only if there aren't more than a limit. They are counted before any
+        is decoded or put in the table. Use this on a server that strangers
+        can reach: a request with thousands of values, with names picked to
+        be slow to look up, would keep the server from answering anyone
+        else. A name sent twice counts twice. As with GetParameters, a
+        form's values can be read only once.
+
+        Attribute: Parameter most The most values to accept, such as 50.
+        Attribute: Returns The values, or undefined if there are more than that.
+
+        Attribute: Example
+        use Libraries.Containers.HashTable
+        use Libraries.Network.NetworkExchange
+        use Libraries.Network.NetworkExchangeListener
+
+        class Answer is NetworkExchangeListener
+            action ResponseReceived(NetworkExchange exchange)
+                HashTable<text, text> values = exchange:GetParameters(50)
+                if values = undefined
+                    output "That form has too many values."
+                elseif values:HasKey("name")
+                    output values:GetValue("name")
+                end
+            end
+        end
+    */
+    system action GetParameters(integer most) returns HashTable<text,text>
+
+    /*
         Returns the request's query, the part of its address after the ?,
         decoded, such as "name=Ada".
 

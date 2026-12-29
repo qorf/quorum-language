@@ -223,7 +223,52 @@ public class NetworkExchange {
     }
 
     public HashTable_ GetParameters() throws UnsupportedEncodingException, IOException {
-        HashTable table = new HashTable();
+        return DecodeParameters(ReadRawParameters());
+    }
+
+    /**
+     * Reads the values, unless there are too many. They are counted before
+     * any is decoded or added to the table, which is slow when many names
+     * have the same hash.
+     *
+     * @param most the most values to accept
+     * @return the values by name, or null if there are more than that
+     * @throws IOException if the request can't be read
+     */
+    public HashTable_ GetParameters(int most) throws UnsupportedEncodingException, IOException {
+        String raw = ReadRawParameters();
+        if (raw != null && CountParameters(raw) > most) {
+            return null;
+        }
+        return DecodeParameters(raw);
+    }
+
+    /**
+     * Counts the values in a query or form, without decoding them.
+     *
+     * @param raw the query or form, as sent
+     * @return how many values it has
+     */
+    private static int CountParameters(String raw) {
+        if (raw.isEmpty()) {
+            return 0;
+        }
+        int count = 1;
+        for (int i = 0; i < raw.length(); i++) {
+            if (raw.charAt(i) == '&') {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Reads a form's body, or the address's query if it isn't a form.
+     *
+     * @return the values as sent, still encoded, or null if there are none
+     * @throws IOException if the request can't be read
+     */
+    private String ReadRawParameters() throws IOException {
         boolean urlencdoded = false;
         List<String> list = exchange.getRequestHeaders().get("Content-type");
         if(list != null && list.size() > 0) {
@@ -250,7 +295,17 @@ public class NetworkExchange {
         } else {
             rawQuery = uri.getRawQuery();
         }
-        
+        return rawQuery;
+    }
+
+    /**
+     * Decodes the values and puts them in a table, by name.
+     *
+     * @param rawQuery the values as sent, or null if there are none
+     * @return the values by name
+     */
+    private HashTable_ DecodeParameters(String rawQuery) throws UnsupportedEncodingException {
+        HashTable table = new HashTable();
         if(rawQuery == null) {
             return table;
         }
