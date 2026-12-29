@@ -100,15 +100,14 @@ public class JavaBytecodeClassWriter implements Opcodes{
         String path = file.GetAbsolutePath();
         java.io.File javaFile = new java.io.File(path);
         byte[] bites = classWriter.toByteArray();
-        try {
-            FileOutputStream stream = new FileOutputStream(javaFile);
+        // Closes the file even if writing fails. On Windows, a file left open
+        // can't be deleted, so a later Clean would leave it behind.
+        try (FileOutputStream stream = new FileOutputStream(javaFile)) {
             stream.write(bites);
-            stream.flush();
         } catch(IOException e) {
             InputOutputError io = new quorum.Libraries.Language.Errors.InputOutputError();
-            io.SetErrorMessage("Could not write class to disk");
+            io.SetErrorMessage("Could not write class to disk: " + path + ". Reason: " + e.getMessage());
             throw io;
-            
         }
     }
     

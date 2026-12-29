@@ -496,7 +496,12 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
         end
         
         background:Empty()
-        background:SetLineCount(cast(integer, math:Ceiling(background:GetHeight() / lineHeight)))
+
+        // The renderer keeps one slot for each line drawn below, no more and
+        // no fewer. When the text is scrolled by part of a line, that can be
+        // one more line than fits, partly shown at the bottom.
+        number drawnHeight = background:GetHeight() + (firstLine - firstLineInteger) * lineHeight - maxDescent
+        background:SetLineCount(cast(integer, math:Ceiling(drawnHeight / lineHeight)))
         background:SetStartLine(firstLineInteger)
 
         integer textIndex = 0
@@ -514,7 +519,7 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
         Text Drawables
         */
 
-        number yPosition = background:GetHeight() + (firstLine - firstLineInteger) * lineHeight - maxDescent
+        number yPosition = drawnHeight
 
         startLineY = yPosition - lineHeight
 
@@ -977,7 +982,13 @@ class TextBox is ScrollableLineControl, MouseMovementListener, FocusListener
     /* returns the number of lines that are currently visible in the textbox, 
     used for pagedown and pageup behaviors */
     action GetVisibleLines returns integer
-        return background:GetLineCount()
+        // Nothing has been drawn yet.
+        if background:GetLineCount() = 0
+            return 0
+        end
+        // The lines that fit, which doesn't change as the text scrolls. The
+        // renderer can hold one more, for a line partly shown at the bottom.
+        return cast(integer, math:Ceiling(background:GetHeight() / GetLineHeight()))
     end
     
     /*
@@ -5492,7 +5503,12 @@ Resize()
         
         repeat while lineIndex <= endLine
             Array<Drawable> lineDrawables = background:GetLine(startLine)
-            if lineDrawables:IsEmpty() = false
+            // A line that is off the screen has no characters to measure.
+            boolean hasCharacters = false
+            if lineDrawables not= undefined
+                hasCharacters = not lineDrawables:IsEmpty()
+            end
+            if hasCharacters
                 Drawable startDrawable = lineDrawables:Get(0)
                 Drawable endDrawable = lineDrawables:Get(lineDrawables:GetSize() - 1)
 

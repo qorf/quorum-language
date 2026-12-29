@@ -2550,7 +2550,28 @@ because Quorum Studio reads those for "go to declaration".
                 ActionCallOpcode code = stack:Get(stack:GetSize() - 1)
                 
                 Type type = code:GetType()
-                if type not= undefined and not type:IsPrimitive() //if it is, again previous phase will catch this
+
+                //variables can't be used on text, integers, numbers or booleans.
+                //No earlier phase reports this, and without an error here the
+                //call would have no type, which crashed the next call in the chain.
+                if type not= undefined
+                    if type:IsPrimitive()
+                        CompilerError error
+                        error:SetCode(codes:QUORUM_BYTECODE_LISTENER_MISSING_VARIABLE_EXIT_ACTION)
+                        error:SetLocation(context:GetLocation())
+                        error:SetErrorMessage("Could not find the variable " + name
+                            + ". Variables can't be used on a value of type " + type:GetStaticKey() + ".")
+                        CompilerErrorType errorType
+                        errorType:SetCurrentType(errorType:MISSING_VARIABLE)
+                        error:SetCompilerErrorType(errorType)
+                        error:SetFile(GetFile())
+                        CompilerErrorManager manager = GetCompilerErrorManager()
+                        manager:Add(error)
+                        return now
+                    end
+                end
+
+                if type not= undefined
                     text staticKey = type:GetStaticKey()
                     Class clazz = table:GetClass(staticKey)
                     
