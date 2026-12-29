@@ -19,7 +19,7 @@ use Libraries.Language.Compile.CompilerErrorCodes
 use Libraries.Language.Support.TextBuilder
 
 class Compiler
-    public constant number VERSION = 14.51
+    public constant number VERSION = 14.52
     File main = undefined
     File outputFolder = undefined
     File pluginFolder = undefined
@@ -693,6 +693,10 @@ class Compiler
                 if not cache
                     convertedPython = builder:ToText() + convertedPython
                 end
+                //Python 3.9 misreads very long lines that have accented letters
+                //unless the first line gives the encoding.
+                text ending = ""
+                convertedPython = "# -*- coding: utf-8 -*-" + ending:GetLineFeed() + convertedPython
                 result:convertedPython = convertedPython
                 if request:writePythonToDisk
                     WritePython(convertedPython, request)

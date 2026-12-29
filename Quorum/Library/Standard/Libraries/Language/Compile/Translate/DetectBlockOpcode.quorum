@@ -22,6 +22,17 @@ class DetectBlockOpcode is QuorumOpcode
         end
     end
 
+    /*
+        Tells this block, and everything in it, which action's bytecode to
+        write into.
+    */
+    action SetMethodWriterToAllChildren(JavaBytecodeMethodWriter writer)
+        SetMethodWriter(writer)
+        if block not= undefined
+            block:SetMethodWriterToAllChildren(writer)
+        end
+    end
+
     action GetDeclaredDetectsIterator returns Iterator<Class>
         return declaredDetects:GetIterator()
     end

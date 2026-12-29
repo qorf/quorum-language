@@ -20,6 +20,7 @@ import static org.objectweb.asm.Opcodes.ICONST_3;
 import static org.objectweb.asm.Opcodes.ICONST_4;
 import static org.objectweb.asm.Opcodes.ICONST_5;
 import static org.objectweb.asm.Opcodes.ICONST_M1;
+import static org.objectweb.asm.Opcodes.INVOKEVIRTUAL;
 import static org.objectweb.asm.Opcodes.SIPUSH;
 
 /**
@@ -27,6 +28,9 @@ import static org.objectweb.asm.Opcodes.SIPUSH;
  * @author stefika
  */
 public class JavaBytecodeMethodWriter {
+    /** The most bytes a Java class file can hold in one text constant. */
+    private static final int LARGEST_CONSTANT_BYTES = 65535;
+
     public java.lang.Object me_ = null;
     private MethodVisitor methodVisitor;
 
@@ -74,9 +78,42 @@ public class JavaBytecodeMethodWriter {
         methodVisitor.visitVarInsn(opcode, variable);
     }
     
+    /**
+     * Puts a text constant on the stack. Text too long for one constant is
+     * split into pieces that fit, which the program joins when it runs.
+     */
     public void VisitConstant(String value) {
-        Object v = value;
-        methodVisitor.visitLdcInsn(v);
+        int start = 0;
+        int bytes = 0;
+        for (int i = 0; i < value.length(); i++) {
+            int size = GetBytesInClassFile(value.charAt(i));
+            if (bytes + size > LARGEST_CONSTANT_BYTES) {
+                VisitTextPiece(value.substring(start, i), start > 0);
+                start = i;
+                bytes = 0;
+            }
+            bytes = bytes + size;
+        }
+        VisitTextPiece(value.substring(start), start > 0);
+    }
+
+    /** Puts one piece on the stack, joined to the piece before it, if any. */
+    private void VisitTextPiece(String piece, boolean joinToPrevious) {
+        methodVisitor.visitLdcInsn(piece);
+        if (joinToPrevious) {
+            methodVisitor.visitMethodInsn(INVOKEVIRTUAL, "java/lang/String", "concat",
+                "(Ljava/lang/String;)Ljava/lang/String;", false);
+        }
+    }
+
+    /** How many bytes a class file uses for a character. */
+    private int GetBytesInClassFile(char character) {
+        if (character >= '\u0001' && character <= '\u007F') {
+            return 1;
+        } else if (character <= '\u07FF') {
+            return 2;
+        }
+        return 3;
     }
     
     public void VisitConstant(int value) {
