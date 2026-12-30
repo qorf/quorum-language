@@ -275,6 +275,30 @@ class ActionOpcode is QuorumOpcode
         return result
     end
 
+    /*
+        Adds a function for the action. So far, it can't have parameters,
+        return a value, be a system action or be a blueprint.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns An empty text, since an action has no value.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        Type type = method:GetReturnType()
+        if method:IsSystem() or method:IsBlueprint() or method:GetParametersSize() > 0 or not type:IsVoid()
+            writer:ReportUnsupported(GetLocation())
+            return ""
+        end
+
+        writer:StartAction(clazz, method)
+        Iterator<QuorumOpcode> iterator = opcodeList:GetIterator()
+        repeat while iterator:HasNext()
+            QuorumOpcode opcode = iterator:Next()
+            opcode:WriteAssembly(writer)
+        end
+        writer:FinishAction()
+        return ""
+    end
+
     action WriteJavaScript returns text
         text result = method:ConvertActionToJavaScriptName() + "("
         //an action that can wait (see

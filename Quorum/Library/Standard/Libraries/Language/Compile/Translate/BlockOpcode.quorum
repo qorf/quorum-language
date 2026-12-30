@@ -110,6 +110,21 @@ class BlockOpcode is QuorumOpcode
         return result
     end
 
+    /*
+        Adds the instructions of every statement in the block, in order.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns An empty text, since a block has no value.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        Iterator<QuorumOpcode> iterator = opcodes:GetIterator()
+        repeat while iterator:HasNext()
+            QuorumOpcode opcode = iterator:Next()
+            opcode:WriteAssembly(writer)
+        end
+        return ""
+    end
+
     action GetTemplateCopy returns QuorumOpcode
         BlockOpcode op
         return op

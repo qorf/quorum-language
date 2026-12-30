@@ -124,6 +124,23 @@ class QuorumConstant is QuorumOpcode
         return ""
     end
 
+    /*
+        Gives the constant's value. LLVM writes a constant inside the
+        instruction that uses it, so this adds no instructions. Only integers
+        can be written so far.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The integer, such as 5, or an empty text if it isn't one.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        Type type = GetType()
+        if not type:IsInteger()
+            writer:ReportUnsupported(GetLocation())
+            return ""
+        end
+        return integerValue + ""
+    end
+
     action Write
         JavaBytecodeMethodWriter methodWriter = GetMethodWriter()
         VisitLineNumber()

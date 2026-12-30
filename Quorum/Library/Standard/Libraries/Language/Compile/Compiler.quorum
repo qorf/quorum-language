@@ -10,6 +10,7 @@ use Libraries.Language.Compile.Translate.JarGenerator
 use Libraries.Containers.List
 use Libraries.Language.Compile.Translate.ClassOpcode
 use Libraries.Language.Compile.Translate.WaitAnalysis
+use Libraries.Language.Compile.Translate.AssemblyWriter
 use Libraries.System.DateTime
 use Libraries.Language.Compile.Documentation.DocumentationGenerator
 use Libraries.Language.Compile.Parsing.QuorumLexer
@@ -501,9 +502,7 @@ class Compiler
         //they can't (see Libraries.Language.Compile.Translate.WaitAnalysis).
         //This needs every action's calls, so it runs now, before any code is
         //written, and an error stops the build.
-        if errors:IsCompilationErrorFree() and
-            (request:GetOutputType() = JAVA_BYTECODE or request:GetOutputType() = JAVASCRIPT
-            or request:GetOutputType() = PYTHON)
+        if errors:IsCompilationErrorFree()
             Array<ClassOpcode> programOpcodes = theOpcodes:CopyToValueArray()
             WaitAnalysis waiting
             waiting:Mark(programOpcodes, table, errors)
@@ -703,6 +702,15 @@ class Compiler
                 end
             elseif request:GetOutputType() = request:DOCUMENT
                 CreateDocumentation(library, theOpcodes)
+            elseif request:GetOutputType() = request:ASSEMBLY
+                AssemblyWriter writer
+                writer:SetCompilerErrorManager(errors)
+                Iterator<ClassOpcode> codes = theOpcodes:GetValueIterator()
+                repeat while codes:HasNext()
+                    ClassOpcode code = codes:Next()
+                    code:WriteAssembly(writer)
+                end
+                result:convertedAssembly = writer:ToText()
             end
         end
         

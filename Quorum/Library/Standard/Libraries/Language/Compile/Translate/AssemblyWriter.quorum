@@ -1,0 +1,261 @@
+package Libraries.Language.Compile.Translate
+
+use Libraries.Language.Compile.CompilerError
+use Libraries.Language.Compile.CompilerErrorManager
+use Libraries.Language.Compile.CompilerErrorType
+use Libraries.Language.Compile.Location
+use Libraries.Language.Compile.Symbol.Action
+use Libraries.Language.Compile.Symbol.Class
+use Libraries.Language.Support.TextBuilder
+
+/*
+    AssemblyWriter collects a program's assembly language, the text that LLVM
+    turns into a program for one platform. The compiler makes one for each
+    program and passes it to every opcode, which adds its own part to the end.
+    All of them share one buffer, so no text is copied as the program grows.
+
+    An opcode that calculates a value adds the instructions it needs, then
+    returns the text that stands for the value, such as 5. So an opcode has to
+    ask for its values before it starts an instruction of its own.
+
+    Attribute: Example
+    use Libraries.Language.Compile.Translate.AssemblyWriter
+    AssemblyWriter writer
+    writer:StartInstruction()
+    writer:Append("ret i32 ")
+    writer:Append("0")
+    writer:FinishInstruction()
+    output writer:ToText()
+*/
+class AssemblyWriter
+    /* The runtime's function that outputs an integer and ends the line. */
+    public constant text OUTPUT_INTEGER = "@Quorum_Output_Integer"
+
+    constant text INDENT = "  "
+    constant text MAIN_ACTION = "Main"
+
+    TextBuilder assembly
+    CompilerErrorManager errors = undefined
+    Action currentAction = undefined
+    text lineFeed = ""
+    text doubleQuote = ""
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+        doubleQuote = doubleQuote:GetDoubleQuote()
+        DeclareRuntime()
+    end
+
+    /*
+        Sets where ReportUnsupported puts its errors. The compiler has to set
+        this before it writes a program.
+
+        Attribute: Parameter errors The errors of the program being compiled.
+    */
+    action SetCompilerErrorManager(CompilerErrorManager errors)
+        me:errors = errors
+    end
+
+    /*
+        Adds text to the end of the assembly language. To write an instruction
+        made of several pieces, append each one instead of joining them first,
+        which would copy the text each time.
+
+        Attribute: Parameter value The text to add.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        writer:Append("; A comment")
+        output writer:ToText()
+    */
+    action Append(text value)
+        assembly:Append(value)
+    end
+
+    /*
+        Starts a line for an instruction inside an action.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        writer:StartInstruction()
+        writer:Append("ret void")
+        writer:FinishInstruction()
+        output writer:ToText()
+    */
+    action StartInstruction
+        Append(INDENT)
+    end
+
+    /*
+        Ends the line that StartInstruction started.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        writer:StartInstruction()
+        writer:Append("ret void")
+        writer:FinishInstruction()
+        output writer:ToText()
+    */
+    action FinishInstruction
+        Append(lineFeed)
+    end
+
+    /*
+        Starts the function for an action that has no parameters and returns
+        nothing. The action's instructions come next, and then FinishAction.
+
+        Attribute: Parameter clazz The class the action is in.
+        Attribute: Parameter method The action.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        use Libraries.Language.Compile.Symbol.Action
+        use Libraries.Language.Compile.Symbol.Class
+        Class clazz
+        clazz:SetName("Program")
+        Action method
+        method:SetName("Main")
+        AssemblyWriter writer
+        writer:StartAction(clazz, method)
+        writer:FinishAction()
+        output writer:ToText()
+    */
+    action StartAction(Class clazz, Action method)
+        currentAction = method
+        Append("define void ")
+        AppendActionName(clazz, method)
+        Append("() {")
+        Append(lineFeed)
+    end
+
+    /*
+        Returns from the action that StartAction started, and ends its
+        function.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        use Libraries.Language.Compile.Symbol.Action
+        use Libraries.Language.Compile.Symbol.Class
+        Class clazz
+        clazz:SetName("Program")
+        Action method
+        method:SetName("Main")
+        AssemblyWriter writer
+        writer:StartAction(clazz, method)
+        writer:FinishAction()
+        output writer:ToText()
+    */
+    action FinishAction
+        StartInstruction()
+        Append("ret void")
+        FinishInstruction()
+        FinishFunction()
+    end
+
+    /*
+        Adds the function that the computer calls to start the program. It
+        runs the Main action of a class, and then reports success.
+
+        Attribute: Parameter clazz The class the program starts in. It has to
+        have a Main action.
+    */
+    action AddProgramStart(Class clazz)
+        Append("define i32 @main() {")
+        Append(lineFeed)
+        StartInstruction()
+        Append("call void ")
+        AppendActionName(clazz, clazz:GetAction(MAIN_ACTION))
+        Append("()")
+        FinishInstruction()
+        StartInstruction()
+        Append("ret i32 0")
+        FinishInstruction()
+        FinishFunction()
+    end
+
+    /*
+        Adds a compiler error for a part of the program that can't be written
+        as assembly language yet. The error stops the build, so a program never
+        runs with parts missing.
+
+        Attribute: Parameter location Where that part is in the program. If
+        it's undefined, the error points to the action being written instead.
+
+        Attribute: Example
+        use Libraries.Language.Compile.CompilerErrorManager
+        use Libraries.Language.Compile.Location
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        CompilerErrorManager errors
+        AssemblyWriter writer
+        writer:SetCompilerErrorManager(errors)
+        Location location
+        writer:ReportUnsupported(location)
+        output errors:GetCompilerErrorsAsText()
+    */
+    action ReportUnsupported(Location location)
+        CompilerError error
+        if location not= undefined
+            error:SetLocation(location)
+        elseif currentAction not= undefined
+            error:SetLocation(currentAction)
+        end
+        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only output integers written in the program, such as output 5.")
+        CompilerErrorType errorType
+        errorType:SetCurrentType(errorType:OTHER)
+        error:SetCompilerErrorType(errorType)
+        errors:Add(error)
+    end
+
+    /*
+        Returns all the assembly language written so far.
+
+        Attribute: Returns The text of a .ll file, which LLVM can build.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        output writer:ToText()
+    */
+    action ToText returns text
+        return assembly:ToText()
+    end
+
+    /*
+        Tells LLVM about the functions that the runtime supplies.
+    */
+    private action DeclareRuntime
+        Append("declare void ")
+        Append(OUTPUT_INTEGER)
+        Append("(i32)")
+        Append(lineFeed)
+        Append(lineFeed)
+    end
+
+    /*
+        Ends a function, and leaves an empty line after it.
+    */
+    private action FinishFunction
+        Append("}")
+        Append(lineFeed)
+        Append(lineFeed)
+    end
+
+    /*
+        Adds the name of an action's function, such as @"Program:Main". LLVM
+        needs the quotes because of the colon.
+
+        Attribute: Parameter clazz The class the action is in.
+        Attribute: Parameter method The action.
+    */
+    private action AppendActionName(Class clazz, Action method)
+        Append("@")
+        Append(doubleQuote)
+        Append(clazz:GetStaticKey())
+        Append(":")
+        Append(method:GetStaticKey())
+        Append(doubleQuote)
+    end
+end

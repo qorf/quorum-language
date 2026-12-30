@@ -82,6 +82,30 @@ class OutputOpcode is QuorumOpcode
         return result
     end
 
+    /*
+        Adds a call to the runtime, which outputs the value. Only integers can
+        be output so far.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns An empty text, since an output statement has no value.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        Type type = opcode:GetType()
+        if not type:IsInteger()
+            writer:ReportUnsupported(GetLocation())
+            return ""
+        end
+        text value = opcode:WriteAssembly(writer)
+        writer:StartInstruction()
+        writer:Append("call void ")
+        writer:Append(writer:OUTPUT_INTEGER)
+        writer:Append("(i32 ")
+        writer:Append(value)
+        writer:Append(")")
+        writer:FinishInstruction()
+        return ""
+    end
+
     action GetTemplateCopy returns QuorumOpcode
         OutputOpcode op
         return op
