@@ -83,23 +83,37 @@ class OutputOpcode is QuorumOpcode
     end
 
     /*
-        Adds a call to the runtime, which outputs the value. Only integers can
-        be output so far.
+        Adds a call to the runtime, which outputs the value. Integers, numbers
+        and booleans can be output so far.
 
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns An empty text, since an output statement has no value.
     */
     action WriteAssembly(AssemblyWriter writer) returns text
         Type type = opcode:GetType()
-        if not type:IsInteger()
+        text outputFunction = ""
+        text valueType = ""
+        if type:IsInteger()
+            outputFunction = writer:OUTPUT_INTEGER
+            valueType = writer:INTEGER_TYPE
+        elseif type:IsNumber()
+            outputFunction = writer:OUTPUT_NUMBER
+            valueType = writer:NUMBER_TYPE
+        elseif type:IsBoolean()
+            outputFunction = writer:OUTPUT_BOOLEAN
+            valueType = writer:BOOLEAN_PARAMETER_TYPE
+        else
             writer:ReportUnsupported(GetLocation())
             return ""
         end
+
         text value = opcode:WriteAssembly(writer)
         writer:StartInstruction()
         writer:Append("call void ")
-        writer:Append(writer:OUTPUT_INTEGER)
-        writer:Append("(i32 ")
+        writer:Append(outputFunction)
+        writer:Append("(")
+        writer:Append(valueType)
+        writer:Append(" ")
         writer:Append(value)
         writer:Append(")")
         writer:FinishInstruction()

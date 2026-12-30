@@ -30,6 +30,22 @@ use Libraries.Language.Support.TextBuilder
 class AssemblyWriter
     /* The runtime's function that outputs an integer and ends the line. */
     public constant text OUTPUT_INTEGER = "@Quorum_Output_Integer"
+    /* The runtime's function that outputs a number and ends the line. */
+    public constant text OUTPUT_NUMBER = "@Quorum_Output_Number"
+    /* The runtime's function that outputs a boolean and ends the line. */
+    public constant text OUTPUT_BOOLEAN = "@Quorum_Output_Boolean"
+
+    /* LLVM's name for an integer: 32 bits. */
+    public constant text INTEGER_TYPE = "i32"
+    /* LLVM's name for a number: 64 bits, with a decimal point. */
+    public constant text NUMBER_TYPE = "double"
+    /*
+        LLVM's name for a boolean, one bit, when it's passed to the runtime.
+        C expects the rest of the space it's passed in to be zeros.
+    */
+    public constant text BOOLEAN_PARAMETER_TYPE = "i1 zeroext"
+    /* How LLVM writes infinity: the bits of the number, in hexadecimal. */
+    public constant text INFINITY = "0x7FF0000000000000"
 
     constant text INDENT = "  "
     constant text MAIN_ACTION = "Main"
@@ -202,7 +218,7 @@ class AssemblyWriter
         elseif currentAction not= undefined
             error:SetLocation(currentAction)
         end
-        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only output integers written in the program, such as output 5.")
+        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only output integers, numbers and booleans written in the program, such as output 5.")
         CompilerErrorType errorType
         errorType:SetCurrentType(errorType:OTHER)
         error:SetCompilerErrorType(errorType)
@@ -227,10 +243,24 @@ class AssemblyWriter
         Tells LLVM about the functions that the runtime supplies.
     */
     private action DeclareRuntime
-        Append("declare void ")
-        Append(OUTPUT_INTEGER)
-        Append("(i32)")
+        DeclareOutput(OUTPUT_INTEGER, INTEGER_TYPE)
+        DeclareOutput(OUTPUT_NUMBER, NUMBER_TYPE)
+        DeclareOutput(OUTPUT_BOOLEAN, BOOLEAN_PARAMETER_TYPE)
         Append(lineFeed)
+    end
+
+    /*
+        Tells LLVM about one of the runtime's output functions.
+
+        Attribute: Parameter name The function's name.
+        Attribute: Parameter valueType LLVM's name for the type it outputs.
+    */
+    private action DeclareOutput(text name, text valueType)
+        Append("declare void ")
+        Append(name)
+        Append("(")
+        Append(valueType)
+        Append(")")
         Append(lineFeed)
     end
 
