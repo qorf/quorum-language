@@ -157,6 +157,54 @@ class LoopOpcode is QuorumOpcode
         //end
     end
 
+    /*
+        Adds the instructions for a repeat while, until or times. The program
+        checks before each time around, so the block may never run. For times,
+        the count is worked out once, and a hidden variable keeps track of how
+        many times the block has run.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns An empty text, since a loop has no value.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        text repeatLabel = writer:CreateLabel(writer:REPEAT_LABEL)
+        text bodyLabel = writer:CreateLabel(writer:BODY_LABEL)
+        text doneLabel = writer:CreateLabel(writer:DONE_LABEL)
+
+        text limit = ""
+        if isTimes
+            limit = expression:WriteAssembly(writer)
+            writer:StoreVariable(variable, "0")
+        end
+        writer:JumpTo(repeatLabel)
+
+        writer:AddLabel(repeatLabel)
+        text condition = ""
+        if isTimes
+            text timesRun = writer:LoadVariable(variable)
+            condition = writer:AddCalculation(writer:LESS_INTEGERS, timesRun, limit)
+        else
+            condition = expression:WriteAssembly(writer)
+        end
+        if isUntil
+            writer:JumpToEither(condition, doneLabel, bodyLabel)
+        else
+            writer:JumpToEither(condition, bodyLabel, doneLabel)
+        end
+
+        writer:AddLabel(bodyLabel)
+        block:WriteAssembly(writer)
+        if isTimes
+            text timesBefore = writer:LoadVariable(variable)
+            text timesNow = writer:AddCalculation(writer:ADD_INTEGERS, timesBefore, "1")
+            writer:StoreVariable(variable, timesNow)
+        end
+        writer:JumpTo(repeatLabel)
+
+        writer:AddLabel(doneLabel)
+        return ""
+    end
+
     action WritePython returns text
         text result = ""
 

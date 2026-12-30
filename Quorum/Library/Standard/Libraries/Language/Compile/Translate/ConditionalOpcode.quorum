@@ -195,6 +195,53 @@ class ConditionalOpcode is QuorumOpcode
         end
     end
 
+    /*
+        Adds the instructions for an if, with any elseif and else blocks. Each
+        condition is only checked if the ones before it were false.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns An empty text, since an if has no value.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        text doneLabel = writer:CreateLabel(writer:DONE_LABEL)
+        WriteAssemblyBranch(expression, block, doneLabel, writer)
+
+        integer i = 0
+        repeat elseIfExpressions:GetSize() times
+            WriteAssemblyBranch(elseIfExpressions:Get(i), elseIfBlocks:Get(i), doneLabel, writer)
+            i = i + 1
+        end
+
+        if elseBlock not= undefined
+            elseBlock:WriteAssembly(writer)
+        end
+        writer:JumpTo(doneLabel)
+        writer:AddLabel(doneLabel)
+        return ""
+    end
+
+    /*
+        Adds the instructions for one condition and its block. If the condition
+        is false, the program continues with whatever is written next.
+
+        Attribute: Parameter condition What decides whether the block runs.
+        Attribute: Parameter branch The block.
+        Attribute: Parameter doneLabel Where to go after the block.
+        Attribute: Parameter writer Where the assembly language goes.
+    */
+    private action WriteAssemblyBranch(QuorumOpcode condition, BlockOpcode branch, text doneLabel, AssemblyWriter writer)
+        text thenLabel = writer:CreateLabel(writer:THEN_LABEL)
+        text elseLabel = writer:CreateLabel(writer:ELSE_LABEL)
+        text value = condition:WriteAssembly(writer)
+        writer:JumpToEither(value, thenLabel, elseLabel)
+
+        writer:AddLabel(thenLabel)
+        branch:WriteAssembly(writer)
+        writer:JumpTo(doneLabel)
+
+        writer:AddLabel(elseLabel)
+    end
+
     action WritePython returns text
         EOL = ""
         EOL = EOL:GetCarriageReturn() + EOL:GetLineFeed()

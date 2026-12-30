@@ -290,7 +290,7 @@ class ActionOpcode is QuorumOpcode
         end
 
         writer:StartAction(clazz, method)
-        ReserveVariables(writer)
+        ReserveVariables(method:GetBlock(), writer)
         Iterator<QuorumOpcode> iterator = opcodeList:GetIterator()
         repeat while iterator:HasNext()
             QuorumOpcode opcode = iterator:Next()
@@ -301,19 +301,26 @@ class ActionOpcode is QuorumOpcode
     end
 
     /*
-        Reserves memory for the action's variables. It skips any that can't be
-        written yet, since assigning to one of those reports an error.
+        Reserves memory for the variables in a block, and in the blocks inside
+        it. It skips any that can't be written yet, since assigning to one of
+        those reports an error.
 
+        Attribute: Parameter block The block, such as the action's own.
         Attribute: Parameter writer Where the assembly language goes.
     */
-    private action ReserveVariables(AssemblyWriter writer)
-        Block block = method:GetBlock()
-        Iterator<Variable> variables = block:GetVariablesAllBlocks()
+    private action ReserveVariables(Block block, AssemblyWriter writer)
+        Iterator<Variable> variables = block:GetVariables()
         repeat while variables:HasNext()
             Variable variable = variables:Next()
             if writer:SupportsVariable(variable)
                 writer:ReserveVariable(variable)
             end
+        end
+
+        integer i = 0
+        repeat block:GetSubBlockSize() times
+            ReserveVariables(block:GetBlock(i), writer)
+            i = i + 1
         end
     end
 

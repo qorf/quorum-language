@@ -1,5 +1,6 @@
 package Libraries.Language.Compile.Translate
 
+use Libraries.Containers.HashTable
 use Libraries.Language.Compile.CompilerError
 use Libraries.Language.Compile.CompilerErrorManager
 use Libraries.Language.Compile.CompilerErrorType
@@ -95,8 +96,16 @@ class AssemblyWriter
 
     /* Starts the label where the right side of an and/or is calculated. */
     public constant text RIGHT_SIDE_LABEL = "right"
-    /* Starts the label where both paths through an and/or meet. */
+    /* Starts the label where all the paths through a statement meet. */
     public constant text DONE_LABEL = "done"
+    /* Starts the label of a block that runs if a condition is true. */
+    public constant text THEN_LABEL = "then"
+    /* Starts the label where the program goes if a condition is false. */
+    public constant text ELSE_LABEL = "else"
+    /* Starts the label where a loop decides whether to go around again. */
+    public constant text REPEAT_LABEL = "repeat"
+    /* Starts the label of the block that a loop repeats. */
+    public constant text BODY_LABEL = "body"
     /* The label at the start of each action. */
     constant text START_LABEL = "start"
 
@@ -116,6 +125,8 @@ class AssemblyWriter
     integer valuesInAction = 0
     integer labelsInAction = 0
     text currentLabel = ""
+    /* The variables reserved in this action, by type and name. */
+    HashTable<text, Variable> reservedVariables
     text lineFeed = ""
     text doubleQuote = ""
 
@@ -317,8 +328,10 @@ class AssemblyWriter
 
     /*
         Reserves the memory that holds a variable while its action runs. Do
-        this once for each variable, at the start of the action. Reserving it
-        inside a loop could use more memory each time around.
+        this at the start of the action, because reserving it inside a loop
+        could use more memory each time around. Two blocks can each have a
+        variable with the same name and type. They share the memory, so only
+        the first one reserves it.
 
         Attribute: Parameter variable A variable that SupportsVariable allows.
 
@@ -336,6 +349,13 @@ class AssemblyWriter
         output writer:ToText()
     */
     action ReserveVariable(Variable variable)
+        Type type = variable:GetType()
+        text key = type:GetStaticKey() + "." + variable:GetName()
+        if reservedVariables:HasKey(key)
+            return now
+        end
+        reservedVariables:Add(key, variable)
+
         StartInstruction()
         AppendVariableName(variable)
         Append(" = alloca ")
@@ -556,6 +576,7 @@ class AssemblyWriter
         currentAction = method
         valuesInAction = 0
         labelsInAction = 0
+        reservedVariables:Empty()
         Append("define void ")
         AppendActionName(clazz, method)
         Append("() {")
@@ -634,7 +655,7 @@ class AssemblyWriter
         elseif currentAction not= undefined
             error:SetLocation(currentAction)
         end
-        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only output integers, numbers and booleans, keep them in variables inside an action, and calculate with them or compare them, such as output 2 + 3.")
+        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only output integers, numbers and booleans, keep them in variables inside an action, calculate with them or compare them, and use if and repeat.")
         CompilerErrorType errorType
         errorType:SetCurrentType(errorType:OTHER)
         error:SetCompilerErrorType(errorType)
