@@ -1,5 +1,7 @@
 package Libraries.Language.Compile.Translate
 
+use Libraries.Containers.Array
+use Libraries.Containers.Iterator
 use Libraries.Containers.HashTable
 use Libraries.Language.Compile.CompilerError
 use Libraries.Language.Compile.CompilerErrorManager
@@ -50,6 +52,8 @@ class AssemblyWriter
     public constant text BOOLEAN_PARAMETER_TYPE = "i1 zeroext"
     /* LLVM's name for a boolean, one bit, when it's kept in a variable. */
     public constant text BOOLEAN_TYPE = "i1"
+    /* LLVM's name for the type of an action that returns nothing. */
+    public constant text NO_VALUE_TYPE = "void"
     /* How LLVM writes infinity: the bits of the number, in hexadecimal. */
     public constant text INFINITY = "0x7FF0000000000000"
 
@@ -118,6 +122,11 @@ class AssemblyWriter
     constant text MAIN_ACTION = "Main"
     /* Starts the name of each value an instruction calculates. */
     constant text VALUE_NAME = "%value"
+    /*
+        Starts the name of each value passed to an action. The value is copied
+        into a variable, because an action can change its parameters.
+    */
+    constant text PARAMETER_NAME = "%parameter."
 
     TextBuilder assembly
     CompilerErrorManager errors = undefined
@@ -553,20 +562,24 @@ class AssemblyWriter
     end
 
     /*
-        Starts the function for an action that has no parameters and returns
-        nothing. The action's instructions come next, and then FinishAction.
+        Starts the function for an action, and copies its parameters into
+        variables. The action's instructions come next, and then FinishAction.
 
         Attribute: Parameter clazz The class the action is in.
-        Attribute: Parameter method The action.
+        Attribute: Parameter method An action that SupportsAction allows.
 
         Attribute: Example
         use Libraries.Language.Compile.Translate.AssemblyWriter
         use Libraries.Language.Compile.Symbol.Action
         use Libraries.Language.Compile.Symbol.Class
+        use Libraries.Language.Compile.Symbol.Type
         Class clazz
         clazz:SetName("Program")
+        Type type
+        type:SetToVoid()
         Action method
         method:SetName("Main")
+        method:SetReturnType(type)
         AssemblyWriter writer
         writer:StartAction(clazz, method)
         writer:FinishAction()
@@ -577,35 +590,192 @@ class AssemblyWriter
         valuesInAction = 0
         labelsInAction = 0
         reservedVariables:Empty()
-        Append("define void ")
+        Append("define ")
+        Append(GetReturnTypeName(method))
+        Append(" ")
         AppendActionName(clazz, method)
-        Append("() {")
+        AppendParameters(method)
+        Append(" {")
         Append(lineFeed)
         AddLabel(START_LABEL)
+        StoreParameters(method)
     end
 
     /*
-        Returns from the action that StartAction started, and ends its
-        function.
+        Ends the function that StartAction started. An action that returns
+        nothing returns here. For one that returns a value, the compiler has
+        already checked that the program never gets here without returning.
 
         Attribute: Example
         use Libraries.Language.Compile.Translate.AssemblyWriter
         use Libraries.Language.Compile.Symbol.Action
         use Libraries.Language.Compile.Symbol.Class
+        use Libraries.Language.Compile.Symbol.Type
         Class clazz
         clazz:SetName("Program")
+        Type type
+        type:SetToVoid()
         Action method
         method:SetName("Main")
+        method:SetReturnType(type)
         AssemblyWriter writer
         writer:StartAction(clazz, method)
         writer:FinishAction()
         output writer:ToText()
     */
     action FinishAction
+        Type returnType = currentAction:GetReturnType()
+        if returnType:IsVoid()
+            ReturnNow()
+        else
+            StartInstruction()
+            Append("unreachable")
+            FinishInstruction()
+        end
+        FinishFunction()
+    end
+
+    /*
+        Finds whether an action can be written as assembly language yet. So
+        far, its parameters and the value it returns have to be integers,
+        numbers or booleans. It can't be a system action or a blueprint.
+
+        Attribute: Parameter method The action.
+        Attribute: Returns True if it can be written.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        use Libraries.Language.Compile.Symbol.Action
+        use Libraries.Language.Compile.Symbol.Type
+        Type type
+        type:SetToInteger()
+        Action method
+        method:SetName("GetAge")
+        method:SetReturnType(type)
+        AssemblyWriter writer
+        output writer:SupportsAction(method)
+    */
+    action SupportsAction(Action method) returns boolean
+        if method:IsSystem() or method:IsBlueprint()
+            return false
+        end
+        text returnTypeName = GetReturnTypeName(method)
+        if returnTypeName:IsEmpty()
+            return false
+        end
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            if not SupportsVariable(parameters:Next())
+                return false
+            end
+        end
+        return true
+    end
+
+    /*
+        Adds an instruction that returns from the action without a value.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        writer:ReturnNow()
+        output writer:ToText()
+    */
+    action ReturnNow
         StartInstruction()
         Append("ret void")
         FinishInstruction()
-        FinishFunction()
+    end
+
+    /*
+        Adds an instruction that returns a value from the action that
+        StartAction started.
+
+        Attribute: Parameter value The text that stands for the value, which
+        has to be the type the action returns.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        use Libraries.Language.Compile.Symbol.Action
+        use Libraries.Language.Compile.Symbol.Class
+        use Libraries.Language.Compile.Symbol.Type
+        Class clazz
+        clazz:SetName("Program")
+        Type type
+        type:SetToInteger()
+        Action method
+        method:SetName("GetAge")
+        method:SetReturnType(type)
+        AssemblyWriter writer
+        writer:StartAction(clazz, method)
+        writer:ReturnValue("5")
+        writer:FinishAction()
+        output writer:ToText()
+    */
+    action ReturnValue(text value)
+        StartInstruction()
+        Append("ret ")
+        Append(GetReturnTypeName(currentAction))
+        Append(" ")
+        Append(value)
+        FinishInstruction()
+    end
+
+    /*
+        Adds an instruction that calls an action.
+
+        Attribute: Parameter method An action that SupportsAction allows.
+        Attribute: Parameter arguments The text that stands for each value to
+        pass, in order. Each has to be the type of its parameter.
+        Attribute: Returns The result's name, such as %value1, or an empty
+        text if the action returns nothing.
+
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        use Libraries.Language.Compile.Symbol.Action
+        use Libraries.Language.Compile.Symbol.Class
+        use Libraries.Language.Compile.Symbol.Type
+        Class clazz
+        clazz:SetName("Program")
+        Type type
+        type:SetToInteger()
+        Action method
+        method:SetName("GetAge")
+        method:SetReturnType(type)
+        method:SetParentClass(clazz)
+        Array<text> arguments
+        AssemblyWriter writer
+        output writer:CallAction(method, arguments)
+        output writer:ToText()
+    */
+    action CallAction(Action method, Array<text> arguments) returns text
+        text name = ""
+        Type returnType = method:GetReturnType()
+        if returnType:IsVoid()
+            StartInstruction()
+        else
+            name = StartValue()
+        end
+        Append("call ")
+        Append(GetReturnTypeName(method))
+        Append(" ")
+        AppendActionName(method:GetParentClass(), method)
+        Append("(")
+        integer i = 0
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            if i > 0
+                Append(", ")
+            end
+            Append(GetVariableType(parameters:Next()))
+            Append(" ")
+            Append(arguments:Get(i))
+            i = i + 1
+        end
+        Append(")")
+        FinishInstruction()
+        return name
     end
 
     /*
@@ -618,11 +788,8 @@ class AssemblyWriter
     action AddProgramStart(Class clazz)
         Append("define i32 @main() {")
         Append(lineFeed)
-        StartInstruction()
-        Append("call void ")
-        AppendActionName(clazz, clazz:GetAction(MAIN_ACTION))
-        Append("()")
-        FinishInstruction()
+        Array<text> noArguments
+        CallAction(clazz:GetAction(MAIN_ACTION), noArguments)
         StartInstruction()
         Append("ret i32 0")
         FinishInstruction()
@@ -655,7 +822,7 @@ class AssemblyWriter
         elseif currentAction not= undefined
             error:SetLocation(currentAction)
         end
-        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only output integers, numbers and booleans, keep them in variables inside an action, calculate with them or compare them, and use if and repeat.")
+        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only use integers, numbers and booleans, keep them in variables inside an action, calculate with them, compare them and output them, use if and repeat, and call actions in the same class.")
         CompilerErrorType errorType
         errorType:SetCurrentType(errorType:OTHER)
         error:SetCompilerErrorType(errorType)
@@ -749,7 +916,32 @@ class AssemblyWriter
         variables of that type can't be written yet.
     */
     private action GetVariableType(Variable variable) returns text
-        Type type = variable:GetType()
+        return GetTypeName(variable:GetType())
+    end
+
+    /*
+        Gives LLVM's name for the type of value an action returns.
+
+        Attribute: Parameter method The action.
+        Attribute: Returns The type's name, such as i32, or an empty text if
+        that type can't be written yet.
+    */
+    private action GetReturnTypeName(Action method) returns text
+        Type type = method:GetReturnType()
+        if type:IsVoid()
+            return NO_VALUE_TYPE
+        end
+        return GetTypeName(type)
+    end
+
+    /*
+        Gives LLVM's name for a type of value.
+
+        Attribute: Parameter type The type.
+        Attribute: Returns The type's name, such as i32, or an empty text if
+        it can't be written yet.
+    */
+    private action GetTypeName(Type type) returns text
         if type:IsInteger()
             return INTEGER_TYPE
         elseif type:IsNumber()
@@ -787,5 +979,41 @@ class AssemblyWriter
         Append(", %")
         Append(label)
         Append(" ]")
+    end
+
+    /*
+        Adds an action's parameters, such as (i32 %parameter.a).
+
+        Attribute: Parameter method The action.
+    */
+    private action AppendParameters(Action method)
+        Append("(")
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            Variable parameter = parameters:Next()
+            Append(GetVariableType(parameter))
+            Append(" ")
+            Append(PARAMETER_NAME)
+            Append(parameter:GetName())
+            if parameters:HasNext()
+                Append(", ")
+            end
+        end
+        Append(")")
+    end
+
+    /*
+        Copies each value passed to an action into a variable, so the action
+        can use and change its parameters like any other variable.
+
+        Attribute: Parameter method The action.
+    */
+    private action StoreParameters(Action method)
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            Variable parameter = parameters:Next()
+            ReserveVariable(parameter)
+            StoreVariable(parameter, PARAMETER_NAME + parameter:GetName())
+        end
     end
 end

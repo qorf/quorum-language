@@ -7,7 +7,6 @@ use Libraries.Language.Compile.Symbol.Type
 use Libraries.Language.Compile.Symbol.ActionCallResolution
 use Libraries.Language.Compile.Symbol.Class
 use Libraries.Language.Compile.Symbol.Action
-use Libraries.Language.Compile.Symbol.Variable
 
 class ChainedActionCallOpcode is QuorumOpcode
     boolean isSoloCall = false
@@ -82,21 +81,18 @@ class ChainedActionCallOpcode is QuorumOpcode
     end
 
     /*
-        Adds the instruction that reads a variable. The compiler treats a
-        variable's name as a chain with one part, which isn't an action call.
-        Calling actions can't be written yet.
+        Adds the instructions that read a variable or call an action. The
+        compiler treats both as a chain, and one part is all that can be
+        written so far. A longer chain, such as a:GetText(), needs objects.
 
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns The value's name, such as %value1, or an empty text
-        if it can't be written yet.
+        if there is no value or it can't be written yet.
     */
     action WriteAssembly(AssemblyWriter writer) returns text
-        ActionCallOpcode first = ops:Get(0)
-        if ops:GetSize() = 1 and not first:IsActionCall()
-            Variable variable = first:GetField()
-            if writer:SupportsVariable(variable)
-                return writer:LoadVariable(variable)
-            end
+        if ops:GetSize() = 1
+            ActionCallOpcode first = ops:Get(0)
+            return first:WriteAssembly(writer)
         end
         writer:ReportUnsupported(GetLocation())
         return ""

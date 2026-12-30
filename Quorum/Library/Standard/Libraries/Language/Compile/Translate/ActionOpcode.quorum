@@ -276,15 +276,15 @@ class ActionOpcode is QuorumOpcode
     end
 
     /*
-        Adds a function for the action. So far, it can't have parameters,
-        return a value, be a system action or be a blueprint.
+        Adds a function for the action. So far, its parameters and the value
+        it returns have to be integers, numbers or booleans, and it can't be a
+        system action or a blueprint.
 
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns An empty text, since an action has no value.
     */
     action WriteAssembly(AssemblyWriter writer) returns text
-        Type type = method:GetReturnType()
-        if method:IsSystem() or method:IsBlueprint() or method:GetParametersSize() > 0 or not type:IsVoid()
+        if not writer:SupportsAction(method)
             writer:ReportUnsupported(GetLocation())
             return ""
         end

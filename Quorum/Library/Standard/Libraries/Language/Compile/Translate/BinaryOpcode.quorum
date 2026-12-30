@@ -394,8 +394,8 @@ class BinaryOpcode is QuorumOpcode
             writer:ReportUnsupported(GetLocation())
             return ""
         end
-        text leftValue = WriteAssemblyOperand(left, writer)
-        text rightValue = WriteAssemblyOperand(right, writer)
+        text leftValue = left:WriteAssemblyAs(GetType(), writer)
+        text rightValue = right:WriteAssemblyAs(GetType(), writer)
         if divisionFunction:IsEmpty()
             return writer:AddCalculation(instruction, leftValue, rightValue)
         end
@@ -457,21 +457,6 @@ class BinaryOpcode is QuorumOpcode
             end
         end
         return ""
-    end
-
-    /*
-        Writes one side of the operation, as the type of the result.
-
-        Attribute: Parameter operand The left or right side.
-        Attribute: Parameter writer Where the assembly language goes.
-        Attribute: Returns The text that stands for its value.
-    */
-    private action WriteAssemblyOperand(QuorumOpcode operand, AssemblyWriter writer) returns text
-        Type resultType = GetType()
-        if resultType:IsNumber()
-            return operand:WriteAssemblyAsNumber(writer)
-        end
-        return operand:WriteAssembly(writer)
     end
 
     action GetJavaOpcode returns integer

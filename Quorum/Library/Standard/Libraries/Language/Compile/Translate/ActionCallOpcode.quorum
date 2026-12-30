@@ -446,6 +446,64 @@ class ActionCallOpcode is QuorumOpcode
         end
     end
 
+    /*
+        Adds the instructions that read a variable or call an action. So far,
+        the variable has to be inside an action, and the action has to be in
+        the same class as the call.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The value's name, such as %value1, or an empty text
+        if there is no value or it can't be written yet.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        if isActionCall
+            if IsCallInSameClass() and writer:SupportsAction(actionResolution:resolvedAction)
+                return WriteAssemblyCall(writer)
+            end
+        elseif writer:SupportsVariable(field)
+            return writer:LoadVariable(field)
+        end
+        writer:ReportUnsupported(GetLocation())
+        return ""
+    end
+
+    /*
+        Finds whether this calls an action that the calling class has itself,
+        rather than one from a parent, a variable or another object.
+
+        Attribute: Returns True if the action is in the calling class.
+    */
+    private action IsCallInSameClass returns boolean
+        if isParentCall or isSoloObjectCall
+            return false
+        end
+        if not pushOnMe
+            return false
+        end
+        Action called = actionResolution:resolvedAction
+        Class calledClass = called:GetParentClass()
+        return calledClass:GetStaticKey() = callingClass:GetStaticKey()
+    end
+
+    /*
+        Adds the instructions that calculate each argument, from left to right,
+        and then call the action.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The result's name, such as %value1, or an empty text
+        if the action returns nothing.
+    */
+    private action WriteAssemblyCall(AssemblyWriter writer) returns text
+        Array<text> arguments
+        integer i = 0
+        repeat parameters:GetSize() times
+            QuorumOpcode argument = parameters:Get(i)
+            arguments:Add(argument:WriteAssembly(writer))
+            i = i + 1
+        end
+        return writer:CallAction(actionResolution:resolvedAction, arguments)
+    end
+
     action WritePython returns text 
         text result = ""
         if isActionCall

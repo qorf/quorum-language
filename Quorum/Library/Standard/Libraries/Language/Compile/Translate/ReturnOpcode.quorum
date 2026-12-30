@@ -91,6 +91,24 @@ class ReturnOpcode is QuorumOpcode
         end
     end
 
+    /*
+        Adds the instruction that returns from the action, with its value if
+        it has one. An integer is turned into a number first if the action
+        returns a number.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns An empty text, since a return statement has no value
+        of its own.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        if returnValue = undefined
+            writer:ReturnNow()
+        else
+            writer:ReturnValue(returnValue:WriteAssemblyAs(GetType(), writer))
+        end
+        return ""
+    end
+
     action WritePython returns text 
         text result = ""
         EOL = ""
