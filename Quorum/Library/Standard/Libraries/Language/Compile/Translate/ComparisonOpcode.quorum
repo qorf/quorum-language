@@ -86,6 +86,117 @@ class ComparisonOpcode is BinaryOpcode
         end
     end
     
+    /*
+        Adds the instruction that compares the two sides. If only one side is
+        an integer, it's turned into a number first. Integers, numbers and
+        booleans can be compared so far.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The result's name, such as %value1, or an empty
+        text if it can't be written yet.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        QuorumOpcode left = me:GetLeftOpcode()
+        QuorumOpcode right = me:GetRightOpcode()
+        Type leftType = left:GetType()
+        Type rightType = right:GetType()
+        boolean isLeftNumeric = leftType:IsInteger() or leftType:IsNumber()
+        boolean isRightNumeric = rightType:IsInteger() or rightType:IsNumber()
+
+        text instruction = ""
+        boolean compareAsNumbers = false
+        if leftType:IsInteger() and rightType:IsInteger()
+            instruction = GetIntegerComparison(writer)
+        elseif isLeftNumeric and isRightNumeric
+            instruction = GetNumberComparison(writer)
+            compareAsNumbers = true
+        elseif leftType:IsBoolean() and rightType:IsBoolean()
+            instruction = GetBooleanComparison(writer)
+        end
+
+        if instruction:IsEmpty()
+            writer:ReportUnsupported(GetLocation())
+            return ""
+        end
+
+        if compareAsNumbers
+            text leftNumber = left:WriteAssemblyAsNumber(writer)
+            text rightNumber = right:WriteAssemblyAsNumber(writer)
+            return writer:AddCalculation(instruction, leftNumber, rightNumber)
+        end
+        text leftValue = left:WriteAssembly(writer)
+        text rightValue = right:WriteAssembly(writer)
+        return writer:AddCalculation(instruction, leftValue, rightValue)
+    end
+
+    /*
+        Gives LLVM's instruction for comparing two integers.
+
+        Attribute: Parameter writer The writer, which has the instructions.
+        Attribute: Returns The instruction, or an empty text if there isn't one.
+    */
+    private action GetIntegerComparison(AssemblyWriter writer) returns text
+        Operation operation = me:GetOperation()
+        integer current = operation:GetOperation()
+        if current = operation:EQUALS
+            return writer:EQUAL_INTEGERS
+        elseif current = operation:NOT_EQUALS
+            return writer:NOT_EQUAL_INTEGERS
+        elseif current = operation:GREATER
+            return writer:GREATER_INTEGERS
+        elseif current = operation:GREATER_EQUALS
+            return writer:GREATER_EQUAL_INTEGERS
+        elseif current = operation:LESS
+            return writer:LESS_INTEGERS
+        elseif current = operation:LESS_EQUALS
+            return writer:LESS_EQUAL_INTEGERS
+        end
+        return ""
+    end
+
+    /*
+        Gives LLVM's instruction for comparing two numbers.
+
+        Attribute: Parameter writer The writer, which has the instructions.
+        Attribute: Returns The instruction, or an empty text if there isn't one.
+    */
+    private action GetNumberComparison(AssemblyWriter writer) returns text
+        Operation operation = me:GetOperation()
+        integer current = operation:GetOperation()
+        if current = operation:EQUALS
+            return writer:EQUAL_NUMBERS
+        elseif current = operation:NOT_EQUALS
+            return writer:NOT_EQUAL_NUMBERS
+        elseif current = operation:GREATER
+            return writer:GREATER_NUMBERS
+        elseif current = operation:GREATER_EQUALS
+            return writer:GREATER_EQUAL_NUMBERS
+        elseif current = operation:LESS
+            return writer:LESS_NUMBERS
+        elseif current = operation:LESS_EQUALS
+            return writer:LESS_EQUAL_NUMBERS
+        end
+        return ""
+    end
+
+    /*
+        Gives LLVM's instruction for comparing two booleans, which can only be
+        equal or not equal.
+
+        Attribute: Parameter writer The writer, which has the instructions.
+        Attribute: Returns The instruction, or an empty text if there isn't one.
+    */
+    private action GetBooleanComparison(AssemblyWriter writer) returns text
+        Operation operation = me:GetOperation()
+        integer current = operation:GetOperation()
+        if current = operation:EQUALS
+            return writer:EQUAL_BOOLEANS
+        elseif current = operation:NOT_EQUALS
+            return writer:NOT_EQUAL_BOOLEANS
+        end
+        return ""
+    end
+
     action GetTemplateCopy returns QuorumOpcode
         ComparisonOpcode op
         op:SetJavaOpcode(GetJavaOpcode())

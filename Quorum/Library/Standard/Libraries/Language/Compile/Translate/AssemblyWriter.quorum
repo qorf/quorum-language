@@ -6,6 +6,8 @@ use Libraries.Language.Compile.CompilerErrorType
 use Libraries.Language.Compile.Location
 use Libraries.Language.Compile.Symbol.Action
 use Libraries.Language.Compile.Symbol.Class
+use Libraries.Language.Compile.Symbol.Type
+use Libraries.Language.Compile.Symbol.Variable
 use Libraries.Language.Support.TextBuilder
 
 /*
@@ -15,8 +17,9 @@ use Libraries.Language.Support.TextBuilder
     All of them share one buffer, so no text is copied as the program grows.
 
     An opcode that calculates a value adds the instructions it needs, then
-    returns the text that stands for the value, such as 5. So an opcode has to
-    ask for its values before it starts an instruction of its own.
+    returns the text that stands for the value, such as 5 for a constant, or
+    %value1 for the result of an instruction. So an opcode has to ask for its
+    values before it starts an instruction of its own.
 
     Attribute: Example
     use Libraries.Language.Compile.Translate.AssemblyWriter
@@ -44,15 +47,75 @@ class AssemblyWriter
         C expects the rest of the space it's passed in to be zeros.
     */
     public constant text BOOLEAN_PARAMETER_TYPE = "i1 zeroext"
+    /* LLVM's name for a boolean, one bit, when it's kept in a variable. */
+    public constant text BOOLEAN_TYPE = "i1"
     /* How LLVM writes infinity: the bits of the number, in hexadecimal. */
     public constant text INFINITY = "0x7FF0000000000000"
 
+    /*
+        LLVM's instructions for arithmetic, each with the type it works on. An
+        integer too large for 32 bits wraps around, as on every other target.
+    */
+    public constant text ADD_INTEGERS = "add i32"
+    public constant text SUBTRACT_INTEGERS = "sub i32"
+    public constant text MULTIPLY_INTEGERS = "mul i32"
+    public constant text ADD_NUMBERS = "fadd double"
+    public constant text SUBTRACT_NUMBERS = "fsub double"
+    public constant text MULTIPLY_NUMBERS = "fmul double"
+    public constant text NEGATE_NUMBER = "fneg double"
+    public constant text DIVIDE_NUMBERS = "fdiv double"
+    public constant text MODULUS_NUMBERS = "frem double"
+
+    /*
+        LLVM's instructions for comparing two values, each with the type it
+        works on. Each gives a boolean. Comparing with a number that is not a
+        number, such as 0.0 / 0.0, is false, except that it's not equal to
+        anything, even itself.
+    */
+    public constant text EQUAL_INTEGERS = "icmp eq i32"
+    public constant text NOT_EQUAL_INTEGERS = "icmp ne i32"
+    public constant text GREATER_INTEGERS = "icmp sgt i32"
+    public constant text GREATER_EQUAL_INTEGERS = "icmp sge i32"
+    public constant text LESS_INTEGERS = "icmp slt i32"
+    public constant text LESS_EQUAL_INTEGERS = "icmp sle i32"
+    public constant text EQUAL_NUMBERS = "fcmp oeq double"
+    public constant text NOT_EQUAL_NUMBERS = "fcmp une double"
+    public constant text GREATER_NUMBERS = "fcmp ogt double"
+    public constant text GREATER_EQUAL_NUMBERS = "fcmp oge double"
+    public constant text LESS_NUMBERS = "fcmp olt double"
+    public constant text LESS_EQUAL_NUMBERS = "fcmp ole double"
+    public constant text EQUAL_BOOLEANS = "icmp eq i1"
+    public constant text NOT_EQUAL_BOOLEANS = "icmp ne i1"
+    /* Gives true if exactly one of two booleans is true. */
+    public constant text EXACTLY_ONE_BOOLEAN = "xor i1"
+
+    /* How LLVM writes the two booleans. */
+    public constant text TRUE = "true"
+    public constant text FALSE = "false"
+
+    /* Starts the label where the right side of an and/or is calculated. */
+    public constant text RIGHT_SIDE_LABEL = "right"
+    /* Starts the label where both paths through an and/or meet. */
+    public constant text DONE_LABEL = "done"
+    /* The label at the start of each action. */
+    constant text START_LABEL = "start"
+
+    /* The runtime's function that divides integers, and drops any fraction. */
+    public constant text DIVIDE_INTEGERS = "@Quorum_Divide_Integers"
+    /* The runtime's function that finds what is left after dividing integers. */
+    public constant text MODULUS_INTEGERS = "@Quorum_Modulus_Integers"
+
     constant text INDENT = "  "
     constant text MAIN_ACTION = "Main"
+    /* Starts the name of each value an instruction calculates. */
+    constant text VALUE_NAME = "%value"
 
     TextBuilder assembly
     CompilerErrorManager errors = undefined
     Action currentAction = undefined
+    integer valuesInAction = 0
+    integer labelsInAction = 0
+    text currentLabel = ""
     text lineFeed = ""
     text doubleQuote = ""
 
@@ -120,6 +183,356 @@ class AssemblyWriter
     end
 
     /*
+        Starts an instruction that calculates a value, and names the value.
+        Append the rest of the instruction, then call FinishInstruction. Names
+        are used once in each action.
+
+        Attribute: Returns The value's name, such as %value1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        text name = writer:StartValue()
+        writer:Append("fneg double 2.5")
+        writer:FinishInstruction()
+        output name
+        output writer:ToText()
+    */
+    action StartValue returns text
+        valuesInAction = valuesInAction + 1
+        text name = VALUE_NAME + valuesInAction
+        StartInstruction()
+        Append(name)
+        Append(" = ")
+        return name
+    end
+
+    /*
+        Adds an instruction that calculates a value from two others.
+
+        Attribute: Parameter instruction One of this class's instructions,
+        such as ADD_INTEGERS.
+        Attribute: Parameter left The value on the left.
+        Attribute: Parameter right The value on the right.
+        Attribute: Returns The result's name, such as %value1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        text sum = writer:AddCalculation(writer:ADD_INTEGERS, "2", "3")
+        output writer:AddCalculation(writer:MULTIPLY_INTEGERS, sum, "4")
+        output writer:ToText()
+    */
+    action AddCalculation(text instruction, text left, text right) returns text
+        text name = StartValue()
+        Append(instruction)
+        Append(" ")
+        Append(left)
+        Append(", ")
+        Append(right)
+        FinishInstruction()
+        return name
+    end
+
+    /*
+        Adds a call to the runtime that divides integers. Dividing by zero
+        outputs an error with the line number, and ends the program.
+
+        Attribute: Parameter divisionFunction DIVIDE_INTEGERS or
+        MODULUS_INTEGERS.
+        Attribute: Parameter left The integer to divide.
+        Attribute: Parameter right The integer to divide it by.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The result's name, such as %value1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        output writer:AddIntegerDivision(writer:DIVIDE_INTEGERS, "7", "2", 1)
+        output writer:ToText()
+    */
+    action AddIntegerDivision(text divisionFunction, text left, text right, integer line) returns text
+        text name = StartValue()
+        Append("call i32 ")
+        Append(divisionFunction)
+        Append("(i32 ")
+        Append(left)
+        Append(", i32 ")
+        Append(right)
+        Append(", i32 ")
+        Append(line + "")
+        Append(")")
+        FinishInstruction()
+        return name
+    end
+
+    /*
+        Adds an instruction that turns an integer into a number, such as 1
+        into 1.0.
+
+        Attribute: Parameter value The integer.
+        Attribute: Returns The number's name, such as %value1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        output writer:ConvertIntegerToNumber("1")
+        output writer:ToText()
+    */
+    action ConvertIntegerToNumber(text value) returns text
+        text name = StartValue()
+        Append("sitofp ")
+        Append(INTEGER_TYPE)
+        Append(" ")
+        Append(value)
+        Append(" to ")
+        Append(NUMBER_TYPE)
+        FinishInstruction()
+        return name
+    end
+
+    /*
+        Finds whether a variable can be written as assembly language yet. So
+        far, it has to be an integer, number or boolean inside an action.
+
+        Attribute: Parameter variable The variable.
+        Attribute: Returns True if it can be written.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Symbol.Type
+        use Libraries.Language.Compile.Symbol.Variable
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        Type type
+        type:SetToInteger()
+        Variable variable
+        variable:SetName("a")
+        variable:SetType(type)
+        AssemblyWriter writer
+        output writer:SupportsVariable(variable)
+    */
+    action SupportsVariable(Variable variable) returns boolean
+        text variableType = GetVariableType(variable)
+        return not variable:IsField() and not variableType:IsEmpty()
+    end
+
+    /*
+        Reserves the memory that holds a variable while its action runs. Do
+        this once for each variable, at the start of the action. Reserving it
+        inside a loop could use more memory each time around.
+
+        Attribute: Parameter variable A variable that SupportsVariable allows.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Symbol.Type
+        use Libraries.Language.Compile.Symbol.Variable
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        Type type
+        type:SetToInteger()
+        Variable variable
+        variable:SetName("a")
+        variable:SetType(type)
+        AssemblyWriter writer
+        writer:ReserveVariable(variable)
+        output writer:ToText()
+    */
+    action ReserveVariable(Variable variable)
+        StartInstruction()
+        AppendVariableName(variable)
+        Append(" = alloca ")
+        Append(GetVariableType(variable))
+        FinishInstruction()
+    end
+
+    /*
+        Adds an instruction that puts a value in a variable.
+
+        Attribute: Parameter variable A variable that was reserved.
+        Attribute: Parameter value The text that stands for the value, which
+        has to be the variable's type.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Symbol.Type
+        use Libraries.Language.Compile.Symbol.Variable
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        Type type
+        type:SetToInteger()
+        Variable variable
+        variable:SetName("a")
+        variable:SetType(type)
+        AssemblyWriter writer
+        writer:ReserveVariable(variable)
+        writer:StoreVariable(variable, "5")
+        output writer:ToText()
+    */
+    action StoreVariable(Variable variable, text value)
+        StartInstruction()
+        Append("store ")
+        Append(GetVariableType(variable))
+        Append(" ")
+        Append(value)
+        Append(", ptr ")
+        AppendVariableName(variable)
+        FinishInstruction()
+    end
+
+    /*
+        Adds an instruction that reads a variable's value.
+
+        Attribute: Parameter variable A variable that was reserved.
+        Attribute: Returns The value's name, such as %value1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Symbol.Type
+        use Libraries.Language.Compile.Symbol.Variable
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        Type type
+        type:SetToInteger()
+        Variable variable
+        variable:SetName("a")
+        variable:SetType(type)
+        AssemblyWriter writer
+        writer:ReserveVariable(variable)
+        writer:StoreVariable(variable, "5")
+        output writer:LoadVariable(variable)
+        output writer:ToText()
+    */
+    action LoadVariable(Variable variable) returns text
+        text name = StartValue()
+        Append("load ")
+        Append(GetVariableType(variable))
+        Append(", ptr ")
+        AppendVariableName(variable)
+        FinishInstruction()
+        return name
+    end
+
+    /*
+        Makes a label that nothing else in the action uses. Use AddLabel to
+        put it in the program.
+
+        Attribute: Parameter name What the label starts with, such as
+        DONE_LABEL.
+        Attribute: Returns The label, such as done1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        output writer:CreateLabel(writer:DONE_LABEL)
+    */
+    action CreateLabel(text name) returns text
+        labelsInAction = labelsInAction + 1
+        return name + labelsInAction
+    end
+
+    /*
+        Puts a label in the program, which is a place that can be jumped to.
+        LLVM needs a jump just before each one, except the first.
+
+        Attribute: Parameter label The label.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        text label = writer:CreateLabel(writer:DONE_LABEL)
+        writer:JumpTo(label)
+        writer:AddLabel(label)
+        output writer:ToText()
+    */
+    action AddLabel(text label)
+        currentLabel = label
+        Append(label)
+        Append(":")
+        Append(lineFeed)
+    end
+
+    /*
+        Gives the label that the instructions being added now come after.
+
+        Attribute: Returns The label, such as start.
+    */
+    action GetCurrentLabel returns text
+        return currentLabel
+    end
+
+    /*
+        Adds an instruction that jumps to a label.
+
+        Attribute: Parameter label The label to jump to.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        text label = writer:CreateLabel(writer:DONE_LABEL)
+        writer:JumpTo(label)
+        writer:AddLabel(label)
+        output writer:ToText()
+    */
+    action JumpTo(text label)
+        StartInstruction()
+        Append("br label %")
+        Append(label)
+        FinishInstruction()
+    end
+
+    /*
+        Adds an instruction that jumps to one of two labels.
+
+        Attribute: Parameter condition The text that stands for a boolean.
+        Attribute: Parameter labelIfTrue Where to jump if it's true.
+        Attribute: Parameter labelIfFalse Where to jump if it's false.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        text right = writer:CreateLabel(writer:RIGHT_SIDE_LABEL)
+        text done = writer:CreateLabel(writer:DONE_LABEL)
+        writer:JumpToEither("true", right, done)
+        output writer:ToText()
+    */
+    action JumpToEither(text condition, text labelIfTrue, text labelIfFalse)
+        StartInstruction()
+        Append("br ")
+        Append(BOOLEAN_TYPE)
+        Append(" ")
+        Append(condition)
+        Append(", label %")
+        Append(labelIfTrue)
+        Append(", label %")
+        Append(labelIfFalse)
+        FinishInstruction()
+    end
+
+    /*
+        Adds an instruction that picks a value by which label the program
+        jumped from. It has to come right after a label that both paths lead
+        to.
+
+        Attribute: Parameter valueType LLVM's name for the values' type.
+        Attribute: Parameter firstValue The value on the first path.
+        Attribute: Parameter firstLabel The label the first path comes from.
+        Attribute: Parameter secondValue The value on the second path.
+        Attribute: Parameter secondLabel The label the second path comes from.
+        Attribute: Returns The result's name, such as %value1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        output writer:PickValueByPath(writer:BOOLEAN_TYPE, "false", "start", "true", "right1")
+        output writer:ToText()
+    */
+    action PickValueByPath(text valueType, text firstValue, text firstLabel, text secondValue, text secondLabel) returns text
+        text name = StartValue()
+        Append("phi ")
+        Append(valueType)
+        Append(" ")
+        AppendPath(firstValue, firstLabel)
+        Append(", ")
+        AppendPath(secondValue, secondLabel)
+        FinishInstruction()
+        return name
+    end
+
+    /*
         Starts the function for an action that has no parameters and returns
         nothing. The action's instructions come next, and then FinishAction.
 
@@ -141,10 +554,13 @@ class AssemblyWriter
     */
     action StartAction(Class clazz, Action method)
         currentAction = method
+        valuesInAction = 0
+        labelsInAction = 0
         Append("define void ")
         AppendActionName(clazz, method)
         Append("() {")
         Append(lineFeed)
+        AddLabel(START_LABEL)
     end
 
     /*
@@ -218,7 +634,7 @@ class AssemblyWriter
         elseif currentAction not= undefined
             error:SetLocation(currentAction)
         end
-        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only output integers, numbers and booleans written in the program, such as output 5.")
+        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only output integers, numbers and booleans, keep them in variables inside an action, and calculate with them or compare them, such as output 2 + 3.")
         CompilerErrorType errorType
         errorType:SetCurrentType(errorType:OTHER)
         error:SetCompilerErrorType(errorType)
@@ -246,6 +662,21 @@ class AssemblyWriter
         DeclareOutput(OUTPUT_INTEGER, INTEGER_TYPE)
         DeclareOutput(OUTPUT_NUMBER, NUMBER_TYPE)
         DeclareOutput(OUTPUT_BOOLEAN, BOOLEAN_PARAMETER_TYPE)
+        DeclareIntegerDivision(DIVIDE_INTEGERS)
+        DeclareIntegerDivision(MODULUS_INTEGERS)
+        Append(lineFeed)
+    end
+
+    /*
+        Tells LLVM about one of the runtime's functions that divide integers.
+        Each takes the two integers and a line number.
+
+        Attribute: Parameter name The function's name.
+    */
+    private action DeclareIntegerDivision(text name)
+        Append("declare i32 ")
+        Append(name)
+        Append("(i32, i32, i32)")
         Append(lineFeed)
     end
 
@@ -287,5 +718,53 @@ class AssemblyWriter
         Append(":")
         Append(method:GetStaticKey())
         Append(doubleQuote)
+    end
+
+    /*
+        Gives LLVM's name for the type of a variable.
+
+        Attribute: Parameter variable The variable.
+        Attribute: Returns The type's name, such as i32, or an empty text if
+        variables of that type can't be written yet.
+    */
+    private action GetVariableType(Variable variable) returns text
+        Type type = variable:GetType()
+        if type:IsInteger()
+            return INTEGER_TYPE
+        elseif type:IsNumber()
+            return NUMBER_TYPE
+        elseif type:IsBoolean()
+            return BOOLEAN_TYPE
+        end
+        return ""
+    end
+
+    /*
+        Adds a variable's name, such as %integer.a. The type is part of it
+        because two blocks can each have a variable with the same name but a
+        different type. The period keeps it apart from names like %value1.
+
+        Attribute: Parameter variable The variable.
+    */
+    private action AppendVariableName(Variable variable)
+        Type type = variable:GetType()
+        Append("%")
+        Append(type:GetStaticKey())
+        Append(".")
+        Append(variable:GetName())
+    end
+
+    /*
+        Adds one of the choices for PickValueByPath, such as [ 5, %start ].
+
+        Attribute: Parameter value The value on this path.
+        Attribute: Parameter label The label this path comes from.
+    */
+    private action AppendPath(text value, text label)
+        Append("[ ")
+        Append(value)
+        Append(", %")
+        Append(label)
+        Append(" ]")
     end
 end

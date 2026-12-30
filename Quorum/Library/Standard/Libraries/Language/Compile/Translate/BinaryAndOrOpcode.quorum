@@ -109,6 +109,38 @@ class BinaryAndOrOpcode is QuorumOpcode
         end
     end
 
+    /*
+        Adds the instructions for an and/or. The right side is skipped if the
+        left side already decides the answer: false for an and, true for an or.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The result's name, such as %value1.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        text rightLabel = writer:CreateLabel(writer:RIGHT_SIDE_LABEL)
+        text doneLabel = writer:CreateLabel(writer:DONE_LABEL)
+
+        text leftValue = left:WriteAssembly(writer)
+        text leftEnd = writer:GetCurrentLabel()
+        text valueIfSkipped = ""
+        if isAnd
+            valueIfSkipped = writer:FALSE
+            writer:JumpToEither(leftValue, rightLabel, doneLabel)
+        else
+            valueIfSkipped = writer:TRUE
+            writer:JumpToEither(leftValue, doneLabel, rightLabel)
+        end
+
+        writer:AddLabel(rightLabel)
+        text rightValue = right:WriteAssembly(writer)
+        //the right side can have labels of its own, so ask where it ended
+        text rightEnd = writer:GetCurrentLabel()
+        writer:JumpTo(doneLabel)
+
+        writer:AddLabel(doneLabel)
+        return writer:PickValueByPath(writer:BOOLEAN_TYPE, valueIfSkipped, leftEnd, rightValue, rightEnd)
+    end
+
     action WritePython returns text
         //This isn't working yet, it's just been stubbed in
         text result = "(" + left:WritePython()

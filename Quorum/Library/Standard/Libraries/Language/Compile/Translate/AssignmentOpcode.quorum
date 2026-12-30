@@ -236,6 +236,31 @@ class AssignmentOpcode is QuorumOpcode
             path, setterName, methodName, true)
     end
 
+    /*
+        Adds the instructions that calculate the right side and put it in the
+        variable. An integer is turned into a number first if the variable is
+        a number. So far, the variable has to be inside an action.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns An empty text, since an assignment has no value.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        if isObjectField or parentWithField not= undefined or not writer:SupportsVariable(variable)
+            writer:ReportUnsupported(GetLocation())
+            return ""
+        end
+
+        text value = ""
+        Type variableType = variable:GetType()
+        if variableType:IsNumber()
+            value = rightHandSide:WriteAssemblyAsNumber(writer)
+        else
+            value = rightHandSide:WriteAssembly(writer)
+        end
+        writer:StoreVariable(variable, value)
+        return ""
+    end
+
     action WritePython returns text 
         text result = ""
 

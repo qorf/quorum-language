@@ -59,6 +59,32 @@ class NegateUnaryOpcode is UnaryOpcode
         return "-" + op:WriteJavaScript()
     end
 
+    /*
+        Adds the instruction that changes the value's sign. LLVM has one for
+        numbers. An integer is subtracted from 0, which gives the same result.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The result's name, such as %value1, or an empty
+        text if it can't be written yet.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        QuorumOpcode op = me:GetOpcode()
+        Type type = op:GetType()
+        if type:IsInteger()
+            return writer:AddCalculation(writer:SUBTRACT_INTEGERS, "0", op:WriteAssembly(writer))
+        elseif type:IsNumber()
+            text value = op:WriteAssembly(writer)
+            text result = writer:StartValue()
+            writer:Append(writer:NEGATE_NUMBER)
+            writer:Append(" ")
+            writer:Append(value)
+            writer:FinishInstruction()
+            return result
+        end
+        writer:ReportUnsupported(GetLocation())
+        return ""
+    end
+
     action GetTemplateCopy returns QuorumOpcode
         NegateUnaryOpcode opcode 
         opcode:SetJavaOpcode(me:GetJavaOpcode())

@@ -72,6 +72,36 @@ class QuorumOpcode
         return ""
     end
 
+    /*
+        Adds the instructions for this opcode's value, and turns the value
+        into a number if it's an integer. Use it when the other value in a
+        calculation, or the variable being assigned to, is a number.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The text that stands for the number.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Symbol.Type
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        use Libraries.Language.Compile.Translate.QuorumConstant
+        Type type
+        type:SetIntegerConstant(5)
+        QuorumConstant five
+        five:SetType(type)
+        five:integerValue = 5
+        AssemblyWriter writer
+        output five:WriteAssemblyAsNumber(writer)
+        output writer:ToText()
+    */
+    action WriteAssemblyAsNumber(AssemblyWriter writer) returns text
+        text value = WriteAssembly(writer)
+        Type valueType = GetType()
+        if valueType:IsInteger()
+            return writer:ConvertIntegerToNumber(value)
+        end
+        return value
+    end
+
     action GetType returns Type
         return type
     end

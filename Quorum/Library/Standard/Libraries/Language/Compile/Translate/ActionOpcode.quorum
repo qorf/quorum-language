@@ -290,6 +290,7 @@ class ActionOpcode is QuorumOpcode
         end
 
         writer:StartAction(clazz, method)
+        ReserveVariables(writer)
         Iterator<QuorumOpcode> iterator = opcodeList:GetIterator()
         repeat while iterator:HasNext()
             QuorumOpcode opcode = iterator:Next()
@@ -297,6 +298,23 @@ class ActionOpcode is QuorumOpcode
         end
         writer:FinishAction()
         return ""
+    end
+
+    /*
+        Reserves memory for the action's variables. It skips any that can't be
+        written yet, since assigning to one of those reports an error.
+
+        Attribute: Parameter writer Where the assembly language goes.
+    */
+    private action ReserveVariables(AssemblyWriter writer)
+        Block block = method:GetBlock()
+        Iterator<Variable> variables = block:GetVariablesAllBlocks()
+        repeat while variables:HasNext()
+            Variable variable = variables:Next()
+            if writer:SupportsVariable(variable)
+                writer:ReserveVariable(variable)
+            end
+        end
     end
 
     action WriteJavaScript returns text

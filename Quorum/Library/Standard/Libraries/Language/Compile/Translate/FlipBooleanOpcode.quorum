@@ -33,6 +33,19 @@ class FlipBooleanOpcode is UnaryOpcode
     action SetBytecodeWriteOffsetToAllChildren(integer offset)
     end
 
+    /*
+        Adds the instruction for not. LLVM doesn't have one, but exactly one
+        of a boolean and true is true only when the boolean is false.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The result's name, such as %value1.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        QuorumOpcode op = me:GetOpcode()
+        text value = op:WriteAssembly(writer)
+        return writer:AddCalculation(writer:EXACTLY_ONE_BOOLEAN, value, writer:TRUE)
+    end
+
     action WritePython returns text
         QuorumOpcode op = me:GetOpcode()
         return "not " + op:WritePython()

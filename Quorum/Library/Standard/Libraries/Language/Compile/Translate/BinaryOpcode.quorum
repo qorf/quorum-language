@@ -4,6 +4,7 @@ use Libraries.Language.Compile.Symbol.Type
 use Libraries.Language.Compile.Symbol.Operation
 use Libraries.Language.Compile.Interpreter.Runtime
 use Libraries.Language.Compile.Interpreter.Result
+use Libraries.Language.Compile.Location
 
 class BinaryOpcode is QuorumOpcode
     QuorumOpcode left = undefined
@@ -375,6 +376,102 @@ class BinaryOpcode is QuorumOpcode
             result = result + "(" + leftResult + " " + operator + " " + rightResult + ")"
         end
         return result
+    end
+
+    /*
+        Adds the instruction that calculates the result. If only one side is
+        an integer, it's turned into a number first. Only arithmetic with
+        integers and numbers can be written so far.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The result's name, such as %value1, or an empty
+        text if it can't be written yet.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        text instruction = GetAssemblyInstruction(writer)
+        text divisionFunction = GetAssemblyDivisionFunction(writer)
+        if instruction:IsEmpty() and divisionFunction:IsEmpty()
+            writer:ReportUnsupported(GetLocation())
+            return ""
+        end
+        text leftValue = WriteAssemblyOperand(left, writer)
+        text rightValue = WriteAssemblyOperand(right, writer)
+        if divisionFunction:IsEmpty()
+            return writer:AddCalculation(instruction, leftValue, rightValue)
+        end
+        Location location = GetLocation()
+        return writer:AddIntegerDivision(divisionFunction, leftValue, rightValue, location:GetLineNumber())
+    end
+
+    /*
+        Gives LLVM's instruction for this operation. The type of the result
+        decides between integers and numbers.
+
+        Attribute: Parameter writer The writer, which has the instructions.
+        Attribute: Returns The instruction, or an empty text if there isn't one.
+    */
+    private action GetAssemblyInstruction(AssemblyWriter writer) returns text
+        integer current = op:GetOperation()
+        Type type = GetType()
+        if type:IsInteger()
+            if current = op:PLUS
+                return writer:ADD_INTEGERS
+            elseif current = op:MINUS
+                return writer:SUBTRACT_INTEGERS
+            elseif current = op:TIMES
+                return writer:MULTIPLY_INTEGERS
+            end
+        elseif type:IsNumber()
+            if current = op:PLUS
+                return writer:ADD_NUMBERS
+            elseif current = op:MINUS
+                return writer:SUBTRACT_NUMBERS
+            elseif current = op:TIMES
+                return writer:MULTIPLY_NUMBERS
+            elseif current = op:DIVIDE
+                return writer:DIVIDE_NUMBERS
+            elseif current = op:MODULUS
+                return writer:MODULUS_NUMBERS
+            end
+        end
+        return ""
+    end
+
+    /*
+        Gives the runtime's function for this operation, if it divides
+        integers. LLVM's own instructions don't say what happens when dividing
+        by zero, so the runtime checks for it.
+
+        Attribute: Parameter writer The writer, which has the functions' names.
+        Attribute: Returns The function's name, or an empty text if this isn't
+        a division of integers.
+    */
+    private action GetAssemblyDivisionFunction(AssemblyWriter writer) returns text
+        integer current = op:GetOperation()
+        Type type = GetType()
+        if type:IsInteger()
+            if current = op:DIVIDE
+                return writer:DIVIDE_INTEGERS
+            elseif current = op:MODULUS
+                return writer:MODULUS_INTEGERS
+            end
+        end
+        return ""
+    end
+
+    /*
+        Writes one side of the operation, as the type of the result.
+
+        Attribute: Parameter operand The left or right side.
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The text that stands for its value.
+    */
+    private action WriteAssemblyOperand(QuorumOpcode operand, AssemblyWriter writer) returns text
+        Type resultType = GetType()
+        if resultType:IsNumber()
+            return operand:WriteAssemblyAsNumber(writer)
+        end
+        return operand:WriteAssembly(writer)
     end
 
     action GetJavaOpcode returns integer
