@@ -4,6 +4,7 @@ use Libraries.Language.Compile.Symbol.Type
 use Libraries.Language.Compile.Symbol.Operation
 use Libraries.Language.Compile.Interpreter.Runtime
 use Libraries.Language.Compile.Interpreter.Result
+use Libraries.Language.Compile.Location
 
 class ConcatenateOpcode is BinaryOpcode
     public boolean convertRightToText = false
@@ -96,6 +97,22 @@ class ConcatenateOpcode is BinaryOpcode
             return "" + result:booleanValue
         end
         return undefined
+    end
+
+    /*
+        Adds a call that joins the two sides into a new text. A side that
+        isn't text, such as the 5 in "a" + 5, is turned into text first.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The new text's name, such as %value1.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        QuorumOpcode left = GetLeftOpcode()
+        QuorumOpcode right = GetRightOpcode()
+        text leftValue = left:WriteAssemblyAsText(writer)
+        text rightValue = right:WriteAssemblyAsText(writer)
+        Location location = GetLocation()
+        return writer:JoinText(leftValue, rightValue, location:GetLineNumber())
     end
 
     action WriteLeft

@@ -17,7 +17,8 @@ use Libraries.Language.Support.TextBuilder
     AssemblyWriter collects a program's assembly language, the text that LLVM
     turns into a program for one platform. The compiler makes one for each
     program and passes it to every opcode, which adds its own part to the end.
-    All of them share one buffer, so no text is copied as the program grows.
+    All of them share one buffer. Each action is copied once, when it ends, and
+    nothing else is copied as the program grows.
 
     An opcode that calculates a value adds the instructions it needs, then
     returns the text that stands for the value, such as 5 for a constant, or
@@ -40,6 +41,8 @@ class AssemblyWriter
     public constant text OUTPUT_NUMBER = "@Quorum_Output_Number"
     /* The runtime's function that outputs a boolean and ends the line. */
     public constant text OUTPUT_BOOLEAN = "@Quorum_Output_Boolean"
+    /* The runtime's function that outputs a text and ends the line. */
+    public constant text OUTPUT_TEXT = "@Quorum_Output_Text"
 
     /* LLVM's name for an integer: 32 bits. */
     public constant text INTEGER_TYPE = "i32"
@@ -54,6 +57,13 @@ class AssemblyWriter
     public constant text BOOLEAN_TYPE = "i1"
     /* LLVM's name for the type of an action that returns nothing. */
     public constant text NO_VALUE_TYPE = "void"
+    /* LLVM's name for a place in memory, such as where an object is. */
+    public constant text REFERENCE_TYPE = "ptr"
+    /*
+        LLVM's name for each piece of a text: 16 bits. Text is UTF-16, as on
+        Java, so most characters take one piece and most emoji take two.
+    */
+    constant text TEXT_PIECE_TYPE = "i16"
     /* How LLVM writes infinity: the bits of the number, in hexadecimal. */
     public constant text INFINITY = "0x7FF0000000000000"
     /* The largest and smallest integers that fit in 32 bits. */
@@ -100,12 +110,17 @@ class AssemblyWriter
     public constant text LESS_EQUAL_NUMBERS = "fcmp ole double"
     public constant text EQUAL_BOOLEANS = "icmp eq i1"
     public constant text NOT_EQUAL_BOOLEANS = "icmp ne i1"
+    /* These compare where two values are in memory, not what they hold. */
+    public constant text EQUAL_REFERENCES = "icmp eq ptr"
+    public constant text NOT_EQUAL_REFERENCES = "icmp ne ptr"
     /* Gives true if exactly one of two booleans is true. */
     public constant text EXACTLY_ONE_BOOLEAN = "xor i1"
 
     /* How LLVM writes the two booleans. */
     public constant text TRUE = "true"
     public constant text FALSE = "false"
+    /* How LLVM writes a reference to nothing, which is undefined in Quorum. */
+    public constant text UNDEFINED = "null"
 
     /* Starts the label where the right side of an and/or is calculated. */
     public constant text RIGHT_SIDE_LABEL = "right"
@@ -126,6 +141,29 @@ class AssemblyWriter
     public constant text DIVIDE_INTEGERS = "@Quorum_Divide_Integers"
     /* The runtime's function that finds what is left after dividing integers. */
     public constant text MODULUS_INTEGERS = "@Quorum_Modulus_Integers"
+    /* The runtime's function that finds which of two texts comes first. */
+    constant text COMPARE_TEXT = "@Quorum_Compare_Text"
+    /*
+        What CompareText gives if two texts are the same. It gives less than
+        this if the left one comes first, and more if the right one does.
+    */
+    public constant text SAME_TEXT = "0"
+    /* The runtime's function that joins two texts. */
+    constant text JOIN_TEXT = "@Quorum_Join_Text"
+    /* The runtime's functions that write an integer or a number as text. */
+    constant text INTEGER_TO_TEXT = "@Quorum_Integer_To_Text"
+    constant text NUMBER_TO_TEXT = "@Quorum_Number_To_Text"
+    /*
+        The runtime's function that gets the garbage collector ready. It needs
+        the place in the stack where the program starts.
+    */
+    constant text START_COLLECTOR = "@Quorum_Start_Collector"
+    /* LLVM's own function that finds where an action's memory is. */
+    constant text FIND_STACK = "@llvm.frameaddress.p0"
+    /* The name of the place in the stack where the program starts. */
+    constant text STACK = "%stack"
+    /* The function that makes the starting object and runs its Main action. */
+    constant text RUN_PROGRAM = "@Quorum_Run_Program"
 
     /*
         LLVM's own function that turns a number into an integer. It drops any
@@ -141,12 +179,17 @@ class AssemblyWriter
     /* Starts the name of each value an instruction calculates. */
     constant text VALUE_NAME = "%value"
     /*
+        Starts the name of each place that keeps a reference for the garbage
+        collector.
+    */
+    constant text KEPT_NAME = "%kept"
+    /*
         Starts the name of each value passed to an action. The value is copied
         into a variable, because an action can change its parameters.
     */
     constant text PARAMETER_NAME = "%parameter."
-    /* LLVM's name for a place in memory, such as where an object is. */
-    constant text REFERENCE_TYPE = "ptr"
+    /* Starts the name of each text that is written in the program. */
+    constant text TEXT_NAME = "@text"
     /* The object an action is called on. Every action is passed it first. */
     public constant text ME = "%me"
     /*
@@ -156,10 +199,24 @@ class AssemblyWriter
     constant text FIELD_VALUES_ACTION = "starting values"
 
     TextBuilder assembly
+    /*
+        The texts written in the program. They're kept apart until the end,
+        because LLVM doesn't allow them inside an action.
+    */
+    TextBuilder writtenTexts
+    /* The name of each text in writtenTexts, by its contents. */
+    HashTable<text, text> textNames
     CompilerErrorManager errors = undefined
     Action currentAction = undefined
     integer valuesInAction = 0
     integer labelsInAction = 0
+    integer keptInAction = 0
+    /*
+        Everything before the action being written. The action's instructions
+        are kept apart until it ends, because the memory that KeepReference
+        needs has to be reserved at the start.
+    */
+    TextBuilder programSoFar = undefined
     text currentLabel = ""
     /* The variables reserved in this action, by type and name. */
     HashTable<text, Variable> reservedVariables
@@ -314,6 +371,81 @@ class AssemblyWriter
     end
 
     /*
+        Adds a call to the runtime that finds which of two texts comes first.
+        Compare the result with SAME_TEXT. If either text is undefined, the
+        program outputs an error with the line number, and ends.
+
+        Attribute: Parameter left The text on the left.
+        Attribute: Parameter right The text on the right.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The result's name, such as %value1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        text left = writer:AddText("apple")
+        text right = writer:AddText("pear")
+        text order = writer:CompareText(left, right, 1)
+        output writer:AddCalculation(writer:LESS_INTEGERS, order, writer:SAME_TEXT)
+        output writer:ToText()
+    */
+    action CompareText(text left, text right, integer line) returns text
+        return CallTextFunction(INTEGER_TYPE, COMPARE_TEXT, left, right, line)
+    end
+
+    /*
+        Adds a call to the runtime that makes a new text from two others. If
+        either text is undefined, the program outputs an error with the line
+        number, and ends.
+
+        Attribute: Parameter left The text that comes first.
+        Attribute: Parameter right The text that comes after it.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The new text's name, such as %value1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        text left = writer:AddText("apple")
+        text right = writer:AddText("pie")
+        output writer:JoinText(left, right, 1)
+        output writer:ToText()
+    */
+    action JoinText(text left, text right, integer line) returns text
+        text name = CallTextFunction(REFERENCE_TYPE, JOIN_TEXT, left, right, line)
+        KeepReference(name)
+        return name
+    end
+
+    /*
+        Adds a call to one of the runtime's functions that take two texts and
+        a line number.
+
+        Attribute: Parameter resultType LLVM's name for the type of the result.
+        Attribute: Parameter function The function's name.
+        Attribute: Parameter left The text on the left.
+        Attribute: Parameter right The text on the right.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The result's name, such as %value1.
+    */
+    private action CallTextFunction(text resultType, text function, text left, text right, integer line) returns text
+        text name = StartValue()
+        Append("call ")
+        Append(resultType)
+        Append(" ")
+        Append(function)
+        Append("(ptr ")
+        Append(left)
+        Append(", ptr ")
+        Append(right)
+        Append(", i32 ")
+        Append(line + "")
+        Append(")")
+        FinishInstruction()
+        return name
+    end
+
+    /*
         Adds an instruction that turns an integer into a number, such as 1
         into 1.0.
 
@@ -365,6 +497,89 @@ class AssemblyWriter
         Append(value)
         Append(")")
         FinishInstruction()
+        return name
+    end
+
+    /*
+        Adds a call that turns an integer into a new text, such as 5 into "5".
+
+        Attribute: Parameter value The integer.
+        Attribute: Returns The new text's name, such as %value1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        output writer:ConvertIntegerToText("5")
+        output writer:ToText()
+    */
+    action ConvertIntegerToText(text value) returns text
+        return ConvertToText(INTEGER_TO_TEXT, INTEGER_TYPE, value)
+    end
+
+    /*
+        Adds a call that turns a number into a new text, written as Java
+        writes it, such as 2.5 into "2.5".
+
+        Attribute: Parameter value The number.
+        Attribute: Returns The new text's name, such as %value1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        output writer:ConvertNumberToText("2.5")
+        output writer:ToText()
+    */
+    action ConvertNumberToText(text value) returns text
+        return ConvertToText(NUMBER_TO_TEXT, NUMBER_TYPE, value)
+    end
+
+    /*
+        Adds an instruction that picks "true" or "false". Both are written in
+        the program, so this needs no new memory.
+
+        Attribute: Parameter value The boolean.
+        Attribute: Returns The text's name, such as %value1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        output writer:ConvertBooleanToText("true")
+        output writer:ToText()
+    */
+    action ConvertBooleanToText(text value) returns text
+        text whenTrue = AddText(TRUE)
+        text whenFalse = AddText(FALSE)
+        text name = StartValue()
+        Append("select i1 ")
+        Append(value)
+        Append(", ptr ")
+        Append(whenTrue)
+        Append(", ptr ")
+        Append(whenFalse)
+        FinishInstruction()
+        return name
+    end
+
+    /*
+        Adds a call to one of the runtime's functions that turn a value into a
+        new text.
+
+        Attribute: Parameter function The function's name.
+        Attribute: Parameter valueType LLVM's name for the value's type.
+        Attribute: Parameter value The value.
+        Attribute: Returns The new text's name, such as %value1.
+    */
+    private action ConvertToText(text function, text valueType, text value) returns text
+        text name = StartValue()
+        Append("call ptr ")
+        Append(function)
+        Append("(")
+        Append(valueType)
+        Append(" ")
+        Append(value)
+        Append(")")
+        FinishInstruction()
+        KeepReference(name)
         return name
     end
 
@@ -459,7 +674,9 @@ class AssemblyWriter
     end
 
     /*
-        Adds an instruction that puts a value in a variable.
+        Adds an instruction that puts a value in a variable. LLVM may keep a
+        value out of memory if that's faster. A reference is always stored,
+        marked volatile, so that the garbage collector can find it.
 
         Attribute: Parameter variable A variable that was reserved, or a field
         of the class being written.
@@ -484,6 +701,9 @@ class AssemblyWriter
         text place = FindVariable(variable)
         StartInstruction()
         Append("store ")
+        if GetVariableType(variable) = REFERENCE_TYPE
+            Append("volatile ")
+        end
         Append(GetVariableType(variable))
         Append(" ")
         Append(value)
@@ -522,6 +742,10 @@ class AssemblyWriter
         Append(", ptr ")
         Append(place)
         FinishInstruction()
+        //a variable already keeps its own, but a call could change a field
+        if variable:IsField() and GetVariableType(variable) = REFERENCE_TYPE
+            KeepReference(name)
+        end
         return name
     end
 
@@ -737,6 +961,7 @@ class AssemblyWriter
         currentAction = method
         valuesInAction = 0
         labelsInAction = 0
+        keptInAction = 0
         reservedVariables:Empty()
         Append("define ")
         Append(GetReturnTypeName(method))
@@ -746,6 +971,9 @@ class AssemblyWriter
         Append(" {")
         Append(lineFeed)
         AddLabel(START_LABEL)
+        programSoFar = assembly
+        TextBuilder instructions
+        assembly = instructions
         StoreParameters(method)
     end
 
@@ -780,13 +1008,17 @@ class AssemblyWriter
             Append("unreachable")
             FinishInstruction()
         end
+        TextBuilder instructions = assembly
+        assembly = programSoFar
+        ReserveKeptReferences()
+        Append(instructions:ToText())
         FinishFunction()
     end
 
     /*
         Finds whether an action can be written as assembly language yet. So
         far, its parameters and the value it returns have to be integers,
-        numbers or booleans. It can't be a system action or a blueprint.
+        numbers, booleans or text. It can't be a system action or a blueprint.
 
         Attribute: Parameter method The action.
         Attribute: Returns True if it can be written.
@@ -926,20 +1158,66 @@ class AssemblyWriter
         end
         Append(")")
         FinishInstruction()
+        if GetReturnTypeName(method) = REFERENCE_TYPE
+            KeepReference(name)
+        end
         return name
     end
 
     /*
         Adds the function that the computer calls to start the program. It
-        makes an object of the class the program starts in, runs its Main
-        action, and then reports success. The object starts with zeros in it,
-        because a field's starting value can use a field that has none yet.
+        starts the garbage collector, runs the program, and then reports
+        success. The program runs in a function of its own, because the
+        collector only searches the memory of functions called from here.
 
         Attribute: Parameter clazz The class the program starts in. It has to
         have a Main action.
     */
     action AddProgramStart(Class clazz)
+        AddProgramRun(clazz)
         Append("define i32 @main() {")
+        Append(lineFeed)
+
+        StartInstruction()
+        Append(STACK)
+        Append(" = call ptr ")
+        Append(FIND_STACK)
+        Append("(i32 0)")
+        FinishInstruction()
+
+        StartInstruction()
+        Append("call void ")
+        Append(START_COLLECTOR)
+        Append("(ptr ")
+        Append(STACK)
+        Append(")")
+        FinishInstruction()
+
+        StartInstruction()
+        Append("call void ")
+        Append(RUN_PROGRAM)
+        Append("()")
+        FinishInstruction()
+
+        StartInstruction()
+        Append("ret i32 0")
+        FinishInstruction()
+        FinishFunction()
+    end
+
+    /*
+        Adds the function that makes an object of the class the program starts
+        in, and runs its Main action. The object starts with zeros in it,
+        because a field's starting value can use a field that has none yet.
+        LLVM may not move this function's work into the one that calls it
+        (noinline), since the collector couldn't find the object there.
+
+        Attribute: Parameter clazz The class the program starts in.
+    */
+    private action AddProgramRun(Class clazz)
+        Append("define void ")
+        Append(RUN_PROGRAM)
+        Append("() noinline {")
         Append(lineFeed)
 
         StartInstruction()
@@ -961,11 +1239,57 @@ class AssemblyWriter
             CallAction(ME, clazz:GetConstructor(), noArguments)
         end
         CallAction(ME, clazz:GetAction(MAIN_ACTION), noArguments)
-
-        StartInstruction()
-        Append("ret i32 0")
-        FinishInstruction()
+        ReturnNow()
         FinishFunction()
+    end
+
+    /*
+        Adds a text that is written in the program, such as "hello". It becomes
+        part of the program file: its size, then its characters. The same text
+        is only added once, however many times the program uses it.
+
+        Attribute: Parameter value The text.
+        Attribute: Returns The name that stands for the text, such as @text1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        output writer:AddText("hello")
+        output writer:ToText()
+    */
+    action AddText(text value) returns text
+        if textNames:HasKey(value)
+            return textNames:GetValue(value)
+        end
+        integer count = textNames:GetSize() + 1
+        text name = TEXT_NAME + count
+        textNames:Add(value, name)
+
+        integer size = value:GetSize()
+        text pieces = "[" + size + " x " + TEXT_PIECE_TYPE + "]"
+        writtenTexts:Append(name)
+        writtenTexts:Append(" = private unnamed_addr constant { ")
+        writtenTexts:Append(INTEGER_TYPE)
+        writtenTexts:Append(", ")
+        writtenTexts:Append(pieces)
+        writtenTexts:Append(" } { ")
+        writtenTexts:Append(INTEGER_TYPE)
+        writtenTexts:Append(" " + size)
+        writtenTexts:Append(", ")
+        writtenTexts:Append(pieces)
+        writtenTexts:Append(" [")
+        integer i = 0
+        repeat while i < size
+            if i > 0
+                writtenTexts:Append(", ")
+            end
+            writtenTexts:Append(TEXT_PIECE_TYPE)
+            writtenTexts:Append(" " + value:GetUnicodeInteger(i))
+            i = i + 1
+        end
+        writtenTexts:Append("] }")
+        writtenTexts:Append(lineFeed)
+        return name
     end
 
     /*
@@ -994,7 +1318,7 @@ class AssemblyWriter
         elseif currentAction not= undefined
             error:SetLocation(currentAction)
         end
-        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only use integers, numbers and booleans, keep them in variables and in a class's own fields, calculate with them, compare them, cast between integers and numbers, output them, use if and repeat, and call actions in the same class.")
+        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only use integers, numbers, booleans and text, keep them in variables and in a class's own fields, output them, compare them, join them to text, cast them to text, calculate with integers and numbers, cast between integers and numbers, use if and repeat, and call actions in the same class.")
         CompilerErrorType errorType
         errorType:SetCurrentType(errorType:OTHER)
         error:SetCompilerErrorType(errorType)
@@ -1012,7 +1336,7 @@ class AssemblyWriter
         output writer:ToText()
     */
     action ToText returns text
-        return assembly:ToText()
+        return assembly:ToText() + writtenTexts:ToText()
     end
 
     /*
@@ -1023,8 +1347,14 @@ class AssemblyWriter
         DeclareOutput(OUTPUT_INTEGER, INTEGER_TYPE)
         DeclareOutput(OUTPUT_NUMBER, NUMBER_TYPE)
         DeclareOutput(OUTPUT_BOOLEAN, BOOLEAN_PARAMETER_TYPE)
+        DeclareOutput(OUTPUT_TEXT, REFERENCE_TYPE)
         DeclareIntegerDivision(DIVIDE_INTEGERS)
         DeclareIntegerDivision(MODULUS_INTEGERS)
+        DeclareTextFunction(INTEGER_TYPE, COMPARE_TEXT)
+        DeclareTextFunction(REFERENCE_TYPE, JOIN_TEXT)
+        DeclareFunction(REFERENCE_TYPE, INTEGER_TO_TEXT, INTEGER_TYPE)
+        DeclareFunction(REFERENCE_TYPE, NUMBER_TO_TEXT, NUMBER_TYPE)
+        DeclareCollector()
         DeclareNumberToInteger()
         DeclareAbsoluteValue()
         Append(lineFeed)
@@ -1040,6 +1370,36 @@ class AssemblyWriter
         Append("declare i32 ")
         Append(name)
         Append("(i32, i32, i32)")
+        Append(lineFeed)
+    end
+
+    /*
+        Tells LLVM about one of the runtime's functions that take two texts
+        and a line number.
+
+        Attribute: Parameter resultType LLVM's name for the type of the result.
+        Attribute: Parameter function The function's name.
+    */
+    private action DeclareTextFunction(text resultType, text function)
+        Append("declare ")
+        Append(resultType)
+        Append(" ")
+        Append(function)
+        Append("(ptr, ptr, i32)")
+        Append(lineFeed)
+    end
+
+    /*
+        Tells LLVM about the functions that start the garbage collector.
+    */
+    private action DeclareCollector
+        Append("declare ptr ")
+        Append(FIND_STACK)
+        Append("(i32 immarg)")
+        Append(lineFeed)
+        Append("declare void ")
+        Append(START_COLLECTOR)
+        Append("(ptr)")
         Append(lineFeed)
     end
 
@@ -1079,7 +1439,20 @@ class AssemblyWriter
         Attribute: Parameter valueType LLVM's name for the type it outputs.
     */
     private action DeclareOutput(text name, text valueType)
-        Append("declare void ")
+        DeclareFunction(NO_VALUE_TYPE, name, valueType)
+    end
+
+    /*
+        Tells LLVM about one of the runtime's functions that take one value.
+
+        Attribute: Parameter resultType LLVM's name for the type of the result.
+        Attribute: Parameter name The function's name.
+        Attribute: Parameter valueType LLVM's name for the type it takes.
+    */
+    private action DeclareFunction(text resultType, text name, text valueType)
+        Append("declare ")
+        Append(resultType)
+        Append(" ")
         Append(name)
         Append("(")
         Append(valueType)
@@ -1152,6 +1525,8 @@ class AssemblyWriter
             return NUMBER_TYPE
         elseif type:IsBoolean()
             return BOOLEAN_TYPE
+        elseif type:IsText()
+            return REFERENCE_TYPE
         end
         return ""
     end
@@ -1304,6 +1679,41 @@ class AssemblyWriter
             Variable parameter = parameters:Next()
             ReserveVariable(parameter)
             StoreVariable(parameter, PARAMETER_NAME + parameter:GetName())
+        end
+    end
+
+    /*
+        Stores a reference where the garbage collector can find it for as long
+        as the action runs. Without this, LLVM might only have it in a place
+        that can't be searched, and it could be freed while it's still needed.
+
+        Attribute: Parameter value The reference's name, such as %value1.
+    */
+    private action KeepReference(text value)
+        keptInAction = keptInAction + 1
+        StartInstruction()
+        Append("store volatile ptr ")
+        Append(value)
+        Append(", ptr ")
+        Append(KEPT_NAME)
+        Append(keptInAction + "")
+        FinishInstruction()
+    end
+
+    /*
+        Reserves the memory that each KeepReference in the action uses. This
+        goes at the start of the action, because reserving it inside a loop
+        would use more memory each time around.
+    */
+    private action ReserveKeptReferences
+        integer i = 1
+        repeat keptInAction times
+            StartInstruction()
+            Append(KEPT_NAME)
+            Append(i + "")
+            Append(" = alloca ptr")
+            FinishInstruction()
+            i = i + 1
         end
     end
 end

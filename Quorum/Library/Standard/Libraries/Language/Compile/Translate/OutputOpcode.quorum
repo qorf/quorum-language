@@ -83,8 +83,8 @@ class OutputOpcode is QuorumOpcode
     end
 
     /*
-        Adds a call to the runtime, which outputs the value. Integers, numbers
-        and booleans can be output so far.
+        Adds a call to the runtime, which outputs the value. Integers, numbers,
+        booleans and text can be output so far.
 
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns An empty text, since an output statement has no value.
@@ -102,6 +102,9 @@ class OutputOpcode is QuorumOpcode
         elseif type:IsBoolean()
             outputFunction = writer:OUTPUT_BOOLEAN
             valueType = writer:BOOLEAN_PARAMETER_TYPE
+        elseif type:IsText()
+            outputFunction = writer:OUTPUT_TEXT
+            valueType = writer:REFERENCE_TYPE
         else
             writer:ReportUnsupported(GetLocation())
             return ""

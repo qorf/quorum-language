@@ -126,12 +126,12 @@ class QuorumConstant is QuorumOpcode
 
     /*
         Gives the constant's value. LLVM writes a constant inside the
-        instruction that uses it, so this adds no instructions. Integers,
-        numbers and booleans can be written so far.
+        instruction that uses it, so this adds no instructions. A text is the
+        exception: it's added to the program once, and this gives its name.
 
         Attribute: Parameter writer Where the assembly language goes.
-        Attribute: Returns The value, such as 5, 2.5 or true, or an empty text
-        if it can't be written yet.
+        Attribute: Returns The value, such as 5, 2.5, true, @text1 or null, or
+        an empty text if it can't be written yet.
     */
     action WriteAssembly(AssemblyWriter writer) returns text
         Type type = GetType()
@@ -145,6 +145,10 @@ class QuorumConstant is QuorumOpcode
             return numberValue + ""
         elseif type:IsBoolean()
             return booleanValue + ""
+        elseif type:IsText()
+            return writer:AddText(textValue)
+        elseif type:IsUndefined()
+            return writer:UNDEFINED
         end
         writer:ReportUnsupported(GetLocation())
         return ""

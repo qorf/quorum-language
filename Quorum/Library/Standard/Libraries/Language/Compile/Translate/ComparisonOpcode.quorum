@@ -5,6 +5,7 @@ use Libraries.Language.Compile.Translate.JavaBytecodeOpcodes
 use Libraries.Language.Compile.Symbol.Operation
 use Libraries.Language.Compile.Interpreter.Runtime
 use Libraries.Language.Compile.Interpreter.Result
+use Libraries.Language.Compile.Location
 
 class ComparisonOpcode is BinaryOpcode 
     JavaBytecodeOpcodes opcodes
@@ -88,8 +89,8 @@ class ComparisonOpcode is BinaryOpcode
     
     /*
         Adds the instruction that compares the two sides. If only one side is
-        an integer, it's turned into a number first. Integers, numbers and
-        booleans can be compared so far.
+        an integer, it's turned into a number first. Integers, numbers,
+        booleans and text can be compared so far.
 
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns The result's name, such as %value1, or an empty
@@ -105,6 +106,7 @@ class ComparisonOpcode is BinaryOpcode
 
         text instruction = ""
         boolean compareAsNumbers = false
+        boolean compareAsText = false
         if leftType:IsInteger() and rightType:IsInteger()
             instruction = GetIntegerComparison(writer)
         elseif isLeftNumeric and isRightNumeric
@@ -112,6 +114,12 @@ class ComparisonOpcode is BinaryOpcode
             compareAsNumbers = true
         elseif leftType:IsBoolean() and rightType:IsBoolean()
             instruction = GetBooleanComparison(writer)
+        elseif IsTextWithUndefined(leftType, rightType)
+            instruction = GetReferenceComparison(writer)
+        elseif leftType:IsText() and rightType:IsText()
+            //the runtime gives an integer, so that is what's compared
+            instruction = GetIntegerComparison(writer)
+            compareAsText = true
         end
 
         if instruction:IsEmpty()
@@ -126,6 +134,11 @@ class ComparisonOpcode is BinaryOpcode
         end
         text leftValue = left:WriteAssembly(writer)
         text rightValue = right:WriteAssembly(writer)
+        if compareAsText
+            Location location = GetLocation()
+            text order = writer:CompareText(leftValue, rightValue, location:GetLineNumber())
+            return writer:AddCalculation(instruction, order, writer:SAME_TEXT)
+        end
         return writer:AddCalculation(instruction, leftValue, rightValue)
     end
 
@@ -193,6 +206,39 @@ class ComparisonOpcode is BinaryOpcode
             return writer:EQUAL_BOOLEANS
         elseif current = operation:NOT_EQUALS
             return writer:NOT_EQUAL_BOOLEANS
+        end
+        return ""
+    end
+
+    /*
+        Finds whether one side is text and the other is the word undefined,
+        such as a = undefined.
+
+        Attribute: Parameter leftType The type of the left side.
+        Attribute: Parameter rightType The type of the right side.
+        Attribute: Returns True if it is.
+    */
+    private action IsTextWithUndefined(Type leftType, Type rightType) returns boolean
+        if leftType:IsText()
+            return rightType:IsUndefined()
+        end
+        return leftType:IsUndefined() and rightType:IsText()
+    end
+
+    /*
+        Gives LLVM's instruction for comparing where two values are in memory,
+        which can only be equal or not equal.
+
+        Attribute: Parameter writer The writer, which has the instructions.
+        Attribute: Returns The instruction, or an empty text if there isn't one.
+    */
+    private action GetReferenceComparison(AssemblyWriter writer) returns text
+        Operation operation = me:GetOperation()
+        integer current = operation:GetOperation()
+        if current = operation:EQUALS
+            return writer:EQUAL_REFERENCES
+        elseif current = operation:NOT_EQUALS
+            return writer:NOT_EQUAL_REFERENCES
         end
         return ""
     end

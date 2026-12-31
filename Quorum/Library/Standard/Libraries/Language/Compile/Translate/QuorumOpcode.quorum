@@ -133,6 +133,42 @@ class QuorumOpcode
         return WriteAssembly(writer)
     end
 
+    /*
+        Adds the instructions that calculate this value and turn it into text.
+        So far, the value has to be an integer, a number, a boolean or text.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The text's name, such as %value1, or an empty text
+        if it can't be written yet.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Symbol.Type
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        use Libraries.Language.Compile.Translate.QuorumConstant
+        Type type
+        type:SetIntegerConstant(5)
+        QuorumConstant five
+        five:SetType(type)
+        five:integerValue = 5
+        AssemblyWriter writer
+        output five:WriteAssemblyAsText(writer)
+        output writer:ToText()
+    */
+    action WriteAssemblyAsText(AssemblyWriter writer) returns text
+        Type valueType = GetType()
+        if valueType:IsText()
+            return WriteAssembly(writer)
+        elseif valueType:IsInteger()
+            return writer:ConvertIntegerToText(WriteAssembly(writer))
+        elseif valueType:IsNumber()
+            return writer:ConvertNumberToText(WriteAssembly(writer))
+        elseif valueType:IsBoolean()
+            return writer:ConvertBooleanToText(WriteAssembly(writer))
+        end
+        writer:ReportUnsupported(GetLocation())
+        return ""
+    end
+
     action GetType returns Type
         return type
     end

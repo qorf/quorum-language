@@ -19,6 +19,18 @@ class IntegerToTextCast is ExplicitCastOpcode
                 "(I)Ljava/lang/String;", false)
     end
     
+    /*
+        Adds the instructions that turn the value into text, as in
+        cast(text, 5), which gives "5".
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The text's name, such as %value1.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        QuorumOpcode value = GetOpcodeToCast()
+        return value:WriteAssemblyAsText(writer)
+    end
+
     action WritePython returns text
         text result = ""
         text DQ = result:GetDoubleQuote()
