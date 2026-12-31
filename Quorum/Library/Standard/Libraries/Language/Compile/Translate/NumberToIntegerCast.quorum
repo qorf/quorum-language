@@ -16,6 +16,18 @@ class NumberToIntegerCast is ExplicitCastOpcode
         methodWriter:VisitInstruction(opcodes:GetDoubleToInteger())
     end
 
+    /*
+        Adds the instruction that turns the number into an integer, as in
+        cast(integer, 2.9), which gives 2.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The integer's name, such as %value1.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        QuorumOpcode numberValue = GetOpcodeToCast()
+        return writer:ConvertNumberToInteger(numberValue:WriteAssembly(writer))
+    end
+
     action WritePython returns text
         text result = ""
         QuorumOpcode opcodeToCast = GetOpcodeToCast()

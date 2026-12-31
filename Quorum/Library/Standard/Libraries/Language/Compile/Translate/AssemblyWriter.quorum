@@ -56,6 +56,15 @@ class AssemblyWriter
     public constant text NO_VALUE_TYPE = "void"
     /* How LLVM writes infinity: the bits of the number, in hexadecimal. */
     public constant text INFINITY = "0x7FF0000000000000"
+    /* The largest and smallest integers that fit in 32 bits. */
+    public constant text LARGEST_INTEGER = "2147483647"
+    public constant text SMALLEST_INTEGER = "-2147483648"
+    /*
+        The largest and smallest numbers that fit in 64 bits, about 1.8E308 and
+        -1.8E308. Like INFINITY, these are the bits of the number.
+    */
+    public constant text LARGEST_NUMBER = "0x7FEFFFFFFFFFFFFF"
+    public constant text SMALLEST_NUMBER = "0xFFEFFFFFFFFFFFFF"
 
     /*
         LLVM's instructions for arithmetic, each with the type it works on. An
@@ -118,6 +127,15 @@ class AssemblyWriter
     /* The runtime's function that finds what is left after dividing integers. */
     public constant text MODULUS_INTEGERS = "@Quorum_Modulus_Integers"
 
+    /*
+        LLVM's own function that turns a number into an integer. It drops any
+        fraction. A number too large or too small for an integer gives the
+        closest integer, and one that is not a number gives 0.
+    */
+    constant text NUMBER_TO_INTEGER = "@llvm.fptosi.sat.i32.f64"
+    /* LLVM's own function that removes a number's minus sign. */
+    constant text ABSOLUTE_VALUE = "@llvm.fabs.f64"
+
     constant text INDENT = "  "
     constant text MAIN_ACTION = "Main"
     /* Starts the name of each value an instruction calculates. */
@@ -127,6 +145,15 @@ class AssemblyWriter
         into a variable, because an action can change its parameters.
     */
     constant text PARAMETER_NAME = "%parameter."
+    /* LLVM's name for a place in memory, such as where an object is. */
+    constant text REFERENCE_TYPE = "ptr"
+    /* The object an action is called on. Every action is passed it first. */
+    public constant text ME = "%me"
+    /*
+        The name of the action that gives a class's fields their starting
+        values. No action in a program can have this name, because of the space.
+    */
+    constant text FIELD_VALUES_ACTION = "starting values"
 
     TextBuilder assembly
     CompilerErrorManager errors = undefined
@@ -312,8 +339,67 @@ class AssemblyWriter
     end
 
     /*
+        Adds an instruction that turns a number into an integer, such as 2.9
+        into 2. It drops any fraction. A number too large or too small for an
+        integer gives the closest integer, and one that is not a number, such
+        as 0.0 / 0.0, gives 0.
+
+        Attribute: Parameter value The number.
+        Attribute: Returns The integer's name, such as %value1.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        output writer:ConvertNumberToInteger("2.5")
+        output writer:ToText()
+    */
+    action ConvertNumberToInteger(text value) returns text
+        text name = StartValue()
+        Append("call ")
+        Append(INTEGER_TYPE)
+        Append(" ")
+        Append(NUMBER_TO_INTEGER)
+        Append("(")
+        Append(NUMBER_TYPE)
+        Append(" ")
+        Append(value)
+        Append(")")
+        FinishInstruction()
+        return name
+    end
+
+    /*
+        Adds instructions that find whether a number is infinite, such as
+        1.0 / 0.0. Negative infinity counts too.
+
+        Attribute: Parameter value The number.
+        Attribute: Returns The name of the boolean result, such as %value2.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        AssemblyWriter writer
+        output writer:CheckForInfinity("2.5")
+        output writer:ToText()
+    */
+    action CheckForInfinity(text value) returns text
+        text withoutSign = StartValue()
+        Append("call ")
+        Append(NUMBER_TYPE)
+        Append(" ")
+        Append(ABSOLUTE_VALUE)
+        Append("(")
+        Append(NUMBER_TYPE)
+        Append(" ")
+        Append(value)
+        Append(")")
+        FinishInstruction()
+        return AddCalculation(EQUAL_NUMBERS, withoutSign, INFINITY)
+    end
+
+    /*
         Finds whether a variable can be written as assembly language yet. So
-        far, it has to be an integer, number or boolean inside an action.
+        far, it has to be an integer, number or boolean. It can be inside an
+        action or a field.
 
         Attribute: Parameter variable The variable.
         Attribute: Returns True if it can be written.
@@ -332,7 +418,7 @@ class AssemblyWriter
     */
     action SupportsVariable(Variable variable) returns boolean
         text variableType = GetVariableType(variable)
-        return not variable:IsField() and not variableType:IsEmpty()
+        return not variableType:IsEmpty()
     end
 
     /*
@@ -366,7 +452,7 @@ class AssemblyWriter
         reservedVariables:Add(key, variable)
 
         StartInstruction()
-        AppendVariableName(variable)
+        Append(GetVariableName(variable))
         Append(" = alloca ")
         Append(GetVariableType(variable))
         FinishInstruction()
@@ -375,7 +461,8 @@ class AssemblyWriter
     /*
         Adds an instruction that puts a value in a variable.
 
-        Attribute: Parameter variable A variable that was reserved.
+        Attribute: Parameter variable A variable that was reserved, or a field
+        of the class being written.
         Attribute: Parameter value The text that stands for the value, which
         has to be the variable's type.
 
@@ -394,20 +481,22 @@ class AssemblyWriter
         output writer:ToText()
     */
     action StoreVariable(Variable variable, text value)
+        text place = FindVariable(variable)
         StartInstruction()
         Append("store ")
         Append(GetVariableType(variable))
         Append(" ")
         Append(value)
         Append(", ptr ")
-        AppendVariableName(variable)
+        Append(place)
         FinishInstruction()
     end
 
     /*
         Adds an instruction that reads a variable's value.
 
-        Attribute: Parameter variable A variable that was reserved.
+        Attribute: Parameter variable A variable that was reserved, or a field
+        of the class being written.
         Attribute: Returns The value's name, such as %value1.
 
         Attribute: Example
@@ -426,11 +515,12 @@ class AssemblyWriter
         output writer:ToText()
     */
     action LoadVariable(Variable variable) returns text
+        text place = FindVariable(variable)
         text name = StartValue()
         Append("load ")
         Append(GetVariableType(variable))
         Append(", ptr ")
-        AppendVariableName(variable)
+        Append(place)
         FinishInstruction()
         return name
     end
@@ -559,6 +649,64 @@ class AssemblyWriter
         AppendPath(secondValue, secondLabel)
         FinishInstruction()
         return name
+    end
+
+    /*
+        Tells LLVM what an object of a class holds, which is each of the
+        class's fields. SupportsVariable has to allow all of them.
+
+        Attribute: Parameter clazz The class.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Symbol.Class
+        use Libraries.Language.Compile.Symbol.Type
+        use Libraries.Language.Compile.Symbol.Variable
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        Type type
+        type:SetToInteger()
+        Variable variable
+        variable:SetName("age")
+        variable:SetType(type)
+        Class clazz
+        clazz:SetName("Person")
+        clazz:Add(variable)
+        AssemblyWriter writer
+        writer:AddFields(clazz)
+        output writer:ToText()
+    */
+    action AddFields(Class clazz)
+        AppendClassName(clazz)
+        Append(" = type { ")
+        Iterator<Variable> fields = clazz:GetVariables()
+        repeat while fields:HasNext()
+            Append(GetVariableType(fields:Next()))
+            if fields:HasNext()
+                Append(", ")
+            end
+        end
+        Append(" }")
+        Append(lineFeed)
+        Append(lineFeed)
+    end
+
+    /*
+        Starts the function that gives a class's fields their starting values.
+        The instructions for each field come next, and then FinishAction.
+
+        Attribute: Parameter clazz The class the fields are in.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Symbol.Class
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        Class clazz
+        clazz:SetName("Program")
+        AssemblyWriter writer
+        writer:StartFieldValues(clazz)
+        writer:FinishAction()
+        output writer:ToText()
+    */
+    action StartFieldValues(Class clazz)
+        StartAction(clazz, MakeFieldValuesAction(clazz))
     end
 
     /*
@@ -724,6 +872,8 @@ class AssemblyWriter
     /*
         Adds an instruction that calls an action.
 
+        Attribute: Parameter object The object to call the action on, such as
+        ME.
         Attribute: Parameter method An action that SupportsAction allows.
         Attribute: Parameter arguments The text that stands for each value to
         pass, in order. Each has to be the type of its parameter.
@@ -746,10 +896,10 @@ class AssemblyWriter
         method:SetParentClass(clazz)
         Array<text> arguments
         AssemblyWriter writer
-        output writer:CallAction(method, arguments)
+        output writer:CallAction(writer:ME, method, arguments)
         output writer:ToText()
     */
-    action CallAction(Action method, Array<text> arguments) returns text
+    action CallAction(text object, Action method, Array<text> arguments) returns text
         text name = ""
         Type returnType = method:GetReturnType()
         if returnType:IsVoid()
@@ -762,12 +912,13 @@ class AssemblyWriter
         Append(" ")
         AppendActionName(method:GetParentClass(), method)
         Append("(")
+        Append(REFERENCE_TYPE)
+        Append(" ")
+        Append(object)
         integer i = 0
         Iterator<Variable> parameters = method:GetParameterIterator()
         repeat while parameters:HasNext()
-            if i > 0
-                Append(", ")
-            end
+            Append(", ")
             Append(GetVariableType(parameters:Next()))
             Append(" ")
             Append(arguments:Get(i))
@@ -780,7 +931,9 @@ class AssemblyWriter
 
     /*
         Adds the function that the computer calls to start the program. It
-        runs the Main action of a class, and then reports success.
+        makes an object of the class the program starts in, runs its Main
+        action, and then reports success. The object starts with zeros in it,
+        because a field's starting value can use a field that has none yet.
 
         Attribute: Parameter clazz The class the program starts in. It has to
         have a Main action.
@@ -788,8 +941,27 @@ class AssemblyWriter
     action AddProgramStart(Class clazz)
         Append("define i32 @main() {")
         Append(lineFeed)
+
+        StartInstruction()
+        Append(ME)
+        Append(" = alloca ")
+        AppendClassName(clazz)
+        FinishInstruction()
+
+        StartInstruction()
+        Append("store ")
+        AppendClassName(clazz)
+        Append(" zeroinitializer, ptr ")
+        Append(ME)
+        FinishInstruction()
+
         Array<text> noArguments
-        CallAction(clazz:GetAction(MAIN_ACTION), noArguments)
+        CallAction(ME, MakeFieldValuesAction(clazz), noArguments)
+        if clazz:HasConstructor()
+            CallAction(ME, clazz:GetConstructor(), noArguments)
+        end
+        CallAction(ME, clazz:GetAction(MAIN_ACTION), noArguments)
+
         StartInstruction()
         Append("ret i32 0")
         FinishInstruction()
@@ -822,7 +994,7 @@ class AssemblyWriter
         elseif currentAction not= undefined
             error:SetLocation(currentAction)
         end
-        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only use integers, numbers and booleans, keep them in variables inside an action, calculate with them, compare them and output them, use if and repeat, and call actions in the same class.")
+        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only use integers, numbers and booleans, keep them in variables and in a class's own fields, calculate with them, compare them, cast between integers and numbers, output them, use if and repeat, and call actions in the same class.")
         CompilerErrorType errorType
         errorType:SetCurrentType(errorType:OTHER)
         error:SetCompilerErrorType(errorType)
@@ -844,7 +1016,8 @@ class AssemblyWriter
     end
 
     /*
-        Tells LLVM about the functions that the runtime supplies.
+        Tells LLVM about the functions that programs call: the ones that the
+        runtime supplies, and LLVM's own.
     */
     private action DeclareRuntime
         DeclareOutput(OUTPUT_INTEGER, INTEGER_TYPE)
@@ -852,6 +1025,8 @@ class AssemblyWriter
         DeclareOutput(OUTPUT_BOOLEAN, BOOLEAN_PARAMETER_TYPE)
         DeclareIntegerDivision(DIVIDE_INTEGERS)
         DeclareIntegerDivision(MODULUS_INTEGERS)
+        DeclareNumberToInteger()
+        DeclareAbsoluteValue()
         Append(lineFeed)
     end
 
@@ -865,6 +1040,35 @@ class AssemblyWriter
         Append("declare i32 ")
         Append(name)
         Append("(i32, i32, i32)")
+        Append(lineFeed)
+    end
+
+    /*
+        Tells LLVM which types its function for turning a number into an
+        integer works on.
+    */
+    private action DeclareNumberToInteger
+        Append("declare ")
+        Append(INTEGER_TYPE)
+        Append(" ")
+        Append(NUMBER_TO_INTEGER)
+        Append("(")
+        Append(NUMBER_TYPE)
+        Append(")")
+        Append(lineFeed)
+    end
+
+    /*
+        Tells LLVM which type its function for removing a minus sign works on.
+    */
+    private action DeclareAbsoluteValue
+        Append("declare ")
+        Append(NUMBER_TYPE)
+        Append(" ")
+        Append(ABSOLUTE_VALUE)
+        Append("(")
+        Append(NUMBER_TYPE)
+        Append(")")
         Append(lineFeed)
     end
 
@@ -953,18 +1157,102 @@ class AssemblyWriter
     end
 
     /*
-        Adds a variable's name, such as %integer.a. The type is part of it
+        Gives a variable's name, such as %integer.a. The type is part of it
         because two blocks can each have a variable with the same name but a
         different type. The period keeps it apart from names like %value1.
 
-        Attribute: Parameter variable The variable.
+        Attribute: Parameter variable A variable inside an action.
+        Attribute: Returns The name.
     */
-    private action AppendVariableName(Variable variable)
+    private action GetVariableName(Variable variable) returns text
         Type type = variable:GetType()
+        return "%" + type:GetStaticKey() + "." + variable:GetName()
+    end
+
+    /*
+        Finds where a variable is in memory. For a field, this adds an
+        instruction, so call it before starting another one.
+
+        Attribute: Parameter variable A variable that was reserved, or a field
+        of the class being written.
+        Attribute: Returns The name of the place, such as %integer.a for a
+        variable or %value1 for a field.
+    */
+    private action FindVariable(Variable variable) returns text
+        if variable:IsField()
+            return FindField(variable)
+        end
+        return GetVariableName(variable)
+    end
+
+    /*
+        Adds an instruction that finds where a field is, inside the object
+        that the action was called on.
+
+        Attribute: Parameter field The field.
+        Attribute: Returns The name of the place, such as %value1.
+    */
+    private action FindField(Variable field) returns text
+        text place = StartValue()
+        Append("getelementptr inbounds ")
+        AppendClassName(field:GetParentClass())
+        Append(", ptr ")
+        Append(ME)
+        Append(", i32 0, i32 ")
+        Append(GetFieldPosition(field) + "")
+        FinishInstruction()
+        return place
+    end
+
+    /*
+        Finds a field's position in its class, in the same order that
+        AddFields lists them.
+
+        Attribute: Parameter field The field.
+        Attribute: Returns The position. The first field is 0.
+    */
+    private action GetFieldPosition(Variable field) returns integer
+        integer position = 0
+        Class clazz = field:GetParentClass()
+        Iterator<Variable> fields = clazz:GetVariables()
+        repeat while fields:HasNext()
+            Variable next = fields:Next()
+            if next:GetName() = field:GetName()
+                return position
+            end
+            position = position + 1
+        end
+        return position
+    end
+
+    /*
+        Adds LLVM's name for what a class's objects hold, such as %"Main".
+
+        Attribute: Parameter clazz The class.
+    */
+    private action AppendClassName(Class clazz)
         Append("%")
-        Append(type:GetStaticKey())
-        Append(".")
-        Append(variable:GetName())
+        Append(doubleQuote)
+        Append(clazz:GetStaticKey())
+        Append(doubleQuote)
+    end
+
+    /*
+        Makes the action that gives a class's fields their starting values.
+        The program doesn't have one, since those values are outside any
+        action.
+
+        Attribute: Parameter clazz The class the fields are in.
+        Attribute: Returns The action. It has no parameters and returns nothing.
+    */
+    private action MakeFieldValuesAction(Class clazz) returns Action
+        Type type
+        type:SetToVoid()
+        Action method
+        method:SetName(FIELD_VALUES_ACTION)
+        method:SetReturnType(type)
+        method:SetParentClass(clazz)
+        return method
     end
 
     /*
@@ -982,22 +1270,24 @@ class AssemblyWriter
     end
 
     /*
-        Adds an action's parameters, such as (i32 %parameter.a).
+        Adds an action's parameters, such as (ptr %me, i32 %parameter.a). The
+        first is always the object that the action was called on.
 
         Attribute: Parameter method The action.
     */
     private action AppendParameters(Action method)
         Append("(")
+        Append(REFERENCE_TYPE)
+        Append(" ")
+        Append(ME)
         Iterator<Variable> parameters = method:GetParameterIterator()
         repeat while parameters:HasNext()
             Variable parameter = parameters:Next()
+            Append(", ")
             Append(GetVariableType(parameter))
             Append(" ")
             Append(PARAMETER_NAME)
             Append(parameter:GetName())
-            if parameters:HasNext()
-                Append(", ")
-            end
         end
         Append(")")
     end

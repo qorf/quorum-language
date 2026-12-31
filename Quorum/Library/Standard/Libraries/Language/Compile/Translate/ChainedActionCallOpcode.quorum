@@ -81,21 +81,24 @@ class ChainedActionCallOpcode is QuorumOpcode
     end
 
     /*
-        Adds the instructions that read a variable or call an action. The
-        compiler treats both as a chain, and one part is all that can be
-        written so far. A longer chain, such as a:GetText(), needs objects.
+        Adds the instructions that read a variable or call an action, and then
+        call each action after it on the result, such as a:GetMaximumValue().
+        It stops at the first part that can't be written yet.
 
         Attribute: Parameter writer Where the assembly language goes.
-        Attribute: Returns The value's name, such as %value1, or an empty text
-        if there is no value or it can't be written yet.
+        Attribute: Returns The text that stands for the value, such as %value1,
+        or an empty text if there is no value or it can't be written yet.
     */
     action WriteAssembly(AssemblyWriter writer) returns text
-        if ops:GetSize() = 1
-            ActionCallOpcode first = ops:Get(0)
-            return first:WriteAssembly(writer)
+        ActionCallOpcode first = ops:Get(0)
+        text value = first:WriteAssembly(writer)
+        integer i = 1
+        repeat while i < ops:GetSize() and not value:IsEmpty()
+            ActionCallOpcode next = ops:Get(i)
+            value = next:WriteAssemblyOnValue(value, writer)
+            i = i + 1
         end
-        writer:ReportUnsupported(GetLocation())
-        return ""
+        return value
     end
 
     action WritePython returns text

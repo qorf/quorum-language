@@ -1743,20 +1743,25 @@ actLink:SetClassAttribute("hover:underline text-sm")
     end
     
     /*
-        Adds a function for each action in the class. If the program starts in
-        this class, it also adds the function that starts the program. So far,
-        the class can't have an on create block, fields with values, or
-        parents.
+        Adds what the class's objects hold, and a function for its fields'
+        starting values, for its on create block and for each action. If the
+        program starts in this class, it also adds the function that starts
+        the program. So far, the class can't have parents.
 
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns An empty text, since a class has no value.
     */
     action WriteAssembly(AssemblyWriter writer) returns text
-        //Objects can't be made yet, so neither can anything that needs one.
         //Every class has at least one parent, which is Object.
-        if constructor not= undefined or not fields:IsEmpty() or clazz:GetParentSize() > 1
+        if clazz:GetParentSize() > 1
             writer:ReportUnsupported(clazz)
             return ""
+        end
+
+        writer:AddFields(clazz)
+        WriteAssemblyFieldValues(writer)
+        if constructor not= undefined
+            constructor:WriteAssembly(writer)
         end
 
         Iterator<ActionOpcode> iterator = actions:GetIterator()
@@ -1768,6 +1773,22 @@ actLink:SetClassAttribute("hover:underline text-sm")
             writer:AddProgramStart(clazz)
         end
         return ""
+    end
+
+    /*
+        Adds the function that gives each field its starting value, in the
+        order they're written in the class.
+
+        Attribute: Parameter writer Where the assembly language goes.
+    */
+    private action WriteAssemblyFieldValues(AssemblyWriter writer)
+        writer:StartFieldValues(clazz)
+        Iterator<QuorumOpcode> iterator = fields:GetIterator()
+        repeat while iterator:HasNext()
+            QuorumOpcode field = iterator:Next()
+            field:WriteAssembly(writer)
+        end
+        writer:FinishAction()
     end
 
     action WritePython returns text

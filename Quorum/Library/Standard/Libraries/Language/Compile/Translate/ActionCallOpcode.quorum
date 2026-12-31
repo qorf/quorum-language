@@ -12,6 +12,11 @@ use Libraries.Language.Compile.Interpreter.Result
 use Libraries.Language.Compile.Interpreter.RuntimeBlock
 
 class ActionCallOpcode is QuorumOpcode
+    /* Actions that can be called on an integer or a number. */
+    constant text LARGEST_VALUE_ACTION = "GetMaximumValue"
+    constant text SMALLEST_VALUE_ACTION = "GetMinimumValue"
+    constant text INFINITY_ACTION = "IsInfinite"
+
     JavaBytecodeOpcodes opcodes
     boolean isActionCall = false
     ActionCallResolution actionResolution = undefined
@@ -448,8 +453,8 @@ class ActionCallOpcode is QuorumOpcode
 
     /*
         Adds the instructions that read a variable or call an action. So far,
-        the variable has to be inside an action, and the action has to be in
-        the same class as the call.
+        the variable has to be inside an action or a field of the same class,
+        and the action has to be in the same class as the call.
 
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns The value's name, such as %value1, or an empty text
@@ -460,8 +465,44 @@ class ActionCallOpcode is QuorumOpcode
             if IsCallInSameClass() and writer:SupportsAction(actionResolution:resolvedAction)
                 return WriteAssemblyCall(writer)
             end
-        elseif writer:SupportsVariable(field)
+        elseif not isParentCall and writer:SupportsVariable(field)
             return writer:LoadVariable(field)
+        end
+        writer:ReportUnsupported(GetLocation())
+        return ""
+    end
+
+    /*
+        Adds the instructions that call this action on a value, such as
+        a:GetMaximumValue() where a is an integer. So far, it can be
+        GetMaximumValue or GetMinimumValue on an integer or number, or
+        IsInfinite on a number.
+
+        Attribute: Parameter value The text that stands for the value.
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The text that stands for the result, or an empty
+        text if it can't be written yet.
+    */
+    action WriteAssemblyOnValue(text value, AssemblyWriter writer) returns text
+        if isActionCall and actionResolution:isCallOnPrimitive
+            Action called = actionResolution:resolvedAction
+            text name = called:GetName()
+            Type valueType = actionResolution:typeToMakeCallOn
+            if valueType:IsInteger()
+                if name = LARGEST_VALUE_ACTION
+                    return writer:LARGEST_INTEGER
+                elseif name = SMALLEST_VALUE_ACTION
+                    return writer:SMALLEST_INTEGER
+                end
+            elseif valueType:IsNumber()
+                if name = LARGEST_VALUE_ACTION
+                    return writer:LARGEST_NUMBER
+                elseif name = SMALLEST_VALUE_ACTION
+                    return writer:SMALLEST_NUMBER
+                elseif name = INFINITY_ACTION
+                    return writer:CheckForInfinity(value)
+                end
+            end
         end
         writer:ReportUnsupported(GetLocation())
         return ""
@@ -501,7 +542,7 @@ class ActionCallOpcode is QuorumOpcode
             arguments:Add(argument:WriteAssembly(writer))
             i = i + 1
         end
-        return writer:CallAction(actionResolution:resolvedAction, arguments)
+        return writer:CallAction(writer:ME, actionResolution:resolvedAction, arguments)
     end
 
     action WritePython returns text 
