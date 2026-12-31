@@ -1,0 +1,435 @@
+package Libraries.Language.Compile.Translate
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Iterator
+use Libraries.Language.Compile.Symbol.Action
+use Libraries.Language.Compile.Symbol.Class
+use Libraries.Language.Compile.Symbol.Type
+use Libraries.Language.Compile.Symbol.Variable
+
+/*
+    ObjectLayout chooses where everything goes in a program's objects. An
+    object is one block of memory: a link to its class, then the fields of each
+    of its parents, then its own. The fields of one class start at the same
+    place in every object that has them, so an action compiled once works on
+    its own class and on every child.
+
+    It also chooses the places in each class's table of actions. The table
+    lists the actions that a child replaces, so that a call can find the
+    version that belongs to the object.
+
+    Add every class in the program, then call ChoosePlaces, and then ask.
+
+    Attribute: Example
+    use Libraries.Language.Compile.Symbol.Class
+    use Libraries.Language.Compile.Symbol.Type
+    use Libraries.Language.Compile.Symbol.Variable
+    use Libraries.Language.Compile.Translate.ObjectLayout
+    Type type
+    type:SetToInteger()
+    Variable age
+    age:SetName("age")
+    age:SetType(type)
+    Class person
+    person:SetName("Person")
+    person:Add(age)
+    age:SetParentClass(person)
+    ObjectLayout layout
+    layout:Add(person)
+    layout:ChoosePlaces()
+    output layout:GetFieldPlace(age)
+    output layout:GetObjectSize(person)
+*/
+class ObjectLayout
+    /* What GetActionPlace gives for an action that is called directly. */
+    public constant integer NO_PLACE = 0
+
+    /*
+        How many bytes the link to an object's class takes. WebAssembly only
+        uses the first four, but every platform leaves the same room, so the
+        places are the same everywhere.
+    */
+    constant integer LINK_SIZE = 8
+    /* How many bytes a boolean takes in an object. */
+    constant integer BOOLEAN_SIZE = 1
+    /* How many bytes an integer takes in an object. */
+    constant integer INTEGER_SIZE = 4
+    /* How many bytes a number or a reference takes, which is the most. */
+    constant integer LARGEST_SIZE = 8
+    /* The first place in a class's table of actions. */
+    constant integer FIRST_TABLE_PLACE = 1
+
+    /* The program's classes, by static key. */
+    HashTable<text, Class> classes
+    /* Where each field is, in bytes from the start of the object. */
+    HashTable<text, integer> fieldPlaces
+    /* Where each class's fields end. A class without fields isn't here. */
+    HashTable<text, integer> fieldEnds
+    /* The place in the table of each action that a child replaces. */
+    HashTable<text, integer> actionPlaces
+    /* Where each class's part of the table ends, if it has one. */
+    HashTable<text, integer> actionEnds
+
+    /*
+        Adds one of the program's classes. Add them all before ChoosePlaces.
+
+        Attribute: Parameter clazz The class.
+    */
+    action Add(Class clazz)
+        classes:Add(clazz:GetStaticKey(), clazz)
+    end
+
+    /*
+        Finds whether a class is one of the program's own, rather than the
+        library's.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns True if it was added.
+    */
+    action HasClass(Class clazz) returns boolean
+        return classes:HasKey(clazz:GetStaticKey())
+    end
+
+    /*
+        Finds whether a type of variable holds an object of one of the
+        program's own classes.
+
+        Attribute: Parameter type The type.
+        Attribute: Returns True if it does.
+    */
+    action HasClass(Type type) returns boolean
+        return classes:HasKey(type:GetStaticKey())
+    end
+
+    /*
+        Chooses the places for every class. Parents go before their children. A
+        child always has more parents than any of its parents do, so going by
+        the number of parents is enough.
+    */
+    action ChoosePlaces
+        integer parentCount = 0
+        integer placed = 0
+        repeat while placed < classes:GetSize()
+            Iterator<Class> iterator = classes:GetValueIterator()
+            repeat while iterator:HasNext()
+                Class next = iterator:Next()
+                if next:GetParentSize() = parentCount
+                    PlaceClass(next)
+                    placed = placed + 1
+                end
+            end
+            parentCount = parentCount + 1
+        end
+    end
+
+    /*
+        Gives the place of a field.
+
+        Attribute: Parameter field A field of one of the program's classes.
+        Attribute: Returns How many bytes it is from the start of the object.
+    */
+    action GetFieldPlace(Variable field) returns integer
+        return fieldPlaces:GetValue(MakeKey(field:GetParentClass(), field:GetName()))
+    end
+
+    /*
+        Gives how much memory an object needs.
+
+        Attribute: Parameter clazz The object's class.
+        Attribute: Returns The size in bytes, with the link to its class.
+    */
+    action GetObjectSize(Class clazz) returns integer
+        return RoundUp(FindEnd(fieldEnds, GetParts(clazz), LINK_SIZE), LARGEST_SIZE)
+    end
+
+    /*
+        Lists where an object's references are, which the garbage collector
+        needs to know.
+
+        Attribute: Parameter clazz The object's class.
+        Attribute: Returns The place of each one, in bytes from the start of the
+        object.
+    */
+    action GetReferencePlaces(Class clazz) returns Array<integer>
+        Array<integer> places
+        Array<Class> parts = GetParts(clazz)
+        integer i = 0
+        repeat while i < parts:GetSize()
+            Class part = parts:Get(i)
+            Iterator<Variable> fields = part:GetVariables()
+            repeat while fields:HasNext()
+                Variable field = fields:Next()
+                Type type = field:GetType()
+                if not type:IsInteger() and not type:IsNumber() and not type:IsBoolean()
+                    places:Add(GetFieldPlace(field))
+                end
+            end
+            i = i + 1
+        end
+        return places
+    end
+
+    /*
+        Gives an action's place in the table of its class, which is the same
+        in the table of every child.
+
+        Attribute: Parameter method An action in one of the program's classes.
+        Attribute: Returns The place, or NO_PLACE if no child replaces the
+        action, so it can be called directly.
+    */
+    action GetActionPlace(Action method) returns integer
+        if not IsReplaced(method)
+            return NO_PLACE
+        end
+        Array<Class> parts = GetParts(method:GetParentClass())
+        integer i = 0
+        repeat while i < parts:GetSize()
+            text key = MakeKey(parts:Get(i), method:GetStaticKey())
+            if actionPlaces:HasKey(key)
+                return actionPlaces:GetValue(key)
+            end
+            i = i + 1
+        end
+        return NO_PLACE
+    end
+
+    /*
+        Gives how many places a class's table has. Some may be empty.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns The number of places.
+    */
+    action GetTableSize(Class clazz) returns integer
+        return FindEnd(actionEnds, GetParts(clazz), FIRST_TABLE_PLACE) - FIRST_TABLE_PLACE
+    end
+
+    /*
+        Gives a class's table: the version of each action that its objects
+        use.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns The actions, by place. An empty place isn't in it.
+    */
+    action GetTable(Class clazz) returns HashTable<integer, Action>
+        HashTable<integer, Action> table
+        Array<Class> parts = GetParts(clazz)
+        integer i = 0
+        repeat while i < parts:GetSize()
+            Class part = parts:Get(i)
+            Iterator<Action> methods = part:GetActions()
+            repeat while methods:HasNext()
+                Action method = methods:Next()
+                text key = MakeKey(part, method:GetStaticKey())
+                if actionPlaces:HasKey(key)
+                    table:Add(actionPlaces:GetValue(key), clazz:GetVirtualAction(method:GetStaticKey()))
+                end
+            end
+            i = i + 1
+        end
+        return table
+    end
+
+    /*
+        Lists the classes whose fields are in an object: its class's parents,
+        in the order they're made, and then the class itself. Object isn't
+        listed, since it has no fields.
+
+        Attribute: Parameter clazz The object's class.
+        Attribute: Returns The classes.
+    */
+    action GetParts(Class clazz) returns Array<Class>
+        Array<Class> parts
+        Iterator<Class> parents = clazz:GetParentCreationOrder()
+        repeat while parents:HasNext()
+            Class next = parents:Next()
+            if HasClass(next)
+                parts:Add(next)
+            end
+        end
+        parts:Add(clazz)
+        return parts
+    end
+
+    /*
+        Chooses the places for one class's fields and actions. They go after
+        everything already placed in any object that has this class in it.
+
+        Attribute: Parameter clazz The class.
+    */
+    private action PlaceClass(Class clazz)
+        text key = clazz:GetStaticKey()
+        integer firstField = LINK_SIZE
+        integer firstAction = FIRST_TABLE_PLACE
+        Iterator<Class> others = classes:GetValueIterator()
+        repeat while others:HasNext()
+            Class other = others:Next()
+            if other:GetStaticKey() = key or other:HasParentClass(key)
+                Array<Class> parts = GetParts(other)
+                firstField = FindEnd(fieldEnds, parts, firstField)
+                firstAction = FindEnd(actionEnds, parts, firstAction)
+            end
+        end
+        PlaceFields(clazz, firstField)
+        PlaceActions(clazz, firstAction)
+    end
+
+    /*
+        Chooses the places for a class's own fields, one after another. Each
+        starts at a multiple of its size, which computers read fastest.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Parameter start The first place that is free.
+    */
+    private action PlaceFields(Class clazz, integer start)
+        integer place = start
+        Iterator<Variable> fields = clazz:GetVariables()
+        repeat while fields:HasNext()
+            Variable field = fields:Next()
+            integer size = GetFieldSize(field:GetType())
+            place = RoundUp(place, size)
+            fieldPlaces:Add(MakeKey(clazz, field:GetName()), place)
+            place = place + size
+        end
+        if place > start
+            fieldEnds:Add(clazz:GetStaticKey(), place)
+        end
+    end
+
+    /*
+        Chooses the places in the table for the actions that start in a class
+        and that a child replaces.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Parameter start The first place that is free.
+    */
+    private action PlaceActions(Class clazz, integer start)
+        integer place = start
+        Iterator<Action> methods = clazz:GetActions()
+        repeat while methods:HasNext()
+            Action method = methods:Next()
+            if IsReplaced(method) and not IsInParent(clazz, method)
+                actionPlaces:Add(MakeKey(clazz, method:GetStaticKey()), place)
+                place = place + 1
+            end
+        end
+        if place > start
+            actionEnds:Add(clazz:GetStaticKey(), place)
+        end
+    end
+
+    /*
+        Finds whether any child uses a different version of an action. A
+        blueprint counts, because only a child can have its version.
+
+        Attribute: Parameter method The action.
+        Attribute: Returns True if one does.
+    */
+    private action IsReplaced(Action method) returns boolean
+        if method:IsBlueprint()
+            return true
+        end
+        Class clazz = method:GetParentClass()
+        text key = clazz:GetStaticKey()
+        Iterator<Class> others = classes:GetValueIterator()
+        repeat while others:HasNext()
+            Class other = others:Next()
+            if other:HasParentClass(key)
+                Action version = other:GetVirtualAction(method:GetStaticKey())
+                Class owner = version:GetParentClass()
+                if owner:GetStaticKey() not= key
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
+    /*
+        Finds whether one of a class's parents already has an action, so the
+        class only replaces it. Only the program's own classes count.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Parameter method One of its actions.
+        Attribute: Returns True if a parent has it.
+    */
+    private action IsInParent(Class clazz, Action method) returns boolean
+        Iterator<Class> parents = clazz:GetParentClasses()
+        repeat while parents:HasNext()
+            Class next = parents:Next()
+            if HasClass(next) and next:GetAction(method:GetStaticKey()) not= undefined
+                return true
+            end
+        end
+        return false
+    end
+
+    /*
+        Finds the first place after a list of classes.
+
+        Attribute: Parameter ends Where each class ends: fieldEnds or
+        actionEnds.
+        Attribute: Parameter parts The classes. Any not placed yet are skipped.
+        Attribute: Parameter start The place to give if none goes past it.
+        Attribute: Returns The place.
+    */
+    private action FindEnd(HashTable<text, integer> ends, Array<Class> parts, integer start) returns integer
+        integer last = start
+        integer i = 0
+        repeat while i < parts:GetSize()
+            Class part = parts:Get(i)
+            text key = part:GetStaticKey()
+            if ends:HasKey(key)
+                integer partEnd = ends:GetValue(key)
+                if partEnd > last
+                    last = partEnd
+                end
+            end
+            i = i + 1
+        end
+        return last
+    end
+
+    /*
+        Gives how much room a field needs.
+
+        Attribute: Parameter type The field's type.
+        Attribute: Returns The size in bytes.
+    */
+    private action GetFieldSize(Type type) returns integer
+        if type:IsBoolean()
+            return BOOLEAN_SIZE
+        elseif type:IsInteger()
+            return INTEGER_SIZE
+        end
+        return LARGEST_SIZE
+    end
+
+    /*
+        Rounds a place up to a multiple of a size.
+
+        Attribute: Parameter place The place.
+        Attribute: Parameter size The size.
+        Attribute: Returns The place, or the next multiple after it.
+    */
+    private action RoundUp(integer place, integer size) returns integer
+        integer extra = place mod size
+        if extra = 0
+            return place
+        end
+        return place + size - extra
+    end
+
+    /*
+        Makes the key for something in a class, such as Dog:age. Two classes
+        can each have a field with the same name, so the class is part of it.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Parameter name The name of the field, or the action's static
+        key.
+        Attribute: Returns The key.
+    */
+    private action MakeKey(Class clazz, text name) returns text
+        return clazz:GetStaticKey() + ":" + name
+    end
+end

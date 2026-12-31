@@ -114,7 +114,7 @@ class ComparisonOpcode is BinaryOpcode
             compareAsNumbers = true
         elseif leftType:IsBoolean() and rightType:IsBoolean()
             instruction = GetBooleanComparison(writer)
-        elseif IsTextWithUndefined(leftType, rightType)
+        elseif IsReferenceComparison(leftType, rightType)
             instruction = GetReferenceComparison(writer)
         elseif leftType:IsText() and rightType:IsText()
             //the runtime gives an integer, so that is what's compared
@@ -211,18 +211,20 @@ class ComparisonOpcode is BinaryOpcode
     end
 
     /*
-        Finds whether one side is text and the other is the word undefined,
-        such as a = undefined.
+        Finds whether to compare where the two sides are in memory: two
+        objects, or either an object or text with the word undefined.
 
         Attribute: Parameter leftType The type of the left side.
         Attribute: Parameter rightType The type of the right side.
-        Attribute: Returns True if it is.
+        Attribute: Returns True if it should.
     */
-    private action IsTextWithUndefined(Type leftType, Type rightType) returns boolean
+    private action IsReferenceComparison(Type leftType, Type rightType) returns boolean
         if leftType:IsText()
             return rightType:IsUndefined()
+        elseif rightType:IsText()
+            return leftType:IsUndefined()
         end
-        return leftType:IsUndefined() and rightType:IsText()
+        return not leftType:IsPrimitive() and not rightType:IsPrimitive()
     end
 
     /*

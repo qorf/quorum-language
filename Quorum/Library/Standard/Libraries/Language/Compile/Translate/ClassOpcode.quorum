@@ -1752,13 +1752,11 @@ actLink:SetClassAttribute("hover:underline text-sm")
         Attribute: Returns An empty text, since a class has no value.
     */
     action WriteAssembly(AssemblyWriter writer) returns text
-        //Every class has at least one parent, which is Object.
-        if clazz:GetParentSize() > 1
+        if not writer:SupportsClass(clazz)
             writer:ReportUnsupported(clazz)
             return ""
         end
 
-        writer:AddFields(clazz)
         WriteAssemblyFieldValues(writer)
         if constructor not= undefined
             constructor:WriteAssembly(writer)
@@ -1768,6 +1766,10 @@ actLink:SetClassAttribute("hover:underline text-sm")
         repeat while iterator:HasNext()
             ActionOpcode act = iterator:Next()
             act:WriteAssembly(writer)
+        end
+        //the compiler doesn't allow making an object that has blueprints
+        if not clazz:HasBlueprints()
+            writer:AddObjectMaker(clazz)
         end
         if clazz:IsProgramStartingClass()
             writer:AddProgramStart(clazz)

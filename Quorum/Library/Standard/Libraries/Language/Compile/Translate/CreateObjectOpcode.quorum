@@ -156,6 +156,21 @@ class CreateObjectOpcode is QuorumOpcode
 //        methodWriter = writer
 //    end
 
+    /*
+        Adds the instructions that make an object and put it in the variable.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns An empty text, since this has no value.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        if not writer:SupportsVariable(variable) or not writer:SupportsClass(clazz)
+            writer:ReportUnsupported(GetLocation())
+            return ""
+        end
+        writer:StoreVariable(variable, writer:MakeObject(clazz))
+        return ""
+    end
+
     action GetTemplateCopy returns QuorumOpcode
         CreateObjectOpcode con
         con:SetClass(GetClass())

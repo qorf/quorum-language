@@ -452,20 +452,21 @@ class ActionCallOpcode is QuorumOpcode
     end
 
     /*
-        Adds the instructions that read a variable or call an action. So far,
-        the variable has to be inside an action or a field of the same class,
-        and the action has to be in the same class as the call.
+        Adds the instructions that call an action, or read a variable or field.
 
         Attribute: Parameter writer Where the assembly language goes.
-        Attribute: Returns The value's name, such as %value1, or an empty text
-        if there is no value or it can't be written yet.
+        Attribute: Returns The text that stands for the value, such as %value1,
+        or an empty text if there is no value or it can't be written yet.
     */
     action WriteAssembly(AssemblyWriter writer) returns text
         if isActionCall
-            if IsCallInSameClass() and writer:SupportsAction(actionResolution:resolvedAction)
-                return WriteAssemblyCall(writer)
+            if SupportsAssemblyCall(writer)
+                return WriteAssemblyCall(WriteAssemblyObject(writer), writer)
             end
-        elseif not isParentCall and writer:SupportsVariable(field)
+        elseif writer:SupportsVariable(field)
+            if isParentCall
+                return WriteAssemblyField(WriteAssemblyObject(writer), writer)
+            end
             return writer:LoadVariable(field)
         end
         writer:ReportUnsupported(GetLocation())
@@ -473,15 +474,13 @@ class ActionCallOpcode is QuorumOpcode
     end
 
     /*
-        Adds the instructions that call this action on a value, such as
-        a:GetMaximumValue() where a is an integer. So far, it can be
-        GetMaximumValue or GetMinimumValue on an integer or number, or
-        IsInfinite on a number.
+        Adds the instructions that call an action on a value, or read a field
+        of it, such as the second part of a:GetMaximumValue() or dog:age.
 
         Attribute: Parameter value The text that stands for the value.
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns The text that stands for the result, or an empty
-        text if it can't be written yet.
+        text if there is no result or it can't be written yet.
     */
     action WriteAssemblyOnValue(text value, AssemblyWriter writer) returns text
         if isActionCall and actionResolution:isCallOnPrimitive
@@ -503,38 +502,73 @@ class ActionCallOpcode is QuorumOpcode
                     return writer:CheckForInfinity(value)
                 end
             end
+        elseif isActionCall
+            if SupportsAssemblyCall(writer)
+                return WriteAssemblyCall(value, writer)
+            end
+        elseif writer:SupportsVariable(field)
+            return WriteAssemblyField(value, writer)
         end
         writer:ReportUnsupported(GetLocation())
         return ""
     end
 
     /*
-        Finds whether this calls an action that the calling class has itself,
-        rather than one from a parent, a variable or another object.
+        Finds whether the action called can be written as assembly language
+        yet. Calling a parent's blueprint can't, since it has no version.
 
-        Attribute: Returns True if the action is in the calling class.
+        Attribute: Parameter writer The writer.
+        Attribute: Returns True if it can be.
     */
-    private action IsCallInSameClass returns boolean
-        if isParentCall or isSoloObjectCall
-            return false
-        end
-        if not pushOnMe
-            return false
-        end
+    private action SupportsAssemblyCall(AssemblyWriter writer) returns boolean
         Action called = actionResolution:resolvedAction
-        Class calledClass = called:GetParentClass()
-        return calledClass:GetStaticKey() = callingClass:GetStaticKey()
+        if isParentCall and called:IsBlueprint()
+            return false
+        end
+        return writer:SupportsAction(called)
+    end
+
+    /*
+        Gives the object that the first part of a call is on. That's the
+        object whose action is running, unless a parent is named after a
+        variable, such as a:parent:Dog:Bark().
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The text that stands for the object.
+    */
+    private action WriteAssemblyObject(AssemblyWriter writer) returns text
+        if isParentCall and variableToMakeParentCallOn not= undefined
+            return writer:LoadVariable(variableToMakeParentCallOn)
+        end
+        return writer:ME
+    end
+
+    /*
+        Adds the instructions that read a field of an object. If the object is
+        undefined, the program outputs an error and ends.
+
+        Attribute: Parameter object The text that stands for the object.
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The value's name, such as %value1.
+    */
+    private action WriteAssemblyField(text object, AssemblyWriter writer) returns text
+        Location location = GetLocation()
+        writer:StopIfUndefined(object, location:GetLineNumber())
+        return writer:LoadField(object, field)
     end
 
     /*
         Adds the instructions that calculate each argument, from left to right,
-        and then call the action.
+        and then call the action. If the object is undefined, the program
+        outputs an error and ends. A call to a parent always runs the parent's
+        version, and any other call runs the object's own.
 
+        Attribute: Parameter object The text that stands for the object.
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns The result's name, such as %value1, or an empty text
         if the action returns nothing.
     */
-    private action WriteAssemblyCall(AssemblyWriter writer) returns text
+    private action WriteAssemblyCall(text object, AssemblyWriter writer) returns text
         Array<text> arguments
         integer i = 0
         repeat parameters:GetSize() times
@@ -542,7 +576,12 @@ class ActionCallOpcode is QuorumOpcode
             arguments:Add(argument:WriteAssembly(writer))
             i = i + 1
         end
-        return writer:CallAction(writer:ME, actionResolution:resolvedAction, arguments)
+        Location location = GetLocation()
+        writer:StopIfUndefined(object, location:GetLineNumber())
+        if isParentCall
+            return writer:CallExactAction(object, actionResolution:resolvedAction, arguments)
+        end
+        return writer:CallAction(object, actionResolution:resolvedAction, arguments)
     end
 
     action WritePython returns text 

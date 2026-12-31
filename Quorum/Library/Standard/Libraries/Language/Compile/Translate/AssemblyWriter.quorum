@@ -198,6 +198,28 @@ class AssemblyWriter
     */
     constant text FIELD_VALUES_ACTION = "starting values"
 
+    /* Starts the label where a program goes if an object is undefined. */
+    constant text UNDEFINED_LABEL = "undefined"
+    /* Starts the label where a program goes if an object is not undefined. */
+    constant text DEFINED_LABEL = "defined"
+    /* The runtime's function that makes an object, given its class. */
+    constant text MAKE_OBJECT = "@Quorum_Make_Object"
+    /*
+        The runtime's function that outputs the error for using something
+        undefined, and ends the program.
+    */
+    constant text STOP_FOR_UNDEFINED = "@Quorum_Stop_For_Undefined"
+    /*
+        The name of the function that makes an object of a class. No action in
+        a program can have this name, because of the space.
+    */
+    constant text NEW_OBJECT_ACTION = "new object"
+    /*
+        The name of a class's record. No action in a program can have this
+        name, because it's a word in the language.
+    */
+    constant text CLASS_RECORD = "class"
+
     TextBuilder assembly
     /*
         The texts written in the program. They're kept apart until the end,
@@ -207,6 +229,8 @@ class AssemblyWriter
     /* The name of each text in writtenTexts, by its contents. */
     HashTable<text, text> textNames
     CompilerErrorManager errors = undefined
+    /* Where everything goes in the program's objects. */
+    ObjectLayout layout
     Action currentAction = undefined
     integer valuesInAction = 0
     integer labelsInAction = 0
@@ -612,9 +636,62 @@ class AssemblyWriter
     end
 
     /*
+        Sets the classes in the program, and chooses where everything goes in
+        their objects. The compiler has to call this before it writes any of
+        them.
+
+        Attribute: Parameter codes The program's classes.
+
+        Attribute: Example
+        use Libraries.Containers.Array
+        use Libraries.Language.Compile.Symbol.Class
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        use Libraries.Language.Compile.Translate.ClassOpcode
+        Class clazz
+        clazz:SetName("Program")
+        ClassOpcode code
+        code:SetClass(clazz)
+        Array<ClassOpcode> codes
+        codes:Add(code)
+        AssemblyWriter writer
+        writer:SetClasses(codes:GetIterator())
+        output writer:SupportsClass(clazz)
+    */
+    action SetClasses(Iterator<ClassOpcode> codes)
+        repeat while codes:HasNext()
+            ClassOpcode code = codes:Next()
+            layout:Add(code:GetClass())
+        end
+        layout:ChoosePlaces()
+    end
+
+    /*
+        Finds whether a class can be written as assembly language yet. So far,
+        its parents have to be in the program, not in the library. It can't be
+        generic, shared or an error.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns True if it can be written.
+    */
+    action SupportsClass(Class clazz) returns boolean
+        if clazz:HasGenerics() or clazz:IsStatic() or clazz:IsError()
+            return false
+        end
+        Iterator<Class> parents = clazz:GetParentClasses()
+        repeat while parents:HasNext()
+            Class next = parents:Next()
+            if not next:IsObject() and not layout:HasClass(next)
+                return false
+            end
+        end
+        return true
+    end
+
+    /*
         Finds whether a variable can be written as assembly language yet. So
-        far, it has to be an integer, number or boolean. It can be inside an
-        action or a field.
+        far, it has to be an integer, number, boolean, text, or an object of
+        one of the program's own classes. A field also has to be in one of
+        those classes.
 
         Attribute: Parameter variable The variable.
         Attribute: Returns True if it can be written.
@@ -632,6 +709,9 @@ class AssemblyWriter
         output writer:SupportsVariable(variable)
     */
     action SupportsVariable(Variable variable) returns boolean
+        if variable:IsField() and not layout:HasClass(variable:GetParentClass())
+            return false
+        end
         text variableType = GetVariableType(variable)
         return not variableType:IsEmpty()
     end
@@ -698,18 +778,11 @@ class AssemblyWriter
         output writer:ToText()
     */
     action StoreVariable(Variable variable, text value)
-        text place = FindVariable(variable)
-        StartInstruction()
-        Append("store ")
-        if GetVariableType(variable) = REFERENCE_TYPE
-            Append("volatile ")
+        if variable:IsField()
+            StoreField(ME, variable, value)
+        else
+            StorePlace(GetVariableName(variable), GetVariableType(variable), value)
         end
-        Append(GetVariableType(variable))
-        Append(" ")
-        Append(value)
-        Append(", ptr ")
-        Append(place)
-        FinishInstruction()
     end
 
     /*
@@ -735,18 +808,81 @@ class AssemblyWriter
         output writer:ToText()
     */
     action LoadVariable(Variable variable) returns text
-        text place = FindVariable(variable)
-        text name = StartValue()
-        Append("load ")
-        Append(GetVariableType(variable))
-        Append(", ptr ")
-        Append(place)
-        FinishInstruction()
-        //a variable already keeps its own, but a call could change a field
-        if variable:IsField() and GetVariableType(variable) = REFERENCE_TYPE
+        if variable:IsField()
+            return LoadField(ME, variable)
+        end
+        return LoadPlace(GetVariableName(variable), GetVariableType(variable))
+    end
+
+    /*
+        Adds instructions that read an object's field. Use StopIfUndefined on
+        the object first.
+
+        Attribute: Parameter object The object, such as ME.
+        Attribute: Parameter field A field that SupportsVariable allows.
+        Attribute: Returns The value's name, such as %value2.
+    */
+    action LoadField(text object, Variable field) returns text
+        text place = FindField(object, field)
+        text name = LoadPlace(place, GetVariableType(field))
+        //a call could change the field while the value is still needed
+        if GetVariableType(field) = REFERENCE_TYPE
             KeepReference(name)
         end
         return name
+    end
+
+    /*
+        Adds instructions that put a value in an object's field. Use
+        StopIfUndefined on the object first.
+
+        Attribute: Parameter object The object, such as ME.
+        Attribute: Parameter field A field that SupportsVariable allows.
+        Attribute: Parameter value The text that stands for the value, which
+        has to be the field's type.
+    */
+    action StoreField(text object, Variable field, text value)
+        text place = FindField(object, field)
+        StorePlace(place, GetVariableType(field), value)
+    end
+
+    /*
+        Adds an instruction that reads a value from memory.
+
+        Attribute: Parameter place Where it is.
+        Attribute: Parameter valueType LLVM's name for its type.
+        Attribute: Returns The value's name, such as %value1.
+    */
+    private action LoadPlace(text place, text valueType) returns text
+        text name = StartValue()
+        Append("load ")
+        Append(valueType)
+        Append(", ptr ")
+        Append(place)
+        FinishInstruction()
+        return name
+    end
+
+    /*
+        Adds an instruction that puts a value in memory. A reference is always
+        stored, marked volatile, so that the garbage collector can find it.
+
+        Attribute: Parameter place Where it goes.
+        Attribute: Parameter valueType LLVM's name for its type.
+        Attribute: Parameter value The value.
+    */
+    private action StorePlace(text place, text valueType, text value)
+        StartInstruction()
+        Append("store ")
+        if valueType = REFERENCE_TYPE
+            Append("volatile ")
+        end
+        Append(valueType)
+        Append(" ")
+        Append(value)
+        Append(", ptr ")
+        Append(place)
+        FinishInstruction()
     end
 
     /*
@@ -876,41 +1012,199 @@ class AssemblyWriter
     end
 
     /*
-        Tells LLVM what an object of a class holds, which is each of the
-        class's fields. SupportsVariable has to allow all of them.
+        Adds a call that makes an object, with its starting values set and each
+        on create run.
 
-        Attribute: Parameter clazz The class.
+        Attribute: Parameter clazz A class that SupportsClass allows.
+        Attribute: Returns The object's name, such as %value1.
+    */
+    action MakeObject(Class clazz) returns text
+        text name = StartValue()
+        Append("call ptr ")
+        Append(GetClassPartName(clazz, NEW_OBJECT_ACTION))
+        Append("()")
+        FinishInstruction()
+        KeepReference(name)
+        return name
+    end
+
+    /*
+        Adds instructions that end the program if an object is undefined, with
+        an error that gives the line number. An action's own object, ME, is
+        never undefined, so it isn't checked.
+
+        Attribute: Parameter object The object.
+        Attribute: Parameter line The line of the program this is on.
 
         Attribute: Example
-        use Libraries.Language.Compile.Symbol.Class
-        use Libraries.Language.Compile.Symbol.Type
-        use Libraries.Language.Compile.Symbol.Variable
         use Libraries.Language.Compile.Translate.AssemblyWriter
-        Type type
-        type:SetToInteger()
-        Variable variable
-        variable:SetName("age")
-        variable:SetType(type)
-        Class clazz
-        clazz:SetName("Person")
-        clazz:Add(variable)
         AssemblyWriter writer
-        writer:AddFields(clazz)
+        writer:StopIfUndefined("%value1", 5)
         output writer:ToText()
     */
-    action AddFields(Class clazz)
-        AppendClassName(clazz)
-        Append(" = type { ")
-        Iterator<Variable> fields = clazz:GetVariables()
-        repeat while fields:HasNext()
-            Append(GetVariableType(fields:Next()))
-            if fields:HasNext()
+    action StopIfUndefined(text object, integer line)
+        if object = ME
+            return now
+        end
+        text undefinedLabel = CreateLabel(UNDEFINED_LABEL)
+        text definedLabel = CreateLabel(DEFINED_LABEL)
+        text isUndefined = AddCalculation(EQUAL_REFERENCES, object, UNDEFINED)
+        JumpToEither(isUndefined, undefinedLabel, definedLabel)
+
+        AddLabel(undefinedLabel)
+        StartInstruction()
+        Append("call void ")
+        Append(STOP_FOR_UNDEFINED)
+        Append("(i32 ")
+        Append(line + "")
+        Append(")")
+        FinishInstruction()
+        StartInstruction()
+        Append("unreachable")
+        FinishInstruction()
+
+        AddLabel(definedLabel)
+    end
+
+    /*
+        Adds the function that makes an object of a class, and the class's
+        record. Every starting value is set first, parents before children, and
+        then each on create runs in the same order.
+
+        Attribute: Parameter clazz A class that SupportsClass allows, without
+        blueprints.
+    */
+    action AddObjectMaker(Class clazz)
+        AddClassRecord(clazz)
+        Append("define ptr ")
+        Append(GetClassPartName(clazz, NEW_OBJECT_ACTION))
+        Append("() {")
+        Append(lineFeed)
+        AddLabel(START_LABEL)
+        KeepNewObject(MAKE_OBJECT + "(ptr getelementptr inbounds (" + GetRecordTypeName(clazz)
+            + ", ptr " + GetClassPartName(clazz, CLASS_RECORD) + ", i32 0, i32 1))")
+
+        Array<text> noArguments
+        Array<Class> parts = layout:GetParts(clazz)
+        integer i = 0
+        repeat while i < parts:GetSize()
+            CallExactAction(ME, MakeFieldValuesAction(parts:Get(i)), noArguments)
+            i = i + 1
+        end
+        i = 0
+        repeat while i < parts:GetSize()
+            Class part = parts:Get(i)
+            if part:HasConstructor()
+                CallExactAction(ME, part:GetConstructor(), noArguments)
+            end
+            i = i + 1
+        end
+
+        StartInstruction()
+        Append("ret ptr ")
+        Append(ME)
+        FinishInstruction()
+        FinishFunction()
+    end
+
+    /*
+        Adds a class's record, which there is one of in the program: its table
+        of actions, and then what the garbage collector needs, which is the
+        size of an object and where its references are. An object links to the
+        second part. The table is written backward, so its first place is
+        always just before that.
+
+        Attribute: Parameter clazz The class.
+    */
+    private action AddClassRecord(Class clazz)
+        integer tableSize = layout:GetTableSize(clazz)
+        Array<integer> references = layout:GetReferencePlaces(clazz)
+        text tableType = "[" + tableSize + " x ptr]"
+        text listType = "[" + references:GetSize() + " x i32]"
+        text sizesType = "{ i32, i32, " + listType + " }"
+
+        Append(GetRecordTypeName(clazz))
+        Append(" = type { " + tableType + ", " + sizesType + " }")
+        Append(lineFeed)
+
+        Append(GetClassPartName(clazz, CLASS_RECORD))
+        Append(" = private constant ")
+        Append(GetRecordTypeName(clazz))
+        Append(" { " + tableType + " [")
+        HashTable<integer, Action> table = layout:GetTable(clazz)
+        integer place = tableSize
+        repeat while place > 0
+            Append("ptr ")
+            if table:HasKey(place)
+                Action version = table:GetValue(place)
+                Append(GetFunctionName(version:GetParentClass(), version))
+            else
+                Append(UNDEFINED)
+            end
+            if place > 1
                 Append(", ")
             end
+            place = place - 1
         end
-        Append(" }")
+        Append("], " + sizesType + " { i32 " + layout:GetObjectSize(clazz))
+        Append(", i32 " + references:GetSize() + ", " + listType + " [")
+        integer i = 0
+        repeat while i < references:GetSize()
+            if i > 0
+                Append(", ")
+            end
+            Append("i32 " + references:Get(i))
+            i = i + 1
+        end
+        Append("] } }")
         Append(lineFeed)
-        Append(lineFeed)
+    end
+
+    /*
+        Adds the instructions that make an object, name it ME, and keep it for
+        the garbage collector. This has to be the start of a function that
+        StartAction didn't start.
+
+        Attribute: Parameter maker The call that makes the object.
+    */
+    private action KeepNewObject(text maker)
+        text kept = KEPT_NAME + "1"
+        StartInstruction()
+        Append(kept)
+        Append(" = alloca ptr")
+        FinishInstruction()
+
+        StartInstruction()
+        Append(ME)
+        Append(" = call ptr ")
+        Append(maker)
+        FinishInstruction()
+
+        StartInstruction()
+        Append("store volatile ptr ")
+        Append(ME)
+        Append(", ptr ")
+        Append(kept)
+        FinishInstruction()
+    end
+
+    /*
+        Adds instructions that find an object's own version of an action, in
+        its class's table.
+
+        Attribute: Parameter object The object.
+        Attribute: Parameter place The action's place in the table.
+        Attribute: Returns The name of the function to call, such as %value3.
+    */
+    private action FindActionInTable(text object, integer place) returns text
+        text record = LoadPlace(object, REFERENCE_TYPE)
+        text entry = StartValue()
+        Append("getelementptr inbounds ptr, ptr ")
+        Append(record)
+        Append(", i32 -")
+        Append(place + "")
+        FinishInstruction()
+        return LoadPlace(entry, REFERENCE_TYPE)
     end
 
     /*
@@ -1016,27 +1310,16 @@ class AssemblyWriter
     end
 
     /*
-        Finds whether an action can be written as assembly language yet. So
-        far, its parameters and the value it returns have to be integers,
-        numbers, booleans or text. It can't be a system action or a blueprint.
+        Finds whether an action can be called or written as assembly language
+        yet. So far, it has to be in one of the program's own classes, and
+        SupportsVariable has to allow the types it takes and returns. It can't
+        be a system action.
 
         Attribute: Parameter method The action.
-        Attribute: Returns True if it can be written.
-
-        Attribute: Example
-        use Libraries.Language.Compile.Translate.AssemblyWriter
-        use Libraries.Language.Compile.Symbol.Action
-        use Libraries.Language.Compile.Symbol.Type
-        Type type
-        type:SetToInteger()
-        Action method
-        method:SetName("GetAge")
-        method:SetReturnType(type)
-        AssemblyWriter writer
-        output writer:SupportsAction(method)
+        Attribute: Returns True if it can be.
     */
     action SupportsAction(Action method) returns boolean
-        if method:IsSystem() or method:IsBlueprint()
+        if method:IsSystem() or not layout:HasClass(method:GetParentClass())
             return false
         end
         text returnTypeName = GetReturnTypeName(method)
@@ -1102,7 +1385,8 @@ class AssemblyWriter
     end
 
     /*
-        Adds an instruction that calls an action.
+        Adds instructions that call an action. If a child of the action's class
+        replaces it, the object's own version runs.
 
         Attribute: Parameter object The object to call the action on, such as
         ME.
@@ -1132,6 +1416,41 @@ class AssemblyWriter
         output writer:ToText()
     */
     action CallAction(text object, Action method, Array<text> arguments) returns text
+        integer place = layout:GetActionPlace(method)
+        if place = layout:NO_PLACE
+            return CallExactAction(object, method, arguments)
+        end
+        return CallFunction(FindActionInTable(object, place), object, method, arguments)
+    end
+
+    /*
+        Adds an instruction that calls one version of an action, even if the
+        object has its own.
+
+        Attribute: Parameter object The object to call the action on, such as
+        ME.
+        Attribute: Parameter method An action that SupportsAction allows, and
+        that isn't a blueprint.
+        Attribute: Parameter arguments The text that stands for each value to
+        pass, in order. Each has to be the type of its parameter.
+        Attribute: Returns The result's name, such as %value1, or an empty
+        text if the action returns nothing.
+    */
+    action CallExactAction(text object, Action method, Array<text> arguments) returns text
+        return CallFunction(GetFunctionName(method:GetParentClass(), method), object, method, arguments)
+    end
+
+    /*
+        Adds an instruction that calls a function that holds an action.
+
+        Attribute: Parameter function The function's name.
+        Attribute: Parameter object The object to call the action on.
+        Attribute: Parameter method The action.
+        Attribute: Parameter arguments The text that stands for each value.
+        Attribute: Returns The result's name, or an empty text if the action
+        returns nothing.
+    */
+    private action CallFunction(text function, text object, Action method, Array<text> arguments) returns text
         text name = ""
         Type returnType = method:GetReturnType()
         if returnType:IsVoid()
@@ -1142,7 +1461,7 @@ class AssemblyWriter
         Append("call ")
         Append(GetReturnTypeName(method))
         Append(" ")
-        AppendActionName(method:GetParentClass(), method)
+        Append(function)
         Append("(")
         Append(REFERENCE_TYPE)
         Append(" ")
@@ -1207,10 +1526,9 @@ class AssemblyWriter
 
     /*
         Adds the function that makes an object of the class the program starts
-        in, and runs its Main action. The object starts with zeros in it,
-        because a field's starting value can use a field that has none yet.
-        LLVM may not move this function's work into the one that calls it
-        (noinline), since the collector couldn't find the object there.
+        in, and runs its Main action. LLVM may not move this function's work
+        into the one that calls it (noinline), since the collector couldn't
+        find the object there.
 
         Attribute: Parameter clazz The class the program starts in.
     */
@@ -1219,26 +1537,10 @@ class AssemblyWriter
         Append(RUN_PROGRAM)
         Append("() noinline {")
         Append(lineFeed)
-
-        StartInstruction()
-        Append(ME)
-        Append(" = alloca ")
-        AppendClassName(clazz)
-        FinishInstruction()
-
-        StartInstruction()
-        Append("store ")
-        AppendClassName(clazz)
-        Append(" zeroinitializer, ptr ")
-        Append(ME)
-        FinishInstruction()
-
+        AddLabel(START_LABEL)
+        KeepNewObject(GetClassPartName(clazz, NEW_OBJECT_ACTION) + "()")
         Array<text> noArguments
-        CallAction(ME, MakeFieldValuesAction(clazz), noArguments)
-        if clazz:HasConstructor()
-            CallAction(ME, clazz:GetConstructor(), noArguments)
-        end
-        CallAction(ME, clazz:GetAction(MAIN_ACTION), noArguments)
+        CallExactAction(ME, clazz:GetAction(MAIN_ACTION), noArguments)
         ReturnNow()
         FinishFunction()
     end
@@ -1318,7 +1620,7 @@ class AssemblyWriter
         elseif currentAction not= undefined
             error:SetLocation(currentAction)
         end
-        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only use integers, numbers, booleans and text, keep them in variables and in a class's own fields, output them, compare them, join them to text, cast them to text, calculate with integers and numbers, cast between integers and numbers, use if and repeat, and call actions in the same class.")
+        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only use integers, numbers, booleans, text and objects of the program's own classes, output and compare them, join them to text, cast integers, numbers and booleans to text, calculate with integers and numbers, cast between integers and numbers, use if and repeat, and call actions in the program's own classes.")
         CompilerErrorType errorType
         errorType:SetCurrentType(errorType:OTHER)
         error:SetCompilerErrorType(errorType)
@@ -1354,6 +1656,8 @@ class AssemblyWriter
         DeclareTextFunction(REFERENCE_TYPE, JOIN_TEXT)
         DeclareFunction(REFERENCE_TYPE, INTEGER_TO_TEXT, INTEGER_TYPE)
         DeclareFunction(REFERENCE_TYPE, NUMBER_TO_TEXT, NUMBER_TYPE)
+        DeclareFunction(REFERENCE_TYPE, MAKE_OBJECT, REFERENCE_TYPE)
+        DeclareFunction(NO_VALUE_TYPE, STOP_FOR_UNDEFINED, INTEGER_TYPE)
         DeclareCollector()
         DeclareNumberToInteger()
         DeclareAbsoluteValue()
@@ -1470,6 +1774,40 @@ class AssemblyWriter
     end
 
     /*
+        Gives the name of an action's function, such as @"Program:Main".
+
+        Attribute: Parameter clazz The class the action is in.
+        Attribute: Parameter method The action.
+        Attribute: Returns The name.
+    */
+    private action GetFunctionName(Class clazz, Action method) returns text
+        return GetClassPartName(clazz, method:GetStaticKey())
+    end
+
+    /*
+        Gives the name of something that belongs to a class, such as
+        @"Dog:new object". LLVM needs the quotes because of the colon.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Parameter name What it is.
+        Attribute: Returns The name.
+    */
+    private action GetClassPartName(Class clazz, text name) returns text
+        return "@" + doubleQuote + clazz:GetStaticKey() + ":" + name + doubleQuote
+    end
+
+    /*
+        Gives LLVM's name for the type of a class's record, such as
+        %"Dog:class".
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns The name.
+    */
+    private action GetRecordTypeName(Class clazz) returns text
+        return "%" + doubleQuote + clazz:GetStaticKey() + ":" + CLASS_RECORD + doubleQuote
+    end
+
+    /*
         Adds the name of an action's function, such as @"Program:Main". LLVM
         needs the quotes because of the colon.
 
@@ -1477,12 +1815,7 @@ class AssemblyWriter
         Attribute: Parameter method The action.
     */
     private action AppendActionName(Class clazz, Action method)
-        Append("@")
-        Append(doubleQuote)
-        Append(clazz:GetStaticKey())
-        Append(":")
-        Append(method:GetStaticKey())
-        Append(doubleQuote)
+        Append(GetFunctionName(clazz, method))
     end
 
     /*
@@ -1528,6 +1861,9 @@ class AssemblyWriter
         elseif type:IsText()
             return REFERENCE_TYPE
         end
+        if layout:HasClass(type)
+            return REFERENCE_TYPE
+        end
         return ""
     end
 
@@ -1545,71 +1881,20 @@ class AssemblyWriter
     end
 
     /*
-        Finds where a variable is in memory. For a field, this adds an
-        instruction, so call it before starting another one.
+        Adds an instruction that finds where a field is inside an object.
 
-        Attribute: Parameter variable A variable that was reserved, or a field
-        of the class being written.
-        Attribute: Returns The name of the place, such as %integer.a for a
-        variable or %value1 for a field.
-    */
-    private action FindVariable(Variable variable) returns text
-        if variable:IsField()
-            return FindField(variable)
-        end
-        return GetVariableName(variable)
-    end
-
-    /*
-        Adds an instruction that finds where a field is, inside the object
-        that the action was called on.
-
+        Attribute: Parameter object The object.
         Attribute: Parameter field The field.
         Attribute: Returns The name of the place, such as %value1.
     */
-    private action FindField(Variable field) returns text
+    private action FindField(text object, Variable field) returns text
         text place = StartValue()
-        Append("getelementptr inbounds ")
-        AppendClassName(field:GetParentClass())
-        Append(", ptr ")
-        Append(ME)
-        Append(", i32 0, i32 ")
-        Append(GetFieldPosition(field) + "")
+        Append("getelementptr inbounds i8, ptr ")
+        Append(object)
+        Append(", i32 ")
+        Append(layout:GetFieldPlace(field) + "")
         FinishInstruction()
         return place
-    end
-
-    /*
-        Finds a field's position in its class, in the same order that
-        AddFields lists them.
-
-        Attribute: Parameter field The field.
-        Attribute: Returns The position. The first field is 0.
-    */
-    private action GetFieldPosition(Variable field) returns integer
-        integer position = 0
-        Class clazz = field:GetParentClass()
-        Iterator<Variable> fields = clazz:GetVariables()
-        repeat while fields:HasNext()
-            Variable next = fields:Next()
-            if next:GetName() = field:GetName()
-                return position
-            end
-            position = position + 1
-        end
-        return position
-    end
-
-    /*
-        Adds LLVM's name for what a class's objects hold, such as %"Main".
-
-        Attribute: Parameter clazz The class.
-    */
-    private action AppendClassName(Class clazz)
-        Append("%")
-        Append(doubleQuote)
-        Append(clazz:GetStaticKey())
-        Append(doubleQuote)
     end
 
     /*

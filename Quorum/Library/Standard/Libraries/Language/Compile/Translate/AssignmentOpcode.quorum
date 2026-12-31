@@ -1,5 +1,6 @@
 package Libraries.Language.Compile.Translate
 
+use Libraries.Language.Compile.Location
 use Libraries.Language.Compile.Symbol.Type
 use Libraries.Language.Compile.Symbol.Variable
 use Libraries.Language.Compile.Symbol.Class
@@ -238,21 +239,41 @@ class AssignmentOpcode is QuorumOpcode
 
     /*
         Adds the instructions that calculate the right side and put it in the
-        variable. An integer is turned into a number first if the variable is
-        a number. So far, the variable has to be inside an action or a field
-        of the same class.
+        variable or field. An integer is turned into a number first if a number
+        is needed. If the field is in an undefined object, the program outputs
+        an error and ends, after it calculates the right side.
 
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns An empty text, since an assignment has no value.
     */
     action WriteAssembly(AssemblyWriter writer) returns text
-        if isObjectField or parentWithField not= undefined or not writer:SupportsVariable(variable)
+        //for a:b = 5, variable is a and field is b
+        Variable target = variable
+        if isObjectField
+            target = field
+        end
+        if implicitCast not= undefined or not writer:SupportsVariable(target)
             writer:ReportUnsupported(GetLocation())
             return ""
         end
 
-        text value = rightHandSide:WriteAssemblyAs(variable:GetType(), writer)
-        writer:StoreVariable(variable, value)
+        if not isObjectField and parentWithField = undefined
+            text newValue = rightHandSide:WriteAssemblyAs(target:GetType(), writer)
+            writer:StoreVariable(target, newValue)
+            return ""
+        end
+
+        text object = writer:ME
+        if isObjectField
+            object = writer:LoadVariable(variable)
+        elseif field not= undefined
+            //for a:parent:Dog:b = 5, field is a and variable is b
+            object = writer:LoadVariable(field)
+        end
+        text value = rightHandSide:WriteAssemblyAs(target:GetType(), writer)
+        Location location = GetLocation()
+        writer:StopIfUndefined(object, location:GetLineNumber())
+        writer:StoreField(object, target, value)
         return ""
     end
 
