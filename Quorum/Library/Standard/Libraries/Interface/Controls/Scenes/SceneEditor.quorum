@@ -124,6 +124,8 @@ use Libraries.Game.Graphics.Worlds.TerrainDescriber
 use Libraries.Interface.Controls.Scenes.Items.EditorCamera3D
 use Libraries.Compute.Ray
 use Libraries.Interface.Controls.Scenes.Dialogs.SceneEditorFindDialog
+use Libraries.Game.Graphics.Label   // used for coordinates overlay
+use Libraries.Game.Layer2D  // used for coordinates overlay
 use Libraries.Containers.Iterator
 use Libraries.System.Logging.SharedLogger
 use Libraries.Interface.Controls.Scenes.Blueprints.TerrainBlueprint
@@ -200,6 +202,11 @@ class SceneEditor is Control, DefaultSceneManager
     Array<SceneEditorChangeListener> sceneEditorChangeListeners
 
     SceneEditorEditManager editManager
+
+    // Coordinates overlay variables
+    Label cameraCoordinatesLabel
+    Control cameraCoordinatesPanel
+    Layer2D coordinatesLayer
 
     // The scene's file text as it was last loaded or saved, without its
     // cameras, to tell whether it has changed since (HasUnsavedChanges).
@@ -760,6 +767,36 @@ class SceneEditor is Control, DefaultSceneManager
         view:Initialize(color:CustomColor(0.9, 0.9, 0.925, 1), color:CustomColor(0.9, 0.9, 0.925, 1))
         SetView2D(view)
 
+        // create label for coordinates and sets size/color/margins
+        Label newCameraCoordinatesLabel
+        cameraCoordinatesLabel = newCameraCoordinatesLabel
+        cameraCoordinatesLabel:SetText("X: 0.0  Y: 0.0  Z: 0.0")
+        cameraCoordinatesLabel:SetSize(16)
+        cameraCoordinatesLabel:SetColor(color:Black())
+        cameraCoordinatesLabel:SetLeftMargin(8)
+        cameraCoordinatesLabel:SetRightMargin(8)
+        cameraCoordinatesLabel:SetTopMargin(4)
+        cameraCoordinatesLabel:SetBottomMargin(4)
+
+        // creates panel for coordinates overlay's background and border
+        LabelBoxView coordinatesBox
+        coordinatesBox:SetBorderThickness(0)
+        coordinatesBox:SetBorderStyle(coordinatesBox:ALL)
+        coordinatesBox:Initialize(color:White(), color:Black())
+
+        // configure panel layout
+        Control coordinatesPanel
+        cameraCoordinatesPanel = coordinatesPanel
+        FlowLayout coordinatesLayout
+        coordinatesPanel:SetLayout(coordinatesLayout)
+        coordinatesPanel:SetHorizontalLayoutMode(coordinatesPanel:FIT_CONTENTS)
+        coordinatesPanel:SetVerticalLayoutMode(coordinatesPanel:FIT_CONTENTS)
+        coordinatesPanel:SetView2D(coordinatesBox)
+
+        // combine all elements of the coordinates overlay
+        coordinatesPanel:Add(cameraCoordinatesLabel)
+        coordinatesLayer:Add(cameraCoordinatesPanel)
+
         SetInputGroup("SceneEditor")
         SetName("Scene Editor")
         SetFocusable(true)
@@ -993,6 +1030,9 @@ class SceneEditor is Control, DefaultSceneManager
                 layer2D:UpdateGridSize()
             end
         end
+
+        // restores coordinates overlay after resizing
+        UpdateCoordinatesPosition()
     end
 
 
@@ -1281,6 +1321,37 @@ action Update(number seconds)
         UpdateCursorMarks(seconds)
 
         Camera camera = GetSelectedLayer():GetCamera()
+
+        // Coordinate overlay handling for 3D scene editor
+        if GetSelectedLayer() is EditorLayer3D
+            // get current cursor location
+            EditorCursor3D cursor3D = cast(EditorCursor3D, GetCursor())
+
+            // round coordinates
+            number camX = math:Round(cursor3D:GetX(), 1)
+            number camY = math:Round(cursor3D:GetY(), 1)
+            number camZ = math:Round(cursor3D:GetZ(), 1)
+
+            // update coordinates overlay
+            cameraCoordinatesLabel:SetText("X: " + camX + "  Y: " + camY + "  Z: " + camZ)
+        end
+
+        // Coordinate overlay handling for 2D scene editor
+        if GetSelectedLayer() is EditorLayer2D
+            // get current cursor location
+            EditorCursor2D cursor2D = cast(EditorCursor2D, GetCursor())
+
+            // round coordinates
+            number camX = math:Round(cursor2D:GetX(), 1) / 32
+            number camY = math:Round(cursor2D:GetY(), 1) / 32
+
+            // update coordinates overlay
+            cameraCoordinatesLabel:SetText("X: " + camX + "  Y: " + camY)
+        end
+
+        // reset coordinates overlay after coordinates have been updated
+        UpdateCoordinatesPosition()
+
         boolean moved = false
         boolean isCursor = false
         Item movedItem = undefined
@@ -13590,7 +13661,7 @@ The ring is one of the editor's own items: it isn't saved,
         return false
     end
 
-action HideLayers
+    action HideLayers
         Array<EditorLayer> layers = GetSceneLayers()
         integer counter = 0
         repeat while counter < layers:GetSize()
@@ -13599,6 +13670,10 @@ action HideLayers
             game:RemoveLayer(layer)
             counter = counter + 1
         end
+
+        // Restore coordinates overlay after hiding layers
+        Game overlayGame = manager:GetGame()
+        overlayGame:RemoveLayer(coordinatesLayer)
 
         HideDialogs()
     end
@@ -13613,7 +13688,26 @@ action HideLayers
             counter = counter + 1
         end
 
+        // Restore coordinates overlay after showing layers
+        Game overlayGame = manager:GetGame()
+        overlayGame:AddLayer(coordinatesLayer)
+        UpdateCoordinatesPosition()
+
         HideDialogs()
+    end
+
+    /*
+    This action can be used to recalculate the location of the
+    coordinates overlay dynamically based on window size
+    */
+    action UpdateCoordinatesPosition
+    
+        // calulates X and Y for the panel location based on current window size
+        number panelX = GetGlobalX() + GetWidth() - cameraCoordinatesPanel:GetWidth() - 10
+        number panelY = GetGlobalY() + GetHeight() - cameraCoordinatesPanel:GetHeight() - 10
+
+        // updates location
+        cameraCoordinatesPanel:SetPosition(panelX, panelY)
     end
 
 end
