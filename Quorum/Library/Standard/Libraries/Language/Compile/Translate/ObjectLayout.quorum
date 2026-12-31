@@ -55,7 +55,10 @@ class ObjectLayout
     constant integer BOOLEAN_SIZE = 1
     /* How many bytes an integer takes in an object. */
     constant integer INTEGER_SIZE = 4
-    /* How many bytes a number or a reference takes, which is the most. */
+    /*
+        How many bytes a number, a reference or a system action's data takes,
+        which is the most.
+    */
     constant integer LARGEST_SIZE = 8
     /* The first place in a class's table of actions. */
     constant integer FIRST_TABLE_PLACE = 1
@@ -66,6 +69,8 @@ class ObjectLayout
     HashTable<text, integer> fieldPlaces
     /* Where each class's fields end. A class without fields isn't here. */
     HashTable<text, integer> fieldEnds
+    /* Where the data for each class's system actions is, if it has any. */
+    HashTable<text, integer> dataPlaces
     /* The place in the table of each action that a child replaces. */
     HashTable<text, integer> actionPlaces
     /* Where each class's part of the table ends, if it has one. */
@@ -164,6 +169,40 @@ class ObjectLayout
                 if not type:IsInteger() and not type:IsNumber() and not type:IsBoolean()
                     places:Add(GetFieldPlace(field))
                 end
+            end
+            i = i + 1
+        end
+        return places
+    end
+
+    /*
+        Gives the place of the data that a class's system actions keep in each
+        object.
+
+        Attribute: Parameter clazz A class with system actions.
+        Attribute: Returns How many bytes it is from the start of the object.
+    */
+    action GetDataPlace(Class clazz) returns integer
+        return dataPlaces:GetValue(clazz:GetStaticKey())
+    end
+
+    /*
+        Lists where the data for system actions is in an object, for its class
+        and each parent. The garbage collector needs to know, because the data
+        may be a reference.
+
+        Attribute: Parameter clazz The object's class.
+        Attribute: Returns The place of each one, in bytes from the start of the
+        object.
+    */
+    action GetDataPlaces(Class clazz) returns Array<integer>
+        Array<integer> places
+        Array<Class> parts = GetParts(clazz)
+        integer i = 0
+        repeat while i < parts:GetSize()
+            Class part = parts:Get(i)
+            if dataPlaces:HasKey(part:GetStaticKey())
+                places:Add(GetDataPlace(part))
             end
             i = i + 1
         end
@@ -275,8 +314,9 @@ class ObjectLayout
     end
 
     /*
-        Chooses the places for a class's own fields, one after another. Each
-        starts at a multiple of its size, which computers read fastest.
+        Chooses the places for a class's own fields, one after another, and
+        then for its system actions' data. Each starts at a multiple of its
+        size, which computers read fastest.
 
         Attribute: Parameter clazz The class.
         Attribute: Parameter start The first place that is free.
@@ -290,6 +330,11 @@ class ObjectLayout
             place = RoundUp(place, size)
             fieldPlaces:Add(MakeKey(clazz, field:GetName()), place)
             place = place + size
+        end
+        if HasSystemActions(clazz)
+            place = RoundUp(place, LARGEST_SIZE)
+            dataPlaces:Add(clazz:GetStaticKey(), place)
+            place = place + LARGEST_SIZE
         end
         if place > start
             fieldEnds:Add(clazz:GetStaticKey(), place)
@@ -388,6 +433,23 @@ class ObjectLayout
             i = i + 1
         end
         return last
+    end
+
+    /*
+        Finds whether a class has any system actions of its own.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns True if it does.
+    */
+    private action HasSystemActions(Class clazz) returns boolean
+        Iterator<Action> methods = clazz:GetActions()
+        repeat while methods:HasNext()
+            Action method = methods:Next()
+            if method:IsSystem()
+                return true
+            end
+        end
+        return false
     end
 
     /*

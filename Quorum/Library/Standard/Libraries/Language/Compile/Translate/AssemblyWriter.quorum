@@ -219,6 +219,10 @@ class AssemblyWriter
         name, because it's a word in the language.
     */
     constant text CLASS_RECORD = "class"
+    /* The data that a class's system actions keep in the object. */
+    constant text SYSTEM_DATA = "%data"
+    /* What a system action's C function gave back. */
+    constant text SYSTEM_RESULT = "%result"
 
     TextBuilder assembly
     /*
@@ -1118,10 +1122,17 @@ class AssemblyWriter
     */
     private action AddClassRecord(Class clazz)
         integer tableSize = layout:GetTableSize(clazz)
-        Array<integer> references = layout:GetReferencePlaces(clazz)
+        Array<integer> places = layout:GetReferencePlaces(clazz)
+        integer referenceCount = places:GetSize()
+        Array<integer> dataPlaces = layout:GetDataPlaces(clazz)
+        integer i = 0
+        repeat while i < dataPlaces:GetSize()
+            places:Add(dataPlaces:Get(i))
+            i = i + 1
+        end
         text tableType = "[" + tableSize + " x ptr]"
-        text listType = "[" + references:GetSize() + " x i32]"
-        text sizesType = "{ i32, i32, " + listType + " }"
+        text listType = "[" + places:GetSize() + " x i32]"
+        text sizesType = "{ i32, i32, i32, " + listType + " }"
 
         Append(GetRecordTypeName(clazz))
         Append(" = type { " + tableType + ", " + sizesType + " }")
@@ -1147,13 +1158,14 @@ class AssemblyWriter
             place = place - 1
         end
         Append("], " + sizesType + " { i32 " + layout:GetObjectSize(clazz))
-        Append(", i32 " + references:GetSize() + ", " + listType + " [")
-        integer i = 0
-        repeat while i < references:GetSize()
+        Append(", i32 " + referenceCount + ", i32 " + dataPlaces:GetSize())
+        Append(", " + listType + " [")
+        i = 0
+        repeat while i < places:GetSize()
             if i > 0
                 Append(", ")
             end
-            Append("i32 " + references:Get(i))
+            Append("i32 " + places:Get(i))
             i = i + 1
         end
         Append("] } }")
@@ -1310,16 +1322,95 @@ class AssemblyWriter
     end
 
     /*
+        Adds a function for a system action, which is written in C. It finds the
+        data that the class's system actions keep in the object, and calls the
+        C function with the object, the data and the action's parameters.
+
+        Attribute: Parameter clazz The class the action is in.
+        Attribute: Parameter method A system action that SupportsAction allows.
+    */
+    action AddSystemAction(Class clazz, Action method)
+        text function = GetSystemFunctionName(clazz, method)
+        text resultType = GetReturnTypeName(method)
+        DeclareSystemFunction(function, method)
+
+        Append("define " + resultType + " ")
+        AppendActionName(clazz, method)
+        AppendParameters(method)
+        Append(" {")
+        Append(lineFeed)
+        AddLabel(START_LABEL)
+
+        StartInstruction()
+        Append(SYSTEM_DATA + " = getelementptr inbounds i8, ptr " + ME)
+        Append(", i32 " + layout:GetDataPlace(clazz))
+        FinishInstruction()
+
+        Type returnType = method:GetReturnType()
+        StartInstruction()
+        if not returnType:IsVoid()
+            Append(SYSTEM_RESULT + " = ")
+        end
+        Append("call " + resultType + " " + function)
+        Append("(ptr " + ME + ", ptr " + SYSTEM_DATA)
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            Variable parameter = parameters:Next()
+            Append(", " + GetSystemParameterType(parameter))
+            Append(" " + PARAMETER_NAME + parameter:GetName())
+        end
+        Append(")")
+        FinishInstruction()
+
+        StartInstruction()
+        Append("ret " + resultType)
+        if not returnType:IsVoid()
+            Append(" " + SYSTEM_RESULT)
+        end
+        FinishInstruction()
+        FinishFunction()
+    end
+
+    /*
+        Adds the line that tells LLVM about a system action's C function.
+
+        Attribute: Parameter function The function's name.
+        Attribute: Parameter method The system action.
+    */
+    private action DeclareSystemFunction(text function, Action method)
+        text types = "ptr, ptr"
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            types = types + ", " + GetSystemParameterType(parameters:Next())
+        end
+        DeclareFunction(GetReturnTypeName(method), function, types)
+    end
+
+    /*
+        Gives LLVM's name for the type of a parameter passed to C, which expects
+        the extra room around a boolean to be zeros.
+
+        Attribute: Parameter parameter The parameter.
+        Attribute: Returns The type's name, such as i32.
+    */
+    private action GetSystemParameterType(Variable parameter) returns text
+        text valueType = GetVariableType(parameter)
+        if valueType = BOOLEAN_TYPE
+            return BOOLEAN_PARAMETER_TYPE
+        end
+        return valueType
+    end
+
+    /*
         Finds whether an action can be called or written as assembly language
         yet. So far, it has to be in one of the program's own classes, and
-        SupportsVariable has to allow the types it takes and returns. It can't
-        be a system action.
+        SupportsVariable has to allow the types it takes and returns.
 
         Attribute: Parameter method The action.
         Attribute: Returns True if it can be.
     */
     action SupportsAction(Action method) returns boolean
-        if method:IsSystem() or not layout:HasClass(method:GetParentClass())
+        if not layout:HasClass(method:GetParentClass())
             return false
         end
         text returnTypeName = GetReturnTypeName(method)
@@ -1782,6 +1873,22 @@ class AssemblyWriter
     */
     private action GetFunctionName(Class clazz, Action method) returns text
         return GetClassPartName(clazz, method:GetStaticKey())
+    end
+
+    /*
+        Gives the name of the C function for a system action, such as
+        @Libraries_Containers_Array_GetNative_integer. It's the action's name
+        with each dot and colon turned into an underscore, since C allows
+        neither.
+
+        Attribute: Parameter clazz The class the action is in.
+        Attribute: Parameter method The system action.
+        Attribute: Returns The name.
+    */
+    private action GetSystemFunctionName(Class clazz, Action method) returns text
+        text name = clazz:GetStaticKey() + ":" + method:GetStaticKey()
+        name = name:Replace(".", "_")
+        return "@" + name:Replace(":", "_")
     end
 
     /*

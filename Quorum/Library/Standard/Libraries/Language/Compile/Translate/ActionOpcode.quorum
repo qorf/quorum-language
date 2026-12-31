@@ -276,9 +276,8 @@ class ActionOpcode is QuorumOpcode
     end
 
     /*
-        Adds a function for the action. So far, its parameters and the value
-        it returns have to be integers, numbers, booleans or text, and it can't be a
-        system action or a blueprint.
+        Adds a function for the action. For a system action, the function calls
+        one written in C. A blueprint doesn't have one.
 
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns An empty text, since an action has no value.
@@ -290,6 +289,10 @@ class ActionOpcode is QuorumOpcode
         end
         //a blueprint has no instructions, only the versions in its children
         if method:IsBlueprint()
+            return ""
+        end
+        if method:IsSystem()
+            writer:AddSystemAction(clazz, method)
             return ""
         end
 
