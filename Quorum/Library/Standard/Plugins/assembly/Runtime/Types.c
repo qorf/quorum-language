@@ -3,12 +3,14 @@
     this, including WebAssembly.
 */
 
-#include "Collector.h"
+#include "SystemActions.h"
 
 /* Finds whether an object is of a class, or of one of its children. Undefined
-   is not of any class. The class is given by the address of its list. */
+   is not of any class. The class is given by the address of its list. A generic
+   class's value can also be checked. A mark is of its plain value's class, and a
+   moved text isn't of any class. */
 _Bool Quorum_Check_Type(void *object, const ClassTypes *wanted) {
-    if (object == 0) {
+    if (object == 0 || Quorum_Is_Moved_Text(object)) {
         return 0;
     }
     const ClassDescription *description = *(const ClassDescription **) object;

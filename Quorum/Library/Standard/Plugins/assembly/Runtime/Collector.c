@@ -47,7 +47,7 @@ static void StopWithMessage(const char *message) {
 }
 #endif
 
-static void StopWithoutMemory(void) {
+void Quorum_Stop_Without_Memory(void) {
     StopWithMessage("The program ran out of memory.");
 }
 

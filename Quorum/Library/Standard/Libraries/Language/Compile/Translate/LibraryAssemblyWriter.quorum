@@ -137,6 +137,25 @@ class LibraryAssemblyWriter is AssemblyWriter
     end
 
     /*
+        Tells LLVM about what each program defines for the values of generic
+        classes.
+    */
+    private action DeclareGenericValues
+        Append("declare { ptr, ptr } " + parent:AssemblyWriter:MAKE_GENERIC_OBJECT)
+        Append("(" + parent:AssemblyWriter:GENERIC_VALUE_TYPE + ")")
+        FinishInstruction()
+        Append("declare { " + parent:AssemblyWriter:GENERIC_VALUE_TYPE + ", ptr } ")
+        Append(parent:AssemblyWriter:TAKE_OUT_OF_OBJECT + "(" + parent:AssemblyWriter:GENERIC_VALUE_TYPE + ")")
+        FinishInstruction()
+        Append(parent:AssemblyWriter:INTEGER_MARK + " = external constant ptr")
+        FinishInstruction()
+        Append(parent:AssemblyWriter:NUMBER_MARK + " = external constant ptr")
+        FinishInstruction()
+        Append(parent:AssemblyWriter:BOOLEAN_MARK + " = external constant ptr")
+        FinishInstruction()
+    end
+
+    /*
         Returns all the assembly language written so far, and tells LLVM about
         the program's functions and names that it uses.
 
@@ -151,6 +170,7 @@ class LibraryAssemblyWriter is AssemblyWriter
         programCalls:Empty()
         Append("declare ptr " + parent:AssemblyWriter:MAKE_ERROR + "(i32, ptr) cold")
         FinishInstruction()
+        DeclareGenericValues()
         integer i = 0
         repeat while i < objectMakers:GetSize()
             Append("declare { ptr, ptr } " + objectMakers:Get(i) + "()")

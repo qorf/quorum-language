@@ -104,7 +104,9 @@ class QuorumOpcode
 
     /*
         Adds the instructions for this opcode's value, as the type that will
-        hold it. An integer is turned into a number if the type is a number.
+        hold it. An integer is turned into a number if the type is a number. A
+        value is also changed if it goes into a generic class or comes out of
+        one.
 
         Attribute: Parameter wantedType The type that will hold the value, such
         as a variable's type.
@@ -127,10 +129,26 @@ class QuorumOpcode
         output writer:ToText()
     */
     action WriteAssemblyAs(Type wantedType, AssemblyWriter writer) returns text
-        if wantedType:IsNumber()
+        Type valueType = GetType()
+        if valueType:IsMappedToGeneric() or wantedType:IsMappedToGeneric()
+            return writer:Convert(WriteAssembly(writer), valueType, wantedType, GetAssemblyLine())
+        elseif wantedType:IsNumber()
             return WriteAssemblyAsNumber(writer)
         end
         return WriteAssembly(writer)
+    end
+
+    /*
+        Finds the line of the program that an error in this opcode is on.
+
+        Attribute: Returns The line, or -1 if the compiler added the opcode and
+        gave it no location.
+    */
+    action GetAssemblyLine returns integer
+        if location = undefined
+            return -1
+        end
+        return location:GetLineNumber()
     end
 
     /*

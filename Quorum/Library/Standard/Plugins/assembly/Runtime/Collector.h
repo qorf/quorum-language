@@ -74,6 +74,10 @@ void *Quorum_Make_Text(MemorySize size);
    mixed with plain values. */
 void *Quorum_Make_Searched(MemorySize size);
 
+/* Outputs that there's no memory left, and ends the program. Use this if
+   something would be too large to even ask for. */
+void Quorum_Stop_Without_Memory(void);
+
 /* Stores a reference in a field of an object. */
 void Quorum_Store_Reference(void *object, void **field, void *value);
 

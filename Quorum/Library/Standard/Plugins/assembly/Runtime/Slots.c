@@ -135,7 +135,7 @@ static void *MakeRoom(void *table, int count, int *room, MemorySize entrySize) {
     int newRoom = *room == 0 ? FIRST_TABLE_ROOM : *room * 2;
     void *larger = realloc(table, newRoom * entrySize);
     if (larger == 0) {
-        StopWithoutMemory();
+        Quorum_Stop_Without_Memory();
     }
     memoryUse.fromPlatform += (newRoom - *room) * entrySize;
     *room = newRoom;
@@ -647,7 +647,7 @@ static void *MakeSmall(int kind, int position) {
             Quorum_Collect();
         } else if (!AddBlock(kind, position)) {
             if (hasTriedCollecting) {
-                StopWithoutMemory();
+                Quorum_Stop_Without_Memory();
             }
             hasTriedCollecting = 1;
             Quorum_Collect();
@@ -665,7 +665,7 @@ static void *MakeLarge(int kind, MemorySize size) {
         Quorum_Collect();
         start = calloc(1, size);
         if (start == 0) {
-            StopWithoutMemory();
+            Quorum_Stop_Without_Memory();
         }
     }
     LargeMemory *large = &largeMemory[largeCount];

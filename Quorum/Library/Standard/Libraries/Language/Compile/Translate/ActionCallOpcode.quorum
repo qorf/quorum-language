@@ -7,6 +7,7 @@ use Libraries.Language.Compile.Symbol.Action
 use Libraries.Language.Compile.Symbol.Class
 use Libraries.Language.Compile.Symbol.Variable
 use Libraries.Containers.Array
+use Libraries.Containers.Iterator
 use Libraries.Language.Compile.Interpreter.Runtime
 use Libraries.Language.Compile.Interpreter.Result
 use Libraries.Language.Compile.Interpreter.RuntimeBlock
@@ -490,7 +491,7 @@ class ActionCallOpcode is QuorumOpcode
             if isParentCall
                 return WriteAssemblyField(WriteAssemblyObject(writer), writer)
             end
-            return writer:LoadVariable(field)
+            return ConvertAssemblyResult(writer:LoadVariable(field), field:GetType(), writer)
         end
         writer:ReportUnsupported(GetLocation())
         return ""
@@ -580,7 +581,24 @@ class ActionCallOpcode is QuorumOpcode
     private action WriteAssemblyField(text object, AssemblyWriter writer) returns text
         Location location = GetLocation()
         writer:RaiseIfUndefined(object, location:GetLineNumber())
-        return writer:LoadField(object, field)
+        return ConvertAssemblyResult(writer:LoadField(object, field), field:GetType(), writer)
+    end
+
+    /*
+        Changes what a generic class gives back into the type that the program
+        uses, such as an integer for a Box<integer>. If it isn't one, this
+        raises an error.
+
+        Attribute: Parameter value The value, as the class has it.
+        Attribute: Parameter given Its type, as the class has it.
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The text that stands for the changed value.
+    */
+    private action ConvertAssemblyResult(text value, Type given, AssemblyWriter writer) returns text
+        if not given:IsMappedToGeneric()
+            return value
+        end
+        return writer:Convert(value, given, GetType(), GetAssemblyLine())
     end
 
     /*
@@ -595,11 +613,14 @@ class ActionCallOpcode is QuorumOpcode
         if the action returns nothing.
     */
     private action WriteAssemblyCall(text object, AssemblyWriter writer) returns text
+        Action called = actionResolution:resolvedAction
         Array<text> arguments
+        Iterator<Variable> wanted = called:GetParameterIterator()
         integer i = 0
-        repeat parameters:GetSize() times
+        repeat while wanted:HasNext()
+            Variable parameter = wanted:Next()
             QuorumOpcode argument = parameters:Get(i)
-            arguments:Add(argument:WriteAssembly(writer))
+            arguments:Add(argument:WriteAssemblyAs(parameter:GetType(), writer))
             i = i + 1
         end
         Location location = GetLocation()
@@ -614,10 +635,13 @@ class ActionCallOpcode is QuorumOpcode
         else
             writer:RaiseIfUndefined(object, location:GetLineNumber())
         end
+        text result = ""
         if isParentCall
-            return writer:CallExactAction(target, actionResolution:resolvedAction, arguments, location:GetLineNumber())
+            result = writer:CallExactAction(target, called, arguments, location:GetLineNumber())
+        else
+            result = writer:CallAction(target, called, arguments, location:GetLineNumber())
         end
-        return writer:CallAction(target, actionResolution:resolvedAction, arguments, location:GetLineNumber())
+        return ConvertAssemblyResult(result, called:GetReturnType(), writer)
     end
 
     action WritePython returns text 

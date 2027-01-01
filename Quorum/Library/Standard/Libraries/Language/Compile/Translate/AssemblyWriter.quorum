@@ -26,6 +26,15 @@ use Libraries.System.File
     %value1 for the result of an instruction. So an opcode has to ask for its
     values before it starts an instruction of its own.
 
+    A generic class is written once, whatever it holds. So each Type value in it
+    is a pair: 8 bytes, and a reference that says what it is. Undefined means
+    that the value is undefined. One of the three marks, such as INTEGER_MARK,
+    means that the 8 bytes are a plain value. The reference can also be an
+    object, or one byte past the start of a text. Texts and objects always start
+    at an even address, so that's how the two are told apart. The value is
+    checked when it's used as something else, such as an integer. SystemActions.h
+    has the same pair, for C code.
+
     Attribute: Example
     use Libraries.Language.Compile.Translate.AssemblyWriter
     AssemblyWriter writer
@@ -209,6 +218,18 @@ class AssemblyWriter
     */
     constant text NEW_OBJECT_ACTION = "new object"
     /*
+        The name of the function that makes a shared class's only object. It
+        runs the first time that the program asks for the object.
+    */
+    constant text FIRST_OBJECT_ACTION = "first object"
+    /* The name of the place that keeps a shared class's object. */
+    constant text SHARED_OBJECT = "shared object"
+    /* LLVM's name for the type of that place. Collector.h has the same type,
+       called SharedReference. */
+    constant text SHARED_OBJECT_TYPE = "{ ptr, ptr, i8 }"
+    /* The runtime's function that stores the object there. */
+    constant text STORE_SHARED_REFERENCE = "@Quorum_Store_Shared_Reference"
+    /*
         The name of a class's record. No action in a program can have this
         name, because it's a word in the language.
     */
@@ -318,6 +339,56 @@ class AssemblyWriter
     /* The action that changes an error's message, and the field it's in. */
     constant text SET_MESSAGE_ACTION = "SetErrorMessage:text"
     constant text MESSAGE_FIELD = "errorMessage"
+
+    /* LLVM's name for the type of a generic class's value. */
+    public constant text GENERIC_VALUE_TYPE = "{ i64, ptr }"
+    /* Where the two parts of a generic class's value are. */
+    constant integer GENERIC_PLAIN_PLACE = 0
+    constant integer GENERIC_REFERENCE_PLACE = 1
+    /* LLVM's name for a generic class's value that is undefined, or that starts
+       that way. */
+    constant text GENERIC_UNDEFINED = "zeroinitializer"
+    /* LLVM's name for the type of the 8 bytes that can hold a plain value. */
+    constant text PLAIN_PART_TYPE = "i64"
+    /*
+        What the reference is when a generic class's value is plain. Each
+        program defines them. Each links to its class's record, as an object
+        does, so a cast to the wrong class finds that it's wrong.
+    */
+    constant text INTEGER_MARK = "@Quorum_Integer_Mark"
+    constant text NUMBER_MARK = "@Quorum_Number_Mark"
+    constant text BOOLEAN_MARK = "@Quorum_Boolean_Mark"
+    /* How far a text's reference is moved in a generic class's value. */
+    constant text TEXT_STEP = "1"
+    constant text TEXT_STEP_BACK = "-1"
+    /*
+        The program's function that makes an object from a generic class's
+        value, unless it's already an object.
+    */
+    constant text MAKE_GENERIC_OBJECT = "@Quorum_Make_Generic_Object"
+    constant text GENERIC_PARAMETER = "%value"
+    /*
+        The program's function that takes a plain value or a text out of its
+        object, for a generic class's value. Any other value stays as it is.
+    */
+    constant text TAKE_OUT_OF_OBJECT = "@Quorum_Take_Out_Of_Object"
+    /* LLVM's instruction that finds whether at least one boolean is true. */
+    constant text EITHER_BOOLEAN = "or i1"
+    /* The runtime's function that compares two values of a generic class. */
+    constant text SAME_GENERIC_VALUE = "@Quorum_Is_Same_Value"
+    /* The places that hold the values while it runs. */
+    constant text LEFT_GENERIC_PLACE = "%leftGeneric"
+    constant text RIGHT_GENERIC_PLACE = "%rightGeneric"
+    /* Starts the name of the place that passes a generic class's value to C. */
+    constant text SYSTEM_PARAMETER_PLACE = "%generic."
+    /* The place where C puts a generic class's value that it returns. */
+    constant text SYSTEM_RESULT_PLACE = "%genericResult"
+    /* Ends the name of a function that lets a parent's action call a child's. */
+    constant text CALLED_AS = " called as "
+    /* Starts the label where a program goes if a generic class's value is plain. */
+    constant text PLAIN_LABEL = "plain"
+    /* Starts the label where a program goes if it's an object, or undefined. */
+    constant text OBJECT_LABEL = "object"
 
     /* Starts the label where a program goes if a call returned an error. */
     constant text FAILED_LABEL = "failed"
@@ -871,7 +942,10 @@ class AssemblyWriter
             repeat while methods:HasNext()
                 Action method = methods:Next()
                 if not IsUnfinished(method)
-                    DeclareAction(GetFunctionName(next, method), method)
+                    //a blueprint has no instructions of its own
+                    if not method:IsBlueprint()
+                        DeclareAction(GetFunctionName(next, method), method)
+                    end
                     AddProgramCall(method)
                 end
             end
@@ -884,10 +958,156 @@ class AssemblyWriter
                 DeclareAction(GetFunctionName(next, constructor), constructor)
             end
             AddClassTypes(next)
-            AddObjectMaker(next)
+            //the compiler doesn't allow making an object that has blueprints
+            if not next:HasBlueprints()
+                AddObjectMaker(next)
+            end
             i = i + 1
         end
         AddErrorMaker()
+        AddMarks()
+        AddGenericObjectMaker()
+        AddObjectValueTaker()
+    end
+
+    /*
+        Adds the marks that say a generic class's value is plain.
+    */
+    private action AddMarks
+        Type type
+        type:SetToInteger()
+        AddMark(INTEGER_MARK, type)
+        type:SetToNumber()
+        AddMark(NUMBER_MARK, type)
+        type:SetToBoolean()
+        AddMark(BOOLEAN_MARK, type)
+    end
+
+    /*
+        Adds the mark for one kind of plain value.
+
+        Attribute: Parameter mark The mark's name.
+        Attribute: Parameter valueType The type of the values.
+    */
+    private action AddMark(text mark, Type valueType)
+        Append(mark + " = constant ptr " + GetRecordPlace(layout:GetClass(valueType)))
+        Append(lineFeed)
+    end
+
+    /*
+        Adds the function that makes an object from a generic class's value. It
+        gives back an object that the value already is, or undefined.
+    */
+    private action AddGenericObjectMaker
+        currentResultType = GetResultTypeName(REFERENCE_TYPE)
+        Append("define " + currentResultType + " " + MAKE_GENERIC_OBJECT)
+        Append("(" + GENERIC_VALUE_TYPE + " " + GENERIC_PARAMETER + ") {")
+        Append(lineFeed)
+        StartInstructions()
+        KeepIfReference(GENERIC_VALUE_TYPE, GENERIC_PARAMETER)
+        text reference = GetGenericReference(GENERIC_PARAMETER)
+        Type type
+        type:SetToInteger()
+        AddPlainObjectMaker(reference, type)
+        type:SetToNumber()
+        AddPlainObjectMaker(reference, type)
+        type:SetToBoolean()
+        AddPlainObjectMaker(reference, type)
+
+        text textLabel = CreateLabel(PLAIN_LABEL)
+        text objectLabel = CreateLabel(OBJECT_LABEL)
+        JumpToEither(IsGenericText(reference), textLabel, objectLabel)
+        AddLabel(textLabel)
+        type:SetToText()
+        ReturnObject(MakeValueObject(MoveText(reference, TEXT_STEP_BACK), type, NO_LINE))
+        AddLabel(objectLabel)
+        ReturnObject(reference)
+        FinishInstructions()
+    end
+
+    /*
+        Adds the function that gets a generic class's value ready to compare. An
+        Integer becomes its integer, and the same goes for a Number, a Boolean
+        and a Text. Anything else is given back as it is.
+    */
+    private action AddObjectValueTaker
+        currentResultType = GetResultTypeName(GENERIC_VALUE_TYPE)
+        Append("define " + currentResultType + " " + TAKE_OUT_OF_OBJECT)
+        Append("(" + GENERIC_VALUE_TYPE + " " + GENERIC_PARAMETER + ") {")
+        Append(lineFeed)
+        StartInstructions()
+        KeepIfReference(GENERIC_VALUE_TYPE, GENERIC_PARAMETER)
+        text reference = GetGenericReference(GENERIC_PARAMETER)
+        text isInteger = AddCalculation(EQUAL_REFERENCES, reference, INTEGER_MARK)
+        text isNumber = AddCalculation(EQUAL_REFERENCES, reference, NUMBER_MARK)
+        text isBoolean = AddCalculation(EQUAL_REFERENCES, reference, BOOLEAN_MARK)
+        text isCounted = AddCalculation(EITHER_BOOLEAN, isInteger, isNumber)
+        text isPlain = AddCalculation(EITHER_BOOLEAN, isCounted, isBoolean)
+        text isTakenOut = AddCalculation(EITHER_BOOLEAN, isPlain, IsGenericText(reference))
+        text plainLabel = CreateLabel(PLAIN_LABEL)
+        text objectLabel = CreateLabel(OBJECT_LABEL)
+        JumpToEither(isTakenOut, plainLabel, objectLabel)
+
+        AddLabel(objectLabel)
+        Type type
+        type:SetToInteger()
+        AddValueTaker(reference, type)
+        type:SetToNumber()
+        AddValueTaker(reference, type)
+        type:SetToBoolean()
+        AddValueTaker(reference, type)
+        type:SetToText()
+        AddValueTaker(reference, type)
+        JumpTo(plainLabel)
+
+        AddLabel(plainLabel)
+        ReturnInPair(NO_ERROR, GENERIC_VALUE_TYPE, GENERIC_PARAMETER, VALUE_PLACE)
+        FinishInstructions()
+    end
+
+    /*
+        Adds the instructions that take a value out of its object and return it,
+        if the object is of one class.
+
+        Attribute: Parameter object The object.
+        Attribute: Parameter valueType The type of value in that class, such as
+        integer for an Integer.
+    */
+    private action AddValueTaker(text object, Type valueType)
+        text plainLabel = CreateLabel(PLAIN_LABEL)
+        text nextLabel = CreateLabel(OBJECT_LABEL)
+        JumpToEither(CheckType(object, valueType:ConvertToNonPrimitiveStaticKey()), plainLabel, nextLabel)
+        AddLabel(plainLabel)
+        text value = MakeGenericValue(GetObjectValue(object, valueType, NO_LINE), valueType)
+        ReturnInPair(NO_ERROR, GENERIC_VALUE_TYPE, value, VALUE_PLACE)
+        AddLabel(nextLabel)
+    end
+
+    /*
+        Adds the instructions that make an object and return it, if a generic
+        class's value is one kind of plain value.
+
+        Attribute: Parameter reference The value's reference.
+        Attribute: Parameter valueType The kind: integer, number or boolean.
+    */
+    private action AddPlainObjectMaker(text reference, Type valueType)
+        text plainLabel = CreateLabel(PLAIN_LABEL)
+        text nextLabel = CreateLabel(OBJECT_LABEL)
+        text isPlain = AddCalculation(EQUAL_REFERENCES, reference, GetMark(valueType))
+        JumpToEither(isPlain, plainLabel, nextLabel)
+        AddLabel(plainLabel)
+        ReturnObject(MakeValueObject(GetPlainPart(GENERIC_PARAMETER, valueType), valueType, NO_LINE))
+        AddLabel(nextLabel)
+    end
+
+    /*
+        Adds the instructions that return an object from a function that isn't
+        an action.
+
+        Attribute: Parameter object The object.
+    */
+    private action ReturnObject(text object)
+        ReturnInPair(NO_ERROR, REFERENCE_TYPE, object, VALUE_PLACE)
     end
 
     /*
@@ -899,14 +1119,16 @@ class AssemblyWriter
     */
     private action AddProgramCall(Action method)
         StartFunction(GetProgramCallName(method), method)
-        Array<text> arguments
-        Iterator<Variable> parameters = method:GetParameterIterator()
-        repeat while parameters:HasNext()
-            Variable parameter = parameters:Next()
-            arguments:Add(PARAMETER_NAME + parameter:GetName())
+        Array<text> arguments = GetParameterNames(method)
+        if IsCalledAs(method, layout:GetFirstVersion(method))
+            //whoever called this looks for the error
+            ReturnResult(AddCall(FindFunction(ME, method), ME, method, arguments))
+        else
+            text result = CallAction(ME, method, arguments, NO_LINE)
+            if not result:IsEmpty()
+                ReturnValue(result)
+            end
         end
-        //whoever called this looks for the error
-        ReturnResult(AddCall(FindFunction(ME, method), ME, method, arguments))
         FinishAction()
     end
 
@@ -940,16 +1162,12 @@ class AssemblyWriter
 
     /*
         Finds whether a class can be written as assembly language yet. So far,
-        its parents have to be in the program, not in the library. It can't be
-        generic, shared or an error.
+        its parents have to be in the program, or on AssemblyLibrary's list.
 
         Attribute: Parameter clazz The class.
         Attribute: Returns True if it can be written.
     */
     action SupportsClass(Class clazz) returns boolean
-        if clazz:HasGenerics() or clazz:IsStatic()
-            return false
-        end
         Iterator<Class> parents = clazz:GetParentClasses()
         repeat while parents:HasNext()
             Class next = parents:Next()
@@ -1012,8 +1230,7 @@ class AssemblyWriter
         output writer:ToText()
     */
     action ReserveVariable(Variable variable)
-        Type type = variable:GetType()
-        text key = type:GetStaticKey() + "." + variable:GetName()
+        text key = GetTypedName(variable)
         if reservedVariables:HasKey(key)
             return now
         end
@@ -1099,9 +1316,7 @@ class AssemblyWriter
         text place = FindField(object, field)
         text name = LoadPlace(place, GetVariableType(field))
         //a call could change the field while the value is still needed
-        if GetVariableType(field) = REFERENCE_TYPE
-            KeepReference(name)
-        end
+        KeepIfReference(GetVariableType(field), name)
         return name
     end
 
@@ -1147,7 +1362,7 @@ class AssemblyWriter
     private action StorePlace(text place, text valueType, text value)
         StartInstruction()
         Append("store ")
-        if valueType = REFERENCE_TYPE
+        if valueType = REFERENCE_TYPE or valueType = GENERIC_VALUE_TYPE
             Append("volatile ")
         end
         Append(valueType)
@@ -1555,23 +1770,335 @@ class AssemblyWriter
     end
 
     /*
+        Adds the instructions that change a value into another type, when one of
+        them is a generic class's. Reading one as an integer, or as an object of
+        a class, raises an error if it's something else. Any other type is left
+        alone, because the compiler has already added a cast if it needs one.
+
+        Attribute: Parameter value The text that stands for the value.
+        Attribute: Parameter given The value's type.
+        Attribute: Parameter wanted The type that it's needed as.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The text that stands for the changed value.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Symbol.Type
+        use Libraries.Language.Compile.Translate.AssemblyWriter
+        Type given
+        given:SetToInteger()
+        Type wanted
+        wanted:SetToObject(wanted:OBJECT_KEY)
+        wanted:MapToGeneric("Value")
+        AssemblyWriter writer
+        output writer:Convert("5", given, wanted, 1)
+        output writer:ToText()
+    */
+    action Convert(text value, Type given, Type wanted, integer line) returns text
+        if value:IsEmpty() or given:IsMappedToGeneric() = wanted:IsMappedToGeneric()
+            return value
+        elseif wanted:IsMappedToGeneric()
+            return MakeGenericValue(value, given)
+        elseif wanted:IsInteger() or wanted:IsNumber() or wanted:IsBoolean()
+            return GetGenericPlainValue(value, wanted, line)
+        elseif wanted:IsText()
+            return GetGenericText(value, line)
+        end
+        return GetGenericObject(value, wanted, line)
+    end
+
+    /*
+        Adds the instructions that turn a value into a generic class's.
+
+        Attribute: Parameter value The value.
+        Attribute: Parameter given Its type.
+        Attribute: Returns The pair's name, such as %value1.
+    */
+    private action MakeGenericValue(text value, Type given) returns text
+        if given:IsUndefined()
+            return GENERIC_UNDEFINED
+        elseif given:IsText()
+            //a text variable that is undefined is still a text here, which holds
+            //nothing. On the bytecode target, it's a Text that holds nothing
+            return PutInGenericValue(GENERIC_UNDEFINED, REFERENCE_TYPE, MoveText(value, TEXT_STEP), GENERIC_REFERENCE_PLACE)
+        elseif not given:IsPrimitive()
+            return PutInGenericValue(GENERIC_UNDEFINED, REFERENCE_TYPE, value, GENERIC_REFERENCE_PLACE)
+        end
+        text plain = StartValue()
+        if given:IsNumber()
+            Append("bitcast ")
+        else
+            Append("zext ")
+        end
+        Append(GetTypeName(given) + " " + value + " to " + PLAIN_PART_TYPE)
+        FinishInstruction()
+        text start = "{ " + PLAIN_PART_TYPE + " " + ANY_VALUE + ", " + REFERENCE_TYPE + " " + GetMark(given) + " }"
+        return PutInGenericValue(start, PLAIN_PART_TYPE, plain, GENERIC_PLAIN_PLACE)
+    end
+
+    /*
+        Adds an instruction that puts one part in a generic class's value.
+
+        Attribute: Parameter start The pair to start from.
+        Attribute: Parameter partType LLVM's name for the part's type.
+        Attribute: Parameter part The part.
+        Attribute: Parameter place Which part it is.
+        Attribute: Returns The new pair's name.
+    */
+    private action PutInGenericValue(text start, text partType, text part, integer place) returns text
+        text pair = StartValue()
+        Append("insertvalue " + GENERIC_VALUE_TYPE + " " + start)
+        Append(", " + partType + " " + part + ", " + place)
+        FinishInstruction()
+        return pair
+    end
+
+    /*
+        Adds an instruction that moves a text's reference, which is how a generic
+        class's value says that it's a text. Unlike MoveForward, this works if
+        the text is undefined.
+
+        Attribute: Parameter reference The reference.
+        Attribute: Parameter step TEXT_STEP, or TEXT_STEP_BACK to undo it.
+        Attribute: Returns The moved reference.
+    */
+    private action MoveText(text reference, text step) returns text
+        text moved = StartValue()
+        Append("getelementptr i8, ptr " + reference + ", i32 " + step)
+        FinishInstruction()
+        return moved
+    end
+
+    /*
+        Adds the instructions that find whether a generic class's value is a
+        text.
+
+        Attribute: Parameter reference The value's reference.
+        Attribute: Returns The name of the boolean.
+    */
+    private action IsGenericText(text reference) returns text
+        text address = StartValue()
+        Append("ptrtoint ptr " + reference + " to " + PLAIN_PART_TYPE)
+        FinishInstruction()
+        text isMoved = StartValue()
+        Append("trunc " + PLAIN_PART_TYPE + " " + address + " to " + BOOLEAN_TYPE)
+        FinishInstruction()
+        return isMoved
+    end
+
+    /*
+        Adds an instruction that gets the reference from a generic class's
+        value.
+
+        Attribute: Parameter value The value.
+        Attribute: Returns The reference's name.
+    */
+    private action GetGenericReference(text value) returns text
+        return TakeFromPair(GENERIC_VALUE_TYPE, value, GENERIC_REFERENCE_PLACE)
+    end
+
+    /*
+        Adds the instructions that get the plain value from a generic class's
+        value. The mark has to be checked first.
+
+        Attribute: Parameter value The generic class's value.
+        Attribute: Parameter wanted The plain value's type.
+        Attribute: Returns The plain value's name.
+    */
+    private action GetPlainPart(text value, Type wanted) returns text
+        text plain = TakeFromPair(GENERIC_VALUE_TYPE, value, GENERIC_PLAIN_PLACE)
+        text name = StartValue()
+        if wanted:IsNumber()
+            Append("bitcast ")
+        else
+            Append("trunc ")
+        end
+        Append(PLAIN_PART_TYPE + " " + plain + " to " + GetTypeName(wanted))
+        FinishInstruction()
+        return name
+    end
+
+    /*
+        Gives the mark for a kind of plain value.
+
+        Attribute: Parameter type integer, number or boolean.
+        Attribute: Returns The mark's name.
+    */
+    private action GetMark(Type type) returns text
+        if type:IsInteger()
+            return INTEGER_MARK
+        elseif type:IsNumber()
+            return NUMBER_MARK
+        end
+        return BOOLEAN_MARK
+    end
+
+    /*
+        Adds the instructions that read a generic class's value as an integer,
+        number or boolean. It can also be an object that holds one. Anything
+        else raises an error.
+
+        Attribute: Parameter value The value.
+        Attribute: Parameter wanted The type to read it as.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The plain value's name.
+    */
+    private action GetGenericPlainValue(text value, Type wanted, integer line) returns text
+        text plainLabel = CreateLabel(PLAIN_LABEL)
+        text objectLabel = CreateLabel(OBJECT_LABEL)
+        text doneLabel = CreateLabel(DONE_LABEL)
+        text reference = GetGenericReference(value)
+        text isPlain = AddCalculation(EQUAL_REFERENCES, reference, GetMark(wanted))
+        JumpToEither(isPlain, plainLabel, objectLabel)
+
+        AddLabel(plainLabel)
+        text plain = GetPlainPart(value, wanted)
+        JumpTo(doneLabel)
+
+        AddLabel(objectLabel)
+        text held = GetObjectValue(reference, wanted, line)
+        //getting the value adds labels of its own, so ask where it ended
+        text objectEnd = GetCurrentLabel()
+        JumpTo(doneLabel)
+
+        AddLabel(doneLabel)
+        return PickValueByPath(GetTypeName(wanted), plain, plainLabel, held, objectEnd)
+    end
+
+    /*
+        Adds the instructions that read a generic class's value as a text. It
+        can also be a Text object, or undefined. Anything else raises a
+        CastError.
+
+        Attribute: Parameter value The value.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The text's name.
+    */
+    private action GetGenericText(text value, integer line) returns text
+        text plainLabel = CreateLabel(PLAIN_LABEL)
+        text objectLabel = CreateLabel(OBJECT_LABEL)
+        text doneLabel = CreateLabel(DONE_LABEL)
+        text reference = GetGenericReference(value)
+        JumpToEither(IsGenericText(reference), plainLabel, objectLabel)
+
+        AddLabel(plainLabel)
+        text plain = MoveText(reference, TEXT_STEP_BACK)
+        JumpTo(doneLabel)
+
+        AddLabel(objectLabel)
+        Type textType
+        textType:SetToText()
+        text held = GetObjectValueOrUndefined(reference, textType, line)
+        text objectEnd = GetCurrentLabel()
+        JumpTo(doneLabel)
+
+        AddLabel(doneLabel)
+        return PickValueByPath(REFERENCE_TYPE, plain, plainLabel, held, objectEnd)
+    end
+
+    /*
+        Adds the instructions that read a generic class's value as an object. A
+        plain value becomes a new object. If it's an object of another class,
+        this raises a CastError.
+
+        Attribute: Parameter value The value.
+        Attribute: Parameter wanted The object's type.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The object's name.
+    */
+    private action GetGenericObject(text value, Type wanted, integer line) returns text
+        if not SupportsObjectsOf(wanted)
+            ReportUnsupported(undefined)
+            return ""
+        end
+        text result = StartValue()
+        Append("call " + GetResultTypeName(REFERENCE_TYPE) + " " + MAKE_GENERIC_OBJECT)
+        Append("(" + GENERIC_VALUE_TYPE + " " + value + ")")
+        FinishInstruction()
+        text object = GetValueOrPassOnError(REFERENCE_TYPE, result, line)
+        if wanted:GetStaticKey() not= wanted:OBJECT_KEY
+            CheckCast(object, wanted, line)
+        end
+        return object
+    end
+
+    /*
+        Adds the instructions that find whether a generic class's value is
+        undefined.
+
+        Attribute: Parameter value The value.
+        Attribute: Parameter comparison EQUAL_REFERENCES, or
+        NOT_EQUAL_REFERENCES to find whether it's defined.
+        Attribute: Returns The name of the boolean.
+    */
+    action CompareGenericToUndefined(text value, text comparison) returns text
+        return AddCalculation(comparison, GetGenericReference(value), UNDEFINED)
+    end
+
+    /*
+        Adds the instructions that find whether two values of a generic class
+        are the same. Integers, numbers, booleans and texts are compared by what
+        they hold, even if they're in objects. For any other class, it has to be
+        the same object.
+
+        Attribute: Parameter left The left value.
+        Attribute: Parameter right The right value.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The name of the boolean.
+    */
+    action CompareGenericValues(text left, text right, integer line) returns text
+        text leftValue = TakeOutOfObject(left, line)
+        text rightValue = TakeOutOfObject(right, line)
+        ReservePlace(LEFT_GENERIC_PLACE, GENERIC_VALUE_TYPE)
+        ReservePlace(RIGHT_GENERIC_PLACE, GENERIC_VALUE_TYPE)
+        StorePlace(LEFT_GENERIC_PLACE, GENERIC_VALUE_TYPE, leftValue)
+        StorePlace(RIGHT_GENERIC_PLACE, GENERIC_VALUE_TYPE, rightValue)
+        text name = StartValue()
+        Append("call " + BOOLEAN_TYPE + " " + SAME_GENERIC_VALUE)
+        Append("(ptr " + LEFT_GENERIC_PLACE + ", ptr " + RIGHT_GENERIC_PLACE + ")")
+        FinishInstruction()
+        return name
+    end
+
+    /*
+        Adds the instructions that take a plain value or a text out of its
+        object, for a generic class's value. Any other value stays as it is.
+
+        Attribute: Parameter value The generic class's value.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The name of the value that it holds.
+    */
+    private action TakeOutOfObject(text value, integer line) returns text
+        text result = StartValue()
+        Append("call " + GetResultTypeName(GENERIC_VALUE_TYPE) + " " + TAKE_OUT_OF_OBJECT)
+        Append("(" + GENERIC_VALUE_TYPE + " " + value + ")")
+        FinishInstruction()
+        return GetValueOrPassOnError(GENERIC_VALUE_TYPE, result, line)
+    end
+
+    /*
         Adds the function that makes an object of a class, and the class's
         record. Every starting value is set first, parents before children, and
-        then each on create runs in the same order.
+        then each on create runs in the same order. For a shared class, the
+        function only makes an object the first time, and gives back the same one
+        after that.
 
         Attribute: Parameter clazz A class that SupportsClass allows, without
         blueprints.
     */
     action AddObjectMaker(Class clazz)
         AddClassRecord(clazz)
+        text makerName = NEW_OBJECT_ACTION
+        if clazz:IsStatic()
+            AddSharedObject(clazz)
+            makerName = FIRST_OBJECT_ACTION
+        end
         currentResultType = GetResultTypeName(REFERENCE_TYPE)
         Append("define " + currentResultType + " ")
-        Append(GetClassPartName(clazz, NEW_OBJECT_ACTION))
+        Append(GetClassPartName(clazz, makerName))
         Append("() {")
         Append(lineFeed)
         AddLabel(START_LABEL)
-        KeepNewObject(MAKE_OBJECT + "(ptr getelementptr inbounds (" + GetRecordTypeName(clazz)
-            + ", ptr " + GetClassPartName(clazz, CLASS_RECORD) + ", i32 0, i32 1))")
+        KeepNewObject(MAKE_OBJECT + "(ptr " + GetRecordPlace(clazz) + ")")
 
         Array<text> noArguments
         Array<Class> parts = layout:GetParts(clazz)
@@ -1595,6 +2122,41 @@ class AssemblyWriter
 
         ReturnInPair(NO_ERROR, REFERENCE_TYPE, ME, VALUE_PLACE)
         FinishFunction()
+    end
+
+    /*
+        Adds the place that keeps a shared class's object, and the function that
+        gives the object back. If its on create block asks for the object too,
+        that makes another one, as on the bytecode target.
+
+        Attribute: Parameter clazz The class.
+    */
+    private action AddSharedObject(Class clazz)
+        text place = GetClassPartName(clazz, SHARED_OBJECT)
+        Append(place + " = internal global " + SHARED_OBJECT_TYPE + " zeroinitializer")
+        Append(lineFeed)
+        currentResultType = GetResultTypeName(REFERENCE_TYPE)
+        Append("define " + currentResultType + " " + GetClassPartName(clazz, NEW_OBJECT_ACTION) + "() {")
+        Append(lineFeed)
+        StartInstructions()
+        text made = LoadPlace(place, REFERENCE_TYPE)
+        text madeLabel = CreateLabel(DEFINED_LABEL)
+        text firstLabel = CreateLabel(THEN_LABEL)
+        JumpToEither(AddCalculation(NOT_EQUAL_REFERENCES, made, UNDEFINED), madeLabel, firstLabel)
+
+        AddLabel(madeLabel)
+        ReturnObject(made)
+
+        AddLabel(firstLabel)
+        text result = StartValue()
+        Append("call " + currentResultType + " " + GetClassPartName(clazz, FIRST_OBJECT_ACTION) + "()")
+        FinishInstruction()
+        text object = GetValueOrPassOnError(REFERENCE_TYPE, result, NO_LINE)
+        StartInstruction()
+        Append("call void " + STORE_SHARED_REFERENCE + "(ptr " + place + ", ptr " + object + ")")
+        FinishInstruction()
+        ReturnObject(object)
+        FinishInstructions()
     end
 
     /*
@@ -1639,6 +2201,8 @@ class AssemblyWriter
             places:Add(dataPlaces:Get(i))
             i = i + 1
         end
+        HashTable<integer, Action> table = layout:GetTable(clazz)
+        AddChangedCalls(clazz, table)
         text tableType = "[" + tableSize + " x ptr]"
         text listType = "[" + places:GetSize() + " x i32]"
         text sizesType = "{ ptr, i32, i32, i32, " + listType + " }"
@@ -1651,16 +2215,20 @@ class AssemblyWriter
         Append(" = private constant ")
         Append(GetRecordTypeName(clazz))
         Append(" { " + tableType + " [")
-        HashTable<integer, Action> table = layout:GetTable(clazz)
         integer place = tableSize
         repeat while place > 0
             Append("ptr ")
             text function = UNDEFINED
             if table:HasKey(place)
-                Action version = table:GetValue(place)
+                Action first = table:GetValue(place)
+                Action version = clazz:GetVirtualAction(first:GetStaticKey())
                 //nothing can call an unfinished action, so its place is empty
                 if not IsUnfinished(version)
-                    function = GetFunctionName(version:GetParentClass(), version)
+                    if IsCalledAs(version, first)
+                        function = GetFunctionName(version:GetParentClass(), version)
+                    else
+                        function = GetChangedCallName(clazz, first)
+                    end
                 end
             end
             Append(function)
@@ -1683,6 +2251,106 @@ class AssemblyWriter
         end
         Append("] } }")
         Append(lineFeed)
+    end
+
+    /*
+        Adds a function for each action in a class's table that isn't called in
+        the same way as its first version. A generic class can replace Object's
+        Equals(Object) with its own Equals(Type). The function takes what
+        Object's takes, and changes it into what the class's own takes.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Parameter table The class's table, from ObjectLayout.
+    */
+    private action AddChangedCalls(Class clazz, HashTable<integer, Action> table)
+        Iterator<Action> methods = table:GetValueIterator()
+        repeat while methods:HasNext()
+            Action first = methods:Next()
+            Action version = clazz:GetVirtualAction(first:GetStaticKey())
+            if not IsUnfinished(version) and not IsCalledAs(version, first)
+                StartFunction(GetChangedCallName(clazz, first), first)
+                Array<text> arguments = ConvertArguments(GetParameterNames(first), first, version, NO_LINE)
+                text result = CallExactAction(ME, version, arguments, NO_LINE)
+                if not result:IsEmpty()
+                    ReturnValue(Convert(result, version:GetReturnType(), first:GetReturnType(), NO_LINE))
+                end
+                FinishAction()
+            end
+        end
+    end
+
+    /*
+        Finds whether two versions of an action take and return the same types
+        of values, as LLVM sees them.
+
+        Attribute: Parameter version The first one.
+        Attribute: Parameter other The other.
+        Attribute: Returns True if a call to either looks the same.
+    */
+    private action IsCalledAs(Action version, Action other) returns boolean
+        if GetReturnTypeName(version) not= GetReturnTypeName(other)
+            return false
+        end
+        Iterator<Variable> parameters = version:GetParameterIterator()
+        Iterator<Variable> others = other:GetParameterIterator()
+        repeat while parameters:HasNext()
+            if GetVariableType(parameters:Next()) not= GetVariableType(others:Next())
+                return false
+            end
+        end
+        return true
+    end
+
+    /*
+        Adds the instructions that change what one version of an action takes
+        into what another version takes.
+
+        Attribute: Parameter arguments The text that stands for each value.
+        Attribute: Parameter given The version that the values are for.
+        Attribute: Parameter wanted The version that will be called.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The text that stands for each changed value.
+    */
+    private action ConvertArguments(Array<text> arguments, Action given, Action wanted, integer line) returns Array<text>
+        Array<text> converted
+        Iterator<Variable> givenParameters = given:GetParameterIterator()
+        Iterator<Variable> wantedParameters = wanted:GetParameterIterator()
+        integer i = 0
+        repeat while givenParameters:HasNext()
+            Variable givenParameter = givenParameters:Next()
+            Variable wantedParameter = wantedParameters:Next()
+            converted:Add(Convert(arguments:Get(i), givenParameter:GetType(), wantedParameter:GetType(), line))
+            i = i + 1
+        end
+        return converted
+    end
+
+    /*
+        Lists the names of the values that an action was given.
+
+        Attribute: Parameter method The action.
+        Attribute: Returns The names, in order.
+    */
+    private action GetParameterNames(Action method) returns Array<text>
+        Array<text> names
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            Variable parameter = parameters:Next()
+            names:Add(PARAMETER_NAME + parameter:GetName())
+        end
+        return names
+    end
+
+    /*
+        Gives the name of a function that AddChangedCalls adds.
+
+        Attribute: Parameter clazz The class whose table it's in.
+        Attribute: Parameter first The first version of the action.
+        Attribute: Returns The name.
+    */
+    private action GetChangedCallName(Class clazz, Action first) returns text
+        Class firstClass = first:GetParentClass()
+        return GetClassPartName(clazz, first:GetStaticKey() + CALLED_AS + firstClass:GetStaticKey())
     end
 
     /*
@@ -1929,28 +2597,85 @@ class AssemblyWriter
         end
 
         PrepareSystemError()
+        StoreSystemParameters(method)
+        text resultType = GetSystemReturnType(method)
         text result = ""
-        Type returnType = method:GetReturnType()
-        if returnType:IsVoid()
+        if resultType = NO_VALUE_TYPE
             StartInstruction()
         else
             result = StartValue()
         end
-        Append("call " + GetReturnTypeName(method) + " " + function)
+        Append("call " + resultType + " " + function)
         Append("(ptr " + ME + ", ptr " + data)
         Iterator<Variable> parameters = method:GetParameterIterator()
         repeat while parameters:HasNext()
             Variable parameter = parameters:Next()
             Append(", " + GetSystemParameterType(parameter))
-            Append(" " + PARAMETER_NAME + parameter:GetName())
+            if IsGeneric(parameter)
+                Append(" " + SYSTEM_PARAMETER_PLACE + parameter:GetName())
+            else
+                Append(" " + PARAMETER_NAME + parameter:GetName())
+            end
+        end
+        if ReturnsGenericValue(method)
+            Append(", ptr " + SYSTEM_RESULT_PLACE)
         end
         Append(", ptr " + SYSTEM_ERROR + ")")
         FinishInstruction()
         RaiseSystemError(NO_LINE)
+        if ReturnsGenericValue(method)
+            result = LoadPlace(SYSTEM_RESULT_PLACE, GENERIC_VALUE_TYPE)
+        end
         if not result:IsEmpty()
             ReturnValue(result)
         end
         FinishAction()
+    end
+
+    /*
+        Adds the instructions that put each generic class's value where C can
+        read it. C compilers don't all pass two values together in the same
+        way, but they all pass a place in the same way. This also makes the
+        place for a generic class's value that C returns.
+
+        Attribute: Parameter method The system action.
+    */
+    private action StoreSystemParameters(Action method)
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            Variable parameter = parameters:Next()
+            if IsGeneric(parameter)
+                text place = SYSTEM_PARAMETER_PLACE + parameter:GetName()
+                ReservePlace(place, GENERIC_VALUE_TYPE)
+                StorePlace(place, GENERIC_VALUE_TYPE, PARAMETER_NAME + parameter:GetName())
+            end
+        end
+        if ReturnsGenericValue(method)
+            ReservePlace(SYSTEM_RESULT_PLACE, GENERIC_VALUE_TYPE)
+            StorePlace(SYSTEM_RESULT_PLACE, GENERIC_VALUE_TYPE, GENERIC_UNDEFINED)
+        end
+    end
+
+    /*
+        Finds whether a variable holds a generic class's value.
+
+        Attribute: Parameter variable The variable.
+        Attribute: Returns True if it does.
+    */
+    private action IsGeneric(Variable variable) returns boolean
+        Type type = variable:GetType()
+        return type:IsMappedToGeneric()
+    end
+
+    /*
+        Finds whether an action returns a generic class's value.
+
+        Attribute: Parameter method The action.
+        Attribute: Returns True if it does.
+    */
+    private action ReturnsGenericValue(Action method) returns boolean
+        Type type = method:GetReturnType()
+        return type:IsMappedToGeneric()
     end
 
     /*
@@ -1990,7 +2715,24 @@ class AssemblyWriter
         repeat while parameters:HasNext()
             types = types + ", " + GetSystemParameterType(parameters:Next())
         end
-        DeclareFunction(GetReturnTypeName(method), function, types + ", ptr")
+        if ReturnsGenericValue(method)
+            types = types + ", ptr"
+        end
+        DeclareFunction(GetSystemReturnType(method), function, types + ", ptr")
+    end
+
+    /*
+        Gives LLVM's name for the type that a system action's C function
+        returns. It puts a generic class's value in a place instead.
+
+        Attribute: Parameter method The system action.
+        Attribute: Returns The type's name, such as i32.
+    */
+    private action GetSystemReturnType(Action method) returns text
+        if ReturnsGenericValue(method)
+            return NO_VALUE_TYPE
+        end
+        return GetReturnTypeName(method)
     end
 
     /*
@@ -2004,6 +2746,8 @@ class AssemblyWriter
         text valueType = GetVariableType(parameter)
         if valueType = BOOLEAN_TYPE
             return BOOLEAN_PARAMETER_TYPE
+        elseif valueType = GENERIC_VALUE_TYPE
+            return REFERENCE_TYPE
         end
         return valueType
     end
@@ -2053,6 +2797,15 @@ class AssemblyWriter
             end
         end
         return true
+    end
+
+    /*
+        Gives the type of value that the action being written returns.
+
+        Attribute: Returns The type.
+    */
+    action GetCurrentReturnType returns Type
+        return currentAction:GetReturnType()
     end
 
     /*
@@ -2348,7 +3101,13 @@ class AssemblyWriter
         output writer:ToText()
     */
     action CallAction(text object, Action method, Array<text> arguments, integer line) returns text
-        return CallFunction(FindFunction(object, method), object, method, arguments, line)
+        Action first = layout:GetFirstVersion(method)
+        text function = FindFunction(object, method)
+        if IsCalledAs(method, first)
+            return CallFunction(function, object, method, arguments, line)
+        end
+        text result = CallFunction(function, object, first, ConvertArguments(arguments, method, first, line), line)
+        return Convert(result, first:GetReturnType(), method:GetReturnType(), line)
     end
 
     /*
@@ -2586,7 +3345,7 @@ class AssemblyWriter
         elseif currentAction not= undefined
             error:SetLocation(currentAction)
         end
-        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only use integers, numbers, booleans, text, Object, Integer, Number, Boolean, some of Text, and objects of the program's own classes, output and compare them, join them to text, cast between plain values and text, cast plain values to objects, calculate with integers and numbers, cast between integers and numbers, use is and casts between those classes, use if and repeat, call actions in those classes, and use alert, check, detect and always with the library's errors or the program's own.")
+        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can use the whole language with a program's own classes, and these from the library: Array, its iterator and Comparison, BitwiseOperations, Math, Object, Integer, Number, Boolean, the errors, and most of Text.")
         CompilerErrorType errorType
         errorType:SetCurrentType(errorType:OTHER)
         error:SetCompilerErrorType(errorType)
@@ -2628,6 +3387,8 @@ class AssemblyWriter
         DeclareFunction(REFERENCE_TYPE, MAKE_OBJECT, REFERENCE_TYPE)
         DeclareFunction(BOOLEAN_TYPE, CHECK_TYPE, "ptr, ptr")
         DeclareFunction(BOOLEAN_TYPE, CANNOT_CAST, "ptr, ptr")
+        DeclareFunction(BOOLEAN_TYPE, SAME_GENERIC_VALUE, "ptr, ptr")
+        DeclareFunction(NO_VALUE_TYPE, STORE_SHARED_REFERENCE, "ptr, ptr")
         DeclareErrors()
         DeclareCollector()
         DeclareNumberToInteger()
@@ -2778,6 +3539,17 @@ class AssemblyWriter
     end
 
     /*
+        Gives the place in a class's record that its objects link to, which is
+        just after the table.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns The place, as LLVM writes it.
+    */
+    private action GetRecordPlace(Class clazz) returns text
+        return "getelementptr inbounds (" + GetRecordTypeName(clazz) + ", ptr " + GetClassPartName(clazz, CLASS_RECORD) + ", i32 0, i32 1)"
+    end
+
+    /*
         Gives the name of the list of what a class's objects are, such as
         @"Dog:all types".
 
@@ -2859,9 +3631,7 @@ class AssemblyWriter
             return ""
         end
         text value = TakeFromPair(pairType, result, VALUE_PLACE)
-        if valueType = REFERENCE_TYPE
-            KeepReference(value)
-        end
+        KeepIfReference(valueType, value)
         return value
     end
 
@@ -2969,7 +3739,9 @@ class AssemblyWriter
         it can't be written yet.
     */
     private action GetTypeName(Type type) returns text
-        if type:IsInteger()
+        if type:IsMappedToGeneric()
+            return GENERIC_VALUE_TYPE
+        elseif type:IsInteger()
             return INTEGER_TYPE
         elseif type:IsNumber()
             return NUMBER_TYPE
@@ -2994,6 +3766,9 @@ class AssemblyWriter
     */
     private action GetTypedName(Variable variable) returns text
         Type type = variable:GetType()
+        if type:IsMappedToGeneric()
+            return "%" + doubleQuote + "generic " + type:GetMappedGeneric() + "." + variable:GetName() + doubleQuote
+        end
         return "%" + type:GetStaticKey() + "." + variable:GetName()
     end
 
@@ -3135,6 +3910,20 @@ class AssemblyWriter
             Variable parameter = parameters:Next()
             ReserveVariable(parameter)
             StoreVariable(parameter, PARAMETER_NAME + parameter:GetName())
+        end
+    end
+
+    /*
+        Keeps a value for the garbage collector, if it's a reference or has one.
+
+        Attribute: Parameter valueType LLVM's name for the value's type.
+        Attribute: Parameter value The value's name.
+    */
+    private action KeepIfReference(text valueType, text value)
+        if valueType = REFERENCE_TYPE
+            KeepReference(value)
+        elseif valueType = GENERIC_VALUE_TYPE
+            KeepReference(GetGenericReference(value))
         end
     end
 

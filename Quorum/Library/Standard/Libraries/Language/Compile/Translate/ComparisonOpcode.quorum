@@ -101,6 +101,9 @@ class ComparisonOpcode is BinaryOpcode
         QuorumOpcode right = me:GetRightOpcode()
         Type leftType = left:GetType()
         Type rightType = right:GetType()
+        if leftType:IsMappedToGeneric() or rightType:IsMappedToGeneric()
+            return WriteAssemblyOfGeneric(writer)
+        end
         boolean isLeftNumeric = leftType:IsInteger() or leftType:IsNumber()
         boolean isRightNumeric = rightType:IsInteger() or rightType:IsNumber()
 
@@ -140,6 +143,39 @@ class ComparisonOpcode is BinaryOpcode
             return writer:AddCalculation(instruction, order, writer:SAME_TEXT)
         end
         return writer:AddCalculation(instruction, leftValue, rightValue)
+    end
+
+    /*
+        Adds the instructions that compare when either side is a generic class's
+        value. See CompareGenericValues in AssemblyWriter for what counts as
+        the same.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The name of the boolean.
+    */
+    private action WriteAssemblyOfGeneric(AssemblyWriter writer) returns text
+        QuorumOpcode left = me:GetLeftOpcode()
+        QuorumOpcode right = me:GetRightOpcode()
+        Type leftType = left:GetType()
+        Type rightType = right:GetType()
+        if leftType:IsUndefined()
+            return writer:CompareGenericToUndefined(right:WriteAssembly(writer), GetReferenceComparison(writer))
+        elseif rightType:IsUndefined()
+            return writer:CompareGenericToUndefined(left:WriteAssembly(writer), GetReferenceComparison(writer))
+        end
+
+        Type genericType = leftType
+        if not genericType:IsMappedToGeneric()
+            genericType = rightType
+        end
+        text leftValue = left:WriteAssemblyAs(genericType, writer)
+        text rightValue = right:WriteAssemblyAs(genericType, writer)
+        text isSame = writer:CompareGenericValues(leftValue, rightValue, GetAssemblyLine())
+        Operation operation = me:GetOperation()
+        if operation:GetOperation() = operation:NOT_EQUALS
+            return writer:AddCalculation(writer:EXACTLY_ONE_BOOLEAN, isSame, writer:TRUE)
+        end
+        return isSame
     end
 
     /*

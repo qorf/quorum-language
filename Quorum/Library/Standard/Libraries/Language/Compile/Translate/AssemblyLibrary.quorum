@@ -1,6 +1,7 @@
 package Libraries.Language.Compile.Translate
 
 use Libraries.Containers.Array
+use Libraries.Containers.Iterator
 use Libraries.Language.Compile.Library
 use Libraries.Language.Compile.Symbol.Action
 use Libraries.Language.Compile.Symbol.Class
@@ -44,6 +45,7 @@ class AssemblyLibrary
     /* The static key of each class on the list. */
     Array<text> classNames
     constant text TEXT_CLASS = "Libraries.Language.Types.Text"
+    constant text ARRAY_CLASS = "Libraries.Containers.Array"
     public constant text ERROR_CLASS = "Libraries.Language.Errors.Error"
     /* Starts the static key of each kind of error. */
     constant text ERRORS_PACKAGE = "Libraries.Language.Errors."
@@ -60,14 +62,21 @@ class AssemblyLibrary
         classNames:Add("Libraries.Language.Types.Integer")
         classNames:Add("Libraries.Language.Types.Number")
         classNames:Add(TEXT_CLASS)
+        classNames:Add("Libraries.Language.Support.CompareResult")
+        classNames:Add("Libraries.Compute.BitwiseOperations")
+        classNames:Add("Libraries.Compute.Math")
+        classNames:Add(ARRAY_CLASS)
+        classNames:Add("Libraries.Containers.Iterator")
+        classNames:Add("Libraries.Containers.Support.ArrayIterator")
+        classNames:Add("Libraries.Containers.Support.Comparison")
         AddErrorClasses()
         AddUnfinishedTextActions()
         AddUnfinishedErrorActions()
+        AddUnfinishedArrayActions()
     end
 
     /*
-        Lists the error classes. Any program can have an error, so every
-        program is built with them.
+        Lists the error classes.
     */
     private action AddErrorClasses
         classNames:Add(ERROR_CLASS)
@@ -106,14 +115,25 @@ class AssemblyLibrary
     end
 
     /*
-        Lists the actions in Error that can't be written yet. They use Array.
-        Until it can be written, the runtime keeps the list of calls.
+        Lists the actions in Error that can't be written yet. They use
+        StackTraceItem and SharedLogger. The runtime keeps the list of calls.
     */
     private action AddUnfinishedErrorActions
         unfinishedActions:Add(ERROR_CLASS + ":SetStackTrace:Libraries.Containers.Array")
         unfinishedActions:Add(ERROR_CLASS + ":GetStackTrace")
         unfinishedActions:Add(ERROR_CLASS + ":OutputStackTrace")
         unfinishedActions:Add(ERROR_CLASS + ":GetStackTraceMessage")
+    end
+
+    /*
+        Lists the actions in Array that can't be written yet. They use Random.
+    */
+    private action AddUnfinishedArrayActions
+        unfinishedActions:Add(ARRAY_CLASS + ":Shuffle")
+        unfinishedActions:Add(ARRAY_CLASS + ":Shuffle:number")
+        unfinishedActions:Add(ARRAY_CLASS + ":Shuffle:integer:integer")
+        unfinishedActions:Add(ARRAY_CLASS + ":Shuffle:integer:integer:number")
+        unfinishedActions:Add(ARRAY_CLASS + ":Shuffle:integer:integer:boolean:number")
     end
 
     /*
@@ -142,13 +162,6 @@ class AssemblyLibrary
         Lists the actions in Text that can't be written yet.
     */
     private action AddUnfinishedTextActions
-        //these use Array
-        AddUnfinishedTextAction("Join:Libraries.Containers.Array")
-        AddUnfinishedTextAction("Split:text")
-        AddUnfinishedTextAction("Split:text:boolean")
-        AddUnfinishedTextAction("SplitIntoLines")
-        AddUnfinishedTextAction("SplitText:text:boolean")
-
         //these need to know which letters are capitals, in every language
         AddUnfinishedTextAction("CompareIgnoringCase:Libraries.Language.Object")
         AddUnfinishedTextAction("EqualsIgnoringCase:Libraries.Language.Object")
@@ -167,19 +180,97 @@ class AssemblyLibrary
     end
 
     /*
-        Lists the static key of each class on the list. Every program is built
-        with all of them, since the library's own code uses them.
+        Lists the classes that every program is built with: Object, those of
+        plain values and text, and the errors that the target itself raises.
 
-        Attribute: Returns The static keys.
+        Attribute: Returns The static key of each class.
     */
-    action GetClassNames returns Array<text>
-        return classNames
+    action GetBasicClassNames returns Array<text>
+        Array<text> basic = GetRaisedErrors()
+        basic:Add("Libraries.Language.Object")
+        basic:Add("Libraries.Language.Types.Boolean")
+        basic:Add("Libraries.Language.Types.Integer")
+        basic:Add("Libraries.Language.Types.Number")
+        basic:Add(TEXT_CLASS)
+        return basic
     end
 
     /*
-        Finds the classes on the list that a program may use.
+        Finds the classes on the list that have to be built with a program. Those
+        are the basic ones, those that the program names, and those that any of
+        these name in turn.
 
-        Attribute: Parameter table The classes that the program can reach.
+        Attribute: Parameter program The program's own classes.
+        Attribute: Parameter table Every class that the program can reach.
+        Attribute: Returns The classes, in the same order as the list.
+    */
+    action GetUsedClasses(Iterator<Class> program, SymbolTable table) returns Array<Class>
+        Array<Class> found
+        repeat while program:HasNext()
+            found:Add(program:Next())
+        end
+        Array<text> foundNames
+        Array<text> basic = GetBasicClassNames()
+        integer i = 0
+        repeat while i < basic:GetSize()
+            AddIfNew(table:GetClass(basic:Get(i)), found, foundNames)
+            i = i + 1
+        end
+
+        //classes are added to the end while this runs, and it gets to those too
+        i = 0
+        repeat while i < found:GetSize()
+            Class next = found:Get(i)
+            AddEachNew(next:GetParentClasses(), found, foundNames)
+            AddEachNew(next:GetValidUses(), found, foundNames)
+            AddEachNew(next:GetDependencies(), found, foundNames)
+            i = i + 1
+        end
+
+        Array<Class> used
+        i = 0
+        repeat while i < classNames:GetSize()
+            if foundNames:Has(classNames:Get(i))
+                used:Add(table:GetClass(classNames:Get(i)))
+            end
+            i = i + 1
+        end
+        return used
+    end
+
+    /*
+        Adds the library's classes that GetUsedClasses hasn't found yet.
+
+        Attribute: Parameter classes The classes to add. Any that aren't on the
+        list are skipped.
+        Attribute: Parameter found The classes found so far.
+        Attribute: Parameter foundNames The static keys of those on the list.
+    */
+    private action AddEachNew(Iterator<Class> classes, Array<Class> found, Array<text> foundNames)
+        repeat while classes:HasNext()
+            AddIfNew(classes:Next(), found, foundNames)
+        end
+    end
+
+    /*
+        Adds one of the library's classes, if GetUsedClasses hasn't found it yet.
+
+        Attribute: Parameter clazz The class. It's skipped if it isn't on the
+        list.
+        Attribute: Parameter found The classes found so far.
+        Attribute: Parameter foundNames The static keys of those on the list.
+    */
+    private action AddIfNew(Class clazz, Array<Class> found, Array<text> foundNames)
+        if HasClass(clazz) and not foundNames:Has(clazz:GetStaticKey())
+            found:Add(clazz)
+            foundNames:Add(clazz:GetStaticKey())
+        end
+    end
+
+    /*
+        Finds the classes on the list that are in a table.
+
+        Attribute: Parameter table The table.
         Attribute: Returns The classes that are both in the table and on the
         list.
     */
@@ -201,7 +292,7 @@ class AssemblyLibrary
 
         Attribute: Parameter library The standard library.
         Attribute: Parameter classes The library's classes that the program
-        uses, from GetClasses.
+        uses, from GetUsedClasses.
         Attribute: Returns Each class's .ll file, and its C file if it has one.
     */
     action GetFiles(Library library, Array<Class> classes) returns Array<File>

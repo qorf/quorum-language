@@ -25,7 +25,7 @@ double Quorum_Read_Number(const char *written, int size);
 /* Makes a text of a size. Its characters still have to be filled in. */
 Text *Quorum_Make_Text_Of_Size(long long size) {
     if (size > LARGEST_TEXT) {
-        StopWithoutMemory();
+        Quorum_Stop_Without_Memory();
     }
     Text *made = Quorum_Make_Text(sizeof(Text) + (MemorySize) size * sizeof(made->pieces[0]));
     made->size = (int) size;

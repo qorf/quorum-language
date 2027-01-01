@@ -9,6 +9,12 @@
 
     An integer is an int, a number is a double, a boolean is a _Bool, text is a
     Text * and an object is a void *. Text and objects can be 0, for undefined.
+
+    A generic class's Type is a const GenericValue *, which is only there until
+    the function returns. A function that returns a Type returns nothing here.
+    Instead, it's passed a GenericValue * before the error's place, and puts the
+    value there. In a function's name, a Type parameter is
+    Libraries_Language_Object.
 */
 #ifndef QUORUM_SYSTEM_ACTIONS
 #define QUORUM_SYSTEM_ACTIONS
@@ -96,6 +102,55 @@ typedef union {
 } ObjectData;
 
 _Static_assert(sizeof(ObjectData) == 8, "ObjectLayout leaves 8 bytes for this.");
+
+/*
+    A value in a generic class, such as Array. It can be anything, so the
+    reference says what it is:
+
+    - 0 means that it's undefined.
+    - The address of one of the marks below means that it's a plain value.
+    - An odd address is a text, moved one byte forward. If the text is undefined,
+      that's 1. The value itself is then defined, as a Text that holds undefined
+      is.
+    - Anything else is an object.
+*/
+typedef struct {
+    union {
+        long long bits;
+        int integer;
+        double number;
+        _Bool boolean;
+    } plain;
+    void *reference;
+} GenericValue;
+
+_Static_assert(sizeof(GenericValue) == 16, "ObjectLayout leaves 16 bytes for this.");
+
+/* Each program defines these. Each holds its class's description. */
+extern const ClassDescription *const Quorum_Integer_Mark;
+extern const ClassDescription *const Quorum_Number_Mark;
+extern const ClassDescription *const Quorum_Boolean_Mark;
+
+/* Finds whether a generic class's value is a plain value, given its mark. */
+static inline _Bool Quorum_Has_Mark(const GenericValue *value, const ClassDescription *const *mark) {
+    return value->reference == (const void *) mark;
+}
+
+/* Finds whether a reference in a generic class's value is a moved text. */
+static inline _Bool Quorum_Is_Moved_Text(const void *reference) {
+    return ((MemorySize) reference & 1) != 0;
+}
+
+/* Gives the text that a moved reference is for, or 0 if the text is undefined. */
+static inline const Text *Quorum_Get_Moved_Text(const void *reference) {
+    return (const Text *) ((MemorySize) reference - 1);
+}
+
+/* Finds whether two values of a generic class are the same. Integers, numbers,
+   booleans and texts are compared by what they hold. Anything else has to be the
+   same object. An Integer, Number, Boolean or Text object counts as an object
+   here, so the program takes out what it holds first. */
+_Bool Quorum_Is_Same_Value(const GenericValue *left, const GenericValue *right);
 
 /*
     To use the data of another object, declare the function that the compiler

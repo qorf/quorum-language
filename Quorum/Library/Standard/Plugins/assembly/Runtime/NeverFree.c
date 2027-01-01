@@ -17,7 +17,7 @@ static void StartCollector(void *end) {
 static char *GetMemory(MemorySize size) {
     char *memory = calloc(1, size);
     if (memory == 0) {
-        StopWithoutMemory();
+        Quorum_Stop_Without_Memory();
     }
     memoryUse.fromPlatform += size;
     return memory;
@@ -25,7 +25,7 @@ static char *GetMemory(MemorySize size) {
 
 static void *Make(MemorySize size) {
     if (size > (MemorySize) -ALIGNMENT) {
-        StopWithoutMemory();
+        Quorum_Stop_Without_Memory();
     }
     size = (size + ALIGNMENT - 1) / ALIGNMENT * ALIGNMENT;
     CountMade(size);

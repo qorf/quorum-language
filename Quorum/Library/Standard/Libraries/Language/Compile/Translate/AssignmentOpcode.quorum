@@ -255,13 +255,15 @@ class AssignmentOpcode is QuorumOpcode
         if writer:IsSettingStartingValues() and IsMakingUndefined()
             return ""
         end
-        if implicitCast not= undefined or not writer:SupportsVariable(target)
+        Type targetType = target:GetType()
+        boolean isGeneric = targetType:IsMappedToGeneric()
+        if (implicitCast not= undefined and not isGeneric) or not writer:SupportsVariable(target)
             writer:ReportUnsupported(GetLocation())
             return ""
         end
 
         if not isObjectField and parentWithField = undefined
-            text newValue = rightHandSide:WriteAssemblyAs(target:GetType(), writer)
+            text newValue = WriteAssemblyValue(targetType, writer)
             writer:StoreVariable(target, newValue)
             return ""
         end
@@ -273,11 +275,29 @@ class AssignmentOpcode is QuorumOpcode
             //for a:parent:Dog:b = 5, field is a and variable is b
             object = writer:LoadVariable(field)
         end
-        text value = rightHandSide:WriteAssemblyAs(target:GetType(), writer)
+        text value = WriteAssemblyValue(targetType, writer)
         Location location = GetLocation()
         writer:RaiseIfUndefined(object, location:GetLineNumber())
         writer:StoreField(object, target, value)
         return ""
+    end
+
+    /*
+        Adds the instructions for the value to assign. If the compiler added a
+        cast, because the value goes into a generic class, this includes it.
+
+        Attribute: Parameter targetType The type of what it's assigned to.
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The text that stands for the value.
+    */
+    private action WriteAssemblyValue(Type targetType, AssemblyWriter writer) returns text
+        if implicitCast is ExplicitCastOpcode
+            ExplicitCastOpcode valueCast = cast(ExplicitCastOpcode, implicitCast:GetTemplateCopy())
+            valueCast:SetOpcodeToCast(rightHandSide)
+            valueCast:SetLocation(GetLocation())
+            return valueCast:WriteAssemblyAs(targetType, writer)
+        end
+        return rightHandSide:WriteAssemblyAs(targetType, writer)
     end
 
     /*

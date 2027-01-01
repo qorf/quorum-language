@@ -108,6 +108,14 @@ class ChainedActionCallOpcode is QuorumOpcode
         text value = first:WriteAssembly(writer)
         integer i = 1
         repeat while i < ops:GetSize() and not value:IsEmpty()
+            ActionCallOpcode previous = ops:Get(i - 1)
+            Type previousType = previous:GetType()
+            if previousType:IsMappedToGeneric()
+                //the program only knows that this is an Object
+                Type objectType
+                objectType:SetToObject(objectType:OBJECT_KEY)
+                value = writer:Convert(value, previousType, objectType, previous:GetAssemblyLine())
+            end
             ActionCallOpcode next = ops:Get(i)
             value = next:WriteAssemblyOnValue(value, writer)
             i = i + 1

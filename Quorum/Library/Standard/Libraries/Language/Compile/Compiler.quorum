@@ -387,7 +387,7 @@ class Compiler
         Array<text> alwaysNeeded
         if request:GetOutputType() = request:ASSEMBLY
             AssemblyLibrary assemblyLibrary
-            alwaysNeeded = assemblyLibrary:GetClassNames()
+            alwaysNeeded = assemblyLibrary:GetBasicClassNames()
         end
 
         //if the standard library has already been scanned, just link stuff in
@@ -713,7 +713,7 @@ class Compiler
                 CreateDocumentation(library, theOpcodes)
             elseif request:GetOutputType() = request:ASSEMBLY
                 AssemblyLibrary assemblyLibrary
-                Array<Class> libraryClasses = assemblyLibrary:GetClasses(table)
+                Array<Class> libraryClasses = assemblyLibrary:GetUsedClasses(GetProgramClasses(theOpcodes), table)
                 AssemblyWriter writer
                 writer:SetCompilerErrorManager(errors)
                 writer:AddLibraryClasses(libraryClasses)
@@ -730,6 +730,22 @@ class Compiler
         end
         
         return result
+    end
+
+    /*
+        Lists the program's own classes.
+
+        Attribute: Parameter opcodes The program's classes, once compiled.
+        Attribute: Returns The classes.
+    */
+    private action GetProgramClasses(HashTable<text, ClassOpcode> opcodes) returns Iterator<Class>
+        Array<Class> classes
+        Iterator<ClassOpcode> codes = opcodes:GetValueIterator()
+        repeat while codes:HasNext()
+            ClassOpcode code = codes:Next()
+            classes:Add(code:GetClass())
+        end
+        return classes:GetIterator()
     end
 
     private action MiniTransitiveDependency(Array<ClassOpcode> codes) returns HashTable<text, Class>

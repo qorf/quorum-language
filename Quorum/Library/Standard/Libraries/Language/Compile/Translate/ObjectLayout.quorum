@@ -56,10 +56,17 @@ class ObjectLayout
     /* How many bytes an integer takes in an object. */
     constant integer INTEGER_SIZE = 4
     /*
-        How many bytes a number, a reference or a system action's data takes,
-        which is the most.
+        How many bytes a number, a reference or a system action's data takes.
+        Nothing has to start at a multiple of more than this.
     */
     constant integer LARGEST_SIZE = 8
+    /*
+        How many bytes a generic class's value takes: 8 for a plain value, and
+        then a reference that says what it is. AssemblyWriter says more.
+    */
+    constant integer GENERIC_VALUE_SIZE = 16
+    /* Where the reference is in a generic class's value. */
+    constant integer GENERIC_REFERENCE_PLACE = 8
     /* The first place in a class's table of actions. */
     constant integer FIRST_TABLE_PLACE = 1
 
@@ -201,7 +208,9 @@ class ObjectLayout
             repeat while fields:HasNext()
                 Variable field = fields:Next()
                 Type type = field:GetType()
-                if not type:IsInteger() and not type:IsNumber() and not type:IsBoolean()
+                if type:IsMappedToGeneric()
+                    places:Add(GetFieldPlace(field) + GENERIC_REFERENCE_PLACE)
+                elseif not type:IsInteger() and not type:IsNumber() and not type:IsBoolean()
                     places:Add(GetFieldPlace(field))
                 end
             end
@@ -253,19 +262,51 @@ class ObjectLayout
         action, so it can be called directly.
     */
     action GetActionPlace(Action method) returns integer
-        if not IsReplaced(method)
+        Class first = FindFirstClass(method)
+        if first = undefined
             return NO_PLACE
+        end
+        return actionPlaces:GetValue(MakeKey(first, method:GetStaticKey()))
+    end
+
+    /*
+        Gives the first version of an action, in the class whose part of the
+        table it has a place in. Every version in the table is called in the
+        same way as that one.
+
+        Attribute: Parameter method An action in one of the program's classes.
+        Attribute: Returns The first version, or the action itself if it's
+        called directly.
+    */
+    action GetFirstVersion(Action method) returns Action
+        Class first = FindFirstClass(method)
+        if first = undefined
+            return method
+        end
+        return first:GetAction(method:GetStaticKey())
+    end
+
+    /*
+        Finds the class whose part of the table an action has a place in.
+
+        Attribute: Parameter method An action in one of the program's classes.
+        Attribute: Returns The class, or undefined if no child replaces the
+        action.
+    */
+    private action FindFirstClass(Action method) returns Class
+        if not IsReplaced(method)
+            return undefined
         end
         Array<Class> parts = GetParts(method:GetParentClass())
         integer i = 0
         repeat while i < parts:GetSize()
-            text key = MakeKey(parts:Get(i), method:GetStaticKey())
-            if actionPlaces:HasKey(key)
-                return actionPlaces:GetValue(key)
+            Class next = parts:Get(i)
+            if actionPlaces:HasKey(MakeKey(next, method:GetStaticKey()))
+                return next
             end
             i = i + 1
         end
-        return NO_PLACE
+        return undefined
     end
 
     /*
@@ -279,8 +320,9 @@ class ObjectLayout
     end
 
     /*
-        Gives a class's table: the version of each action that its objects
-        use.
+        Gives the actions in a class's table, as they are in the class that
+        each one starts in. GetVirtualAction in Class finds the version that the
+        class's own objects use.
 
         Attribute: Parameter clazz The class.
         Attribute: Returns The actions, by place. An empty place isn't in it.
@@ -296,7 +338,7 @@ class ObjectLayout
                 Action method = methods:Next()
                 text key = MakeKey(part, method:GetStaticKey())
                 if actionPlaces:HasKey(key)
-                    table:Add(actionPlaces:GetValue(key), clazz:GetVirtualAction(method:GetStaticKey()))
+                    table:Add(actionPlaces:GetValue(key), method)
                 end
             end
             i = i + 1
@@ -352,7 +394,8 @@ class ObjectLayout
     /*
         Chooses the places for a class's own fields, one after another, and
         then for its system actions' data. Each starts at a multiple of its
-        size, which computers read fastest.
+        size, which computers read fastest, but never of more than
+        LARGEST_SIZE.
 
         Attribute: Parameter clazz The class.
         Attribute: Parameter start The first place that is free.
@@ -363,7 +406,11 @@ class ObjectLayout
         repeat while fields:HasNext()
             Variable field = fields:Next()
             integer size = GetFieldSize(field:GetType())
-            place = RoundUp(place, size)
+            if size > LARGEST_SIZE
+                place = RoundUp(place, LARGEST_SIZE)
+            else
+                place = RoundUp(place, size)
+            end
             fieldPlaces:Add(MakeKey(clazz, field:GetName()), place)
             place = place + size
         end
@@ -505,7 +552,9 @@ class ObjectLayout
         Attribute: Returns The size in bytes.
     */
     private action GetFieldSize(Type type) returns integer
-        if type:IsBoolean()
+        if type:IsMappedToGeneric()
+            return GENERIC_VALUE_SIZE
+        elseif type:IsBoolean()
             return BOOLEAN_SIZE
         elseif type:IsInteger()
             return INTEGER_SIZE

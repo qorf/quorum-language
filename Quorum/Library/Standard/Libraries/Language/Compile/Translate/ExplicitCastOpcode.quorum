@@ -43,11 +43,14 @@ class ExplicitCastOpcode is QuorumOpcode
     action WriteAssembly(AssemblyWriter writer) returns text
         Location location = GetCastLocation()
         Type wanted = GetType()
+        Type given = opcodeToCast:GetType()
+        if wanted not= undefined and (wanted:IsMappedToGeneric() or given:IsMappedToGeneric())
+            return writer:Convert(opcodeToCast:WriteAssembly(writer), given, wanted, location:GetLineNumber())
+        end
         if wanted = undefined or not writer:SupportsObjectsOf(wanted)
             writer:ReportUnsupported(location)
             return ""
         end
-        Type given = opcodeToCast:GetType()
         if not given:IsUndefined() and not writer:SupportsObjectsOf(given)
             writer:ReportUnsupported(location)
             return ""
@@ -67,6 +70,48 @@ class ExplicitCastOpcode is QuorumOpcode
         end
         writer:CheckCast(value, wanted, location:GetLineNumber())
         return value
+    end
+
+    /*
+        Adds the instructions for the cast, as the type that will hold its
+        value. The compiler makes an object from a plain value before passing it
+        to a generic class. Here, a generic class can hold the plain value, so
+        this leaves the object out.
+
+        Attribute: Parameter wantedType The type that will hold the value.
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The text that stands for the value.
+    */
+    action WriteAssemblyAs(Type wantedType, AssemblyWriter writer) returns text
+        Type given = opcodeToCast:GetType()
+        Type made = GetType()
+        if not wantedType:IsMappedToGeneric() or not given:IsPrimitive() or made:IsPrimitive()
+            return parent:QuorumOpcode:WriteAssemblyAs(wantedType, writer)
+        end
+        Type held = GetPlainTypeToHold()
+        return writer:Convert(opcodeToCast:WriteAssemblyAs(held, writer), held, wantedType, GetAssemblyLine())
+    end
+
+    /*
+        Finds the type of plain value that a generic class holds in place of the
+        object that this cast makes.
+
+        Attribute: Returns The type. It's the type of the value to cast, unless
+        the cast changes that.
+    */
+    action GetPlainTypeToHold returns Type
+        return opcodeToCast:GetType()
+    end
+
+    /*
+        Finds the line that a cast is on. If the compiler added it, that's the
+        line of the value to cast.
+
+        Attribute: Returns The line.
+    */
+    action GetAssemblyLine returns integer
+        Location location = GetCastLocation()
+        return location:GetLineNumber()
     end
 
     /*
