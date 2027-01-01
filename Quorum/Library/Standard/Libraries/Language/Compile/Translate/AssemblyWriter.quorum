@@ -12,6 +12,7 @@ use Libraries.Language.Compile.Symbol.Class
 use Libraries.Language.Compile.Symbol.Type
 use Libraries.Language.Compile.Symbol.Variable
 use Libraries.Language.Support.TextBuilder
+use Libraries.System.File
 
 /*
     AssemblyWriter collects a program's assembly language, the text that LLVM
@@ -198,17 +199,10 @@ class AssemblyWriter
     */
     constant text FIELD_VALUES_ACTION = "starting values"
 
-    /* Starts the label where a program goes if an object is undefined. */
-    constant text UNDEFINED_LABEL = "undefined"
     /* Starts the label where a program goes if an object is not undefined. */
     constant text DEFINED_LABEL = "defined"
     /* The runtime's function that makes an object, given its class. */
     constant text MAKE_OBJECT = "@Quorum_Make_Object"
-    /*
-        The runtime's function that outputs the error for using something
-        undefined, and ends the program.
-    */
-    constant text STOP_FOR_UNDEFINED = "@Quorum_Stop_For_Undefined"
     /*
         The name of the function that makes an object of a class. No action in
         a program can have this name, because of the space.
@@ -219,10 +213,116 @@ class AssemblyWriter
         name, because it's a word in the language.
     */
     constant text CLASS_RECORD = "class"
-    /* The data that a class's system actions keep in the object. */
-    constant text SYSTEM_DATA = "%data"
-    /* What a system action's C function gave back. */
-    constant text SYSTEM_RESULT = "%result"
+    /*
+        The name of the list of what a class's objects are: the class itself
+        and all of its parents. No action in a program can have this name,
+        because of the space.
+    */
+    constant text CLASS_TYPES = "all types"
+    /* The runtime's function that finds whether an object is of a class. */
+    constant text CHECK_TYPE = "@Quorum_Check_Type"
+    /* The runtime's function that finds whether a cast isn't possible. */
+    constant text CANNOT_CAST = "@Quorum_Cannot_Cast"
+    /*
+        Starts the name of each function that a program defines for the library
+        to call. No class can have this in its name, because of the space.
+    */
+    constant text PROGRAM_CALL = "call "
+    /*
+        Starts the name of the number that says where a library class's part of
+        an object starts. Each program defines it.
+    */
+    constant text PART_PLACE = "place of "
+    /*
+        Starts the name of the function that gives C code the data a class's
+        system actions keep in an object.
+    */
+    constant text DATA_FINDER = "@Quorum_Get_Data_Of_"
+    /* The actions that put a value in its object, and get it back. */
+    constant text SET_VALUE_ACTION = "SetValue"
+    constant text GET_VALUE_ACTION = "GetValue"
+    /* Where the value is in the pair that an action returns. */
+    constant integer VALUE_PLACE = 0
+    /* Where the error is. It's undefined if nothing went wrong. */
+    constant integer ERROR_PLACE = 1
+    /* LLVM's name for a pair that starts with no error. */
+    constant text NO_ERROR = "zeroinitializer"
+    /*
+        LLVM's name for a pair whose value could be anything. Nothing reads the
+        value when there's an error, so LLVM doesn't have to set it.
+    */
+    constant text ANY_VALUE = "poison"
+    /* Starts the name of the labels that a check statement uses. */
+    constant text DETECT_LABEL = "detect"
+    constant text ALWAYS_LABEL = "always"
+    constant text RETURN_LABEL = "return"
+    constant text NEXT_ERROR_LABEL = "error"
+    /* Starts the label of a detect block that takes the error. */
+    public constant text DETECTED_LABEL = "detected"
+    /* Starts the label where a detect block doesn't take the error. */
+    public constant text NOT_DETECTED_LABEL = "different"
+
+    /* Starts the name of the place that holds the error a check found. */
+    constant text ERROR_NAME = "%error"
+    /* Starts the name of the place that says what follows an always block. */
+    constant text NEXT_STEP_NAME = "%next"
+    /* Starts the name of the place that holds a value that an action returns
+       once the always block has run. */
+    constant text RETURNED_NAME = "%returned"
+    /* What can follow an always block. */
+    constant text CARRY_ON = "0"
+    constant text RETURN_VALUE = "1"
+    constant text PASS_ON_ERROR = "2"
+
+    /* The runtime's function that adds an action to an error's list of calls. */
+    constant text ADD_CALL = "@Quorum_Add_Call"
+    /* The runtime's function that does the same for the action that raises the
+       error, which starts the list. */
+    constant text START_CALLS = "@Quorum_Start_Calls"
+    /* The runtime's function that outputs an error that nothing detected. */
+    constant text OUTPUT_ERROR = "@Quorum_Output_Error"
+    /*
+        The program's function that makes one of the errors that the target
+        itself raises, given its kind and message. AssemblyLibrary has the
+        kinds.
+    */
+    constant text MAKE_ERROR = "@Quorum_Make_Error"
+    /* The list of functions it uses, which each make one kind of error. */
+    constant text ERROR_MAKERS = "@Quorum_Error_Makers"
+    constant text KIND_PARAMETER = "%kind"
+    constant text MESSAGE_PARAMETER = "%message"
+    /*
+        The place where a C function puts an error, and its type: the error's
+        kind, which is 0 if there isn't one, and its message. SystemActions.h
+        has the same type.
+    */
+    constant text SYSTEM_ERROR = "%systemError"
+    constant text SYSTEM_ERROR_TYPE = "{ i32, ptr }"
+
+    /* The runtime's functions that turn a text into a plain value. */
+    constant text TEXT_TO_INTEGER = "@Quorum_Text_To_Integer"
+    constant text TEXT_TO_NUMBER = "@Quorum_Text_To_Number"
+    constant text TEXT_TO_BOOLEAN = "@Quorum_Text_To_Boolean"
+
+    /*
+        Ends the name of an action's names: its file, its class and itself. No
+        action in a program can have this name, because of the space.
+    */
+    constant text ACTION_NAMES = " names"
+    constant text ACTION_NAMES_TYPE = "{ ptr, ptr, ptr }"
+    /* What an error's list of calls shows for the fields' starting values: the
+       same as for on create. */
+    constant text CREATE_NAME = "on create"
+    /* The line for a call that no line of a program makes. It's never shown. */
+    constant integer NO_LINE = -1
+    /* The action that changes an error's message, and the field it's in. */
+    constant text SET_MESSAGE_ACTION = "SetErrorMessage:text"
+    constant text MESSAGE_FIELD = "errorMessage"
+
+    /* Starts the label where a program goes if a call returned an error. */
+    constant text FAILED_LABEL = "failed"
+    /* Starts the label where a program goes if a call returned no error. */
+    constant text WORKED_LABEL = "worked"
 
     TextBuilder assembly
     /*
@@ -235,10 +335,28 @@ class AssemblyWriter
     CompilerErrorManager errors = undefined
     /* Where everything goes in the program's objects. */
     ObjectLayout layout
+    /* Knows which of the library's actions can't be written yet. */
+    AssemblyLibrary assemblyLibrary
     Action currentAction = undefined
+    /* LLVM's name for the type that the function being written returns. */
+    text currentResultType = ""
     integer valuesInAction = 0
     integer labelsInAction = 0
     integer keptInAction = 0
+    integer checksInAction = 0
+    /* The memory that ReservePlace reserved in this action, one line for each. */
+    Array<text> reservedPlaces
+    /* The part of a check statement that's being written, if any. */
+    AssemblyCheck currentCheck = undefined
+    /* The check whose detect block is being written, if any. */
+    AssemblyCheck currentDetect = undefined
+    /*
+        The action's names, for an error's list of calls. It's empty for a
+        function that the list leaves out.
+    */
+    text currentNames = ""
+    /* Whether anything in the action used its names. */
+    boolean usesNames = false
     /*
         Everything before the action being written. The action's instructions
         are kept apart until it ends, because the memory that KeepReference
@@ -367,8 +485,8 @@ class AssemblyWriter
     end
 
     /*
-        Adds a call to the runtime that divides integers. Dividing by zero
-        outputs an error with the line number, and ends the program.
+        Adds the instructions that divide integers. Dividing by zero raises a
+        DivideByZeroError.
 
         Attribute: Parameter divisionFunction DIVIDE_INTEGERS or
         MODULUS_INTEGERS.
@@ -384,6 +502,8 @@ class AssemblyWriter
         output writer:ToText()
     */
     action AddIntegerDivision(text divisionFunction, text left, text right, integer line) returns text
+        text isZero = AddCalculation(EQUAL_INTEGERS, right, "0")
+        RaiseErrorIf(isZero, assemblyLibrary:DIVIDE_BY_ZERO_ERROR, line)
         text name = StartValue()
         Append("call i32 ")
         Append(divisionFunction)
@@ -391,8 +511,6 @@ class AssemblyWriter
         Append(left)
         Append(", i32 ")
         Append(right)
-        Append(", i32 ")
-        Append(line + "")
         Append(")")
         FinishInstruction()
         return name
@@ -400,8 +518,8 @@ class AssemblyWriter
 
     /*
         Adds a call to the runtime that finds which of two texts comes first.
-        Compare the result with SAME_TEXT. If either text is undefined, the
-        program outputs an error with the line number, and ends.
+        Compare the result with SAME_TEXT. If either text is undefined, that's
+        an UndefinedObjectError.
 
         Attribute: Parameter left The text on the left.
         Attribute: Parameter right The text on the right.
@@ -423,8 +541,7 @@ class AssemblyWriter
 
     /*
         Adds a call to the runtime that makes a new text from two others. If
-        either text is undefined, the program outputs an error with the line
-        number, and ends.
+        either text is undefined, that's an UndefinedObjectError.
 
         Attribute: Parameter left The text that comes first.
         Attribute: Parameter right The text that comes after it.
@@ -446,8 +563,8 @@ class AssemblyWriter
     end
 
     /*
-        Adds a call to one of the runtime's functions that take two texts and
-        a line number.
+        Adds a call to one of the runtime's functions that take two texts, and
+        checks first that neither is undefined.
 
         Attribute: Parameter resultType LLVM's name for the type of the result.
         Attribute: Parameter function The function's name.
@@ -457,6 +574,8 @@ class AssemblyWriter
         Attribute: Returns The result's name, such as %value1.
     */
     private action CallTextFunction(text resultType, text function, text left, text right, integer line) returns text
+        RaiseIfUndefined(left, line)
+        RaiseIfUndefined(right, line)
         text name = StartValue()
         Append("call ")
         Append(resultType)
@@ -466,8 +585,6 @@ class AssemblyWriter
         Append(left)
         Append(", ptr ")
         Append(right)
-        Append(", i32 ")
-        Append(line + "")
         Append(")")
         FinishInstruction()
         return name
@@ -612,6 +729,61 @@ class AssemblyWriter
     end
 
     /*
+        Adds the instructions that turn a text into an integer, such as "5"
+        into 5. If it isn't one, that raises a CastError.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The result's name, such as %value1.
+    */
+    action ConvertTextToInteger(text value, integer line) returns text
+        return ConvertFromText(TEXT_TO_INTEGER, INTEGER_TYPE, value, line)
+    end
+
+    /*
+        Adds the instructions that turn a text into a number, such as "2.5"
+        into 2.5. If it isn't one, that raises a CastError.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The result's name, such as %value1.
+    */
+    action ConvertTextToNumber(text value, integer line) returns text
+        return ConvertFromText(TEXT_TO_NUMBER, NUMBER_TYPE, value, line)
+    end
+
+    /*
+        Adds the instructions that turn "true" or "false" into a boolean. Any
+        other text raises a CastError.
+
+        Attribute: Parameter value The text.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The result's name, such as %value1.
+    */
+    action ConvertTextToBoolean(text value, integer line) returns text
+        return ConvertFromText(TEXT_TO_BOOLEAN, BOOLEAN_TYPE, value, line)
+    end
+
+    /*
+        Adds the instructions that call one of the runtime's functions that
+        turn a text into a plain value, and raise an error if it can't.
+
+        Attribute: Parameter function The function's name.
+        Attribute: Parameter resultType LLVM's name for the type of the result.
+        Attribute: Parameter value The text.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The result's name, such as %value1.
+    */
+    private action ConvertFromText(text function, text resultType, text value, integer line) returns text
+        PrepareSystemError()
+        text name = StartValue()
+        Append("call " + resultType + " " + function + "(ptr " + value + ", ptr " + SYSTEM_ERROR + ")")
+        FinishInstruction()
+        RaiseSystemError(line)
+        return name
+    end
+
+    /*
         Adds instructions that find whether a number is infinite, such as
         1.0 / 0.0. Negative infinity counts too.
 
@@ -670,6 +842,103 @@ class AssemblyWriter
     end
 
     /*
+        Adds the library's classes that a program uses. Do this before
+        SetClasses, because every place depends on all of the classes.
+
+        Attribute: Parameter classes The classes.
+    */
+    action AddLibraryClasses(Array<Class> classes)
+        integer i = 0
+        repeat while i < classes:GetSize()
+            layout:Add(classes:Get(i))
+            i = i + 1
+        end
+    end
+
+    /*
+        Writes the parts of the library's classes that depend on the program:
+        a function for calling each action, the class's record, and the
+        functions that make objects and errors. The library was compiled before the
+        program, so it calls these by name. Do this after SetClasses.
+
+        Attribute: Parameter classes The classes given to AddLibraryClasses.
+    */
+    action WriteLibraryClasses(Array<Class> classes)
+        integer i = 0
+        repeat while i < classes:GetSize()
+            Class next = classes:Get(i)
+            Iterator<Action> methods = next:GetActions()
+            repeat while methods:HasNext()
+                Action method = methods:Next()
+                if not IsUnfinished(method)
+                    DeclareAction(GetFunctionName(next, method), method)
+                    AddProgramCall(method)
+                end
+            end
+            Append(GetPartPlaceName(next) + " = constant i32 " + layout:GetPartPlace(next))
+            Append(lineFeed)
+            Action startingValues = MakeFieldValuesAction(next)
+            DeclareAction(GetFunctionName(next, startingValues), startingValues)
+            if next:HasConstructor()
+                Action constructor = next:GetConstructor()
+                DeclareAction(GetFunctionName(next, constructor), constructor)
+            end
+            AddClassTypes(next)
+            AddObjectMaker(next)
+            i = i + 1
+        end
+        AddErrorMaker()
+    end
+
+    /*
+        Adds the function that library code uses to call an action. It calls
+        the library's version directly, unless a class in the program replaces
+        it. Then it calls the object's own version.
+
+        Attribute: Parameter method The library's action.
+    */
+    private action AddProgramCall(Action method)
+        StartFunction(GetProgramCallName(method), method)
+        Array<text> arguments
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            Variable parameter = parameters:Next()
+            arguments:Add(PARAMETER_NAME + parameter:GetName())
+        end
+        //whoever called this looks for the error
+        ReturnResult(AddCall(FindFunction(ME, method), ME, method, arguments))
+        FinishAction()
+    end
+
+    /*
+        Gives the name of the function that library code uses to call an
+        action, such as @"call Libraries.Language.Object:GetHashCode".
+
+        Attribute: Parameter method The library's action.
+        Attribute: Returns The name.
+    */
+    private action GetProgramCallName(Action method) returns text
+        Class clazz = method:GetParentClass()
+        return "@" + doubleQuote + PROGRAM_CALL + clazz:GetStaticKey() + ":" + method:GetStaticKey() + doubleQuote
+    end
+
+    /*
+        Tells LLVM about a function that holds or calls an action, and that
+        another file defines.
+
+        Attribute: Parameter function The function's name.
+        Attribute: Parameter method The action.
+    */
+    private action DeclareAction(text function, Action method)
+        text types = REFERENCE_TYPE
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            types = types + ", " + GetVariableType(parameters:Next())
+        end
+        DeclareFunction(GetResultTypeName(GetReturnTypeName(method)), function, types)
+    end
+
+    /*
         Finds whether a class can be written as assembly language yet. So far,
         its parents have to be in the program, not in the library. It can't be
         generic, shared or an error.
@@ -678,7 +947,7 @@ class AssemblyWriter
         Attribute: Returns True if it can be written.
     */
     action SupportsClass(Class clazz) returns boolean
-        if clazz:HasGenerics() or clazz:IsStatic() or clazz:IsError()
+        if clazz:HasGenerics() or clazz:IsStatic()
             return false
         end
         Iterator<Class> parents = clazz:GetParentClasses()
@@ -819,7 +1088,7 @@ class AssemblyWriter
     end
 
     /*
-        Adds instructions that read an object's field. Use StopIfUndefined on
+        Adds instructions that read an object's field. Use RaiseIfUndefined on
         the object first.
 
         Attribute: Parameter object The object, such as ME.
@@ -838,7 +1107,7 @@ class AssemblyWriter
 
     /*
         Adds instructions that put a value in an object's field. Use
-        StopIfUndefined on the object first.
+        RaiseIfUndefined on the object first.
 
         Attribute: Parameter object The object, such as ME.
         Attribute: Parameter field A field that SupportsVariable allows.
@@ -1020,22 +1289,22 @@ class AssemblyWriter
         on create run.
 
         Attribute: Parameter clazz A class that SupportsClass allows.
+        Attribute: Parameter line The line of the program this is on.
         Attribute: Returns The object's name, such as %value1.
     */
-    action MakeObject(Class clazz) returns text
-        text name = StartValue()
-        Append("call ptr ")
+    action MakeObject(Class clazz, integer line) returns text
+        text result = StartValue()
+        Append("call " + GetResultTypeName(REFERENCE_TYPE) + " ")
         Append(GetClassPartName(clazz, NEW_OBJECT_ACTION))
         Append("()")
         FinishInstruction()
-        KeepReference(name)
-        return name
+        return GetValueOrPassOnError(REFERENCE_TYPE, result, line)
     end
 
     /*
-        Adds instructions that end the program if an object is undefined, with
-        an error that gives the line number. An action's own object, ME, is
-        never undefined, so it isn't checked.
+        Adds the instructions that raise an UndefinedObjectError if an object
+        or a text is undefined. An action's own object, ME, and a text that's
+        written in the program never are, so they aren't checked.
 
         Attribute: Parameter object The object.
         Attribute: Parameter line The line of the program this is on.
@@ -1043,31 +1312,246 @@ class AssemblyWriter
         Attribute: Example
         use Libraries.Language.Compile.Translate.AssemblyWriter
         AssemblyWriter writer
-        writer:StopIfUndefined("%value1", 5)
+        writer:RaiseIfUndefined("%value1", 5)
         output writer:ToText()
     */
-    action StopIfUndefined(text object, integer line)
-        if object = ME
+    action RaiseIfUndefined(text object, integer line)
+        if object = ME or object:StartsWith(TEXT_NAME)
             return now
         end
-        text undefinedLabel = CreateLabel(UNDEFINED_LABEL)
-        text definedLabel = CreateLabel(DEFINED_LABEL)
         text isUndefined = AddCalculation(EQUAL_REFERENCES, object, UNDEFINED)
-        JumpToEither(isUndefined, undefinedLabel, definedLabel)
+        RaiseErrorIf(isUndefined, assemblyLibrary:UNDEFINED_OBJECT_ERROR, line)
+    end
 
-        AddLabel(undefinedLabel)
-        StartInstruction()
-        Append("call void ")
-        Append(STOP_FOR_UNDEFINED)
-        Append("(i32 ")
-        Append(line + "")
-        Append(")")
+    /*
+        Adds the instructions that raise an error if something is true.
+
+        Attribute: Parameter condition The text that stands for a boolean.
+        Attribute: Parameter kind One of the kinds in AssemblyLibrary.
+        Attribute: Parameter line The line of the program this is on.
+    */
+    private action RaiseErrorIf(text condition, integer kind, integer line)
+        text failedLabel = CreateLabel(FAILED_LABEL)
+        text workedLabel = CreateLabel(WORKED_LABEL)
+        JumpToEither(condition, failedLabel, workedLabel)
+        AddLabel(failedLabel)
+        RaiseError(MakeError(kind + "", UNDEFINED), line)
+        AddLabel(workedLabel)
+    end
+
+    /*
+        Adds a call to the program's function that makes an error.
+
+        Attribute: Parameter kind The text that stands for the error's kind.
+        Attribute: Parameter message The text that stands for its message, or
+        UNDEFINED for the one that its class gives it.
+        Attribute: Returns The error's name, such as %value1.
+    */
+    private action MakeError(text kind, text message) returns text
+        text error = StartValue()
+        Append("call ptr " + MAKE_ERROR + "(i32 " + kind + ", ptr " + message + ")")
         FinishInstruction()
-        StartInstruction()
-        Append("unreachable")
+        return error
+    end
+
+    /*
+        Adds the function that makes the errors the target itself raises, for
+        this program and for the library.
+    */
+    private action AddErrorMaker
+        Array<text> classNames = assemblyLibrary:GetRaisedErrors()
+        integer count = classNames:GetSize() + 1
+        //kinds start at 1, so the first place is empty
+        Append(ERROR_MAKERS + " = private constant [" + count + " x ptr] [ptr " + UNDEFINED)
+        integer i = 0
+        repeat while i < classNames:GetSize()
+            Append(", ptr " + GetClassPartName(layout:GetClass(classNames:Get(i)), NEW_OBJECT_ACTION))
+            i = i + 1
+        end
+        Append("]")
+        Append(lineFeed)
+
+        currentResultType = REFERENCE_TYPE
+        Append("define ptr " + MAKE_ERROR)
+        Append("(i32 " + KIND_PARAMETER + ", ptr " + MESSAGE_PARAMETER + ") cold {")
+        Append(lineFeed)
+        StartInstructions()
+        KeepReference(MESSAGE_PARAMETER)
+        text place = StartValue()
+        Append("getelementptr inbounds ptr, ptr " + ERROR_MAKERS + ", i32 " + KIND_PARAMETER)
         FinishInstruction()
+        text maker = LoadPlace(place, REFERENCE_TYPE)
+        text result = StartValue()
+        Append("call " + GetResultTypeName(REFERENCE_TYPE) + " " + maker + "()")
+        FinishInstruction()
+        text error = GetValueOrPassOnError(REFERENCE_TYPE, result, NO_LINE)
+
+        text thenLabel = CreateLabel(THEN_LABEL)
+        text doneLabel = CreateLabel(DONE_LABEL)
+        text hasMessage = AddCalculation(NOT_EQUAL_REFERENCES, MESSAGE_PARAMETER, UNDEFINED)
+        JumpToEither(hasMessage, thenLabel, doneLabel)
+        AddLabel(thenLabel)
+        Class errorClass = layout:GetClass(assemblyLibrary:ERROR_CLASS)
+        StoreField(error, errorClass:GetVariable(MESSAGE_FIELD), MESSAGE_PARAMETER)
+        JumpTo(doneLabel)
+        AddLabel(doneLabel)
+        ReturnError(error)
+        FinishInstructions()
+    end
+
+    /*
+        Adds the instruction that empties the place where a C function can put
+        an error. Pass SYSTEM_ERROR to the function, and then use
+        RaiseSystemError.
+    */
+    private action PrepareSystemError
+        ReservePlace(SYSTEM_ERROR, SYSTEM_ERROR_TYPE)
+        StorePlace(SYSTEM_ERROR, SYSTEM_ERROR_TYPE, NO_ERROR)
+    end
+
+    /*
+        Adds the instructions that raise an error if a C function put one in
+        SYSTEM_ERROR.
+
+        Attribute: Parameter line The line of the program this is on.
+    */
+    private action RaiseSystemError(integer line)
+        text failedLabel = CreateLabel(FAILED_LABEL)
+        text workedLabel = CreateLabel(WORKED_LABEL)
+        text kind = LoadPlace(SYSTEM_ERROR, INTEGER_TYPE)
+        text hasError = AddCalculation(NOT_EQUAL_INTEGERS, kind, "0")
+        JumpToEither(hasError, failedLabel, workedLabel)
+        AddLabel(failedLabel)
+        text messagePlace = StartValue()
+        Append("getelementptr inbounds " + SYSTEM_ERROR_TYPE + ", ptr " + SYSTEM_ERROR + ", i32 0, i32 1")
+        FinishInstruction()
+        text message = LoadPlace(messagePlace, REFERENCE_TYPE)
+        RaiseError(MakeError(kind, message), line)
+        AddLabel(workedLabel)
+    end
+
+    /*
+        Finds whether "is" and casts can be written as assembly language yet
+        for a type. So far, it has to be one of the program's own classes, or
+        Object, Integer, Number, Boolean, Text or one of their plain values.
+
+        Attribute: Parameter type The type.
+        Attribute: Returns True if they can be.
+    */
+    action SupportsObjectsOf(Type type) returns boolean
+        return layout:GetClass(type) not= undefined
+    end
+
+    /*
+        Adds an instruction that finds whether an object is of a class, or of
+        one of its children. Undefined is not of any class.
+
+        Attribute: Parameter object The object.
+        Attribute: Parameter wanted A type that SupportsObjectsOf allows.
+        Attribute: Returns The name of the boolean, such as %value1.
+    */
+    action CheckType(text object, Type wanted) returns text
+        return CheckType(object, wanted:GetStaticKey())
+    end
+
+    /*
+        Adds an instruction that finds whether an object is of a class, or of
+        one of its children.
+
+        Attribute: Parameter object The object.
+        Attribute: Parameter classKey The class's static key.
+        Attribute: Returns The result's name, such as %value1.
+    */
+    action CheckType(text object, text classKey) returns text
+        text name = StartValue()
+        Append("call " + BOOLEAN_TYPE + " " + CHECK_TYPE)
+        Append("(ptr " + object + ", ptr " + GetTypesName(classKey) + ")")
+        FinishInstruction()
+        return name
+    end
+
+    /*
+        Adds the instructions that raise a CastError if an object can't be cast
+        to a class. Undefined can be cast to any class. A cast doesn't change
+        the object, so there is no result.
+
+        Attribute: Parameter object The object.
+        Attribute: Parameter wanted A type that SupportsObjectsOf allows.
+        Attribute: Parameter line The line of the program this is on.
+    */
+    action CheckCast(text object, Type wanted, integer line)
+        text cannotCast = StartValue()
+        Append("call " + BOOLEAN_TYPE + " " + CANNOT_CAST)
+        Append("(ptr " + object + ", ptr " + GetTypesName(wanted:ConvertToNonPrimitiveStaticKey()) + ")")
+        FinishInstruction()
+        RaiseErrorIf(cannotCast, assemblyLibrary:CAST_ERROR, line)
+    end
+
+    /*
+        Adds the instructions that make an object from a plain value, such as
+        an Integer from an integer.
+
+        Attribute: Parameter value The value.
+        Attribute: Parameter valueType Its type, which SupportsObjectsOf has to
+        allow.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The object's name, such as %value1.
+    */
+    action MakeValueObject(text value, Type valueType, integer line) returns text
+        Class clazz = layout:GetClass(valueType)
+        text object = MakeObject(clazz, line)
+        Array<text> arguments
+        arguments:Add(value)
+        Action setValue = clazz:GetAction(SET_VALUE_ACTION + ":" + valueType:GetStaticKey())
+        CallExactAction(object, setValue, arguments, line)
+        return object
+    end
+
+    /*
+        Adds the instructions that get a plain value back from its object, such
+        as an integer from an Integer. If the object is undefined, or is of
+        another class, that raises an error.
+
+        Attribute: Parameter object The object.
+        Attribute: Parameter valueType The value's type, which SupportsObjectsOf
+        has to allow.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The value's name, such as %value1.
+    */
+    action GetObjectValue(text object, Type valueType, integer line) returns text
+        RaiseIfUndefined(object, line)
+        CheckCast(object, valueType, line)
+        Class clazz = layout:GetClass(valueType)
+        Array<text> noArguments
+        return CallAction(object, clazz:GetAction(GET_VALUE_ACTION), noArguments, line)
+    end
+
+    /*
+        Adds the instructions that get a plain value back from its object, or
+        undefined if the object is undefined. If the object is of another
+        class, that raises a CastError.
+
+        Attribute: Parameter object The object.
+        Attribute: Parameter valueType The value's type, which has to be text,
+        because no other plain value can be undefined.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The value's name, such as %value1.
+    */
+    action GetObjectValueOrUndefined(text object, Type valueType, integer line) returns text
+        text definedLabel = CreateLabel(DEFINED_LABEL)
+        text doneLabel = CreateLabel(DONE_LABEL)
+        text isUndefined = AddCalculation(EQUAL_REFERENCES, object, UNDEFINED)
+        text checkEnd = GetCurrentLabel()
+        JumpToEither(isUndefined, doneLabel, definedLabel)
 
         AddLabel(definedLabel)
+        text value = GetObjectValue(object, valueType, line)
+        //getting the value adds labels of its own, so ask where it ended
+        text valueEnd = GetCurrentLabel()
+        JumpTo(doneLabel)
+
+        AddLabel(doneLabel)
+        return PickValueByPath(REFERENCE_TYPE, UNDEFINED, checkEnd, value, valueEnd)
     end
 
     /*
@@ -1080,7 +1564,8 @@ class AssemblyWriter
     */
     action AddObjectMaker(Class clazz)
         AddClassRecord(clazz)
-        Append("define ptr ")
+        currentResultType = GetResultTypeName(REFERENCE_TYPE)
+        Append("define " + currentResultType + " ")
         Append(GetClassPartName(clazz, NEW_OBJECT_ACTION))
         Append("() {")
         Append(lineFeed)
@@ -1092,31 +1577,55 @@ class AssemblyWriter
         Array<Class> parts = layout:GetParts(clazz)
         integer i = 0
         repeat while i < parts:GetSize()
-            CallExactAction(ME, MakeFieldValuesAction(parts:Get(i)), noArguments)
+            Class part = parts:Get(i)
+            Iterator<Variable> fields = part:GetVariables()
+            if fields:HasNext()
+                CallExactAction(ME, MakeFieldValuesAction(part), noArguments, NO_LINE)
+            end
             i = i + 1
         end
         i = 0
         repeat while i < parts:GetSize()
             Class part = parts:Get(i)
             if part:HasConstructor()
-                CallExactAction(ME, part:GetConstructor(), noArguments)
+                CallExactAction(ME, part:GetConstructor(), noArguments, NO_LINE)
             end
             i = i + 1
         end
 
-        StartInstruction()
-        Append("ret ptr ")
-        Append(ME)
-        FinishInstruction()
+        ReturnInPair(NO_ERROR, REFERENCE_TYPE, ME, VALUE_PLACE)
         FinishFunction()
     end
 
     /*
+        Adds the list of what a class's objects are: the class itself, and
+        then all of its parents. A class with blueprints needs one too, since
+        its children's lists include it.
+
+        Attribute: Parameter clazz A class that SupportsClass allows.
+    */
+    action AddClassTypes(Class clazz)
+        text types = "ptr " + GetTypesName(clazz:GetStaticKey())
+        integer count = 1
+        Iterator<Class> parents = clazz:GetParentClasses()
+        repeat while parents:HasNext()
+            Class next = parents:Next()
+            types = types + ", ptr " + GetTypesName(next:GetStaticKey())
+            count = count + 1
+        end
+        text listType = "[" + count + " x ptr]"
+        Append(GetTypesName(clazz:GetStaticKey()))
+        Append(" = constant { i32, " + listType + " }")
+        Append(" { i32 " + count + ", " + listType + " [" + types + "] }")
+        Append(lineFeed)
+    end
+
+    /*
         Adds a class's record, which there is one of in the program: its table
-        of actions, and then what the garbage collector needs, which is the
-        size of an object and where its references are. An object links to the
-        second part. The table is written backward, so its first place is
-        always just before that.
+        of actions, and then the link to its list of types, the size of an
+        object, and where its references are. An object links to the second
+        part. The table is written backward, so its first place is always just
+        before that.
 
         Attribute: Parameter clazz The class.
     */
@@ -1132,7 +1641,7 @@ class AssemblyWriter
         end
         text tableType = "[" + tableSize + " x ptr]"
         text listType = "[" + places:GetSize() + " x i32]"
-        text sizesType = "{ i32, i32, i32, " + listType + " }"
+        text sizesType = "{ ptr, i32, i32, i32, " + listType + " }"
 
         Append(GetRecordTypeName(clazz))
         Append(" = type { " + tableType + ", " + sizesType + " }")
@@ -1146,18 +1655,22 @@ class AssemblyWriter
         integer place = tableSize
         repeat while place > 0
             Append("ptr ")
+            text function = UNDEFINED
             if table:HasKey(place)
                 Action version = table:GetValue(place)
-                Append(GetFunctionName(version:GetParentClass(), version))
-            else
-                Append(UNDEFINED)
+                //nothing can call an unfinished action, so its place is empty
+                if not IsUnfinished(version)
+                    function = GetFunctionName(version:GetParentClass(), version)
+                end
             end
+            Append(function)
             if place > 1
                 Append(", ")
             end
             place = place - 1
         end
-        Append("], " + sizesType + " { i32 " + layout:GetObjectSize(clazz))
+        Append("], " + sizesType + " { ptr " + GetTypesName(clazz:GetStaticKey()))
+        Append(", i32 " + layout:GetObjectSize(clazz))
         Append(", i32 " + referenceCount + ", i32 " + dataPlaces:GetSize())
         Append(", " + listType + " [")
         i = 0
@@ -1264,23 +1777,81 @@ class AssemblyWriter
         output writer:ToText()
     */
     action StartAction(Class clazz, Action method)
+        StartFunction(GetFunctionName(clazz, method), method)
+        currentNames = GetClassPartName(clazz, method:GetStaticKey() + ACTION_NAMES)
+        StoreParameters(method)
+    end
+
+    /*
+        Starts a function that takes and returns the same values as an action.
+        Its instructions come next, and then FinishAction.
+
+        Attribute: Parameter function The function's name.
+        Attribute: Parameter method The action.
+    */
+    private action StartFunction(text function, Action method)
         currentAction = method
-        valuesInAction = 0
-        labelsInAction = 0
-        keptInAction = 0
-        reservedVariables:Empty()
+        currentResultType = GetResultTypeName(GetReturnTypeName(method))
         Append("define ")
-        Append(GetReturnTypeName(method))
+        Append(currentResultType)
         Append(" ")
-        AppendActionName(clazz, method)
+        Append(function)
         AppendParameters(method)
         Append(" {")
         Append(lineFeed)
+        StartInstructions()
+    end
+
+    /*
+        Starts the instructions of a function, after its first line. They're
+        kept apart until FinishInstructions, because the memory they need is
+        only known by then, and reserving it goes first.
+    */
+    private action StartInstructions
+        valuesInAction = 0
+        labelsInAction = 0
+        keptInAction = 0
+        checksInAction = 0
+        reservedVariables:Empty()
+        reservedPlaces:Empty()
+        currentNames = ""
+        usesNames = false
         AddLabel(START_LABEL)
         programSoFar = assembly
         TextBuilder instructions
         assembly = instructions
-        StoreParameters(method)
+    end
+
+    /*
+        Ends the function whose instructions StartInstructions started.
+    */
+    private action FinishInstructions
+        TextBuilder instructions = assembly
+        assembly = programSoFar
+        ReserveKeptReferences()
+        integer i = 0
+        repeat while i < reservedPlaces:GetSize()
+            StartInstruction()
+            Append(reservedPlaces:Get(i))
+            FinishInstruction()
+            i = i + 1
+        end
+        Append(instructions:ToText())
+        FinishFunction()
+    end
+
+    /*
+        Reserves memory for as long as the action runs. Asking for the same
+        place again does nothing.
+
+        Attribute: Parameter name The name for the place, such as %error1.
+        Attribute: Parameter valueType LLVM's name for the type it holds.
+    */
+    private action ReservePlace(text name, text valueType)
+        text instruction = name + " = alloca " + valueType
+        if not reservedPlaces:Has(instruction)
+            reservedPlaces:Add(instruction)
+        end
     end
 
     /*
@@ -1314,11 +1885,28 @@ class AssemblyWriter
             Append("unreachable")
             FinishInstruction()
         end
-        TextBuilder instructions = assembly
-        assembly = programSoFar
-        ReserveKeptReferences()
-        Append(instructions:ToText())
-        FinishFunction()
+        FinishInstructions()
+        if usesNames
+            AddActionNames()
+        end
+        currentNames = ""
+    end
+
+    /*
+        Adds the current action's names, for errors' lists of calls.
+    */
+    private action AddActionNames
+        Class clazz = currentAction:GetParentClass()
+        File file = clazz:GetFile()
+        text name = currentAction:GetName()
+        if name = FIELD_VALUES_ACTION
+            name = CREATE_NAME
+        end
+        Append(currentNames + " = private constant " + ACTION_NAMES_TYPE)
+        Append(" { ptr " + AddText(file:GetPath()) + ", ptr " + AddText(clazz:GetStaticKey()))
+        Append(", ptr " + AddText(name) + " }")
+        Append(lineFeed)
+        Append(lineFeed)
     end
 
     /*
@@ -1331,42 +1919,61 @@ class AssemblyWriter
     */
     action AddSystemAction(Class clazz, Action method)
         text function = GetSystemFunctionName(clazz, method)
-        text resultType = GetReturnTypeName(method)
         DeclareSystemFunction(function, method)
+        StartFunction(GetFunctionName(clazz, method), method)
 
-        Append("define " + resultType + " ")
-        AppendActionName(clazz, method)
-        AppendParameters(method)
-        Append(" {")
-        Append(lineFeed)
-        AddLabel(START_LABEL)
-
-        StartInstruction()
-        Append(SYSTEM_DATA + " = getelementptr inbounds i8, ptr " + ME)
-        Append(", i32 " + layout:GetDataPlace(clazz))
-        FinishInstruction()
-
-        Type returnType = method:GetReturnType()
-        StartInstruction()
-        if not returnType:IsVoid()
-            Append(SYSTEM_RESULT + " = ")
+        //Object keeps no data
+        text data = UNDEFINED
+        if not clazz:IsObject()
+            data = FindPlace(ME, clazz, layout:GetDataPlace(clazz))
         end
-        Append("call " + resultType + " " + function)
-        Append("(ptr " + ME + ", ptr " + SYSTEM_DATA)
+
+        PrepareSystemError()
+        text result = ""
+        Type returnType = method:GetReturnType()
+        if returnType:IsVoid()
+            StartInstruction()
+        else
+            result = StartValue()
+        end
+        Append("call " + GetReturnTypeName(method) + " " + function)
+        Append("(ptr " + ME + ", ptr " + data)
         Iterator<Variable> parameters = method:GetParameterIterator()
         repeat while parameters:HasNext()
             Variable parameter = parameters:Next()
             Append(", " + GetSystemParameterType(parameter))
             Append(" " + PARAMETER_NAME + parameter:GetName())
         end
-        Append(")")
+        Append(", ptr " + SYSTEM_ERROR + ")")
         FinishInstruction()
-
-        StartInstruction()
-        Append("ret " + resultType)
-        if not returnType:IsVoid()
-            Append(" " + SYSTEM_RESULT)
+        RaiseSystemError(NO_LINE)
+        if not result:IsEmpty()
+            ReturnValue(result)
         end
+        FinishAction()
+    end
+
+    /*
+        Adds the function that finds the data a class's system actions keep in
+        an object. The C code of other classes calls it, so that they can work
+        with this one's objects. For Libraries.Containers.Array, it's
+        @Quorum_Get_Data_Of_Libraries_Containers_Array. It adds nothing for a
+        class that keeps no data.
+
+        Attribute: Parameter clazz A class that SupportsClass allows.
+    */
+    action AddDataFinder(Class clazz)
+        if not layout:KeepsSystemData(clazz)
+            return now
+        end
+        text key = clazz:GetStaticKey()
+        Append("define ptr " + DATA_FINDER + key:Replace(".", "_"))
+        Append("(ptr " + ME + ") {")
+        Append(lineFeed)
+        AddLabel(START_LABEL)
+        text data = FindPlace(ME, clazz, layout:GetDataPlace(clazz))
+        StartInstruction()
+        Append("ret ptr " + data)
         FinishInstruction()
         FinishFunction()
     end
@@ -1383,7 +1990,7 @@ class AssemblyWriter
         repeat while parameters:HasNext()
             types = types + ", " + GetSystemParameterType(parameters:Next())
         end
-        DeclareFunction(GetReturnTypeName(method), function, types)
+        DeclareFunction(GetReturnTypeName(method), function, types + ", ptr")
     end
 
     /*
@@ -1402,6 +2009,28 @@ class AssemblyWriter
     end
 
     /*
+        Finds whether an action is one of the library's that can't be written
+        yet, though the rest of its class can.
+
+        Attribute: Parameter method The action.
+        Attribute: Returns True if it can't be written yet.
+    */
+    action IsUnfinished(Action method) returns boolean
+        return assemblyLibrary:IsUnfinished(method)
+    end
+
+    /*
+        Finds whether the function being written gives fields their starting
+        values. The object's memory is all zeros by then, so a field that
+        starts as undefined needs no instructions.
+
+        Attribute: Returns True if it does.
+    */
+    action IsSettingStartingValues returns boolean
+        return currentAction:GetName() = FIELD_VALUES_ACTION
+    end
+
+    /*
         Finds whether an action can be called or written as assembly language
         yet. So far, it has to be in one of the program's own classes, and
         SupportsVariable has to allow the types it takes and returns.
@@ -1410,7 +2039,7 @@ class AssemblyWriter
         Attribute: Returns True if it can be.
     */
     action SupportsAction(Action method) returns boolean
-        if not layout:HasClass(method:GetParentClass())
+        if not layout:HasClass(method:GetParentClass()) or IsUnfinished(method)
             return false
         end
         text returnTypeName = GetReturnTypeName(method)
@@ -1427,7 +2056,8 @@ class AssemblyWriter
     end
 
     /*
-        Adds an instruction that returns from the action without a value.
+        Adds the instructions that return from the action without a value. If
+        this is in a check with an always block, that block runs first.
 
         Attribute: Example
         use Libraries.Language.Compile.Translate.AssemblyWriter
@@ -1436,14 +2066,21 @@ class AssemblyWriter
         output writer:ToText()
     */
     action ReturnNow
+        AssemblyCheck checkStatement = FindAlways()
+        if checkStatement not= undefined
+            checkStatement:hasReturn = true
+            JumpToAlways(checkStatement, RETURN_VALUE)
+            return now
+        end
         StartInstruction()
-        Append("ret void")
+        Append("ret " + REFERENCE_TYPE + " " + UNDEFINED)
         FinishInstruction()
     end
 
     /*
-        Adds an instruction that returns a value from the action that
-        StartAction started.
+        Adds the instructions that return a value from the action that
+        StartAction started. If this is in a check with an always block, that
+        block runs first.
 
         Attribute: Parameter value The text that stands for the value, which
         has to be the type the action returns.
@@ -1467,12 +2104,215 @@ class AssemblyWriter
         output writer:ToText()
     */
     action ReturnValue(text value)
-        StartInstruction()
-        Append("ret ")
-        Append(GetReturnTypeName(currentAction))
-        Append(" ")
-        Append(value)
-        FinishInstruction()
+        text valueType = GetReturnTypeName(currentAction)
+        AssemblyCheck checkStatement = FindAlways()
+        if checkStatement not= undefined
+            checkStatement:hasReturn = true
+            ReservePlace(checkStatement:returnedPlace, valueType)
+            StorePlace(checkStatement:returnedPlace, valueType, value)
+            JumpToAlways(checkStatement, RETURN_VALUE)
+            return now
+        end
+        ReturnInPair(NO_ERROR, valueType, value, VALUE_PLACE)
+    end
+
+    /*
+        Finds the nearest always block that has to run before the action can
+        return from here.
+
+        Attribute: Returns The check with that block, or undefined.
+    */
+    private action FindAlways returns AssemblyCheck
+        AssemblyCheck checkStatement = currentCheck
+        repeat while checkStatement not= undefined and not HasAlways(checkStatement)
+            checkStatement = checkStatement:outer
+        end
+        return checkStatement
+    end
+
+    /*
+        Finds whether a check has an always block.
+
+        Attribute: Parameter checkStatement The check, or undefined.
+        Attribute: Returns True if it does.
+    */
+    private action HasAlways(AssemblyCheck checkStatement) returns boolean
+        if checkStatement = undefined
+            return false
+        end
+        return not checkStatement:alwaysLabel:IsEmpty()
+    end
+
+    /*
+        Adds the instructions that go to a check's always block.
+
+        Attribute: Parameter checkStatement The check.
+        Attribute: Parameter nextStep What to do after the block: CARRY_ON,
+        RETURN_VALUE or PASS_ON_ERROR.
+    */
+    private action JumpToAlways(AssemblyCheck checkStatement, text nextStep)
+        StorePlace(checkStatement:nextStepPlace, INTEGER_TYPE, nextStep)
+        JumpTo(checkStatement:alwaysLabel)
+    end
+
+    /*
+        Starts a check statement. Write the check block next, and then
+        FinishBlock. If it has detect blocks, StartDetects comes after that. If
+        it has an always block, StartAlways, the block and FinishAlways come
+        next. FinishCheck goes last.
+
+        Attribute: Parameter hasDetects Whether it has any detect blocks.
+        Attribute: Parameter hasAlways Whether it has an always block.
+        Attribute: Returns The check, to pass to those actions.
+    */
+    action StartCheck(boolean hasDetects, boolean hasAlways) returns AssemblyCheck
+        checksInAction = checksInAction + 1
+        AssemblyCheck checkStatement
+        checkStatement:outer = currentCheck
+        checkStatement:doneLabel = CreateLabel(DONE_LABEL)
+        checkStatement:errorPlace = ERROR_NAME + checksInAction
+        ReservePlace(checkStatement:errorPlace, REFERENCE_TYPE)
+        if hasDetects
+            checkStatement:detectLabel = CreateLabel(DETECT_LABEL)
+        end
+        if hasAlways
+            checkStatement:alwaysLabel = CreateLabel(ALWAYS_LABEL)
+            checkStatement:returnedPlace = RETURNED_NAME + checksInAction
+            checkStatement:nextStepPlace = NEXT_STEP_NAME + checksInAction
+            ReservePlace(checkStatement:nextStepPlace, INTEGER_TYPE)
+        end
+        currentCheck = checkStatement
+        return checkStatement
+    end
+
+    /*
+        Adds the instructions at the end of a check block or a detect block.
+        The always block runs next if there is one.
+
+        Attribute: Parameter checkStatement The check from StartCheck.
+    */
+    action FinishBlock(AssemblyCheck checkStatement)
+        if HasAlways(checkStatement)
+            JumpToAlways(checkStatement, CARRY_ON)
+        else
+            JumpTo(checkStatement:doneLabel)
+        end
+    end
+
+    /*
+        Starts the part of a check statement that decides which detect block
+        takes an error. An error from here on is outside of the check block, so
+        the same detect blocks can't take it.
+
+        Attribute: Parameter checkStatement The check from StartCheck.
+        Attribute: Returns The error's name, such as %value1.
+    */
+    action StartDetects(AssemblyCheck checkStatement) returns text
+        AddLabel(checkStatement:detectLabel)
+        checkStatement:detectLabel = ""
+        if not HasAlways(checkStatement)
+            currentCheck = checkStatement:outer
+        end
+        return LoadPlace(checkStatement:errorPlace, REFERENCE_TYPE)
+    end
+
+    /*
+        Starts a detect block. Until FinishDetect, its variable is the error.
+
+        Attribute: Parameter checkStatement The check from StartCheck.
+        Attribute: Parameter variable The detect block's variable.
+    */
+    action StartDetect(AssemblyCheck checkStatement, Variable variable)
+        checkStatement:outerDetect = currentDetect
+        checkStatement:detectedName = GetTypedName(variable)
+        currentDetect = checkStatement
+    end
+
+    /*
+        Ends a detect block that StartDetect started.
+
+        Attribute: Parameter checkStatement The check from StartCheck.
+    */
+    action FinishDetect(AssemblyCheck checkStatement)
+        currentDetect = checkStatement:outerDetect
+        FinishBlock(checkStatement)
+    end
+
+    /*
+        Starts a check's always block. An error or a return in it belongs to
+        whatever is around the check, and replaces the check's own.
+
+        Attribute: Parameter checkStatement The check from StartCheck.
+    */
+    action StartAlways(AssemblyCheck checkStatement)
+        currentCheck = checkStatement:outer
+        AddLabel(checkStatement:alwaysLabel)
+    end
+
+    /*
+        Adds the instructions after an always block. They return, pass on an
+        error or carry on, whichever was about to happen before the block.
+
+        Attribute: Parameter checkStatement The check from StartCheck.
+    */
+    action FinishAlways(AssemblyCheck checkStatement)
+        text nextStep = LoadPlace(checkStatement:nextStepPlace, INTEGER_TYPE)
+        if checkStatement:hasReturn
+            text returnLabel = CreateLabel(RETURN_LABEL)
+            text errorLabel = CreateLabel(NEXT_ERROR_LABEL)
+            text isReturning = AddCalculation(EQUAL_INTEGERS, nextStep, RETURN_VALUE)
+            JumpToEither(isReturning, returnLabel, errorLabel)
+            AddLabel(returnLabel)
+            text valueType = GetReturnTypeName(currentAction)
+            if valueType = NO_VALUE_TYPE
+                ReturnNow()
+            else
+                ReturnValue(LoadPlace(checkStatement:returnedPlace, valueType))
+            end
+            AddLabel(errorLabel)
+        end
+        text failedLabel = CreateLabel(FAILED_LABEL)
+        text hasError = AddCalculation(EQUAL_INTEGERS, nextStep, PASS_ON_ERROR)
+        JumpToEither(hasError, failedLabel, checkStatement:doneLabel)
+        AddLabel(failedLabel)
+        PassOnError(LoadPlace(checkStatement:errorPlace, REFERENCE_TYPE))
+    end
+
+    /*
+        Ends a check statement.
+
+        Attribute: Parameter checkStatement The check from StartCheck.
+    */
+    action FinishCheck(AssemblyCheck checkStatement)
+        currentCheck = checkStatement:outer
+        AddLabel(checkStatement:doneLabel)
+    end
+
+    /*
+        Adds the instructions that raise an error. It goes to the nearest detect
+        or to the caller.
+
+        Attribute: Parameter error The error, which can't be undefined.
+        Attribute: Parameter line The line of the program this is on.
+    */
+    action RaiseError(text error, integer line)
+        AddToCalls(START_CALLS, error, line)
+        PassOnError(error)
+    end
+
+    /*
+        Adds the instructions that raise a plain error with a message.
+
+        Attribute: Parameter message The text for the message.
+        Attribute: Parameter line The line of the program this is on.
+    */
+    action RaiseErrorWithMessage(text message, integer line)
+        Class errorClass = layout:GetClass(assemblyLibrary:ERROR_CLASS)
+        text error = MakeObject(errorClass, line)
+        Array<text> arguments
+        arguments:Add(message)
+        CallAction(error, errorClass:GetAction(SET_MESSAGE_ACTION), arguments, line)
+        RaiseError(error, line)
     end
 
     /*
@@ -1484,6 +2324,7 @@ class AssemblyWriter
         Attribute: Parameter method An action that SupportsAction allows.
         Attribute: Parameter arguments The text that stands for each value to
         pass, in order. Each has to be the type of its parameter.
+        Attribute: Parameter line The line of the program this is on.
         Attribute: Returns The result's name, such as %value1, or an empty
         text if the action returns nothing.
 
@@ -1503,15 +2344,11 @@ class AssemblyWriter
         method:SetParentClass(clazz)
         Array<text> arguments
         AssemblyWriter writer
-        output writer:CallAction(writer:ME, method, arguments)
+        output writer:CallAction(writer:ME, method, arguments, 1)
         output writer:ToText()
     */
-    action CallAction(text object, Action method, Array<text> arguments) returns text
-        integer place = layout:GetActionPlace(method)
-        if place = layout:NO_PLACE
-            return CallExactAction(object, method, arguments)
-        end
-        return CallFunction(FindActionInTable(object, place), object, method, arguments)
+    action CallAction(text object, Action method, Array<text> arguments, integer line) returns text
+        return CallFunction(FindFunction(object, method), object, method, arguments, line)
     end
 
     /*
@@ -1524,33 +2361,61 @@ class AssemblyWriter
         that isn't a blueprint.
         Attribute: Parameter arguments The text that stands for each value to
         pass, in order. Each has to be the type of its parameter.
+        Attribute: Parameter line The line of the program this is on.
         Attribute: Returns The result's name, such as %value1, or an empty
         text if the action returns nothing.
     */
-    action CallExactAction(text object, Action method, Array<text> arguments) returns text
-        return CallFunction(GetFunctionName(method:GetParentClass(), method), object, method, arguments)
+    action CallExactAction(text object, Action method, Array<text> arguments, integer line) returns text
+        return CallFunction(GetFunctionName(method:GetParentClass(), method), object, method, arguments, line)
     end
 
     /*
-        Adds an instruction that calls a function that holds an action.
+        Finds the function for an action. If a child of the action's class
+        replaces it, this adds instructions that find the object's own version.
+
+        Attribute: Parameter object The object to call the action on.
+        Attribute: Parameter method The action.
+        Attribute: Returns The function's name.
+    */
+    private action FindFunction(text object, Action method) returns text
+        integer place = layout:GetActionPlace(method)
+        if place = layout:NO_PLACE
+            return GetFunctionName(method:GetParentClass(), method)
+        end
+        return FindActionInTable(object, place)
+    end
+
+    /*
+        Adds the instructions that call a function that holds an action. If it
+        returns an error, that goes to the nearest detect or to the caller.
 
         Attribute: Parameter function The function's name.
         Attribute: Parameter object The object to call the action on.
         Attribute: Parameter method The action.
         Attribute: Parameter arguments The text that stands for each value.
-        Attribute: Returns The result's name, or an empty text if the action
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The value's name, or an empty text if the action
         returns nothing.
     */
-    private action CallFunction(text function, text object, Action method, Array<text> arguments) returns text
-        text name = ""
-        Type returnType = method:GetReturnType()
-        if returnType:IsVoid()
-            StartInstruction()
-        else
-            name = StartValue()
-        end
+    private action CallFunction(text function, text object, Action method, Array<text> arguments, integer line) returns text
+        text result = AddCall(function, object, method, arguments)
+        return GetValueOrPassOnError(GetReturnTypeName(method), result, line)
+    end
+
+    /*
+        Adds an instruction that calls a function that holds an action, without
+        looking for an error.
+
+        Attribute: Parameter function The function's name.
+        Attribute: Parameter object The object to call the action on.
+        Attribute: Parameter method The action.
+        Attribute: Parameter arguments The text that stands for each value.
+        Attribute: Returns The name of everything the call returned.
+    */
+    private action AddCall(text function, text object, Action method, Array<text> arguments) returns text
+        text result = StartValue()
         Append("call ")
-        Append(GetReturnTypeName(method))
+        Append(GetResultTypeName(GetReturnTypeName(method)))
         Append(" ")
         Append(function)
         Append("(")
@@ -1568,10 +2433,7 @@ class AssemblyWriter
         end
         Append(")")
         FinishInstruction()
-        if GetReturnTypeName(method) = REFERENCE_TYPE
-            KeepReference(name)
-        end
-        return name
+        return result
     end
 
     /*
@@ -1617,23 +2479,36 @@ class AssemblyWriter
 
     /*
         Adds the function that makes an object of the class the program starts
-        in, and runs its Main action. LLVM may not move this function's work
-        into the one that calls it (noinline), since the collector couldn't
-        find the object there.
+        in, and runs its Main action. If nothing in the program detects an
+        error, it's output here, and the program ends. LLVM may not move this
+        function's work into the one that calls it (noinline), since the
+        collector couldn't find the object there.
 
         Attribute: Parameter clazz The class the program starts in.
     */
     private action AddProgramRun(Class clazz)
-        Append("define void ")
-        Append(RUN_PROGRAM)
-        Append("() noinline {")
+        Append("define void " + RUN_PROGRAM + "() noinline {")
         Append(lineFeed)
-        AddLabel(START_LABEL)
-        KeepNewObject(GetClassPartName(clazz, NEW_OBJECT_ACTION) + "()")
+        StartInstructions()
+        AssemblyCheck checkStatement = StartCheck(true, false)
+        text program = MakeObject(clazz, NO_LINE)
         Array<text> noArguments
-        CallExactAction(ME, clazz:GetAction(MAIN_ACTION), noArguments)
-        ReturnNow()
-        FinishFunction()
+        CallExactAction(program, clazz:GetAction(MAIN_ACTION), noArguments, NO_LINE)
+        FinishBlock(checkStatement)
+
+        text error = StartDetects(checkStatement)
+        Class errorClass = layout:GetClass(assemblyLibrary:ERROR_CLASS)
+        text message = LoadField(error, errorClass:GetVariable(MESSAGE_FIELD))
+        StartInstruction()
+        Append("call void " + OUTPUT_ERROR + "(ptr " + error + ", ptr " + message + ")")
+        FinishInstruction()
+        FinishBlock(checkStatement)
+
+        FinishCheck(checkStatement)
+        StartInstruction()
+        Append("ret void")
+        FinishInstruction()
+        FinishInstructions()
     end
 
     /*
@@ -1711,7 +2586,7 @@ class AssemblyWriter
         elseif currentAction not= undefined
             error:SetLocation(currentAction)
         end
-        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only use integers, numbers, booleans, text and objects of the program's own classes, output and compare them, join them to text, cast integers, numbers and booleans to text, calculate with integers and numbers, cast between integers and numbers, use if and repeat, and call actions in the program's own classes.")
+        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can only use integers, numbers, booleans, text, Object, Integer, Number, Boolean, some of Text, and objects of the program's own classes, output and compare them, join them to text, cast between plain values and text, cast plain values to objects, calculate with integers and numbers, cast between integers and numbers, use is and casts between those classes, use if and repeat, call actions in those classes, and use alert, check, detect and always with the library's errors or the program's own.")
         CompilerErrorType errorType
         errorType:SetCurrentType(errorType:OTHER)
         error:SetCompilerErrorType(errorType)
@@ -1741,14 +2616,19 @@ class AssemblyWriter
         DeclareOutput(OUTPUT_NUMBER, NUMBER_TYPE)
         DeclareOutput(OUTPUT_BOOLEAN, BOOLEAN_PARAMETER_TYPE)
         DeclareOutput(OUTPUT_TEXT, REFERENCE_TYPE)
-        DeclareIntegerDivision(DIVIDE_INTEGERS)
-        DeclareIntegerDivision(MODULUS_INTEGERS)
-        DeclareTextFunction(INTEGER_TYPE, COMPARE_TEXT)
-        DeclareTextFunction(REFERENCE_TYPE, JOIN_TEXT)
+        DeclareFunction(INTEGER_TYPE, DIVIDE_INTEGERS, "i32, i32")
+        DeclareFunction(INTEGER_TYPE, MODULUS_INTEGERS, "i32, i32")
+        DeclareFunction(INTEGER_TYPE, COMPARE_TEXT, "ptr, ptr")
+        DeclareFunction(REFERENCE_TYPE, JOIN_TEXT, "ptr, ptr")
+        DeclareFunction(INTEGER_TYPE, TEXT_TO_INTEGER, "ptr, ptr")
+        DeclareFunction(NUMBER_TYPE, TEXT_TO_NUMBER, "ptr, ptr")
+        DeclareFunction(BOOLEAN_TYPE, TEXT_TO_BOOLEAN, "ptr, ptr")
         DeclareFunction(REFERENCE_TYPE, INTEGER_TO_TEXT, INTEGER_TYPE)
         DeclareFunction(REFERENCE_TYPE, NUMBER_TO_TEXT, NUMBER_TYPE)
         DeclareFunction(REFERENCE_TYPE, MAKE_OBJECT, REFERENCE_TYPE)
-        DeclareFunction(NO_VALUE_TYPE, STOP_FOR_UNDEFINED, INTEGER_TYPE)
+        DeclareFunction(BOOLEAN_TYPE, CHECK_TYPE, "ptr, ptr")
+        DeclareFunction(BOOLEAN_TYPE, CANNOT_CAST, "ptr, ptr")
+        DeclareErrors()
         DeclareCollector()
         DeclareNumberToInteger()
         DeclareAbsoluteValue()
@@ -1756,32 +2636,15 @@ class AssemblyWriter
     end
 
     /*
-        Tells LLVM about one of the runtime's functions that divide integers.
-        Each takes the two integers and a line number.
-
-        Attribute: Parameter name The function's name.
+        Tells LLVM about the runtime's functions for errors. Calling one is
+        rare (cold), so LLVM moves the instructions for it out of the way.
     */
-    private action DeclareIntegerDivision(text name)
-        Append("declare i32 ")
-        Append(name)
-        Append("(i32, i32, i32)")
+    private action DeclareErrors
+        Append("declare void " + ADD_CALL + "(ptr, ptr, i32) cold")
         Append(lineFeed)
-    end
-
-    /*
-        Tells LLVM about one of the runtime's functions that take two texts
-        and a line number.
-
-        Attribute: Parameter resultType LLVM's name for the type of the result.
-        Attribute: Parameter function The function's name.
-    */
-    private action DeclareTextFunction(text resultType, text function)
-        Append("declare ")
-        Append(resultType)
-        Append(" ")
-        Append(function)
-        Append("(ptr, ptr, i32)")
+        Append("declare void " + START_CALLS + "(ptr, ptr, i32) cold")
         Append(lineFeed)
+        DeclareFunction(NO_VALUE_TYPE, OUTPUT_ERROR, "ptr, ptr")
     end
 
     /*
@@ -1915,14 +2778,14 @@ class AssemblyWriter
     end
 
     /*
-        Adds the name of an action's function, such as @"Program:Main". LLVM
-        needs the quotes because of the colon.
+        Gives the name of the list of what a class's objects are, such as
+        @"Dog:all types".
 
-        Attribute: Parameter clazz The class the action is in.
-        Attribute: Parameter method The action.
+        Attribute: Parameter classKey The class's static key.
+        Attribute: Returns The name.
     */
-    private action AppendActionName(Class clazz, Action method)
-        Append(GetFunctionName(clazz, method))
+    private action GetTypesName(text classKey) returns text
+        return "@" + doubleQuote + classKey + ":" + CLASS_TYPES + doubleQuote
     end
 
     /*
@@ -1949,6 +2812,153 @@ class AssemblyWriter
             return NO_VALUE_TYPE
         end
         return GetTypeName(type)
+    end
+
+    /*
+        Gives LLVM's name for everything an action returns: its value and an
+        error, such as { i32, ptr }. If it has no value, that's only the error.
+
+        Attribute: Parameter valueType LLVM's name for the value's type, or
+        NO_VALUE_TYPE.
+        Attribute: Returns The type's name.
+    */
+    private action GetResultTypeName(text valueType) returns text
+        if valueType = NO_VALUE_TYPE
+            return REFERENCE_TYPE
+        end
+        return "{ " + valueType + ", " + REFERENCE_TYPE + " }"
+    end
+
+    /*
+        Adds the instructions that use what a call returned. If there's an
+        error, it goes to the nearest detect or to the caller.
+
+        Attribute: Parameter valueType LLVM's name for the type of the call's
+        value, or NO_VALUE_TYPE.
+        Attribute: Parameter result What the call returned.
+        Attribute: Parameter line The line of the program this is on.
+        Attribute: Returns The value's name, or an empty text if it has none.
+    */
+    private action GetValueOrPassOnError(text valueType, text result, integer line) returns text
+        text pairType = GetResultTypeName(valueType)
+        text error = result
+        if valueType not= NO_VALUE_TYPE
+            error = TakeFromPair(pairType, result, ERROR_PLACE)
+        end
+        text failedLabel = CreateLabel(FAILED_LABEL)
+        text workedLabel = CreateLabel(WORKED_LABEL)
+        text hasWorked = AddCalculation(EQUAL_REFERENCES, error, UNDEFINED)
+        JumpToEither(hasWorked, workedLabel, failedLabel)
+
+        AddLabel(failedLabel)
+        AddToCalls(ADD_CALL, error, line)
+        PassOnError(error)
+
+        AddLabel(workedLabel)
+        if valueType = NO_VALUE_TYPE
+            return ""
+        end
+        text value = TakeFromPair(pairType, result, VALUE_PLACE)
+        if valueType = REFERENCE_TYPE
+            KeepReference(value)
+        end
+        return value
+    end
+
+    /*
+        Adds a call that puts the action being written on an error's list of
+        calls. It adds nothing in a function that the list leaves out.
+
+        Attribute: Parameter function ADD_CALL or START_CALLS.
+        Attribute: Parameter error The error's name.
+        Attribute: Parameter line The line of the program this is on.
+    */
+    private action AddToCalls(text function, text error, integer line)
+        if currentNames:IsEmpty()
+            return now
+        end
+        usesNames = true
+        StartInstruction()
+        Append("call void " + function)
+        Append("(ptr " + error + ", ptr " + currentNames + ", i32 " + line + ")")
+        FinishInstruction()
+    end
+
+    /*
+        Adds the instructions that send an error to the nearest detect or
+        always block. If the action has none, it returns the error.
+
+        Attribute: Parameter error The error's name.
+    */
+    action PassOnError(text error)
+        if currentCheck = undefined
+            ReturnError(error)
+            return now
+        end
+        StorePlace(currentCheck:errorPlace, REFERENCE_TYPE, error)
+        if currentCheck:detectLabel:IsEmpty()
+            JumpToAlways(currentCheck, PASS_ON_ERROR)
+        else
+            JumpTo(currentCheck:detectLabel)
+        end
+    end
+
+    /*
+        Adds an instruction that gets the value or the error from a pair.
+
+        Attribute: Parameter pairType LLVM's name for the pair's type.
+        Attribute: Parameter pair The pair's name.
+        Attribute: Parameter place VALUE_PLACE or ERROR_PLACE.
+        Attribute: Returns The name of what it got, such as %value2.
+    */
+    private action TakeFromPair(text pairType, text pair, integer place) returns text
+        text name = StartValue()
+        Append("extractvalue " + pairType + " " + pair + ", " + place)
+        FinishInstruction()
+        return name
+    end
+
+    /*
+        Adds the instructions that return an error from the function being
+        written.
+
+        Attribute: Parameter error The error's name.
+    */
+    private action ReturnError(text error)
+        if currentResultType = REFERENCE_TYPE
+            ReturnResult(error)
+        else
+            ReturnInPair(ANY_VALUE, REFERENCE_TYPE, error, ERROR_PLACE)
+        end
+    end
+
+    /*
+        Adds the instructions that put a value or an error in a pair, and
+        return the pair.
+
+        Attribute: Parameter start NO_ERROR or ANY_VALUE.
+        Attribute: Parameter partType LLVM's name for the type to put in.
+        Attribute: Parameter part The value or the error.
+        Attribute: Parameter place VALUE_PLACE or ERROR_PLACE.
+    */
+    private action ReturnInPair(text start, text partType, text part, integer place)
+        text pair = StartValue()
+        Append("insertvalue " + currentResultType + " " + start)
+        Append(", " + partType + " " + part + ", " + place)
+        FinishInstruction()
+        ReturnResult(pair)
+    end
+
+    /*
+        Adds the instruction that returns everything the function being written
+        gives back.
+
+        Attribute: Parameter result A pair, or an error if there's no value.
+    */
+    private action ReturnResult(text result)
+        StartInstruction()
+        Append("ret " + currentResultType + " " + result)
+        FinishInstruction()
     end
 
     /*
@@ -1982,9 +2992,29 @@ class AssemblyWriter
         Attribute: Parameter variable A variable inside an action.
         Attribute: Returns The name.
     */
-    private action GetVariableName(Variable variable) returns text
+    private action GetTypedName(Variable variable) returns text
         Type type = variable:GetType()
         return "%" + type:GetStaticKey() + "." + variable:GetName()
+    end
+
+    /*
+        Gives the name of the place that holds a variable. A detect block's
+        variable is in its check's place for the error, because a detect block
+        inside another one can use the same name.
+
+        Attribute: Parameter variable A variable inside an action.
+        Attribute: Returns The name.
+    */
+    private action GetVariableName(Variable variable) returns text
+        text name = GetTypedName(variable)
+        AssemblyCheck checkStatement = currentDetect
+        repeat while checkStatement not= undefined
+            if checkStatement:detectedName = name
+                return checkStatement:errorPlace
+            end
+            checkStatement = checkStatement:outerDetect
+        end
+        return name
     end
 
     /*
@@ -1995,13 +3025,47 @@ class AssemblyWriter
         Attribute: Returns The name of the place, such as %value1.
     */
     private action FindField(text object, Variable field) returns text
+        return FindPlace(object, field:GetParentClass(), layout:GetFieldPlace(field))
+    end
+
+    /*
+        Adds an instruction that finds a place in the part of an object that
+        belongs to one class.
+
+        Attribute: Parameter object The object.
+        Attribute: Parameter clazz The class.
+        Attribute: Parameter place The place, in bytes from the start of the
+        object.
+        Attribute: Returns The name of the place, such as %value1.
+    */
+    private action FindPlace(text object, Class clazz, integer place) returns text
+        return MoveForward(object, place + "")
+    end
+
+    /*
+        Adds an instruction that finds the place a number of bytes after
+        another.
+
+        Attribute: Parameter start The first place.
+        Attribute: Parameter distance How many bytes to go forward.
+        Attribute: Returns The name of the new place, such as %value1.
+    */
+    private action MoveForward(text start, text distance) returns text
         text place = StartValue()
-        Append("getelementptr inbounds i8, ptr ")
-        Append(object)
-        Append(", i32 ")
-        Append(layout:GetFieldPlace(field) + "")
+        Append("getelementptr inbounds i8, ptr " + start + ", i32 " + distance)
         FinishInstruction()
         return place
+    end
+
+    /*
+        Gives the name of the number that says where a class's part of an
+        object starts, such as @"place of Libraries.Language.Types.Integer".
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns The name.
+    */
+    private action GetPartPlaceName(Class clazz) returns text
+        return "@" + doubleQuote + PART_PLACE + clazz:GetStaticKey() + doubleQuote
     end
 
     /*

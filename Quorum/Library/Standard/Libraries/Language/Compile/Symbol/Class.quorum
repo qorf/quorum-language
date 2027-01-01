@@ -632,6 +632,32 @@ class Class is Symbol
         return false
     end
 
+    /*
+        Finds where an ancestor's generic types are in this class, by going
+        through one of its parents. With the classes Swap<X, Y> is Mid<Y, X> and
+        Mid<A, B> is Duo<A, B>, Duo's first type is Mid's first, which is Swap's
+        second.
+
+        Attribute: Parameter parentPlaces Where each of the parent's types is
+            in this class.
+        Attribute: Parameter ancestorPlaces Where each of the ancestor's types
+            is in the parent.
+        Attribute: Returns Where each of the ancestor's types is in this class.
+    */
+    private action JoinGenericPlaces(HashTable<integer, integer> parentPlaces,
+        HashTable<integer, integer> ancestorPlaces) returns HashTable<integer, integer>
+        HashTable<integer, integer> joined
+        Iterator<integer> places = ancestorPlaces:GetKeyIterator()
+        repeat while places:HasNext()
+            integer ancestorPlace = places:Next()
+            integer parentPlace = ancestorPlaces:GetValue(ancestorPlace)
+            if parentPlaces:HasKey(parentPlace)
+                joined:Add(ancestorPlace, parentPlaces:GetValue(parentPlace))
+            end
+        end
+        return joined
+    end
+
     action ComputeGenericsTables(CompilerErrorManager compilerErrorManager)
         Iterator<text> it = parentGenericMap:GetKeyIterator()
         HashTable<text, HashTable<integer, integer>> tempParentMap
@@ -666,15 +692,8 @@ class Class is Symbol
                         HashTable<integer, integer> myValues = parentGenericMap:GetValue(nextParent)
                         //if so, check it for consistency
                         if values not= undefined
+                            HashTable<integer, integer> newMap = JoinGenericPlaces(directParentMap, values)
                             if myValues = undefined //we don't have a map to this parent
-                                HashTable<integer, integer> newMap
-                                Iterator<integer> myClassValues = directParentMap:GetValueIterator()
-                                repeat while myClassValues:HasNext()
-                                    integer val = myClassValues:Next()
-                                    if values:HasKey(val)
-                                        newMap:Add(val, values:GetValue(val))
-                                    end
-                                end
                                 if not newMap:IsEmpty()
                                     if not parentGenericMap:HasKey(nextParent)
                                         newTempParentMap:Add(nextParent, newMap)
@@ -683,7 +702,7 @@ class Class is Symbol
                                 end
                             else
                                 boolean test = CheckHashTableConsistency(
-                                    compilerErrorManager, directParentMap, 
+                                    compilerErrorManager, newMap, 
                                     myValues, next, nextParent)
                                 
                                 //I don't think anything needs to be done with this value

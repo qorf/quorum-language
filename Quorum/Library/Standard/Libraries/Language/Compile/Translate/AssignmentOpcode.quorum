@@ -240,8 +240,8 @@ class AssignmentOpcode is QuorumOpcode
     /*
         Adds the instructions that calculate the right side and put it in the
         variable or field. An integer is turned into a number first if a number
-        is needed. If the field is in an undefined object, the program outputs
-        an error and ends, after it calculates the right side.
+        is needed. If the field is in an undefined object, that raises an
+        error, after it calculates the right side.
 
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns An empty text, since an assignment has no value.
@@ -251,6 +251,9 @@ class AssignmentOpcode is QuorumOpcode
         Variable target = variable
         if isObjectField
             target = field
+        end
+        if writer:IsSettingStartingValues() and IsMakingUndefined()
+            return ""
         end
         if implicitCast not= undefined or not writer:SupportsVariable(target)
             writer:ReportUnsupported(GetLocation())
@@ -272,9 +275,22 @@ class AssignmentOpcode is QuorumOpcode
         end
         text value = rightHandSide:WriteAssemblyAs(target:GetType(), writer)
         Location location = GetLocation()
-        writer:StopIfUndefined(object, location:GetLineNumber())
+        writer:RaiseIfUndefined(object, location:GetLineNumber())
         writer:StoreField(object, target, value)
         return ""
+    end
+
+    /*
+        Finds whether the right side is just undefined, as in a = undefined.
+
+        Attribute: Returns True if it is.
+    */
+    private action IsMakingUndefined returns boolean
+        if rightHandSide = undefined
+            return false
+        end
+        Type type = rightHandSide:GetType()
+        return type:IsUndefined()
     end
 
     action WritePython returns text 

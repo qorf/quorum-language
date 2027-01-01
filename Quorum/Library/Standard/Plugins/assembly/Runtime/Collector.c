@@ -66,6 +66,9 @@ static int GetIdentityOfAddress(const void *address) {
     return (int) ((__UINTPTR_TYPE__) address / ALIGNMENT);
 }
 
+/* The shared references that C files have declared, newest first. */
+static SharedReference *sharedReferences;
+
 #ifdef NEVER_FREE
 #include "NeverFree.c"
 #else
@@ -77,6 +80,15 @@ void Quorum_Store_Reference(void *object, void **field, void *value) {
        and the reference being replaced. These don't. */
     (void) object;
     *field = value;
+}
+
+void Quorum_Store_Shared_Reference(SharedReference *shared, void *value) {
+    if (!shared->isDeclared) {
+        shared->isDeclared = 1;
+        shared->next = sharedReferences;
+        sharedReferences = shared;
+    }
+    shared->reference = value;
 }
 
 MemoryUse Quorum_Get_Memory_Use(void) {

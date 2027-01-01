@@ -3,7 +3,9 @@ package Libraries.Language.Compile
 use Libraries.System.File
 use Libraries.Containers.Array
 use Libraries.Language.Compile.Parser
+use Libraries.Language.Compile.Translate.AssemblyLibrary
 use Libraries.Language.Compile.Translate.ClassOpcode
+use Libraries.Language.Compile.Translate.LibraryAssemblyWriter
 use Libraries.Language.Compile.Translate.WaitAnalysis
 use Libraries.Language.Compile.QuorumBytecodeListener
 use Libraries.Language.Compile.Symbol.SymbolTable
@@ -62,6 +64,9 @@ constant text PYTHON_FOLDER = "python"
     //This flag says whether or not to output the standard library as JavaScript
     public boolean outputJavaScript = true
     public boolean outputPython = true
+    public boolean outputAssembly = true
+    //the classes that can be written as assembly language so far
+    AssemblyLibrary assemblyLibrary
     boolean scanningFromPrecompute = false
     text javascriptOutput = ""
     text javascriptPlugins = ""
@@ -410,6 +415,9 @@ pythonFolder:SetPath("/Run/" + PYTHON_FOLDER)
                 end
                 pythonWritePath:Write(WritePythonOpcode(code))
             end
+            if outputAssembly and assemblyLibrary:HasClass(code:GetClass())
+                WriteAssemblyOpcode(code)
+            end
         end
 
         text libraryText = notation:ToText()
@@ -422,6 +430,32 @@ pythonFolder:SetPath("/Run/" + PYTHON_FOLDER)
         generator:Close()
     end
     
+    /*
+        Writes one of the library's classes as assembly language, for programs
+        to be built with. Every class in AssemblyLibrary has to work, except
+        for the actions it lists as unfinished, so this raises an error if any
+        other part can't be written.
+
+        Attribute: Parameter code The class.
+    */
+    private action WriteAssemblyOpcode(ClassOpcode code)
+        CompilerErrorManager errors
+        LibraryAssemblyWriter writer
+        writer:SetCompilerErrorManager(errors)
+        writer:AddLibraryClasses(assemblyLibrary:GetClasses(librarySymbolTable))
+        code:WriteAssembly(writer)
+        if errors:HasErrors()
+            alert("I cannot write " + code:GetStaticKey() + " as assembly language. " + errors:GetCompilerErrorsAsText())
+        end
+
+        File file = assemblyLibrary:GetAssemblyFile(me, code:GetClass())
+        File folder = file:GetParentDirectory()
+        if not folder:Exists()
+            folder:CreateDirectories()
+        end
+        file:Write(writer:ToText())
+    end
+
     action WritePythonOpcode(ClassOpcode code) returns text
 text result = ""
         result = result + code:WritePython()

@@ -10,7 +10,6 @@
 int printf(const char *format, ...);
 int snprintf(char *text, __SIZE_TYPE__ size, const char *format, ...);
 double strtod(const char *text, char **end);
-void exit(int status);
 int putchar(int character);
 
 /* A number never needs more than 17 digits to be told apart from others. */
@@ -151,6 +150,11 @@ int Quorum_Write_Number(double value, char *written) {
     return snprintf(written, NUMBER_ROOM, "%s%sE%d", sign, digits, exponent);
 }
 
+/* Text.c says what this is for. */
+double Quorum_Read_Number(const char *written, int size) {
+    return strtod(written, 0);
+}
+
 /* Outputs a number, written exactly as on Java, and ends the line. */
 void Quorum_Output_Number(double value) {
     char written[NUMBER_ROOM];
@@ -219,28 +223,9 @@ void Quorum_Output_Text(const Text *text) {
     putchar('\n');
 }
 
-/* Outputs an error as Java does, and ends the program. Java also ends with 0
-   after an error. */
-_Noreturn static void StopWithError(const char *message, int line) {
-    printf("Error: %s\n", message);
-    printf("   line: %d\n", line);
-    exit(0);
-}
-
-static void StopDividingByZero(int line) {
-    StopWithError("Divide By Zero Error: An error occurred while attempting to divide by zero.", line);
-}
-
-/* Text.c says what this is for. */
-_Noreturn void Quorum_Stop_For_Undefined(int line) {
-    StopWithError("The object being referenced is undefined.", line);
-}
-
-/* Divides integers and drops any fraction, so -7 / 2 is -3. */
-int Quorum_Divide_Integers(int left, int right, int line) {
-    if (right == 0) {
-        StopDividingByZero(line);
-    }
+/* Divides integers and drops any fraction, so -7 / 2 is -3. The program checks
+   for dividing by zero first. */
+int Quorum_Divide_Integers(int left, int right) {
     if (right == -1) {
         /* The smallest integer has no positive twin, so it wraps to itself.
            C only allows that for unsigned integers. */
@@ -250,11 +235,8 @@ int Quorum_Divide_Integers(int left, int right, int line) {
 }
 
 /* Finds what is left after dividing integers. It has the sign of the left
-   one, so -7 mod 3 is -1. */
-int Quorum_Modulus_Integers(int left, int right, int line) {
-    if (right == 0) {
-        StopDividingByZero(line);
-    }
+   one, so -7 mod 3 is -1. The program checks for dividing by zero first. */
+int Quorum_Modulus_Integers(int left, int right) {
     if (right == -1) {
         /* Always 0, but C doesn't allow it for the smallest integer. */
         return 0;

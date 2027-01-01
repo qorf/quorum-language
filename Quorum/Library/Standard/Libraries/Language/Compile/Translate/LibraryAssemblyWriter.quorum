@@ -1,0 +1,171 @@
+package Libraries.Language.Compile.Translate
+
+use Libraries.Containers.Array
+use Libraries.Containers.HashTable
+use Libraries.Containers.Iterator
+use Libraries.Language.Compile.Symbol.Action
+use Libraries.Language.Compile.Symbol.Class
+use Libraries.Language.Compile.Symbol.Type
+
+/*
+    LibraryAssemblyWriter writes one of the standard library's classes as
+    assembly language, before any program exists. A program can replace the
+    library's actions, so library code never decides which version to call.
+    Instead, it calls a function that each program defines. See
+    WriteLibraryClasses in AssemblyWriter.
+
+    Attribute: Example
+    use Libraries.Language.Compile.Translate.LibraryAssemblyWriter
+    LibraryAssemblyWriter writer
+    writer:ReturnNow()
+    output writer:ToText()
+*/
+class LibraryAssemblyWriter is AssemblyWriter
+    /* The names of the functions this class calls to make objects. */
+    Array<text> objectMakers
+
+    /* The actions this class calls, by the name of the program's function. */
+    HashTable<text, Action> programCalls
+
+    /* The names of what this class reads from the program. */
+    Array<text> programNames
+
+    /*
+        Adds an instruction that calls an action through the program, which
+        knows whether one of its classes replaces it.
+
+        Attribute: Parameter object The object to call the action on.
+        Attribute: Parameter method An action that SupportsAction allows.
+        Attribute: Parameter arguments The text that stands for each value to
+        pass, in order.
+        Attribute: Parameter line The line of the library this is on.
+        Attribute: Returns The result's name, or an empty text if the action
+        returns nothing.
+    */
+    action CallAction(text object, Action method, Array<text> arguments, integer line) returns text
+        text function = GetProgramCallName(method)
+        programCalls:Set(function, method)
+        return CallFunction(function, object, method, arguments, line)
+    end
+
+    /*
+        Adds a call to the program's function that makes an object.
+
+        Attribute: Parameter clazz A class that SupportsClass allows.
+        Attribute: Parameter line The line of the library this is on.
+        Attribute: Returns The object's name, such as %value1.
+    */
+    action MakeObject(Class clazz, integer line) returns text
+        text maker = GetClassPartName(clazz, parent:AssemblyWriter:NEW_OBJECT_ACTION)
+        if not objectMakers:Has(maker)
+            objectMakers:Add(maker)
+        end
+        return parent:AssemblyWriter:MakeObject(clazz, line)
+    end
+
+    /*
+        Adds the library's classes, and chooses the places in their objects.
+        There's no program yet, so only the distances inside each class's part
+        are used.
+
+        Attribute: Parameter classes The classes.
+    */
+    action AddLibraryClasses(Array<Class> classes)
+        parent:AssemblyWriter:AddLibraryClasses(classes)
+        ObjectLayout layout = parent:AssemblyWriter:layout
+        layout:ChoosePlaces()
+    end
+
+    /*
+        Gives the name of the list of what a class's objects are, which is in
+        the program.
+
+        Attribute: Parameter classKey The class's static key.
+        Attribute: Returns The name.
+    */
+    private action GetTypesName(text classKey) returns text
+        text name = parent:AssemblyWriter:GetTypesName(classKey)
+        AddProgramName(name)
+        return name
+    end
+
+    /*
+        Adds the instructions that find a place in the part of an object that
+        belongs to one class. The program says where that part starts.
+
+        Attribute: Parameter object The object.
+        Attribute: Parameter clazz The class.
+        Attribute: Parameter place The place, in bytes from the start of the
+        object, if there were no program.
+        Attribute: Returns The name of the place, such as %value3.
+    */
+    private action FindPlace(text object, Class clazz, integer place) returns text
+        ObjectLayout layout = parent:AssemblyWriter:layout
+        text name = GetPartPlaceName(clazz)
+        AddProgramName(name)
+        text part = MoveForward(object, LoadPlace(name, parent:AssemblyWriter:INTEGER_TYPE))
+        integer distance = place - layout:GetPartPlace(clazz)
+        return MoveForward(part, distance + "")
+    end
+
+    /*
+        Remembers a name that the program defines, for ToText.
+
+        Attribute: Parameter name The name.
+    */
+    private action AddProgramName(text name)
+        if not programNames:Has(name)
+            programNames:Add(name)
+        end
+    end
+
+    /*
+        Adds nothing. Each program has its own function that makes the object,
+        because the object's layout depends on the program.
+
+        Attribute: Parameter clazz The class.
+    */
+    action AddObjectMaker(Class clazz)
+    end
+
+    /*
+        Adds nothing. Each program has the list, next to the class's record.
+
+        Attribute: Parameter clazz The class.
+    */
+    action AddClassTypes(Class clazz)
+    end
+
+    /*
+        Returns all the assembly language written so far, and tells LLVM about
+        the program's functions and names that it uses.
+
+        Attribute: Returns The text of a .ll file.
+    */
+    action ToText returns text
+        Iterator<text> functions = programCalls:GetKeyIterator()
+        repeat while functions:HasNext()
+            text function = functions:Next()
+            DeclareAction(function, programCalls:GetValue(function))
+        end
+        programCalls:Empty()
+        Append("declare ptr " + parent:AssemblyWriter:MAKE_ERROR + "(i32, ptr) cold")
+        FinishInstruction()
+        integer i = 0
+        repeat while i < objectMakers:GetSize()
+            Append("declare { ptr, ptr } " + objectMakers:Get(i) + "()")
+            FinishInstruction()
+            i = i + 1
+        end
+        objectMakers:Empty()
+        i = 0
+        repeat while i < programNames:GetSize()
+            //only the name matters here, so the type can be the same for all
+            Append(programNames:Get(i) + " = external constant i32")
+            FinishInstruction()
+            i = i + 1
+        end
+        programNames:Empty()
+        return parent:AssemblyWriter:ToText()
+    end
+end

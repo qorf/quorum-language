@@ -4,3 +4,5 @@
 */
 #include "Collector.c"
 #include "Text.c"
+#include "Types.c"
+#include "Errors.c"

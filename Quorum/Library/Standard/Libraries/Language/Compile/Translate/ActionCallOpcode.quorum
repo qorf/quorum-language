@@ -37,6 +37,8 @@ class ActionCallOpcode is QuorumOpcode
     Class parentToCallOn = undefined
     QuorumOpcode autoBoxing = undefined
     Type callerType = undefined
+    /* The type of this call or field, with any generic types worked out. */
+    Type exactType = undefined
     
     boolean isInFieldBlock = false
     action IsInFieldBlock returns boolean
@@ -131,6 +133,27 @@ class ActionCallOpcode is QuorumOpcode
 
     action SetCallerType(Type type)
         me:callerType = type
+    end
+
+    /*
+        Returns the type of this call or field, with any generic types worked
+        out for the class that the code is in. GetType can have the name that
+        another class uses. With an Array<Value>, this gives Value for a call to
+        Get, where GetType gives Array's name, Type.
+
+        Attribute: Returns The type, or undefined if it couldn't be worked out.
+    */
+    action GetExactType returns Type
+        return exactType
+    end
+
+    /*
+        Sets the type that GetExactType returns.
+
+        Attribute: Parameter type The type.
+    */
+    action SetExactType(Type type)
+        exactType = type
     end
 
     action GetAutoBoxOpcode returns QuorumOpcode
@@ -502,6 +525,9 @@ class ActionCallOpcode is QuorumOpcode
                     return writer:CheckForInfinity(value)
                 end
             end
+            if SupportsAssemblyCall(writer)
+                return WriteAssemblyCall(value, writer)
+            end
         elseif isActionCall
             if SupportsAssemblyCall(writer)
                 return WriteAssemblyCall(value, writer)
@@ -545,7 +571,7 @@ class ActionCallOpcode is QuorumOpcode
 
     /*
         Adds the instructions that read a field of an object. If the object is
-        undefined, the program outputs an error and ends.
+        undefined, that raises an error.
 
         Attribute: Parameter object The text that stands for the object.
         Attribute: Parameter writer Where the assembly language goes.
@@ -553,17 +579,17 @@ class ActionCallOpcode is QuorumOpcode
     */
     private action WriteAssemblyField(text object, AssemblyWriter writer) returns text
         Location location = GetLocation()
-        writer:StopIfUndefined(object, location:GetLineNumber())
+        writer:RaiseIfUndefined(object, location:GetLineNumber())
         return writer:LoadField(object, field)
     end
 
     /*
         Adds the instructions that calculate each argument, from left to right,
-        and then call the action. If the object is undefined, the program
-        outputs an error and ends. A call to a parent always runs the parent's
+        and then call the action. If the object is undefined, that raises
+        an error. A call to a parent always runs the parent's
         version, and any other call runs the object's own.
 
-        Attribute: Parameter object The text that stands for the object.
+        Attribute: Parameter object The text that stands for the object or plain value.
         Attribute: Parameter writer Where the assembly language goes.
         Attribute: Returns The result's name, such as %value1, or an empty text
         if the action returns nothing.
@@ -577,11 +603,21 @@ class ActionCallOpcode is QuorumOpcode
             i = i + 1
         end
         Location location = GetLocation()
-        writer:StopIfUndefined(object, location:GetLineNumber())
-        if isParentCall
-            return writer:CallExactAction(object, actionResolution:resolvedAction, arguments)
+        text target = object
+        if actionResolution:isCallOnPrimitive
+            Type valueType = actionResolution:typeToMakeCallOn
+            //no other plain value can be undefined
+            if valueType:IsText()
+                writer:RaiseIfUndefined(object, location:GetLineNumber())
+            end
+            target = writer:MakeValueObject(object, valueType, location:GetLineNumber())
+        else
+            writer:RaiseIfUndefined(object, location:GetLineNumber())
         end
-        return writer:CallAction(object, actionResolution:resolvedAction, arguments)
+        if isParentCall
+            return writer:CallExactAction(target, actionResolution:resolvedAction, arguments, location:GetLineNumber())
+        end
+        return writer:CallAction(target, actionResolution:resolvedAction, arguments, location:GetLineNumber())
     end
 
     action WritePython returns text 

@@ -43,6 +43,20 @@ class ChainedActionCallOpcode is QuorumOpcode
         SetType(op:GetType())
     end
 
+    /*
+        Returns the type of the last call or field, with any generic types
+        worked out. See ActionCallOpcode's GetExactType.
+
+        Attribute: Returns The type, or undefined if it couldn't be worked out.
+    */
+    action GetExactType returns Type
+        if ops:IsEmpty()
+            return undefined
+        end
+        ActionCallOpcode last = ops:GetFromEnd()
+        return last:GetExactType()
+    end
+
     action SetBytecodeWriteOffsetToAllChildren(integer offset)
         SetBytecodeWriteOffset(offset)
         Iterator<ActionCallOpcode> it = ops:GetIterator()

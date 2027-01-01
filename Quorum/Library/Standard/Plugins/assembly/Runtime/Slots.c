@@ -498,6 +498,13 @@ static __attribute__((noinline)) void SearchStack(void) {
     }
 }
 
+/* Marks what the shared references in C files refer to. */
+static void MarkSharedReferences(void) {
+    for (const SharedReference *shared = sharedReferences; shared != 0; shared = shared->next) {
+        MarkAddress((__UINTPTR_TYPE__) shared->reference);
+    }
+}
+
 /* ---- Large objects and text ---- */
 
 /* Moves one entry down until the ones under it are in order (heap sort). */
@@ -600,6 +607,7 @@ void Quorum_Collect(void) {
     SortLargeMemory();
     memoryUse.inUse = 0;
     SearchStack();
+    MarkSharedReferences();
     FollowReferences();
     FreeUnmarkedLarge();
     StartSweeping();

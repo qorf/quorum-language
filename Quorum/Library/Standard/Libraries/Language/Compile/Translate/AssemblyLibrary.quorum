@@ -1,0 +1,250 @@
+package Libraries.Language.Compile.Translate
+
+use Libraries.Containers.Array
+use Libraries.Language.Compile.Library
+use Libraries.Language.Compile.Symbol.Action
+use Libraries.Language.Compile.Symbol.Class
+use Libraries.Language.Compile.Symbol.SymbolTable
+use Libraries.System.File
+
+/*
+    AssemblyLibrary lists the standard library's classes that can be compiled
+    to assembly language so far, and finds their files. Each class has a .ll
+    file, written when the library is compiled. If it has system actions, it
+    also has a C file.
+
+    Attribute: Example
+    use Libraries.Language.Compile.Symbol.Class
+    use Libraries.Language.Compile.Translate.AssemblyLibrary
+    Class clazz
+    clazz:SetName("Program")
+    AssemblyLibrary assemblyLibrary
+    output assemblyLibrary:HasClass(clazz)
+*/
+class AssemblyLibrary
+    /* Where the .ll files are, in the compiled library. */
+    constant text ASSEMBLY_FOLDER = "Run/assembly/"
+    constant text ASSEMBLY_EXTENSION = ".ll"
+    /* Where the C files are, in the standard library. */
+    constant text SYSTEM_ACTIONS_FOLDER = "Plugins/assembly/"
+    constant text SYSTEM_ACTIONS_EXTENSION = ".c"
+
+    /*
+        The kinds of errors that the target itself raises, in the order that
+        GetRaisedErrors lists their classes. SystemActions.h has the same
+        numbers.
+    */
+    public constant integer PLAIN_ERROR = 1
+    public constant integer UNDEFINED_OBJECT_ERROR = 2
+    public constant integer DIVIDE_BY_ZERO_ERROR = 3
+    public constant integer CAST_ERROR = 4
+    public constant integer INVALID_LOCATION_ERROR = 5
+    public constant integer PARSE_ERROR = 6
+
+    /* The static key of each class on the list. */
+    Array<text> classNames
+    constant text TEXT_CLASS = "Libraries.Language.Types.Text"
+    public constant text ERROR_CLASS = "Libraries.Language.Errors.Error"
+    /* Starts the static key of each kind of error. */
+    constant text ERRORS_PACKAGE = "Libraries.Language.Errors."
+
+    /*
+        The actions in those classes that can't be written yet, each with its
+        class's static key, a colon and its own static key.
+    */
+    Array<text> unfinishedActions
+
+    on create
+        classNames:Add("Libraries.Language.Object")
+        classNames:Add("Libraries.Language.Types.Boolean")
+        classNames:Add("Libraries.Language.Types.Integer")
+        classNames:Add("Libraries.Language.Types.Number")
+        classNames:Add(TEXT_CLASS)
+        AddErrorClasses()
+        AddUnfinishedTextActions()
+        AddUnfinishedErrorActions()
+    end
+
+    /*
+        Lists the error classes. Any program can have an error, so every
+        program is built with them.
+    */
+    private action AddErrorClasses
+        classNames:Add(ERROR_CLASS)
+        classNames:Add(ERRORS_PACKAGE + "CastError")
+        classNames:Add(ERRORS_PACKAGE + "ConcurrencyError")
+        classNames:Add(ERRORS_PACKAGE + "DivideByZeroError")
+        classNames:Add(ERRORS_PACKAGE + "EndOfFileError")
+        classNames:Add(ERRORS_PACKAGE + "FileNotFoundError")
+        classNames:Add(ERRORS_PACKAGE + "InputOutputError")
+        classNames:Add(ERRORS_PACKAGE + "InvalidArgumentError")
+        classNames:Add(ERRORS_PACKAGE + "InvalidLocationError")
+        classNames:Add(ERRORS_PACKAGE + "InvalidPathError")
+        classNames:Add(ERRORS_PACKAGE + "MatrixError")
+        classNames:Add(ERRORS_PACKAGE + "OutOfBoundsError")
+        classNames:Add(ERRORS_PACKAGE + "ParseError")
+        classNames:Add(ERRORS_PACKAGE + "PhysicsError")
+        classNames:Add(ERRORS_PACKAGE + "UndefinedObjectError")
+    end
+
+    /*
+        Lists the classes of the errors that the target itself raises, such as
+        for dividing by zero.
+
+        Attribute: Returns Each class's static key. The first is for the kind
+        PLAIN_ERROR, and the rest follow in order.
+    */
+    action GetRaisedErrors returns Array<text>
+        Array<text> errors
+        errors:Add(ERROR_CLASS)
+        errors:Add(ERRORS_PACKAGE + "UndefinedObjectError")
+        errors:Add(ERRORS_PACKAGE + "DivideByZeroError")
+        errors:Add(ERRORS_PACKAGE + "CastError")
+        errors:Add(ERRORS_PACKAGE + "InvalidLocationError")
+        errors:Add(ERRORS_PACKAGE + "ParseError")
+        return errors
+    end
+
+    /*
+        Lists the actions in Error that can't be written yet. They use Array.
+        Until it can be written, the runtime keeps the list of calls.
+    */
+    private action AddUnfinishedErrorActions
+        unfinishedActions:Add(ERROR_CLASS + ":SetStackTrace:Libraries.Containers.Array")
+        unfinishedActions:Add(ERROR_CLASS + ":GetStackTrace")
+        unfinishedActions:Add(ERROR_CLASS + ":OutputStackTrace")
+        unfinishedActions:Add(ERROR_CLASS + ":GetStackTraceMessage")
+    end
+
+    /*
+        Finds whether a class is on the list.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns True if it is.
+    */
+    action HasClass(Class clazz) returns boolean
+        return classNames:Has(clazz:GetStaticKey())
+    end
+
+    /*
+        Finds whether an action is in a class on the list, but can't be written
+        as assembly language yet. A program that calls it gets a compiler error.
+
+        Attribute: Parameter method The action.
+        Attribute: Returns True if it can't be written yet.
+    */
+    action IsUnfinished(Action method) returns boolean
+        Class clazz = method:GetParentClass()
+        return unfinishedActions:Has(clazz:GetStaticKey() + ":" + method:GetStaticKey())
+    end
+
+    /*
+        Lists the actions in Text that can't be written yet.
+    */
+    private action AddUnfinishedTextActions
+        //these use Array
+        AddUnfinishedTextAction("Join:Libraries.Containers.Array")
+        AddUnfinishedTextAction("Split:text")
+        AddUnfinishedTextAction("Split:text:boolean")
+        AddUnfinishedTextAction("SplitIntoLines")
+        AddUnfinishedTextAction("SplitText:text:boolean")
+
+        //these need to know which letters are capitals, in every language
+        AddUnfinishedTextAction("CompareIgnoringCase:Libraries.Language.Object")
+        AddUnfinishedTextAction("EqualsIgnoringCase:Libraries.Language.Object")
+        AddUnfinishedTextAction("EqualsIgnoringCaseNative:text:text")
+        AddUnfinishedTextAction("ToLowerCase")
+        AddUnfinishedTextAction("ToUpperCase")
+    end
+
+    /*
+        Adds an action in Text to the list of those that can't be written yet.
+
+        Attribute: Parameter actionKey The action's static key.
+    */
+    private action AddUnfinishedTextAction(text actionKey)
+        unfinishedActions:Add(TEXT_CLASS + ":" + actionKey)
+    end
+
+    /*
+        Lists the static key of each class on the list. Every program is built
+        with all of them, since the library's own code uses them.
+
+        Attribute: Returns The static keys.
+    */
+    action GetClassNames returns Array<text>
+        return classNames
+    end
+
+    /*
+        Finds the classes on the list that a program may use.
+
+        Attribute: Parameter table The classes that the program can reach.
+        Attribute: Returns The classes that are both in the table and on the
+        list.
+    */
+    action GetClasses(SymbolTable table) returns Array<Class>
+        Array<Class> classes
+        integer i = 0
+        repeat while i < classNames:GetSize()
+            Class next = table:GetClass(classNames:Get(i))
+            if next not= undefined
+                classes:Add(next)
+            end
+            i = i + 1
+        end
+        return classes
+    end
+
+    /*
+        Lists the files that have to be built with a program.
+
+        Attribute: Parameter library The standard library.
+        Attribute: Parameter classes The library's classes that the program
+        uses, from GetClasses.
+        Attribute: Returns Each class's .ll file, and its C file if it has one.
+    */
+    action GetFiles(Library library, Array<Class> classes) returns Array<File>
+        Array<File> files
+        integer i = 0
+        repeat while i < classes:GetSize()
+            Class next = classes:Get(i)
+            files:Add(GetAssemblyFile(library, next))
+            File systemActions = FindClassFile(library:GetLocation(), SYSTEM_ACTIONS_FOLDER, next, SYSTEM_ACTIONS_EXTENSION)
+            if systemActions:Exists()
+                files:Add(systemActions)
+            end
+            i = i + 1
+        end
+        return files
+    end
+
+    /*
+        Finds where a class's assembly language goes.
+
+        Attribute: Parameter library The standard library.
+        Attribute: Parameter clazz The class.
+        Attribute: Returns Its .ll file, which may not exist yet.
+    */
+    action GetAssemblyFile(Library library, Class clazz) returns File
+        return FindClassFile(library:GetOutputFolder(), ASSEMBLY_FOLDER, clazz, ASSEMBLY_EXTENSION)
+    end
+
+    /*
+        Finds one of a class's files. Its package gives the folders, so
+        Libraries.Language.Object is Libraries/Language/Object.
+
+        Attribute: Parameter library The library's folder.
+        Attribute: Parameter folder The folder inside it, ending with a slash.
+        Attribute: Parameter clazz The class.
+        Attribute: Parameter extension The file's extension, with its period.
+        Attribute: Returns The file, which may not exist.
+    */
+    private action FindClassFile(File library, text folder, Class clazz, text extension) returns File
+        text name = clazz:GetStaticKey()
+        File file
+        file:SetWorkingDirectory(library:GetAbsolutePath())
+        file:SetPath(folder + name:Replace(".", "/") + extension)
+        return file
+    end
+end

@@ -1,5 +1,6 @@
 package Libraries.Language.Compile.Translate
 
+use Libraries.Language.Compile.Location
 use Libraries.Language.Compile.Symbol.Type
 
 class ExplicitCastOpcode is QuorumOpcode
@@ -27,6 +28,59 @@ class ExplicitCastOpcode is QuorumOpcode
         end
         Type type = GetType()
         methodWriter:VisitType(opcodes:GetCheckCast(), type:ConvertStaticKeyToBytecodeInterfacePath())
+    end
+
+    /*
+        Adds the instructions for a cast from one class to another, or between
+        a plain value and its object, such as an integer and an Integer. The
+        casts between two plain values have their own version of this action.
+        Those that don't yet are reported here.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The text that stands for the result, or an empty
+        text if the cast can't be written yet.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        Location location = GetCastLocation()
+        Type wanted = GetType()
+        if wanted = undefined or not writer:SupportsObjectsOf(wanted)
+            writer:ReportUnsupported(location)
+            return ""
+        end
+        Type given = opcodeToCast:GetType()
+        if not given:IsUndefined() and not writer:SupportsObjectsOf(given)
+            writer:ReportUnsupported(location)
+            return ""
+        end
+        if given:IsPrimitive() and wanted:IsPrimitive()
+            writer:ReportUnsupported(location)
+            return ""
+        end
+
+        text value = opcodeToCast:WriteAssembly(writer)
+        if given:IsPrimitive()
+            return writer:MakeValueObject(value, given, location:GetLineNumber())
+        elseif wanted:IsText() and not given:IsTextObject()
+            return writer:GetObjectValueOrUndefined(value, wanted, location:GetLineNumber())
+        elseif wanted:IsPrimitive()
+            return writer:GetObjectValue(value, wanted, location:GetLineNumber())
+        end
+        writer:CheckCast(value, wanted, location:GetLineNumber())
+        return value
+    end
+
+    /*
+        Finds where a cast is in the program. If the compiler added it, that's
+        where the value to cast is.
+
+        Attribute: Returns The location.
+    */
+    action GetCastLocation returns Location
+        Location location = GetLocation()
+        if location = undefined
+            return opcodeToCast:GetLocation()
+        end
+        return location
     end
 
     action GetOpcodeToCast returns QuorumOpcode

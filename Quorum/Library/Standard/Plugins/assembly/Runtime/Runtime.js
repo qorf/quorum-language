@@ -51,17 +51,6 @@
     // Thrown to end the program after its error has been output.
     const PROGRAM_STOPPED = new Error("The program stopped.");
 
-    // Outputs an error as Java does, and ends the program.
-    function stopWithError(message, line) {
-        outputLine("Error: " + message);
-        outputLine("   line: " + line);
-        throw PROGRAM_STOPPED;
-    }
-
-    function stopDividingByZero(line) {
-        stopWithError("Divide By Zero Error: An error occurred while attempting to divide by zero.", line);
-    }
-
     // The program, once it has loaded.
     let instance;
 
@@ -117,25 +106,22 @@
             return written.length;
         },
 
-        // Divides integers and drops any fraction. "| 0" keeps 32 bits.
-        Quorum_Divide_Integers(left, right, line) {
-            if (right === 0) {
-                stopDividingByZero(line);
-            }
+        // Reads a number such as -2.5E10 from the program's memory. Text.c has
+        // already checked that it is one.
+        Quorum_Read_Number(address, size) {
+            const memory = new Uint8Array(instance.exports.memory.buffer, address, size);
+            return Number(new TextDecoder().decode(memory));
+        },
+
+        // Divides integers and drops any fraction. "| 0" keeps 32 bits. The
+        // program checks for dividing by zero first.
+        Quorum_Divide_Integers(left, right) {
             return Math.trunc(left / right) | 0;
         },
 
         // Finds what is left after dividing integers.
-        Quorum_Modulus_Integers(left, right, line) {
-            if (right === 0) {
-                stopDividingByZero(line);
-            }
+        Quorum_Modulus_Integers(left, right) {
             return (left % right) | 0;
-        },
-
-        // Text.c calls this when a program uses something undefined.
-        Quorum_Stop_For_Undefined(line) {
-            stopWithError("The object being referenced is undefined.", line);
         },
 
         // Outputs an error from the garbage collector, and ends the program.

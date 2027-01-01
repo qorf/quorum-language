@@ -1,5 +1,6 @@
 package Libraries.Language.Compile.Translate
 
+use Libraries.Language.Compile.Location
 use Libraries.Language.Compile.Symbol.Type
 use Libraries.Containers.List
 use Libraries.Containers.Iterator
@@ -53,6 +54,27 @@ class AlertOpcode is QuorumOpcode
             methodWriter:VisitMethodInvoke(opcodes:GetInvokeVirtual(), error, "SetErrorMessage", "(Ljava/lang/String;)V", false)
         end
         methodWriter:VisitInstruction(opcodes:GetObjectThrow())
+    end
+
+    /*
+        Adds the instructions that raise an error. Text becomes the message of
+        a new error.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns An empty text, since an alert has no value.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        Location location = GetLocation()
+        integer line = location:GetLineNumber()
+        Type type = opcode:GetType()
+        text value = opcode:WriteAssembly(writer)
+        if type:IsText()
+            writer:RaiseErrorWithMessage(value, line)
+            return ""
+        end
+        writer:RaiseIfUndefined(value, line)
+        writer:RaiseError(value, line)
+        return ""
     end
 
     action WritePython returns text

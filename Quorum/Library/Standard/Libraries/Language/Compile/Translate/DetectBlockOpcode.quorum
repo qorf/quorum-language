@@ -93,6 +93,55 @@ class DetectBlockOpcode is QuorumOpcode
         methodWriter:VisitInstruction(opcodes:GetObjectThrow())
     end
 
+    /*
+        Adds the instructions that run this block if an error is one of the
+        kinds that it detects. Otherwise, the program continues with whatever
+        is written next.
+
+        Attribute: Parameter checkStatement The check statement, from the writer.
+        Attribute: Parameter error The error's name.
+        Attribute: Parameter writer Where the assembly language goes.
+    */
+    action WriteAssemblyIfDetected(AssemblyCheck checkStatement, text error, AssemblyWriter writer)
+        text detectedLabel = writer:CreateLabel(writer:DETECTED_LABEL)
+        Iterator<Class> kinds = GetDetectIterator()
+        repeat while kinds:HasNext()
+            Class kind = kinds:Next()
+            text differentLabel = writer:CreateLabel(writer:NOT_DETECTED_LABEL)
+            text isKind = writer:CheckType(error, kind:GetStaticKey())
+            writer:JumpToEither(isKind, detectedLabel, differentLabel)
+            if not kinds:HasNext()
+                writer:AddLabel(detectedLabel)
+                WriteAssemblyDetect(checkStatement, writer)
+            end
+            writer:AddLabel(differentLabel)
+        end
+    end
+
+    /*
+        Adds the instructions for a detect block, with its variable set to the
+        error.
+
+        Attribute: Parameter checkStatement The check statement, from the writer.
+        Attribute: Parameter writer Where the assembly language goes.
+    */
+    action WriteAssemblyDetect(AssemblyCheck checkStatement, AssemblyWriter writer)
+        writer:StartDetect(checkStatement, exceptionVariable)
+        block:WriteAssembly(writer)
+        writer:FinishDetect(checkStatement)
+    end
+
+    /*
+        Adds the instructions in the block. This is all that an always block
+        needs.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns An empty text, since a block has no value.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        return block:WriteAssembly(writer)
+    end
+
     action WritePython returns text
         text result = ""
         if block not= undefined

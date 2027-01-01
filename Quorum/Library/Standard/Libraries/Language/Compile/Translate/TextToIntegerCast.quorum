@@ -1,5 +1,6 @@
 package Libraries.Language.Compile.Translate
 
+use Libraries.Language.Compile.Location
 use Libraries.Language.Compile.Symbol.Type
 
 class TextToIntegerCast is ExplicitCastOpcode
@@ -14,6 +15,19 @@ class TextToIntegerCast is ExplicitCastOpcode
         end
         methodWriter:VisitMethodInvoke(opcodes:GetInvokeStatic(), "plugins/quorum/Libraries/Language/Types/Integer", "ParseInteger",
                 "(Ljava/lang/String;)I", false)
+    end
+
+    /*
+        Adds the instructions that turn a text into an integer. If it can't be one,
+        that raises a CastError.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The result's name, such as %value1.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        QuorumOpcode value = GetOpcodeToCast()
+        Location location = GetCastLocation()
+        return writer:ConvertTextToInteger(value:WriteAssembly(writer), location:GetLineNumber())
     end
 
     action WritePython returns text

@@ -1,0 +1,112 @@
+package Libraries.Language.Compile.Symbol
+
+use Libraries.Containers.Iterator
+use Libraries.Language.Compile.Symbol.Class
+use Libraries.Language.Compile.Symbol.Type
+
+/*
+    GenericTypeFinder works out what a type in a generic class means to the code
+    that uses it. Array's Get returns a Type. For an Array<integer>, that's an
+    integer. Inside a class with an Array<Value>, it's that class's Value.
+
+    Attribute: Example
+    use Libraries.Language.Compile.Symbol.Class
+    use Libraries.Language.Compile.Symbol.GenericTypeFinder
+    use Libraries.Language.Compile.Symbol.Type
+    Class bag
+    bag:SetName("Bag")
+    bag:AddGeneric("Value")
+    GenericTypeFinder finder
+    Type own = finder:MakeOwnType(bag)
+    output own:GetStaticKeyWithMappedGenerics()
+*/
+class GenericTypeFinder
+
+    /*
+        Finds what a type means for one object.
+
+        Attribute: Parameter written The type, as its class has it.
+        Attribute: Parameter writtenIn The class it's written in. It's the
+            object's class or one of its parents.
+        Attribute: Parameter object The type of the object that's used.
+        Attribute: Parameter objectClass The class of that object.
+        Attribute: Returns The type, or undefined if it can't be worked out.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Symbol.Class
+        use Libraries.Language.Compile.Symbol.GenericTypeFinder
+        use Libraries.Language.Compile.Symbol.Type
+        Class box
+        box:SetName("Box")
+        box:AddGeneric("Value")
+        Type written
+        written:SetToObject(written:OBJECT_KEY)
+        written:MapToGeneric("Value")
+        Type inside
+        inside:SetToInteger()
+        Type object
+        object:SetToObject(box:GetStaticKey())
+        object:AddGeneric(inside)
+        GenericTypeFinder finder
+        Type found = finder:FindType(written, box, object, box)
+        output found:GetStaticKey()
+    */
+    action FindType(Type written, Class writtenIn, Type object, Class objectClass) returns Type
+        if written:IsMappedToGeneric()
+            integer place = writtenIn:GetIndexOfGeneric(written:GetMappedGeneric())
+            if writtenIn:GetStaticKey() not= objectClass:GetStaticKey()
+                place = objectClass:MapParentGenericToMe(writtenIn:GetStaticKey(), place)
+            end
+            if place < 0 or place >= object:GetNumberGenerics()
+                return undefined
+            end
+            return object:GetGeneric(place)
+        end
+        if not written:HasGenerics()
+            return written
+        end
+
+        Type replaced
+        replaced:SetToObject(written:GetStaticKey())
+        Iterator<Type> inside = written:GetGenerics()
+        repeat while inside:HasNext()
+            Type found = FindType(inside:Next(), writtenIn, object, objectClass)
+            if found = undefined
+                return undefined
+            end
+            replaced:AddGeneric(found)
+        end
+        return replaced
+    end
+
+    /*
+        Makes the type that me has inside a class, such as Bag<Value>.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns Its type, with its own names.
+
+        Attribute: Example
+        use Libraries.Language.Compile.Symbol.Class
+        use Libraries.Language.Compile.Symbol.GenericTypeFinder
+        use Libraries.Language.Compile.Symbol.Type
+        Class bag
+        bag:SetName("Bag")
+        bag:AddGeneric("Value")
+        GenericTypeFinder finder
+        Type own = finder:MakeOwnType(bag)
+        output own:GetStaticKeyWithMappedGenerics()
+    */
+    action MakeOwnType(Class clazz) returns Type
+        Type own
+        own:SetToObject(clazz:GetStaticKey())
+        integer i = 0
+        repeat while i < clazz:GetNumberGenerics()
+            Type name
+            name:SetToObject(name:OBJECT_KEY)
+            name:MapToGeneric(clazz:GetGeneric(i))
+            own:AddGeneric(name)
+            i = i + 1
+        end
+        return own
+    end
+end

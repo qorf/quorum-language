@@ -67,6 +67,7 @@ class QuorumBytecodeListener is QuorumSourceListener
     boolean recentStatementWasReturn = false
     boolean hasSayStatement = false
     CompilerErrorCodes codes
+    GenericTypeFinder genericTypes
 
     private action HasErrors returns boolean
         CompilerErrorManager manager = GetCompilerErrorManager()
@@ -2648,7 +2649,72 @@ because Quorum Studio reads those for "go to declaration".
         end
 
         Array<ActionCallOpcode> stack = actionCallStacks:GetValue(currentActionStack - 1)
+        RecordExactType(actionCall, stack)
         stack:Add(actionCall)
+    end
+
+    /*
+        Records the type of a call or a field, with any generic types worked
+        out. If they can't be, nothing is recorded. This adds to what the
+        compiler already knows, and doesn't change the type it uses.
+
+        Attribute: Parameter used The call or field.
+        Attribute: Parameter chain What comes before it, such as node in
+            node:value. It's empty if nothing does.
+    */
+    private action RecordExactType(ActionCallOpcode used, Array<ActionCallOpcode> chain)
+        Type written = undefined
+        Class writtenIn = undefined
+        if used:IsActionCall()
+            ActionCallResolution resolved = used:GetActionCallResolution()
+            if resolved = undefined
+                return now
+            end
+            Action called = resolved:resolvedAction
+            written = called:GetReturnType()
+            writtenIn = called:GetParentClass()
+        else
+            Variable variable = used:GetField()
+            if variable = undefined
+                return now
+            end
+            written = variable:GetType()
+            if not variable:IsField()
+                used:SetExactType(written)
+                return now
+            end
+            writtenIn = variable:GetParentClass()
+        end
+
+        if written = undefined
+            return now
+        end
+        if not written:IsMappedToGeneric() and not written:HasGenerics()
+            used:SetExactType(written)
+            return now
+        end
+
+        //find the type of the object that the call or field is on
+        Type object = undefined
+        Variable parentCallVariable = used:GetVariableToMakeParentCallOn()
+        if not chain:IsEmpty()
+            ActionCallOpcode previous = chain:GetFromEnd()
+            object = previous:GetExactType()
+        elseif parentCallVariable not= undefined     //box:parent:Base:Take()
+            object = parentCallVariable:GetType()
+        else
+            object = genericTypes:MakeOwnType(currentClass)
+        end
+        if object = undefined
+            return now
+        end
+
+        SymbolTable table = GetSymbolTable()
+        Class objectClass = table:GetClass(object:ConvertToNonPrimitiveStaticKey())
+        if objectClass = undefined
+            return now
+        end
+        used:SetExactType(genericTypes:FindType(written, writtenIn, object, objectClass))
     end
 
     action ExitReturnStatement(ReturnContext context) 

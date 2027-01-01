@@ -10,6 +10,7 @@ use Libraries.Language.Compile.Translate.JarGenerator
 use Libraries.Containers.List
 use Libraries.Language.Compile.Translate.ClassOpcode
 use Libraries.Language.Compile.Translate.WaitAnalysis
+use Libraries.Language.Compile.Translate.AssemblyLibrary
 use Libraries.Language.Compile.Translate.AssemblyWriter
 use Libraries.System.DateTime
 use Libraries.Language.Compile.Documentation.DocumentationGenerator
@@ -382,14 +383,22 @@ class Compiler
 
         SymbolTable originalTable = table:Copy()
 
+        //the library classes to add even if the program doesn't mention them
+        Array<text> alwaysNeeded
+        if request:GetOutputType() = request:ASSEMBLY
+            AssemblyLibrary assemblyLibrary
+            alwaysNeeded = assemblyLibrary:GetClassNames()
+        end
+
         //if the standard library has already been scanned, just link stuff in
         //if not, then we need to crawl the transitive dependencies
         if library:IsScanned()
+            AddFromLibrary(alwaysNeeded, table, library)
             LinkToStandardLibrary(table, checker, errors, library)
         else 
             //If we haven't scanned the standard library, we need to separately compile
             //all of those files
-            HashTable<text, File> allFiles = GetAllRequiredFiles(table, checker, errors, library)
+            HashTable<text, File> allFiles = GetAllRequiredFiles(table, checker, errors, library, alwaysNeeded)
             Array<File> f = allFiles:CopyToValueArray()
             //because of the standard library, do a separate mini-pass of the files
             //to compile the standard library ones and to separate the tables.
@@ -703,15 +712,20 @@ class Compiler
             elseif request:GetOutputType() = request:DOCUMENT
                 CreateDocumentation(library, theOpcodes)
             elseif request:GetOutputType() = request:ASSEMBLY
+                AssemblyLibrary assemblyLibrary
+                Array<Class> libraryClasses = assemblyLibrary:GetClasses(table)
                 AssemblyWriter writer
                 writer:SetCompilerErrorManager(errors)
+                writer:AddLibraryClasses(libraryClasses)
                 writer:SetClasses(theOpcodes:GetValueIterator())
                 Iterator<ClassOpcode> codes = theOpcodes:GetValueIterator()
                 repeat while codes:HasNext()
                     ClassOpcode code = codes:Next()
                     code:WriteAssembly(writer)
                 end
+                writer:WriteLibraryClasses(libraryClasses)
                 result:convertedAssembly = writer:ToText()
+                result:assemblyLibraryFiles = assemblyLibrary:GetFiles(library, libraryClasses)
             end
         end
         
@@ -1420,6 +1434,24 @@ There are many ways to load canvases and this is provided only as an exemplar.
         end
     end
 
+    /*
+        Adds classes from a library that has been scanned to a program.
+
+        Attribute: Parameter names The static key of each class.
+        Attribute: Parameter table The classes in the program.
+        Attribute: Parameter library The standard library.
+    */
+    private action AddFromLibrary(Array<text> names, SymbolTable table, Library library)
+        SymbolTable scanned = library:GetSymbolTable()
+        integer i = 0
+        repeat while i < names:GetSize()
+            if not table:HasClass(names:Get(i))
+                table:Add(scanned:GetClass(names:Get(i)))
+            end
+            i = i + 1
+        end
+    end
+
     private action LinkToStandardLibrary(SymbolTable table, TypeChecker types, CompilerErrorManager errors, Library library)
         Iterator<Class> classes = table:GetClasses()
         Array<Class> copy
@@ -1640,13 +1672,29 @@ There are many ways to load canvases and this is provided only as an exemplar.
     /*
         This action is called after the parsing phase, returning an array
         of all files were required for building the project.
+
+        Attribute: Parameter table The classes in the program.
+        Attribute: Parameter types The type checker.
+        Attribute: Parameter errors Where any errors go.
+        Attribute: Parameter library The standard library.
+        Attribute: Parameter alwaysNeeded The static keys of library classes to
+        include even if the program doesn't mention them.
+        Attribute: Returns The files, by their absolute paths.
     */
     action GetAllRequiredFiles(SymbolTable table, TypeChecker types, 
-        CompilerErrorManager errors, Library library) returns HashTable<text, File>
+        CompilerErrorManager errors, Library library, Array<text> alwaysNeeded) returns HashTable<text, File>
         Array<File> files
 
         HashTable<text, File> parsed
         HashTable<text, File> unparsed
+        integer i = 0
+        repeat while i < alwaysNeeded:GetSize()
+            File needed = GetStandardLibraryFile(alwaysNeeded:Get(i), "")
+            if needed not= undefined
+                unparsed:Add(needed:GetAbsolutePath(), needed)
+            end
+            i = i + 1
+        end
 
         Iterator<Class> classes = table:GetClasses()
         repeat while classes:HasNext()

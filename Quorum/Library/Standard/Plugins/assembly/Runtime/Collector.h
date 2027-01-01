@@ -15,9 +15,18 @@
 
 typedef __SIZE_TYPE__ MemorySize;
 
+/* Lists what an object of a class is: the class itself and all of its parents.
+   Each class has one list, so the list's address stands for the class. */
+typedef struct ClassTypes {
+    int count;
+    const struct ClassTypes *types[];
+} ClassTypes;
+
 /* Describes a class. Every object starts with the address of its class's
    description. */
 typedef struct {
+    /* What an object of this class is. The collector doesn't use it. */
+    const ClassTypes *types;
     /* How many bytes an object needs, including that address. */
     unsigned int size;
     unsigned int referenceCount;
@@ -67,6 +76,21 @@ void *Quorum_Make_Searched(MemorySize size);
 
 /* Stores a reference in a field of an object. */
 void Quorum_Store_Reference(void *object, void **field, void *value);
+
+/* A reference that a C file keeps for the whole program, instead of in an
+   object. Declare it as a static variable, which starts as zeros. Read its
+   reference directly, but only store one with Quorum_Store_Shared_Reference. */
+typedef struct SharedReference {
+    void *reference;
+    /* The collector uses these two. */
+    struct SharedReference *next;
+    _Bool isDeclared;
+} SharedReference;
+
+/* Stores a reference in a shared one. The first time, this also declares it to
+   the collector, which keeps what it refers to until another is stored. Store
+   0 to let go of it. */
+void Quorum_Store_Shared_Reference(SharedReference *shared, void *value);
 
 /* Says that nothing will use an object or text again. A collector may ignore
    this. */

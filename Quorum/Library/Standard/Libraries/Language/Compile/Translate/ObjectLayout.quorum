@@ -67,6 +67,8 @@ class ObjectLayout
     HashTable<text, Class> classes
     /* Where each field is, in bytes from the start of the object. */
     HashTable<text, integer> fieldPlaces
+    /* Where each class's part of an object starts. */
+    HashTable<text, integer> partPlaces
     /* Where each class's fields end. A class without fields isn't here. */
     HashTable<text, integer> fieldEnds
     /* Where the data for each class's system actions is, if it has any. */
@@ -77,7 +79,8 @@ class ObjectLayout
     HashTable<text, integer> actionEnds
 
     /*
-        Adds one of the program's classes. Add them all before ChoosePlaces.
+        Adds one of the program's classes, or a library class that it uses. Add
+        them all before ChoosePlaces.
 
         Attribute: Parameter clazz The class.
     */
@@ -86,8 +89,7 @@ class ObjectLayout
     end
 
     /*
-        Finds whether a class is one of the program's own, rather than the
-        library's.
+        Finds whether a class was added.
 
         Attribute: Parameter clazz The class.
         Attribute: Returns True if it was added.
@@ -97,14 +99,47 @@ class ObjectLayout
     end
 
     /*
-        Finds whether a type of variable holds an object of one of the
-        program's own classes.
+        Finds whether a type of variable holds an object of a class that was
+        added.
 
         Attribute: Parameter type The type.
         Attribute: Returns True if it does.
     */
     action HasClass(Type type) returns boolean
         return classes:HasKey(type:GetStaticKey())
+    end
+
+    /*
+        Finds the class of a type. For a plain value, it's the class of its
+        object, such as Integer for an integer.
+
+        Attribute: Parameter type The type.
+        Attribute: Returns The class, or undefined if it wasn't added.
+    */
+    action GetClass(Type type) returns Class
+        return classes:GetValue(type:ConvertToNonPrimitiveStaticKey())
+    end
+
+    /*
+        Finds a class by its static key.
+
+        Attribute: Parameter classKey The static key.
+        Attribute: Returns The class, or undefined if it wasn't added.
+    */
+    action GetClass(text classKey) returns Class
+        return classes:GetValue(classKey)
+    end
+
+    /*
+        Gives the place where a class's part of an object starts. It's always a
+        multiple of 8 bytes, so the distance from there to each field is the
+        same in every program.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns How many bytes it is from the start of the object.
+    */
+    action GetPartPlace(Class clazz) returns integer
+        return partPlaces:GetValue(clazz:GetStaticKey())
     end
 
     /*
@@ -271,8 +306,7 @@ class ObjectLayout
 
     /*
         Lists the classes whose fields are in an object: its class's parents,
-        in the order they're made, and then the class itself. Object isn't
-        listed, since it has no fields.
+        in the order they're made, and then the class itself.
 
         Attribute: Parameter clazz The object's class.
         Attribute: Returns The classes.
@@ -309,6 +343,8 @@ class ObjectLayout
                 firstAction = FindEnd(actionEnds, parts, firstAction)
             end
         end
+        firstField = RoundUp(firstField, LARGEST_SIZE)
+        partPlaces:Add(key, firstField)
         PlaceFields(clazz, firstField)
         PlaceActions(clazz, firstAction)
     end
@@ -331,7 +367,7 @@ class ObjectLayout
             fieldPlaces:Add(MakeKey(clazz, field:GetName()), place)
             place = place + size
         end
-        if HasSystemActions(clazz)
+        if KeepsSystemData(clazz)
             place = RoundUp(place, LARGEST_SIZE)
             dataPlaces:Add(clazz:GetStaticKey(), place)
             place = place + LARGEST_SIZE
@@ -392,7 +428,8 @@ class ObjectLayout
 
     /*
         Finds whether one of a class's parents already has an action, so the
-        class only replaces it. Only the program's own classes count.
+        class only replaces it. Only classes that were added
+        count.
 
         Attribute: Parameter clazz The class.
         Attribute: Parameter method One of its actions.
@@ -436,12 +473,21 @@ class ObjectLayout
     end
 
     /*
-        Finds whether a class has any system actions of its own.
+        Finds whether a class's system actions keep data in each object.
+        Object's don't, since that would make every object larger.
 
         Attribute: Parameter clazz The class.
-        Attribute: Returns True if it does.
+        Attribute: Returns True if they do.
     */
-    private action HasSystemActions(Class clazz) returns boolean
+    action KeepsSystemData(Class clazz) returns boolean
+        if clazz:IsObject()
+            return false
+        end
+        //the runtime keeps an error's list of calls here
+        Type type
+        if clazz:GetStaticKey() = type:ERROR_KEY
+            return true
+        end
         Iterator<Action> methods = clazz:GetActions()
         repeat while methods:HasNext()
             Action method = methods:Next()

@@ -61,6 +61,22 @@ class IsOpcode is QuorumOpcode
         methodWriter:VisitType(opcodes:GetInstanceOf(), theType)
     end
 
+    /*
+        Adds the instruction that finds whether an object is of a class.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns The name of the boolean, such as %value1, or an
+        empty text if it can't be written yet.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        if not writer:SupportsObjectsOf(opcode:GetType()) or not writer:SupportsObjectsOf(castTo)
+            //the compiler doesn't give this opcode a location of its own
+            writer:ReportUnsupported(opcode:GetLocation())
+            return ""
+        end
+        return writer:CheckType(opcode:WriteAssembly(writer), castTo)
+    end
+
     action WritePython returns text
         text result = "("
         if opcode not= undefined

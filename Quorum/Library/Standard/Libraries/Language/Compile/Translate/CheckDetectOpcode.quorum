@@ -428,6 +428,45 @@ class CheckDetectOpcode is QuorumOpcode
         methodWriter:VisitTryCatchBlock(labels:left, labels:middle, labels:right, labels:type)
     end
 
+    /*
+        Adds the instructions for the check block, then for each detect block,
+        and then for the always block, which is only written once. A detect
+        block that takes every error is tried last, wherever the program has it.
+
+        Attribute: Parameter writer Where the assembly language goes.
+        Attribute: Returns An empty text, since a check statement has no value.
+    */
+    action WriteAssembly(AssemblyWriter writer) returns text
+        boolean hasDetects = not detectBlocks:IsEmpty()
+        AssemblyCheck checkStatement = writer:StartCheck(hasDetects, alwaysBlock not= undefined)
+        block:WriteAssembly(writer)
+        writer:FinishBlock(checkStatement)
+
+        if hasDetects
+            text error = writer:StartDetects(checkStatement)
+            Iterator<DetectBlockOpcode> detects = detectBlocks:GetIterator()
+            repeat while detects:HasNext()
+                DetectBlockOpcode next = detects:Next()
+                if next not= errorBlock
+                    next:WriteAssemblyIfDetected(checkStatement, error, writer)
+                end
+            end
+            if errorBlock = undefined
+                writer:PassOnError(error)
+            else
+                errorBlock:WriteAssemblyDetect(checkStatement, writer)
+            end
+        end
+
+        if alwaysBlock not= undefined
+            writer:StartAlways(checkStatement)
+            alwaysBlock:WriteAssembly(writer)
+            writer:FinishAlways(checkStatement)
+        end
+        writer:FinishCheck(checkStatement)
+        return ""
+    end
+
     action WritePython returns text
         TranslateConstants constants
         text tabs = constants:GetTabText()

@@ -1,0 +1,42 @@
+package Libraries.Language.Compile.Translate
+
+/*
+    AssemblyCheck holds where a program goes for each part of one check
+    statement, while AssemblyWriter writes it. StartCheck in AssemblyWriter
+    makes one, and an opcode passes it back for each part that follows.
+
+    Attribute: Example
+    use Libraries.Language.Compile.Translate.AssemblyCheck
+    use Libraries.Language.Compile.Translate.AssemblyWriter
+    AssemblyWriter writer
+    AssemblyCheck checkStatement = writer:StartCheck(false, true)
+    writer:FinishBlock(checkStatement)
+    writer:StartAlways(checkStatement)
+    writer:FinishAlways(checkStatement)
+    writer:FinishCheck(checkStatement)
+*/
+class AssemblyCheck
+    /* The check or detect block that this statement is in, if any. */
+    public AssemblyCheck outer = undefined
+    /* The label where the statement ends. */
+    public text doneLabel = ""
+    /* The label where an error goes first. It's empty when no detect block can
+       take one, such as while the detect blocks themselves are written. */
+    public text detectLabel = ""
+    /* The label of the always block, or empty if there isn't one. */
+    public text alwaysLabel = ""
+
+    /* The name of the place that holds the error. */
+    public text errorPlace = ""
+    /* The name of the place that says what to do after the always block. */
+    public text nextStepPlace = ""
+    /* The name of the place that holds a value to return after it. */
+    public text returnedPlace = ""
+    /* Whether anything in the check or detect blocks returns. */
+    public boolean hasReturn = false
+
+    /* The variable of the detect block that's being written. */
+    public text detectedName = ""
+    /* The check whose detect block that one is inside, if any. */
+    public AssemblyCheck outerDetect = undefined
+end
