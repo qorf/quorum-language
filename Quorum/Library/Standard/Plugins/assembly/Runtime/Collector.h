@@ -8,7 +8,8 @@
     "store volatile" in assembly language, or KEEP_REFERENCE in C. An address
     anywhere inside an object keeps the whole object.
 
-    None of this can be used from more than one thread yet.
+    Only the thread that has its turn can use this. Threads.h says how threads
+    take turns.
 */
 #ifndef QUORUM_COLLECTOR
 #define QUORUM_COLLECTOR
@@ -61,6 +62,21 @@ typedef struct {
    program has to run in a function that the caller calls afterward. Pass
    __builtin_frame_address(0). */
 void Quorum_Start_Collector(void *stackEnd);
+
+/* The stack of a thread that is waiting for its turn. */
+typedef struct PausedStack {
+    char *start;
+    char *end;
+    struct PausedStack *next;
+} PausedStack;
+
+/* Remembers the running thread's stack, before another thread takes a turn.
+   Everything that it refers to is kept. */
+void Quorum_Pause_Stack(PausedStack *stack);
+
+/* Goes back to a thread's stack when it gets its turn. For a new thread, set
+   the stack's end first, as for Quorum_Start_Collector. */
+void Quorum_Continue_Stack(PausedStack *stack);
 
 /* Makes an object with every field zero, apart from its class. */
 void *Quorum_Make_Object(const ClassDescription *description);

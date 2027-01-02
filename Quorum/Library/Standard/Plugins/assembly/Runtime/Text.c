@@ -82,9 +82,11 @@ int Quorum_Compare_Text(const Text *left, const Text *right) {
     return left->size - right->size;
 }
 
-/* Makes a new text from two others, which can't be undefined. The program has already stored both where
-   the garbage collector can find them, so making the new one can't free them. */
+/* Makes a new text from two others, which can't be undefined. It keeps both while it makes the new one,
+   so a C file can pass a text that it only just made. */
 Text *Quorum_Join_Text(const Text *left, const Text *right) {
+    KEEP_REFERENCE(keptLeft, left);
+    KEEP_REFERENCE(keptRight, right);
     Text *joined = Quorum_Make_Text_Of_Size((long long) left->size + right->size);
     __builtin_memcpy(joined->pieces, left->pieces, left->size * sizeof(left->pieces[0]));
     __builtin_memcpy(joined->pieces + left->size, right->pieces, right->size * sizeof(right->pieces[0]));

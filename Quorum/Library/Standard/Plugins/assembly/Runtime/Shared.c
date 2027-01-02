@@ -7,3 +7,7 @@
 #include "Types.c"
 #include "GenericValues.c"
 #include "Errors.c"
+#ifdef __wasm__
+#include "Threads.c"
+#include "TaskLines.c"
+#endif

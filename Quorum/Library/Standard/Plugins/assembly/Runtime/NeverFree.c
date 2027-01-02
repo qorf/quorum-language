@@ -10,10 +10,6 @@
 static char *nextFree;
 static char *regionEnd;
 
-static void StartCollector(void *end) {
-    (void) end;
-}
-
 static char *GetMemory(MemorySize size) {
     char *memory = calloc(1, size);
     if (memory == 0) {

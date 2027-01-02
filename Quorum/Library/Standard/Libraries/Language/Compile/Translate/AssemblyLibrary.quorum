@@ -57,6 +57,8 @@ class AssemblyLibrary
     Array<text> classNames
     constant text CONTAINERS_PACKAGE = "Libraries.Containers."
     constant text SYSTEM_PACKAGE = "Libraries.System."
+    constant text LOGGING_PACKAGE = "Libraries.System.Logging."
+    constant text MULTITASKING_PACKAGE = "Libraries.Multitasking."
     constant text COMPUTE_PACKAGE = "Libraries.Compute."
     constant text TRANSFORM_PACKAGE = "Libraries.Compute.MatrixTransform."
     constant text STATISTICS_PACKAGE = "Libraries.Compute.Statistics."
@@ -75,6 +77,7 @@ class AssemblyLibrary
     constant text EXCHANGE_CLASS = "Libraries.Network.NetworkExchange"
     constant text MULTIPLY_CLASS = "Libraries.Compute.MatrixTransform.Multiply"
     constant text TEXT_CLASS = "Libraries.Language.Types.Text"
+    constant text FIND_REPLACE_CLASS = "Libraries.Language.Support.FindReplace"
     constant text ARRAY_CLASS = "Libraries.Containers.Array"
     public constant text ERROR_CLASS = "Libraries.Language.Errors.Error"
     public constant text FILE_NOT_FOUND_CLASS = "Libraries.Language.Errors.FileNotFoundError"
@@ -95,6 +98,7 @@ class AssemblyLibrary
         classNames:Add(TEXT_CLASS)
         classNames:Add("Libraries.Language.Support.CompareResult")
         classNames:Add("Libraries.Language.Support.TextBuilder")
+        classNames:Add(FIND_REPLACE_CLASS)
         classNames:Add("Libraries.Compute.BitwiseOperations")
         classNames:Add("Libraries.Compute.Math")
         classNames:Add("Libraries.Compute.BigInteger")
@@ -123,10 +127,14 @@ class AssemblyLibrary
         AddDocumentLayoutClasses()
         classNames:Add("Libraries.Security.CryptographicHash")
         classNames:Add("Libraries.Security.WordArithmetic")
+        classNames:Add("Libraries.Security.Passkey")
         AddUnfinishedErrorActions()
+        //it outputs an error's stack trace
+        unfinishedActions:Add(FIND_REPLACE_CLASS + ":Main")
         AddUnfinishedMatrixActions()
         unfinishedActions:Add(CONTAINERS_PACKAGE + "ByteArray:Decompress")
         AddSmallSystemClasses()
+        AddMultitaskingClasses()
         AddUnfinishedExchangeActions()
         unfinishedActions:Add(SYSTEM_PACKAGE + "SystemHelper:OpenInDefaultTextEditor:" + SYSTEM_PACKAGE + "File")
     end
@@ -151,6 +159,7 @@ class AssemblyLibrary
         classNames:Add(CONTAINERS_PACKAGE + "Support.HashTableKeyIterator")
         classNames:Add(CONTAINERS_PACKAGE + "Support.HashTableValueIterator")
         classNames:Add(CONTAINERS_PACKAGE + "Support.KeyedNode")
+        classNames:Add(CONTAINERS_PACKAGE + "Support.Pair")
         classNames:Add(CONTAINERS_PACKAGE + "Integer32BitArray")
         classNames:Add(CONTAINERS_PACKAGE + "Number32BitArray")
         classNames:Add(CONTAINERS_PACKAGE + "Number64BitArray")
@@ -673,11 +682,31 @@ class AssemblyLibrary
         classNames:Add(EXCHANGE_CLASS)
         classNames:Add(FORMATS_PACKAGE + "DataEncoder")
         classNames:Add(SYSTEM_PACKAGE + "SystemHelper")
+        classNames:Add(SYSTEM_PACKAGE + "Properties")
+        classNames:Add(SYSTEM_PACKAGE + "StackTraceItem")
+        classNames:Add(LOGGING_PACKAGE + "Logger")
+        classNames:Add(LOGGING_PACKAGE + "SharedLogger")
+        classNames:Add(LOGGING_PACKAGE + "ConsoleLogger")
+        classNames:Add(LOGGING_PACKAGE + "FileLogger")
         classNames:Add(CULTURE_PACKAGE + "CultureManager")
         classNames:Add(CULTURE_PACKAGE + "Support.CultureSettings")
         classNames:Add(COMPRESSION_PACKAGE + "Decompresser")
         classNames:Add(COMPRESSION_PACKAGE + "ZipWriter")
         classNames:Add(FABRICATION_PACKAGE + "Profiles.ProfileManager")
+    end
+
+    /*
+        Lists the classes for running tasks.
+    */
+    private action AddMultitaskingClasses
+        classNames:Add(MULTITASKING_PACKAGE + "Task")
+        classNames:Add(MULTITASKING_PACKAGE + "Lines")
+        classNames:Add(MULTITASKING_PACKAGE + "Line")
+        classNames:Add(MULTITASKING_PACKAGE + "Key")
+        classNames:Add(MULTITASKING_PACKAGE + "Types.IntegerInSync")
+        classNames:Add(MULTITASKING_PACKAGE + "Types.NumberInSync")
+        classNames:Add(MULTITASKING_PACKAGE + "Types.BooleanInSync")
+        classNames:Add(MULTITASKING_PACKAGE + "Types.TextInSync")
     end
 
     /*
@@ -707,8 +736,8 @@ class AssemblyLibrary
     end
 
     /*
-        Lists the actions in Error that can't be written yet. They use
-        StackTraceItem and SharedLogger. The runtime keeps the list of calls.
+        Lists the actions in Error that can't be written yet. The runtime keeps
+        the list of calls, and doesn't give it to an Error as StackTraceItems.
     */
     private action AddUnfinishedErrorActions
         unfinishedActions:Add(ERROR_CLASS + ":SetStackTrace:Libraries.Containers.Array")

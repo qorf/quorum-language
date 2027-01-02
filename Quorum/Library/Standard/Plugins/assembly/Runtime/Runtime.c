@@ -262,6 +262,17 @@ void GetSystemTimeAsFileTime(unsigned long long *time);
 int FileTimeToSystemTime(const unsigned long long *time, WindowsDate *date);
 int SystemTimeToFileTime(const WindowsDate *date, unsigned long long *time);
 int SystemTimeToTzSpecificLocalTimeEx(const void *zone, const WindowsDate *universal, WindowsDate *local);
+#define MILLISECONDS_IN_SECOND 1000
+int QueryPerformanceCounter(long long *count);
+int QueryPerformanceFrequency(long long *countEachSecond);
+
+double Quorum_Get_Milliseconds(void) {
+    long long count;
+    long long countEachSecond;
+    QueryPerformanceCounter(&count);
+    QueryPerformanceFrequency(&countEachSecond);
+    return (double) count * MILLISECONDS_IN_SECOND / countEachSecond;
+}
 
 double Quorum_Get_Clock_Microseconds(void) {
     unsigned long long time;
@@ -304,6 +315,27 @@ typedef struct {
 } CalendarTime;
 CalendarTime *localtime_r(const long *seconds, CalendarTime *calendar);
 
+#define MILLISECONDS_IN_SECOND 1000
+#define NANOSECONDS_IN_MILLISECOND 1000000
+#define NANOSECONDS_IN_SECOND 1000000000
+/* The platform's number for a clock that never goes backward. */
+#ifdef __APPLE__
+#define STEADY_CLOCK 6
+#else
+#define STEADY_CLOCK 1
+#endif
+typedef struct {
+    long seconds;
+    long nanoseconds;
+} ClockTime;
+int clock_gettime(int clock, ClockTime *time);
+
+double Quorum_Get_Milliseconds(void) {
+    ClockTime time;
+    clock_gettime(STEADY_CLOCK, &time);
+    return (double) time.seconds * MILLISECONDS_IN_SECOND + (double) time.nanoseconds / NANOSECONDS_IN_MILLISECOND;
+}
+
 double Quorum_Get_Clock_Microseconds(void) {
     TimeOfDay time = {0, 0};
     gettimeofday(&time, 0);
@@ -317,3 +349,31 @@ int Quorum_Get_Zone_Offset(double seconds) {
     return localtime_r(&moment, &calendar) == 0 ? 0 : (int) calendar.offset;
 }
 #endif
+
+/* ---- The computer's processors ---- */
+
+#ifdef _WIN32
+#define ALL_PROCESSOR_GROUPS 0xFFFF
+unsigned int GetActiveProcessorCount(unsigned short group);
+
+int Quorum_Count_Processors(void) {
+    return (int) GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+}
+#else
+/* The platform's number for asking how many there are. */
+#if defined(__APPLE__)
+#define PROCESSOR_COUNT 58
+#elif defined(__ANDROID__)
+#define PROCESSOR_COUNT 97
+#else
+#define PROCESSOR_COUNT 84
+#endif
+long sysconf(int name);
+
+int Quorum_Count_Processors(void) {
+    return (int) sysconf(PROCESSOR_COUNT);
+}
+#endif
+
+#include "Threads.c"
+#include "TaskLines.c"

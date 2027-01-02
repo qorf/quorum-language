@@ -24,12 +24,13 @@ void free(void *memory);
 
 static MemoryUse memoryUse;
 
+double Quorum_Get_Milliseconds(void);
+
 #ifdef __wasm__
 /* These are in Runtime.js, because WebAssembly can't output by itself. */
 void Quorum_Stop_With_Message(const char *message, int size);
 void Quorum_Output_Memory_Use(double inUse, double mostInUse, double fromPlatform,
     double totalMade, int collections, double longestPause);
-double Quorum_Get_Milliseconds(void);
 
 static void StopWithMessage(const char *message) {
     Quorum_Stop_With_Message(message, __builtin_strlen(message));
@@ -68,6 +69,31 @@ static int GetIdentityOfAddress(const void *address) {
 
 /* The shared references that C files have declared, newest first. */
 static SharedReference *sharedReferences;
+
+/* Where the running thread's stack ends, and the stacks of all the others. */
+static char *stackEnd;
+static PausedStack *pausedStacks;
+
+/* This has to be a function of its own, so that its frame is past the frames
+   that hold references. */
+__attribute__((noinline)) void Quorum_Pause_Stack(PausedStack *stack) {
+    stack->start = __builtin_frame_address(0);
+    stack->end = stackEnd;
+    stack->next = pausedStacks;
+    pausedStacks = stack;
+}
+
+void Quorum_Continue_Stack(PausedStack *stack) {
+    PausedStack **link = &pausedStacks;
+    while (*link != 0 && *link != stack) {
+        link = &(*link)->next;
+    }
+    /* A new thread's stack was never paused, so it isn't in the list. */
+    if (*link != 0) {
+        *link = stack->next;
+    }
+    stackEnd = stack->end;
+}
 
 #ifdef NEVER_FREE
 #include "NeverFree.c"
@@ -110,7 +136,7 @@ void Quorum_Report_Memory(void) {
 }
 
 void Quorum_Start_Collector(void *end) {
-    StartCollector(end);
+    stackEnd = end;
 #if defined(REPORT_MEMORY) && !defined(__wasm__)
     /* On WebAssembly, Runtime.js asks for the report. */
     atexit(Quorum_Report_Memory);

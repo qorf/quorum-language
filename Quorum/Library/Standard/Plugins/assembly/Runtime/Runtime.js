@@ -72,6 +72,93 @@
         return text.replace(/\p{Surrogate}/gu, "?");
     }
 
+    // ---- Calls that can be paused, for programs with tasks ----
+
+    // The import that pauses a call. Programs that sleep or have tasks have it.
+    const PAUSE_IMPORT = "Quorum_Pause_Call";
+    // The import that starts a task. Only programs with tasks have it.
+    const START_IMPORT = "Quorum_Start_Call";
+    const canPause = typeof WebAssembly.Suspending === "function";
+
+    // A page can only draw, and a timer can only go off, when no program is
+    // running. So that tasks taking turns don't stop that, they take a break
+    // after this many milliseconds.
+    const LONGEST_WITHOUT_BREAK = 10;
+    let lastBreak = performance.now();
+
+    // The paused calls that wait for each signal, by the signal's address. Each
+    // is a function that continues the call.
+    const pausedCalls = new Map();
+    let hasEnded = false;
+
+    // Does some work after a break.
+    const afterBreak = (function () {
+        if (!isWebPage) {
+            return setImmediate;
+        }
+        // A page's timers wait at least 4 milliseconds. A message doesn't.
+        const channel = new MessageChannel();
+        const waiting = [];
+        channel.port1.onmessage = () => waiting.shift()();
+        return (work) => {
+            waiting.push(work);
+            channel.port2.postMessage(null);
+        };
+    })();
+
+    function needsBreak() {
+        return performance.now() - lastBreak >= LONGEST_WITHOUT_BREAK;
+    }
+
+    function pauseCall(signal, milliseconds) {
+        return new Promise((resolve) => {
+            const calls = pausedCalls.get(signal) || new Set();
+            pausedCalls.set(signal, calls);
+            function wake() {
+                clearTimeout(timer);
+                calls.delete(wake);
+                if (calls.size === 0 && pausedCalls.get(signal) === calls) {
+                    pausedCalls.delete(signal);
+                }
+                // Once the program has ended, nothing continues.
+                if (hasEnded) {
+                    return;
+                }
+                if (!needsBreak()) {
+                    resolve();
+                    return;
+                }
+                afterBreak(() => {
+                    lastBreak = performance.now();
+                    if (!hasEnded) {
+                        resolve();
+                    }
+                });
+            }
+            const timer = setTimeout(wake, milliseconds);
+            calls.add(wake);
+        });
+    }
+
+    // For browsers that can't pause a program. Only programs without tasks run
+    // there, so nothing could send the signal.
+    function waitWithoutPausing(signal, milliseconds) {
+        const end = performance.now() + milliseconds;
+        while (performance.now() < end) {
+        }
+    }
+
+    function continueCalls(signal) {
+        for (const wake of [...(pausedCalls.get(signal) || [])]) {
+            wake();
+        }
+    }
+
+    function startCall(start, thread, stack) {
+        const call = WebAssembly.promising(instance.exports.__indirect_function_table.get(start));
+        Promise.resolve().then(() => hasEnded ? undefined : call(thread, stack)).catch(endWithError);
+    }
+
     const NO_FILE = -1;
     const READ_FILE = 0;
     const WRITE_NEW_FILE = 1;
@@ -252,6 +339,22 @@
             return performance.now();
         },
 
+        // These pause and continue the calls that run tasks. Threads.c says more.
+        [PAUSE_IMPORT]: canPause ? new WebAssembly.Suspending(pauseCall) : waitWithoutPausing,
+        Quorum_Continue_Calls: continueCalls,
+        [START_IMPORT]: startCall,
+        Quorum_Needs_Break: () => needsBreak() ? 1 : 0,
+
+        // Fills memory with random bytes that nobody can guess. Returns 0 if there's
+        // no safe source of them.
+        Quorum_Fill_With_Random(address, size) {
+            if (typeof crypto === "undefined" || !crypto.getRandomValues) {
+                return 0;
+            }
+            crypto.getRandomValues(new Uint8Array(instance.exports.memory.buffer, address, size));
+            return 1;
+        },
+
         // The time now on the computer's clock.
         Quorum_Get_Clock_Microseconds() {
             return Date.now() * 1000;
@@ -355,14 +458,19 @@
         }
     }
 
-    load().then(function (loaded) {
-        instance = loaded.instance;
-        const exitCode = instance.exports.main();
-        reportMemory();
-        if (!isWebPage) {
-            process.exitCode = exitCode;
+    // Ends the program, so that no task continues and no timer is left.
+    function end() {
+        hasEnded = true;
+        for (const calls of pausedCalls.values()) {
+            calls.forEach((wake) => wake());
         }
-    }).catch(function (error) {
+    }
+
+    function endWithError(error) {
+        if (hasEnded) {
+            return;
+        }
+        end();
         if (error === PROGRAM_STOPPED) {
             reportMemory();
             return;
@@ -371,5 +479,29 @@
         if (!isWebPage) {
             process.exitCode = 1;
         }
-    });
+    }
+
+    // Runs main. If the program can pause, this gives a promise.
+    function runMain(loaded) {
+        instance = loaded.instance;
+        const imports = WebAssembly.Module.imports(loaded.module).map((found) => found.name);
+        if (!canPause && imports.includes(START_IMPORT)) {
+            throw new Error("This browser is too old for programs with tasks. Please use a newer one.");
+        }
+        if (!canPause || !imports.includes(PAUSE_IMPORT)) {
+            return instance.exports.main();
+        }
+        return WebAssembly.promising(instance.exports.main)();
+    }
+
+    load().then(runMain).then(function (exitCode) {
+        if (hasEnded) {
+            return;
+        }
+        if (!isWebPage) {
+            process.exitCode = exitCode;
+        }
+        end();
+        reportMemory();
+    }).catch(endWithError);
 })();

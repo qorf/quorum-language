@@ -84,8 +84,6 @@ typedef struct {
     char *start;
 } FoundMemory;
 
-static char *stackEnd;
-
 /* The first block of each kind and slot size, and the one being filled. */
 static Block *firstBlocks[KIND_COUNT][SIZE_COUNT];
 static Block *currentBlocks[KIND_COUNT][SIZE_COUNT];
@@ -122,10 +120,6 @@ static int waitingRoom;
 
 static MemorySize madeSinceCollecting;
 static MemorySize collectAfter = FIRST_COLLECTION;
-
-static void StartCollector(void *end) {
-    stackEnd = end;
-}
 
 /* Makes sure that a table has room for another entry. */
 static void *MakeRoom(void *table, int count, int *room, MemorySize entrySize) {
@@ -489,12 +483,14 @@ static void FollowReferences(void) {
     }
 }
 
-/* Marks everything that running actions refer to. This has to be a function of
-   its own, so that its frame is past the frames being searched. */
-static __attribute__((noinline)) void SearchStack(void) {
-    __UINTPTR_TYPE__ *place = __builtin_frame_address(0);
-    for (; (char *) place < stackEnd; place++) {
-        MarkAddress(*place);
+/* Marks everything that running actions refer to, on every thread. This has to
+   be a function of its own, so that its frame is past the frames being
+   searched. */
+static __attribute__((noinline)) void SearchStacks(void) {
+    const char *start = __builtin_frame_address(0);
+    SearchMemory(start, stackEnd - start);
+    for (const PausedStack *stack = pausedStacks; stack != 0; stack = stack->next) {
+        SearchMemory(stack->start, stack->end - stack->start);
     }
 }
 
@@ -561,52 +557,15 @@ static void FreeUnmarkedLarge(void) {
 
 /* ---- Collecting ---- */
 
-#ifdef REPORT_MEMORY
-#if defined(__wasm__)
-static double GetMilliseconds(void) {
-    return Quorum_Get_Milliseconds();
-}
-#elif defined(_WIN32)
-int QueryPerformanceCounter(long long *count);
-int QueryPerformanceFrequency(long long *countEachSecond);
-
-static double GetMilliseconds(void) {
-    long long count;
-    long long countEachSecond;
-    QueryPerformanceCounter(&count);
-    QueryPerformanceFrequency(&countEachSecond);
-    return count * 1000.0 / countEachSecond;
-}
-#else
-/* A clock that never goes backward. Its number depends on the platform. */
-#ifdef __APPLE__
-#define STEADY_CLOCK 6
-#else
-#define STEADY_CLOCK 1
-#endif
-typedef struct {
-    long seconds;
-    long nanoseconds;
-} ClockTime;
-int clock_gettime(int clock, ClockTime *time);
-
-static double GetMilliseconds(void) {
-    ClockTime time;
-    clock_gettime(STEADY_CLOCK, &time);
-    return time.seconds * 1000.0 + time.nanoseconds / 1000000.0;
-}
-#endif
-#endif
-
 void Quorum_Collect(void) {
 #ifdef REPORT_MEMORY
-    double start = GetMilliseconds();
+    double start = Quorum_Get_Milliseconds();
 #endif
     /* The marks from last time have to be used before making new ones. */
     FinishSweeping();
     SortLargeMemory();
     memoryUse.inUse = 0;
-    SearchStack();
+    SearchStacks();
     MarkSharedReferences();
     FollowReferences();
     FreeUnmarkedLarge();
@@ -615,7 +574,7 @@ void Quorum_Collect(void) {
     madeSinceCollecting = 0;
     memoryUse.collections++;
 #ifdef REPORT_MEMORY
-    double pause = GetMilliseconds() - start;
+    double pause = Quorum_Get_Milliseconds() - start;
     if (pause > memoryUse.longestPause) {
         memoryUse.longestPause = pause;
     }

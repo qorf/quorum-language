@@ -95,6 +95,13 @@ Text *Quorum_Join_Text(const Text *left, const Text *right);
    1970 in UTC. It's always a whole number. */
 double Quorum_Get_Clock_Microseconds(void);
 
+/* Gives the time on a clock that never goes backward, in milliseconds. It's only
+   for measuring how long something takes. */
+double Quorum_Get_Milliseconds(void);
+
+/* Counts the computer's processors that are available. */
+int Quorum_Count_Processors(void);
+
 /* Gives how many seconds the computer's time zone is ahead of UTC at a moment,
    with any daylight savings. The moment is in seconds from the start of 1970. */
 int Quorum_Get_Zone_Offset(double seconds);
