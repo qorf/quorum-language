@@ -254,14 +254,12 @@ class AssemblyWriter
         an object starts. Each program defines it.
     */
     constant text PART_PLACE = "place of "
-    /*
-        Starts the name of the function that gives C code the data a class's
-        system actions keep in an object.
-    */
-    constant text DATA_FINDER = "@Quorum_Get_Data_Of_"
+    constant text ERROR_PLACE_PARAMETER = "%errorPlace"
     /* The actions that put a value in its object, and get it back. */
     constant text SET_VALUE_ACTION = "SetValue"
     constant text GET_VALUE_ACTION = "GetValue"
+    /* The action that gives a FileNotFoundError its path. */
+    constant text SET_PATH_ACTION = "SetPath:text"
     /* Where the value is in the pair that an action returns. */
     constant integer VALUE_PLACE = 0
     /* Where the error is. It's undefined if nothing went wrong. */
@@ -314,11 +312,19 @@ class AssemblyWriter
     constant text MESSAGE_PARAMETER = "%message"
     /*
         The place where a C function puts an error, and its type: the error's
-        kind, which is 0 if there isn't one, and its message. SystemActions.h
-        has the same type.
+        kind, which is 0 if there isn't one, its message, and its object if a
+        Quorum action raised it. SystemActions.h has the same type.
     */
     constant text SYSTEM_ERROR = "%systemError"
-    constant text SYSTEM_ERROR_TYPE = "{ i32, ptr }"
+    constant text SYSTEM_ERROR_TYPE = "{ i32, ptr, ptr }"
+    /* Where each part is in SYSTEM_ERROR_TYPE. */
+    constant integer SYSTEM_ERROR_KIND = 0
+    constant integer SYSTEM_ERROR_MESSAGE = 1
+    constant integer SYSTEM_ERROR_RAISED = 2
+    /* Tells LLVM that the extra room around a boolean that C gets is zeros. */
+    constant text ZERO_EXTENDED = "zeroext "
+    /* LLVM's name for zero, or undefined, in any type. */
+    constant text ZERO_VALUE = "zeroinitializer"
 
     /* The runtime's functions that turn a text into a plain value. */
     constant text TEXT_TO_INTEGER = "@Quorum_Text_To_Integer"
@@ -408,9 +414,16 @@ class AssemblyWriter
     ObjectLayout layout
     /* Knows which of the library's actions can't be written yet. */
     AssemblyLibrary assemblyLibrary
+    /* Names the functions that connect Quorum and C. */
+    SystemFunctionNames systemNames
     Action currentAction = undefined
     /* LLVM's name for the type that the function being written returns. */
     text currentResultType = ""
+    /*
+        True while writing a function that C calls. It puts an error in the
+        error's place, because C can't receive a value and an error together.
+    */
+    boolean returnsToSystem = false
     integer valuesInAction = 0
     integer labelsInAction = 0
     integer keptInAction = 0
@@ -1606,8 +1619,22 @@ class AssemblyWriter
         text hasMessage = AddCalculation(NOT_EQUAL_REFERENCES, MESSAGE_PARAMETER, UNDEFINED)
         JumpToEither(hasMessage, thenLabel, doneLabel)
         AddLabel(thenLabel)
+        text messageLabel = CreateLabel(THEN_LABEL)
+        text pathLabel = CreateLabel(THEN_LABEL)
+        text isMissingFile = AddCalculation(EQUAL_INTEGERS, KIND_PARAMETER, assemblyLibrary:FILE_NOT_FOUND_ERROR + "")
+        JumpToEither(isMissingFile, pathLabel, messageLabel)
+        AddLabel(messageLabel)
         Class errorClass = layout:GetClass(assemblyLibrary:ERROR_CLASS)
         StoreField(error, errorClass:GetVariable(MESSAGE_FIELD), MESSAGE_PARAMETER)
+        JumpTo(doneLabel)
+
+        //this error writes its own message from the path
+        AddLabel(pathLabel)
+        KeepReference(error)
+        Class fileError = layout:GetClass(assemblyLibrary:FILE_NOT_FOUND_CLASS)
+        Array<text> arguments
+        arguments:Add(MESSAGE_PARAMETER)
+        CallExactAction(error, fileError:GetAction(SET_PATH_ACTION), arguments, NO_LINE)
         JumpTo(doneLabel)
         AddLabel(doneLabel)
         ReturnError(error)
@@ -1637,12 +1664,34 @@ class AssemblyWriter
         text hasError = AddCalculation(NOT_EQUAL_INTEGERS, kind, "0")
         JumpToEither(hasError, failedLabel, workedLabel)
         AddLabel(failedLabel)
-        text messagePlace = StartValue()
-        Append("getelementptr inbounds " + SYSTEM_ERROR_TYPE + ", ptr " + SYSTEM_ERROR + ", i32 0, i32 1")
-        FinishInstruction()
-        text message = LoadPlace(messagePlace, REFERENCE_TYPE)
+        text raisedLabel = CreateLabel(THEN_LABEL)
+        text makeLabel = CreateLabel(FAILED_LABEL)
+        text raised = LoadPlace(FindSystemErrorPart(SYSTEM_ERROR, SYSTEM_ERROR_RAISED), REFERENCE_TYPE)
+        JumpToEither(AddCalculation(NOT_EQUAL_REFERENCES, raised, UNDEFINED), raisedLabel, makeLabel)
+
+        AddLabel(raisedLabel)
+        AddToCalls(ADD_CALL, raised, line)
+        PassOnError(raised)
+
+        AddLabel(makeLabel)
+        text message = LoadPlace(FindSystemErrorPart(SYSTEM_ERROR, SYSTEM_ERROR_MESSAGE), REFERENCE_TYPE)
         RaiseError(MakeError(kind, message), line)
         AddLabel(workedLabel)
+    end
+
+    /*
+        Adds an instruction that finds one part of a C function's error.
+
+        Attribute: Parameter errorPlace The place where C puts the error.
+        Attribute: Parameter part SYSTEM_ERROR_KIND, SYSTEM_ERROR_MESSAGE or
+        SYSTEM_ERROR_RAISED.
+        Attribute: Returns The name of the part's place.
+    */
+    private action FindSystemErrorPart(text errorPlace, integer part) returns text
+        text place = StartValue()
+        Append("getelementptr inbounds " + SYSTEM_ERROR_TYPE + ", ptr " + errorPlace + ", i32 0, i32 " + part)
+        FinishInstruction()
+        return place
     end
 
     /*
@@ -2122,6 +2171,30 @@ class AssemblyWriter
 
         ReturnInPair(NO_ERROR, REFERENCE_TYPE, ME, VALUE_PLACE)
         FinishFunction()
+    end
+
+    /*
+        Adds the function that C code calls to make an object of a class. For
+        Libraries.System.File, it's @New_Libraries_System_File.
+        If making the object raises an error, the function puts it in the
+        error's place and returns undefined.
+
+        Attribute: Parameter clazz A class that SupportsClass allows, without
+        blueprints.
+    */
+    action AddSystemObjectMaker(Class clazz)
+        currentResultType = REFERENCE_TYPE
+        Append("define ptr @" + systemNames:GetObjectMaker(clazz))
+        Append("(ptr " + ERROR_PLACE_PARAMETER + ") {")
+        Append(lineFeed)
+        StartInstructions()
+        returnsToSystem = true
+        text result = StartValue()
+        Append("call " + GetResultTypeName(REFERENCE_TYPE) + " " + GetClassPartName(clazz, NEW_OBJECT_ACTION) + "()")
+        FinishInstruction()
+        ReturnResult(GetValueOrPassOnError(REFERENCE_TYPE, result, NO_LINE))
+        returnsToSystem = false
+        FinishInstructions()
     end
 
     /*
@@ -2691,8 +2764,7 @@ class AssemblyWriter
         if not layout:KeepsSystemData(clazz)
             return now
         end
-        text key = clazz:GetStaticKey()
-        Append("define ptr " + DATA_FINDER + key:Replace(".", "_"))
+        Append("define ptr @" + systemNames:GetDataFinder(clazz))
         Append("(ptr " + ME + ") {")
         Append(lineFeed)
         AddLabel(START_LABEL)
@@ -2701,6 +2773,106 @@ class AssemblyWriter
         Append("ret ptr " + data)
         FinishInstruction()
         FinishFunction()
+    end
+
+    /*
+        Adds the functions that C code uses to call a class's actions. Each has
+        a line in the class's header, which SystemHeaderWriter writes.
+
+        Attribute: Parameter clazz A class that SupportsClass allows.
+    */
+    action AddActionCallers(Class clazz)
+        Iterator<Action> methods = clazz:GetActions()
+        repeat while methods:HasNext()
+            Action method = methods:Next()
+            if HasActionCaller(method)
+                AddActionCaller(method)
+            end
+        end
+    end
+
+    /*
+        Finds whether C code can call an action.
+
+        Attribute: Parameter method The action.
+        Attribute: Returns True if it can. Private actions can't be called, or
+        those that can't be written yet.
+    */
+    action HasActionCaller(Action method) returns boolean
+        return not method:IsPrivate() and SupportsAction(method)
+    end
+
+    /*
+        Finds whether a class's system actions keep data in each object.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns True if they do.
+    */
+    action KeepsSystemData(Class clazz) returns boolean
+        return layout:KeepsSystemData(clazz)
+    end
+
+    /*
+        Adds a function that C code uses to call an action. It calls the
+        object's own version, and gives C the value. If the object is undefined,
+        or the action raises an error, the error goes in the error's place.
+
+        Attribute: Parameter method An action that HasActionCaller allows.
+    */
+    private action AddActionCaller(Action method)
+        currentAction = method
+        currentResultType = GetSystemReturnType(method)
+        Append("define ")
+        if currentResultType = BOOLEAN_TYPE
+            Append(ZERO_EXTENDED)
+        end
+        Append(currentResultType + " @" + systemNames:GetActionCaller(method) + "(" + REFERENCE_TYPE + " " + ME)
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            Variable parameter = parameters:Next()
+            Append(", " + GetSystemParameterType(parameter) + " " + PARAMETER_NAME + parameter:GetName())
+        end
+        if ReturnsGenericValue(method)
+            Append(", ptr " + SYSTEM_RESULT_PLACE)
+        end
+        Append(", ptr " + ERROR_PLACE_PARAMETER + ") {")
+        Append(lineFeed)
+
+        StartInstructions()
+        returnsToSystem = true
+        text isUndefined = AddCalculation(EQUAL_REFERENCES, ME, UNDEFINED)
+        RaiseErrorIf(isUndefined, assemblyLibrary:UNDEFINED_OBJECT_ERROR, NO_LINE)
+        KeepReference(ME)
+        text result = CallAction(ME, method, TakeSystemParameters(method), NO_LINE)
+        if ReturnsGenericValue(method)
+            StorePlace(SYSTEM_RESULT_PLACE, GENERIC_VALUE_TYPE, result)
+            result = ""
+        end
+        ReturnResult(result)
+        returnsToSystem = false
+        FinishInstructions()
+    end
+
+    /*
+        Adds the instructions that get the values that C passed. C passes the
+        place of a generic class's value instead of the value.
+
+        Attribute: Parameter method The action that C is calling.
+        Attribute: Returns The text that stands for each value, in order.
+    */
+    private action TakeSystemParameters(Action method) returns Array<text>
+        Array<text> values
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            Variable parameter = parameters:Next()
+            text value = PARAMETER_NAME + parameter:GetName()
+            if IsGeneric(parameter)
+                value = LoadPlace(value, GENERIC_VALUE_TYPE)
+            end
+            KeepIfReference(GetVariableType(parameter), value)
+            values:Add(value)
+        end
+        return values
     end
 
     /*
@@ -3345,7 +3517,7 @@ class AssemblyWriter
         elseif currentAction not= undefined
             error:SetLocation(currentAction)
         end
-        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can use the whole language with a program's own classes, and these from the library: Array, its iterator and Comparison, BitwiseOperations, Math, Object, Integer, Number, Boolean, the errors, and most of Text.")
+        error:SetErrorMessage("I cannot compile this to assembly yet. So far, assembly can use the whole language with a program's own classes, but only part of the standard library.")
         CompilerErrorType errorType
         errorType:SetCurrentType(errorType:OTHER)
         error:SetCompilerErrorType(errorType)
@@ -3510,9 +3682,7 @@ class AssemblyWriter
         Attribute: Returns The name.
     */
     private action GetSystemFunctionName(Class clazz, Action method) returns text
-        text name = clazz:GetStaticKey() + ":" + method:GetStaticKey()
-        name = name:Replace(".", "_")
-        return "@" + name:Replace(":", "_")
+        return "@" + systemNames:GetSystemAction(clazz, method)
     end
 
     /*
@@ -3695,10 +3865,28 @@ class AssemblyWriter
         Attribute: Parameter error The error's name.
     */
     private action ReturnError(text error)
-        if currentResultType = REFERENCE_TYPE
+        if returnsToSystem
+            ReturnErrorToSystem(error)
+        elseif currentResultType = REFERENCE_TYPE
             ReturnResult(error)
         else
             ReturnInPair(ANY_VALUE, REFERENCE_TYPE, error, ERROR_PLACE)
+        end
+    end
+
+    /*
+        Adds the instructions that give C an error and return. C ignores what
+        the function returns then, so it's zero or undefined.
+
+        Attribute: Parameter error The error.
+    */
+    private action ReturnErrorToSystem(text error)
+        StorePlace(FindSystemErrorPart(ERROR_PLACE_PARAMETER, SYSTEM_ERROR_KIND), INTEGER_TYPE, assemblyLibrary:RAISED_ERROR + "")
+        StorePlace(FindSystemErrorPart(ERROR_PLACE_PARAMETER, SYSTEM_ERROR_RAISED), REFERENCE_TYPE, error)
+        if currentResultType = NO_VALUE_TYPE
+            ReturnResult("")
+        else
+            ReturnResult(ZERO_VALUE)
         end
     end
 

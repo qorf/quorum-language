@@ -243,3 +243,77 @@ int Quorum_Modulus_Integers(int left, int right) {
     }
     return left % right;
 }
+
+/* ---- The clock and the time zone ---- */
+
+#ifdef _WIN32
+/* Windows counts a time in tenths of a microsecond, from the start of 1601. */
+#define WINDOWS_UNITS_IN_MICROSECOND 10
+#define WINDOWS_UNITS_IN_SECOND 10000000
+#define SECONDS_FROM_1601_TO_1970 11644473600
+#define MICROSECONDS_IN_SECOND 1000000.0
+/* The last moment that Windows can turn into a date, at the end of 30827. */
+#define LAST_WINDOWS_SECOND 910692730085.0
+
+typedef struct {
+    unsigned short parts[8];
+} WindowsDate;
+void GetSystemTimeAsFileTime(unsigned long long *time);
+int FileTimeToSystemTime(const unsigned long long *time, WindowsDate *date);
+int SystemTimeToFileTime(const WindowsDate *date, unsigned long long *time);
+int SystemTimeToTzSpecificLocalTimeEx(const void *zone, const WindowsDate *universal, WindowsDate *local);
+
+double Quorum_Get_Clock_Microseconds(void) {
+    unsigned long long time;
+    GetSystemTimeAsFileTime(&time);
+    return (double) (time / WINDOWS_UNITS_IN_MICROSECOND) - SECONDS_FROM_1601_TO_1970 * MICROSECONDS_IN_SECOND;
+}
+
+int Quorum_Get_Zone_Offset(double seconds) {
+    /* Windows has no rules from before 1601, so this uses its first ones. */
+    if (seconds < -SECONDS_FROM_1601_TO_1970) {
+        seconds = -SECONDS_FROM_1601_TO_1970;
+    } else if (seconds > LAST_WINDOWS_SECOND) {
+        seconds = LAST_WINDOWS_SECOND;
+    }
+    unsigned long long universal = (unsigned long long) (seconds + SECONDS_FROM_1601_TO_1970) * WINDOWS_UNITS_IN_SECOND;
+    unsigned long long local;
+    WindowsDate date;
+    WindowsDate localDate;
+    if (!FileTimeToSystemTime(&universal, &date) || !SystemTimeToTzSpecificLocalTimeEx(0, &date, &localDate)
+        || !SystemTimeToFileTime(&localDate, &local)) {
+        return 0;
+    }
+    return (int) ((long long) (local - universal) / WINDOWS_UNITS_IN_SECOND);
+}
+#else
+#define MICROSECONDS_IN_SECOND 1000000.0
+
+/* Apple's microseconds are an int, and the rest of the long stays 0. */
+typedef struct {
+    long seconds;
+    long microseconds;
+} TimeOfDay;
+int gettimeofday(TimeOfDay *time, void *unused);
+
+/* What the platform's "struct tm" holds, which is the same on all of them. */
+typedef struct {
+    int second, minute, hour, day, month, year, dayOfWeek, dayOfYear, isDaylightSavings;
+    long offset;
+    const char *zoneName;
+} CalendarTime;
+CalendarTime *localtime_r(const long *seconds, CalendarTime *calendar);
+
+double Quorum_Get_Clock_Microseconds(void) {
+    TimeOfDay time = {0, 0};
+    gettimeofday(&time, 0);
+    return time.seconds * MICROSECONDS_IN_SECOND + time.microseconds;
+}
+
+int Quorum_Get_Zone_Offset(double seconds) {
+    long moment = (long) seconds;
+    CalendarTime calendar;
+    /* It can't tell if the year is too large for an int. */
+    return localtime_r(&moment, &calendar) == 0 ? 0 : (int) calendar.offset;
+}
+#endif

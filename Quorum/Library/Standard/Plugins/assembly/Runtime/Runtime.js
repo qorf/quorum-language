@@ -72,6 +72,121 @@
         return text.replace(/\p{Surrogate}/gu, "?");
     }
 
+    const NO_FILE = -1;
+    const READ_FILE = 0;
+    const WRITE_NEW_FILE = 1;
+    const WRITE_AT_END = 2;
+
+    // Files in Node.js, which are on the computer.
+    function makeComputerFiles() {
+        const disk = require("fs");
+        const flags = { [READ_FILE]: "r", [WRITE_NEW_FILE]: "w", [WRITE_AT_END]: "a" };
+
+        // Does something that may not work, such as if the file isn't there.
+        function attempt(work, otherwise) {
+            try {
+                return work();
+            } catch (error) {
+                return otherwise;
+            }
+        }
+        return {
+            getWorkingFolder: () => process.cwd(),
+            open: (path, kind) => attempt(() => disk.openSync(path, flags[kind]), NO_FILE),
+            read: (file, bytes) => attempt(() => disk.readSync(file, bytes), -1),
+            write: (file, bytes) => attempt(() => disk.writeSync(file, bytes) === bytes.length, false),
+            close: (file) => attempt(() => { disk.closeSync(file); return true; }, false),
+            getSize: (path) => attempt(() => {
+                const facts = disk.statSync(path);
+                return facts.isFile() ? facts.size : NO_FILE;
+            }, NO_FILE)
+        };
+    }
+
+    // Files in a web page. It reads them from the website. It can't change the
+    // website, so a file that's written is downloaded when it closes.
+    function makeWebFiles() {
+        const SUCCEEDED = 200;
+        // Keeps each byte as one character, whose lowest 8 bits are the byte.
+        const AS_BYTES = "text/plain; charset=x-user-defined";
+        const opened = [];
+
+        // Asks the website for a file, and waits for it. Returns undefined if
+        // it isn't there.
+        function request(method, path) {
+            try {
+                const asked = new XMLHttpRequest();
+                asked.open(method, path, false);
+                asked.overrideMimeType(AS_BYTES);
+                asked.send();
+                return asked.status === SUCCEEDED ? asked : undefined;
+            } catch (error) {
+                return undefined;
+            }
+        }
+
+        function download(path, parts) {
+            const address = URL.createObjectURL(new Blob(parts));
+            const link = document.createElement("a");
+            link.href = address;
+            link.download = path.split("/").pop();
+            document.body.append(link);
+            link.click();
+            link.remove();
+            // Waits, so that the download isn't cut short.
+            const ONE_MINUTE = 60000;
+            setTimeout(() => URL.revokeObjectURL(address), ONE_MINUTE);
+        }
+        return {
+            getWorkingFolder: () => window.location.origin,
+            open(path, kind) {
+                if (kind === WRITE_NEW_FILE || kind === WRITE_AT_END) {
+                    return opened.push({ path: path, parts: [] }) - 1;
+                }
+                const found = kind === READ_FILE ? request("GET", path) : undefined;
+                if (found === undefined) {
+                    return NO_FILE;
+                }
+                const bytes = Uint8Array.from(found.responseText, (letter) => letter.charCodeAt(0));
+                return opened.push({ bytes: bytes, place: 0 }) - 1;
+            },
+            read(file, bytes) {
+                const from = opened[file];
+                const part = from.bytes.subarray(from.place, from.place + bytes.length);
+                bytes.set(part);
+                from.place += part.length;
+                return part.length;
+            },
+            write(file, bytes) {
+                opened[file].parts.push(bytes.slice());
+                return true;
+            },
+            close(file) {
+                const closing = opened[file];
+                opened[file] = undefined;
+                if (closing.parts !== undefined) {
+                    download(closing.path, closing.parts);
+                }
+                return true;
+            },
+            // Asks for the size without the file. If the website compresses the
+            // file or doesn't say, it gets the file and counts.
+            getSize(path) {
+                const found = request("HEAD", path);
+                if (found === undefined) {
+                    return NO_FILE;
+                }
+                const size = found.getResponseHeader("Content-Length");
+                if (size !== null && found.getResponseHeader("Content-Encoding") === null) {
+                    return Number(size);
+                }
+                const whole = request("GET", path);
+                return whole === undefined ? NO_FILE : whole.responseText.length;
+            }
+        };
+    }
+    const files = isWebPage ? makeWebFiles() : makeComputerFiles();
+
     // The address that undefined has.
     const UNDEFINED_ADDRESS = 0;
 
@@ -135,6 +250,82 @@
         // The time now, for measuring how long a collection takes.
         Quorum_Get_Milliseconds() {
             return performance.now();
+        },
+
+        // The time now on the computer's clock.
+        Quorum_Get_Clock_Microseconds() {
+            return Date.now() * 1000;
+        },
+
+        // How many seconds the computer's time zone is ahead of UTC at a moment,
+        // or 0 for one that's too far away for JavaScript.
+        Quorum_Get_Zone_Offset(seconds) {
+            // Reads the computer's clock as if it were UTC, and finds how far off it is.
+            // getTimezoneOffset would round to a minute, which is wrong for old dates.
+            const moment = new Date(seconds * 1000);
+            const clock = new Date(0);
+            clock.setUTCFullYear(moment.getFullYear(), moment.getMonth(), moment.getDate());
+            clock.setUTCHours(moment.getHours(), moment.getMinutes(), moment.getSeconds());
+            const offset = (clock - moment) / 1000;
+            return Number.isNaN(offset) ? 0 : Math.round(offset);
+        },
+
+        // Opens a file, and returns a number for it, or -1 if it can't.
+        // OpenFile.h has the same kinds.
+        Quorum_Open_File(path, kind) {
+            return files.open(readText(path), kind);
+        },
+
+        // Reads bytes from an open file. Returns how many, 0 at the end of the
+        // file, or -1 if it can't.
+        Quorum_Read_File(file, address, count) {
+            return files.read(file, new Uint8Array(instance.exports.memory.buffer, address, count));
+        },
+
+        // Writes bytes to an open file. Returns whether it could.
+        Quorum_Write_File(file, address, count) {
+            return files.write(file, new Uint8Array(instance.exports.memory.buffer, address, count)) ? 1 : 0;
+        },
+
+        // Closes a file. Returns whether it could.
+        Quorum_Close_File(file) {
+            return files.close(file) ? 1 : 0;
+        },
+
+        // A file's size in bytes, or -1 if it isn't there.
+        Quorum_Get_File_Size(path) {
+            return files.getSize(readText(path));
+        },
+
+        // Writes the folder that paths start from, and returns how many pieces
+        // it has.
+        Quorum_Get_Working_Folder(address, room) {
+            const folder = files.getWorkingFolder().slice(0, room);
+            const memory = new DataView(instance.exports.memory.buffer);
+            for (let i = 0; i < folder.length; i++) {
+                memory.setUint16(address + i * TEXT_PIECE_BYTES, folder.charCodeAt(i), true);
+            }
+            return folder.length;
+        },
+
+        // Ends the program, as SystemHelper's Exit does.
+        Quorum_Exit_Program(code) {
+            if (!isWebPage) {
+                process.exitCode = code;
+            }
+            throw PROGRAM_STOPPED;
+        },
+
+        // Writes the languages that the person prefers, with commas between
+        // them, and returns how many pieces that takes.
+        Quorum_Get_Languages(address, room) {
+            const known = typeof navigator === "undefined" ? [] : navigator.languages || [];
+            const languages = known.join(",").slice(0, room);
+            const memory = new DataView(instance.exports.memory.buffer);
+            for (let i = 0; i < languages.length; i++) {
+                memory.setUint16(address + i * TEXT_PIECE_BYTES, languages.charCodeAt(i), true);
+            }
+            return languages.length;
         },
 
         // Outputs how much memory the program used, as Collector.c does.

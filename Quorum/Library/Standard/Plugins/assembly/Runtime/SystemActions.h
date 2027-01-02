@@ -37,7 +37,13 @@ typedef enum {
     DIVIDE_BY_ZERO_ERROR = 3,
     CAST_ERROR = 4,
     INVALID_LOCATION_ERROR = 5,
-    PARSE_ERROR = 6
+    PARSE_ERROR = 6,
+    INPUT_OUTPUT_ERROR = 7,
+    END_OF_FILE_ERROR = 8,
+    /* For this one, the message is only the file's path. */
+    FILE_NOT_FOUND_ERROR = 9,
+    /* A Quorum action raised the error, so there's already an object for it. */
+    RAISED_ERROR = 10
 } ErrorKind;
 
 /*
@@ -50,6 +56,8 @@ typedef struct {
     ErrorKind kind;
     /* The error's message, or 0 for the one that its class gives it. */
     Text *message;
+    /* The error's object if the kind is RAISED_ERROR, or 0. */
+    void *raised;
 } ErrorPlace;
 
 /* Raises an UndefinedObjectError if an object or a text is undefined, and says
@@ -82,6 +90,14 @@ int Quorum_Compare_Text(const Text *left, const Text *right);
 
 /* Makes a new text from two others. Neither can be undefined. */
 Text *Quorum_Join_Text(const Text *left, const Text *right);
+
+/* Gives the time now on the computer's clock, in microseconds from the start of
+   1970 in UTC. It's always a whole number. */
+double Quorum_Get_Clock_Microseconds(void);
+
+/* Gives how many seconds the computer's time zone is ahead of UTC at a moment,
+   with any daylight savings. The moment is in seconds from the start of 1970. */
+int Quorum_Get_Zone_Offset(double seconds);
 
 /* Finds the integer that a text holds, such as -5. Returns false if it doesn't
    hold one, or if it's too large. The text can't be undefined. */
@@ -153,14 +169,24 @@ static inline const Text *Quorum_Get_Moved_Text(const void *reference) {
 _Bool Quorum_Is_Same_Value(const GenericValue *left, const GenericValue *right);
 
 /*
-    To use the data of another object, declare the function that the compiler
-    writes for its class. For an Array, that's:
+    The compiler writes a header for each class, so that C can use its objects.
+    Include it by its package, such as "Libraries/System/File.h". The class with
+    the system action also needs a "use" line for the other class. The header
+    has:
 
-    ObjectData *Quorum_Get_Data_Of_Libraries_Containers_Array(void *object);
+    New_...                  Makes an object. A class with blueprints has none.
+                             For a shared class, it gives the program's only one.
+    Call_...                 Calls an action. If a child of the class replaces
+                             it, the object's own version runs. The types are in
+                             the name only if the class has two actions with the
+                             same name. Private actions aren't here.
+    Quorum_Get_Data_Of_...   Finds the data of the class's system actions. The
+                             object can't be 0. If the data refers to a struct,
+                             put the struct in a header that both files include.
 
-    The object can also be of a child of the class. It can't be 0, so check for
-    undefined first. If the data refers to a struct, put the struct in a header
-    that both C files include.
+    After New_ or Call_, check the error's place. If its kind isn't NO_ERROR,
+    free what has to be freed and return. Both can make the collector run, so use
+    KEEP_REFERENCE for anything that's needed afterward.
 */
 
 #endif

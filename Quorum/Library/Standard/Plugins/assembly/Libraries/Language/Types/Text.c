@@ -1,8 +1,10 @@
 /*
     The system actions of Libraries.Language.Types.Text. The data is a reference
-    to the value. Some actions aren't here yet. AssemblyLibrary lists them.
+    to the value.
 */
 #include "SystemActions.h"
+#include "LetterCases.h"
+#include "../../System/Utf8.h"
 
 /* What a search gives if there's nothing to find. */
 #define NOT_FOUND -1
@@ -12,6 +14,17 @@
 #define SMALL_LETTER_BIT 0x20
 /* The bytecode target multiplies by this for each character of a hash code. */
 #define HASH_MULTIPLIER 31
+/* The Greek capital S, and its small letter at the end of a word. */
+#define CAPITAL_SIGMA 0x03A3
+#define SMALL_SIGMA_AT_END 0x03C2
+/* The Turkish capital I with a dot becomes an i and then another dot. */
+#define CAPITAL_I_WITH_DOT 0x0130
+#define DOT_ABOVE 0x0307
+/* Shows where a long word can be split between lines. */
+#define SOFT_HYPHEN 0x00AD
+/* Accents that are added to the letter before them. */
+#define FIRST_ADDED_ACCENT 0x0300
+#define LAST_ADDED_ACCENT 0x036F
 
 /* The value of a Text that was never given one. */
 static const Text emptyValue = {0};
@@ -292,11 +305,114 @@ Text *Libraries_Language_Types_Text_TrimNative_text(void *me, ObjectData *data, 
     return CopyPart(value, start, end, errorPlace);
 }
 
-/* Ignoring case isn't written yet. Only CompareIgnoringCase asks for it, and
-   AssemblyLibrary lists that as unfinished. */
+/* Finds whether a character can be inside a word without being a letter. */
+static _Bool CanBeInsideWord(int character) {
+    return (character >= '0' && character <= '9') || (character >= FIRST_ADDED_ACCENT && character <= LAST_ADDED_ACCENT)
+        || character == '\'' || character == '.' || character == '-' || character == '_' || character == SOFT_HYPHEN;
+}
+
+/* Finds whether a word has a letter before a place. */
+static _Bool HasLetterBefore(const Text *text, int place) {
+    while (place > 0) {
+        place--;
+        if (place > 0 && IsSecondHalf(text->pieces[place]) && IsFirstHalf(text->pieces[place - 1])) {
+            place--;
+        }
+        int next = place;
+        int character = (int) ReadCharacter(text, &next);
+        if (!CanBeInsideWord(character)) {
+            return HasCapitals(character);
+        }
+    }
+    return 0;
+}
+
+/* Finds whether a word goes on, with a letter at a place or after it. */
+static _Bool HasLetterFrom(const Text *text, int place) {
+    while (place < text->size) {
+        int character = (int) ReadCharacter(text, &place);
+        if (!CanBeInsideWord(character)) {
+            return HasCapitals(character);
+        }
+    }
+    return 0;
+}
+
+Text *Libraries_Language_Types_Text_ToLowerCase(void *me, ObjectData *data, ErrorPlace *errorPlace) {
+    const Text *value = GetValue(data);
+    if (Quorum_Is_Undefined(value, errorPlace)) {
+        return 0;
+    }
+    KEEP_REFERENCE(keptValue, value);
+    /* at most, each piece becomes two */
+    Text *made = Quorum_Make_Text_Of_Size(2LL * value->size);
+    int size = 0;
+    int place = 0;
+    while (place < value->size) {
+        int start = place;
+        int letter = (int) ReadCharacter(value, &place);
+        int small = GetSmallLetter(letter);
+        if (letter == CAPITAL_SIGMA && HasLetterBefore(value, start) && !HasLetterFrom(value, place)) {
+            small = SMALL_SIGMA_AT_END;
+        }
+        size += WriteCharacterPieces(small, made->pieces + size);
+        if (letter == CAPITAL_I_WITH_DOT) {
+            size += WriteCharacterPieces(DOT_ABOVE, made->pieces + size);
+        }
+    }
+    return CopyPart(made, 0, size, errorPlace);
+}
+
+Text *Libraries_Language_Types_Text_ToUpperCase(void *me, ObjectData *data, ErrorPlace *errorPlace) {
+    const Text *value = GetValue(data);
+    if (Quorum_Is_Undefined(value, errorPlace)) {
+        return 0;
+    }
+    KEEP_REFERENCE(keptValue, value);
+    Text *made = Quorum_Make_Text_Of_Size((long long) MOST_CAPITALS * value->size);
+    int size = 0;
+    int place = 0;
+    while (place < value->size) {
+        int letter = (int) ReadCharacter(value, &place);
+        const SeveralCapitals *several = FindSeveralCapitals(letter);
+        if (several == 0) {
+            size += WriteCharacterPieces(GetCapitalLetter(letter), made->pieces + size);
+        } else {
+            for (int i = 0; i < MOST_CAPITALS && several->capitals[i] != 0; i++) {
+                size += WriteCharacterPieces(several->capitals[i], made->pieces + size);
+            }
+        }
+    }
+    return CopyPart(made, 0, size, errorPlace);
+}
+
+/* Finds which of two texts comes first, as Quorum_Compare_Text does, but
+   capital and small letters count as the same. */
+static int CompareIgnoringCase(const Text *left, const Text *right) {
+    int leftPlace = 0;
+    int rightPlace = 0;
+    while (leftPlace < left->size && rightPlace < right->size) {
+        int leftLetter = IgnoreCase((int) ReadCharacter(left, &leftPlace));
+        int rightLetter = IgnoreCase((int) ReadCharacter(right, &rightPlace));
+        if (leftLetter != rightLetter) {
+            return leftLetter - rightLetter;
+        }
+    }
+    return (left->size - leftPlace) - (right->size - rightPlace);
+}
+
+/* Nothing is equal to an undefined text on the right, but one on the left is an
+   error, as on the bytecode target. */
+_Bool Libraries_Language_Types_Text_EqualsIgnoringCaseNative_text_text(void *me, ObjectData *data, Text *left, Text *right, ErrorPlace *errorPlace) {
+    if (Quorum_Is_Undefined(left, errorPlace) || right == 0) {
+        return 0;
+    }
+    return CompareIgnoringCase(left, right) == 0;
+}
+
 int Libraries_Language_Types_Text_CompareInt_text_text_boolean(void *me, ObjectData *data, Text *left, Text *right, _Bool isIgnoringCase, ErrorPlace *errorPlace) {
     if (Quorum_Is_Undefined(left, errorPlace) || Quorum_Is_Undefined(right, errorPlace)) {
         return 0;
     }
-    return Quorum_Compare_Text(left, right);
+    return isIgnoringCase ? CompareIgnoringCase(left, right) : Quorum_Compare_Text(left, right);
 }

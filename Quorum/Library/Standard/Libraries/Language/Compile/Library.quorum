@@ -6,6 +6,8 @@ use Libraries.Language.Compile.Parser
 use Libraries.Language.Compile.Translate.AssemblyLibrary
 use Libraries.Language.Compile.Translate.ClassOpcode
 use Libraries.Language.Compile.Translate.LibraryAssemblyWriter
+use Libraries.Language.Compile.Translate.ObjectLayout
+use Libraries.Language.Compile.Translate.SystemHeaderWriter
 use Libraries.Language.Compile.Translate.WaitAnalysis
 use Libraries.Language.Compile.QuorumBytecodeListener
 use Libraries.Language.Compile.Symbol.SymbolTable
@@ -382,6 +384,7 @@ pythonFolder:SetPath("/Run/" + PYTHON_FOLDER)
         JavaScriptObjectNotation notation
         TextBuilder builder
         builder:SetMaxSize(51910886 * 2)
+        ObjectLayout assemblyLayout = ChooseAssemblyLayout()
         Iterator<ClassOpcode> codes = opcodes:GetValueIterator()
         repeat while codes:HasNext()
             ClassOpcode code = codes:Next()
@@ -416,7 +419,7 @@ pythonFolder:SetPath("/Run/" + PYTHON_FOLDER)
                 pythonWritePath:Write(WritePythonOpcode(code))
             end
             if outputAssembly and assemblyLibrary:HasClass(code:GetClass())
-                WriteAssemblyOpcode(code)
+                WriteAssemblyOpcode(code, assemblyLayout)
             end
         end
 
@@ -431,18 +434,36 @@ pythonFolder:SetPath("/Run/" + PYTHON_FOLDER)
     end
     
     /*
+        Chooses where everything is in the objects of the library's classes
+        that can be written as assembly language. It takes a while, so do it
+        once for all of them.
+
+        Attribute: Returns The places.
+    */
+    private action ChooseAssemblyLayout returns ObjectLayout
+        ObjectLayout layout
+        Iterator<Class> classes = assemblyLibrary:GetClasses(librarySymbolTable):GetIterator()
+        repeat while classes:HasNext()
+            layout:Add(classes:Next())
+        end
+        layout:ChoosePlaces()
+        return layout
+    end
+
+    /*
         Writes one of the library's classes as assembly language, for programs
         to be built with. Every class in AssemblyLibrary has to work, except
         for the actions it lists as unfinished, so this raises an error if any
         other part can't be written.
 
         Attribute: Parameter code The class.
+        Attribute: Parameter layout Where everything is in the library's objects.
     */
-    private action WriteAssemblyOpcode(ClassOpcode code)
+    private action WriteAssemblyOpcode(ClassOpcode code, ObjectLayout layout)
         CompilerErrorManager errors
         LibraryAssemblyWriter writer
         writer:SetCompilerErrorManager(errors)
-        writer:AddLibraryClasses(assemblyLibrary:GetClasses(librarySymbolTable))
+        writer:SetLayout(layout)
         code:WriteAssembly(writer)
         if errors:HasErrors()
             alert("I cannot write " + code:GetStaticKey() + " as assembly language. " + errors:GetCompilerErrorsAsText())
@@ -454,6 +475,10 @@ pythonFolder:SetPath("/Run/" + PYTHON_FOLDER)
             folder:CreateDirectories()
         end
         file:Write(writer:ToText())
+
+        SystemHeaderWriter headers
+        File header = assemblyLibrary:GetHeaderFile(me, code:GetClass())
+        header:Write(headers:Write(code:GetClass(), writer))
     end
 
     action WritePythonOpcode(ClassOpcode code) returns text

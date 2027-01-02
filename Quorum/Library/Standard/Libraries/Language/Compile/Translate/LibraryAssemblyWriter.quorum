@@ -24,7 +24,7 @@ class LibraryAssemblyWriter is AssemblyWriter
     /* The names of the functions this class calls to make objects. */
     Array<text> objectMakers
 
-    /* The actions this class calls, by the name of the program's function. */
+    /* The actions this class calls in other files, by the function's name. */
     HashTable<text, Action> programCalls
 
     /* The names of what this class reads from the program. */
@@ -49,6 +49,28 @@ class LibraryAssemblyWriter is AssemblyWriter
     end
 
     /*
+        Adds an instruction that calls one class's version of an action, even
+        if a child replaces it. Another class's version is in another file.
+
+        Attribute: Parameter object The object to call the action on.
+        Attribute: Parameter method An action that SupportsAction allows.
+        Attribute: Parameter arguments The text that stands for each value to
+        pass, in order.
+        Attribute: Parameter line The line of the library this is on.
+        Attribute: Returns The result's name, or an empty text if the action
+        returns nothing.
+    */
+    action CallExactAction(text object, Action method, Array<text> arguments, integer line) returns text
+        Class called = method:GetParentClass()
+        Action current = parent:AssemblyWriter:currentAction
+        Class caller = current:GetParentClass()
+        if called:GetStaticKey() not= caller:GetStaticKey()
+            programCalls:Set(GetFunctionName(called, method), method)
+        end
+        return parent:AssemblyWriter:CallExactAction(object, method, arguments, line)
+    end
+
+    /*
         Adds a call to the program's function that makes an object.
 
         Attribute: Parameter clazz A class that SupportsClass allows.
@@ -56,24 +78,44 @@ class LibraryAssemblyWriter is AssemblyWriter
         Attribute: Returns The object's name, such as %value1.
     */
     action MakeObject(Class clazz, integer line) returns text
-        text maker = GetClassPartName(clazz, parent:AssemblyWriter:NEW_OBJECT_ACTION)
-        if not objectMakers:Has(maker)
-            objectMakers:Add(maker)
-        end
+        RememberObjectMaker(clazz)
         return parent:AssemblyWriter:MakeObject(clazz, line)
     end
 
     /*
-        Adds the library's classes, and chooses the places in their objects.
-        There's no program yet, so only the distances inside each class's part
-        are used.
+        Adds the function that C code calls to make an object of a class. It
+        calls the program's function.
 
-        Attribute: Parameter classes The classes.
+        Attribute: Parameter clazz A class that SupportsClass allows, without
+        blueprints.
     */
-    action AddLibraryClasses(Array<Class> classes)
-        parent:AssemblyWriter:AddLibraryClasses(classes)
-        ObjectLayout layout = parent:AssemblyWriter:layout
-        layout:ChoosePlaces()
+    action AddSystemObjectMaker(Class clazz)
+        RememberObjectMaker(clazz)
+        parent:AssemblyWriter:AddSystemObjectMaker(clazz)
+    end
+
+    /*
+        Remembers the program's function that makes a class's objects, for
+        ToText.
+
+        Attribute: Parameter clazz The class.
+    */
+    private action RememberObjectMaker(Class clazz)
+        text maker = GetClassPartName(clazz, parent:AssemblyWriter:NEW_OBJECT_ACTION)
+        if not objectMakers:Has(maker)
+            objectMakers:Add(maker)
+        end
+    end
+
+    /*
+        Sets where everything is in the library's objects. There's no program
+        yet, so only the distances inside each class's part are used.
+
+        Attribute: Parameter layout The places, which have to be chosen
+        already. Several writers can share them.
+    */
+    action SetLayout(ObjectLayout layout)
+        parent:AssemblyWriter:layout = layout
     end
 
     /*

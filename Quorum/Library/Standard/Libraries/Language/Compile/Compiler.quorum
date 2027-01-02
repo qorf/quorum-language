@@ -12,6 +12,7 @@ use Libraries.Language.Compile.Translate.ClassOpcode
 use Libraries.Language.Compile.Translate.WaitAnalysis
 use Libraries.Language.Compile.Translate.AssemblyLibrary
 use Libraries.Language.Compile.Translate.AssemblyWriter
+use Libraries.Language.Compile.Translate.SystemHeaderWriter
 use Libraries.System.DateTime
 use Libraries.Language.Compile.Documentation.DocumentationGenerator
 use Libraries.Language.Compile.Parsing.QuorumLexer
@@ -718,10 +719,12 @@ class Compiler
                 writer:SetCompilerErrorManager(errors)
                 writer:AddLibraryClasses(libraryClasses)
                 writer:SetClasses(theOpcodes:GetValueIterator())
+                SystemHeaderWriter headers
                 Iterator<ClassOpcode> codes = theOpcodes:GetValueIterator()
                 repeat while codes:HasNext()
                     ClassOpcode code = codes:Next()
                     code:WriteAssembly(writer)
+                    result:assemblyHeaders:Set(headers:GetPath(code:GetClass()), headers:Write(code:GetClass(), writer))
                 end
                 writer:WriteLibraryClasses(libraryClasses)
                 result:convertedAssembly = writer:ToText()
@@ -1683,6 +1686,21 @@ There are many ways to load canvases and this is provided only as an exemplar.
         if c not= undefined
             table:Add(c) //this was already checked to ensure it wasn't in the table.
         end
+    end
+
+    /*
+        Finds all of the files that are required for building the project.
+
+        Attribute: Parameter table The classes in the program.
+        Attribute: Parameter types The type checker.
+        Attribute: Parameter errors Where any errors go.
+        Attribute: Parameter library The standard library.
+        Attribute: Returns The files, by path.
+    */
+    action GetAllRequiredFiles(SymbolTable table, TypeChecker types, 
+        CompilerErrorManager errors, Library library) returns HashTable<text, File>
+        Array<text> alwaysNeeded
+        return GetAllRequiredFiles(table, types, errors, library, alwaysNeeded)
     end
 
     /*

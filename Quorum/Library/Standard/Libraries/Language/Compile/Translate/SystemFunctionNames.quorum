@@ -1,0 +1,108 @@
+package Libraries.Language.Compile.Translate
+
+use Libraries.Containers.Iterator
+use Libraries.Language.Compile.Symbol.Action
+use Libraries.Language.Compile.Symbol.Class
+
+/*
+    SystemFunctionNames gives the names of the functions that connect Quorum
+    and C on the assembly target. C doesn't allow dots or colons in a name, so
+    they become underscores.
+
+    Attribute: Example
+    use Libraries.Language.Compile.Symbol.Class
+    use Libraries.Language.Compile.Translate.SystemFunctionNames
+    Class clazz
+    clazz:SetName("Dog")
+    SystemFunctionNames names
+    output names:GetObjectMaker(clazz)
+*/
+class SystemFunctionNames
+    /* Starts the name of each function that calls an action for C. */
+    constant text ACTION_CALLER = "Call_"
+    /* Starts the name of each function that makes an object for C. */
+    constant text OBJECT_MAKER = "New_"
+    /* Starts the name of each function that finds an object's data for C. */
+    constant text DATA_FINDER = "Quorum_Get_Data_Of_"
+
+    /*
+        Names the function that C uses to call an action, such as
+        Call_Libraries_System_File_GetPath. If the class has another action with
+        the same name, the types of the parameters are in it too.
+
+        Attribute: Parameter method The action, which can't be private.
+        Attribute: Returns The name.
+    */
+    action GetActionCaller(Action method) returns text
+        Class clazz = method:GetParentClass()
+        text name = method:GetName()
+        if SharesName(method)
+            name = method:GetStaticKey()
+        end
+        return ACTION_CALLER + GetPlainName(clazz:GetStaticKey() + ":" + name)
+    end
+
+    /*
+        Names the function that C uses to make an object.
+
+        Attribute: Parameter clazz The object's class.
+        Attribute: Returns The name, such as New_Libraries_System_File.
+    */
+    action GetObjectMaker(Class clazz) returns text
+        return OBJECT_MAKER + GetPlainName(clazz:GetStaticKey())
+    end
+
+    /*
+        Names the function that C uses to find the data that a class's system
+        actions keep in an object.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns The name.
+    */
+    action GetDataFinder(Class clazz) returns text
+        return DATA_FINDER + GetPlainName(clazz:GetStaticKey())
+    end
+
+    /*
+        Names the C function that holds a system action, such as
+        Libraries_System_File_Move_text.
+
+        Attribute: Parameter clazz The class the action is in.
+        Attribute: Parameter method The system action.
+        Attribute: Returns The name.
+    */
+    action GetSystemAction(Class clazz, Action method) returns text
+        return GetPlainName(clazz:GetStaticKey() + ":" + method:GetStaticKey())
+    end
+
+    /*
+        Finds whether a class has another action with the same name that isn't
+        private.
+
+        Attribute: Parameter method The action.
+        Attribute: Returns True if it does.
+    */
+    private action SharesName(Action method) returns boolean
+        Class clazz = method:GetParentClass()
+        Iterator<Action> methods = clazz:GetActions()
+        repeat while methods:HasNext()
+            Action other = methods:Next()
+            if other:GetName() = method:GetName() and not other:IsPrivate()
+                and other:GetStaticKey() not= method:GetStaticKey()
+                return true
+            end
+        end
+        return false
+    end
+
+    /*
+        Turns a static key into a name that C allows.
+
+        Attribute: Parameter key The static key.
+        Attribute: Returns The key with underscores for its dots and colons.
+    */
+    private action GetPlainName(text key) returns text
+        text name = key:Replace(".", "_")
+        return name:Replace(":", "_")
+    end
+end

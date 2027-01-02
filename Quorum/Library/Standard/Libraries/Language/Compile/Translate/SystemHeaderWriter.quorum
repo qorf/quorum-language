@@ -1,0 +1,134 @@
+package Libraries.Language.Compile.Translate
+
+use Libraries.Containers.Iterator
+use Libraries.Language.Compile.Symbol.Action
+use Libraries.Language.Compile.Symbol.Class
+use Libraries.Language.Compile.Symbol.Type
+use Libraries.Language.Compile.Symbol.Variable
+use Libraries.Language.Support.TextBuilder
+
+/*
+    SystemHeaderWriter writes a class's C header, which lets C code make the
+    class's objects and call its actions. The functions are the ones that
+    AssemblyWriter writes for the same class.
+
+    Attribute: Example
+    use Libraries.Language.Compile.Symbol.Class
+    use Libraries.Language.Compile.Translate.AssemblyWriter
+    use Libraries.Language.Compile.Translate.SystemHeaderWriter
+    Class clazz
+    clazz:SetName("Dog")
+    AssemblyWriter writer
+    SystemHeaderWriter headers
+    output headers:Write(clazz, writer)
+*/
+class SystemHeaderWriter
+    constant text HEADER_EXTENSION = ".h"
+    /* C's name for an object, which can be of any class. */
+    constant text OBJECT_TYPE = "void *"
+    /* C's name for a generic class's value, without the star. */
+    constant text GENERIC_TYPE = "GenericValue"
+    constant text ERROR_PARAMETER = "ErrorPlace *errorPlace"
+
+    SystemFunctionNames names
+    text lineFeed = ""
+
+    on create
+        lineFeed = lineFeed:GetLineFeed()
+    end
+
+    /*
+        Gives the path to use in an #include line.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns The path, such as Libraries/System/File.h.
+    */
+    action GetPath(Class clazz) returns text
+        text key = clazz:GetStaticKey()
+        return key:Replace(".", "/") + HEADER_EXTENSION
+    end
+
+    /*
+        Writes a class's header.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Parameter writer The writer of the class's assembly language.
+        Attribute: Returns The contents of the .h file.
+    */
+    action Write(Class clazz, AssemblyWriter writer) returns text
+        TextBuilder header
+        header:Append("/* The compiler writes this file. SystemActions.h says how to use it. */" + lineFeed)
+        header:Append("#pragma once" + lineFeed)
+        header:Append("#include " + lineFeed:GetDoubleQuote() + "SystemActions.h" + lineFeed:GetDoubleQuote() + lineFeed + lineFeed)
+        if writer:KeepsSystemData(clazz)
+            header:Append("ObjectData *" + names:GetDataFinder(clazz) + "(" + OBJECT_TYPE + "object);" + lineFeed)
+        end
+        if not clazz:HasBlueprints()
+            header:Append(OBJECT_TYPE + names:GetObjectMaker(clazz) + "(" + ERROR_PARAMETER + ");" + lineFeed)
+        end
+        Iterator<Action> methods = clazz:GetActions()
+        repeat while methods:HasNext()
+            Action method = methods:Next()
+            if writer:HasActionCaller(method)
+                header:Append(lineFeed + GetActionDeclaration(method))
+            end
+        end
+        return header:ToText()
+    end
+
+    /*
+        Writes the lines for one action. The parameters' names are only in a
+        comment, because some names that Quorum allows are words in C.
+
+        Attribute: Parameter method The action.
+        Attribute: Returns A comment with the Quorum types, and then the
+        function.
+    */
+    private action GetActionDeclaration(Action method) returns text
+        text description = ""
+        text types = OBJECT_TYPE
+        Iterator<Variable> parameters = method:GetParameterIterator()
+        repeat while parameters:HasNext()
+            Variable parameter = parameters:Next()
+            Type type = parameter:GetType()
+            if not description:IsEmpty()
+                description = description + ", "
+            end
+            description = description + type:GetStaticKey() + " " + parameter:GetName()
+            if type:IsMappedToGeneric()
+                types = types + ", const " + GENERIC_TYPE + " *"
+            else
+                types = types + ", " + GetTypeName(type)
+            end
+        end
+
+        Type returnType = method:GetReturnType()
+        text returned = "void "
+        if returnType:IsMappedToGeneric()
+            types = types + ", " + GENERIC_TYPE + " *result"
+        elseif not returnType:IsVoid()
+            returned = GetTypeName(returnType)
+        end
+        return "/* " + method:GetName() + "(" + description + ") */" + lineFeed
+            + returned + names:GetActionCaller(method) + "(" + types + ", " + ERROR_PARAMETER + ");" + lineFeed
+    end
+
+    /*
+        Gives C's name for a type of value.
+
+        Attribute: Parameter type The type, which isn't a generic class's value.
+        Attribute: Returns The name, ready for another name to follow it.
+    */
+    private action GetTypeName(Type type) returns text
+        if type:IsInteger()
+            return "int "
+        elseif type:IsNumber()
+            return "double "
+        elseif type:IsBoolean()
+            return "_Bool "
+        elseif type:IsText()
+            return "Text *"
+        end
+        return OBJECT_TYPE
+    end
+end

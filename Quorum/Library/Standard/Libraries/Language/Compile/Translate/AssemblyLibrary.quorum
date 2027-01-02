@@ -1,6 +1,7 @@
 package Libraries.Language.Compile.Translate
 
 use Libraries.Containers.Array
+use Libraries.Containers.HashTable
 use Libraries.Containers.Iterator
 use Libraries.Language.Compile.Library
 use Libraries.Language.Compile.Symbol.Action
@@ -26,6 +27,7 @@ class AssemblyLibrary
     /* Where the .ll files are, in the compiled library. */
     constant text ASSEMBLY_FOLDER = "Run/assembly/"
     constant text ASSEMBLY_EXTENSION = ".ll"
+    constant text HEADER_EXTENSION = ".h"
     /* Where the C files are, in the standard library. */
     constant text SYSTEM_ACTIONS_FOLDER = "Plugins/assembly/"
     constant text SYSTEM_ACTIONS_EXTENSION = ".c"
@@ -41,12 +43,41 @@ class AssemblyLibrary
     public constant integer CAST_ERROR = 4
     public constant integer INVALID_LOCATION_ERROR = 5
     public constant integer PARSE_ERROR = 6
+    public constant integer INPUT_OUTPUT_ERROR = 7
+    public constant integer END_OF_FILE_ERROR = 8
+    /* For this kind, C gives the file's path instead of a message. */
+    public constant integer FILE_NOT_FOUND_ERROR = 9
+    /*
+        The kind for an error that a Quorum action raised while C was running.
+        It already has an object, so GetRaisedErrors doesn't list a class.
+    */
+    public constant integer RAISED_ERROR = 10
 
     /* The static key of each class on the list. */
     Array<text> classNames
+    constant text CONTAINERS_PACKAGE = "Libraries.Containers."
+    constant text SYSTEM_PACKAGE = "Libraries.System."
+    constant text COMPUTE_PACKAGE = "Libraries.Compute."
+    constant text TRANSFORM_PACKAGE = "Libraries.Compute.MatrixTransform."
+    constant text STATISTICS_PACKAGE = "Libraries.Compute.Statistics."
+    constant text FORMATS_PACKAGE = "Libraries.Data.Formats."
+    constant text CULTURE_PACKAGE = "Libraries.Culture."
+    constant text GRAPHICS_PACKAGE = "Libraries.Game.Graphics."
+    constant text MODELS_PACKAGE = "Libraries.Game.Graphics.ModelLoaders."
+    constant text SCALES_PACKAGE = "Libraries.Interface.Controls.Charts.Scales."
+    constant text FABRICATION_PACKAGE = "Libraries.Fabrication."
+    constant text PAGE_PACKAGE = "Libraries.Web.Page."
+    constant text STYLES_PACKAGE = "Libraries.Web.Styles."
+    constant text LAYOUTS_PACKAGE = "Libraries.Web.Layouts."
+    constant text COMPRESSION_PACKAGE = "Libraries.Data.Compression."
+    constant text DOCUMENTS_PACKAGE = "Libraries.Data.Documents."
+    constant text CONTROLS_PACKAGE = "Libraries.Interface.Controls."
+    constant text EXCHANGE_CLASS = "Libraries.Network.NetworkExchange"
+    constant text MULTIPLY_CLASS = "Libraries.Compute.MatrixTransform.Multiply"
     constant text TEXT_CLASS = "Libraries.Language.Types.Text"
     constant text ARRAY_CLASS = "Libraries.Containers.Array"
     public constant text ERROR_CLASS = "Libraries.Language.Errors.Error"
+    public constant text FILE_NOT_FOUND_CLASS = "Libraries.Language.Errors.FileNotFoundError"
     /* Starts the static key of each kind of error. */
     constant text ERRORS_PACKAGE = "Libraries.Language.Errors."
 
@@ -63,16 +94,137 @@ class AssemblyLibrary
         classNames:Add("Libraries.Language.Types.Number")
         classNames:Add(TEXT_CLASS)
         classNames:Add("Libraries.Language.Support.CompareResult")
+        classNames:Add("Libraries.Language.Support.TextBuilder")
         classNames:Add("Libraries.Compute.BitwiseOperations")
         classNames:Add("Libraries.Compute.Math")
-        classNames:Add(ARRAY_CLASS)
-        classNames:Add("Libraries.Containers.Iterator")
-        classNames:Add("Libraries.Containers.Support.ArrayIterator")
-        classNames:Add("Libraries.Containers.Support.Comparison")
+        classNames:Add("Libraries.Compute.BigInteger")
+        classNames:Add("Libraries.Compute.Random")
+        classNames:Add("Libraries.System.DateTime")
+        classNames:Add("Libraries.System.CalendarDate")
+        classNames:Add("Libraries.System.DateFormat")
+        AddFileClasses()
+        AddContainerClasses()
+        AddVectorClasses()
+        AddMatrixClasses()
         AddErrorClasses()
-        AddUnfinishedTextActions()
+        AddFormatClasses()
+        AddCultureClasses()
+        AddStatisticsClasses()
+        AddGraphicsClasses()
+        AddModelClasses()
+        AddScaleClasses()
+        AddFabricationClasses()
+        AddWebPageClasses()
+        AddWebStyleClasses()
+        AddCompressionClasses()
+        AddDocumentClasses()
+        AddDocumentFormatClasses()
+        AddPagesClasses()
+        AddDocumentLayoutClasses()
+        classNames:Add("Libraries.Security.CryptographicHash")
+        classNames:Add("Libraries.Security.WordArithmetic")
         AddUnfinishedErrorActions()
-        AddUnfinishedArrayActions()
+        AddUnfinishedMatrixActions()
+        unfinishedActions:Add(CONTAINERS_PACKAGE + "ByteArray:Decompress")
+        AddSmallSystemClasses()
+        AddUnfinishedExchangeActions()
+        unfinishedActions:Add(SYSTEM_PACKAGE + "SystemHelper:OpenInDefaultTextEditor:" + SYSTEM_PACKAGE + "File")
+    end
+
+    /*
+        Lists the containers.
+    */
+    private action AddContainerClasses
+        classNames:Add(ARRAY_CLASS)
+        classNames:Add(CONTAINERS_PACKAGE + "Iterator")
+        classNames:Add(CONTAINERS_PACKAGE + "Support.ArrayIterator")
+        classNames:Add(CONTAINERS_PACKAGE + "Support.Comparison")
+        classNames:Add(CONTAINERS_PACKAGE + "List")
+        classNames:Add(CONTAINERS_PACKAGE + "Support.ListIterator")
+        classNames:Add(CONTAINERS_PACKAGE + "Support.ListNode")
+        classNames:Add(CONTAINERS_PACKAGE + "Stack")
+        classNames:Add(CONTAINERS_PACKAGE + "Queue")
+        classNames:Add(CONTAINERS_PACKAGE + "Table")
+        classNames:Add(CONTAINERS_PACKAGE + "HashTable")
+        classNames:Add(CONTAINERS_PACKAGE + "Support.HashNode")
+        classNames:Add(CONTAINERS_PACKAGE + "Support.HashTableIterator")
+        classNames:Add(CONTAINERS_PACKAGE + "Support.HashTableKeyIterator")
+        classNames:Add(CONTAINERS_PACKAGE + "Support.HashTableValueIterator")
+        classNames:Add(CONTAINERS_PACKAGE + "Support.KeyedNode")
+        classNames:Add(CONTAINERS_PACKAGE + "Integer32BitArray")
+        classNames:Add(CONTAINERS_PACKAGE + "Number32BitArray")
+        classNames:Add(CONTAINERS_PACKAGE + "Number64BitArray")
+        classNames:Add(CONTAINERS_PACKAGE + "ByteArray")
+        classNames:Add(CONTAINERS_PACKAGE + "Support.ByteReader")
+        classNames:Add(CONTAINERS_PACKAGE + "MultipleLineText")
+        classNames:Add(CONTAINERS_PACKAGE + "TextTree")
+        classNames:Add("Libraries.Data.Containers.IntegerBuffer")
+        classNames:Add("Libraries.Data.Containers.NumberBuffer")
+    end
+
+    /*
+        Lists File, and the classes that read and write files.
+    */
+    private action AddFileClasses
+        classNames:Add(SYSTEM_PACKAGE + "File")
+        classNames:Add(SYSTEM_PACKAGE + "Path")
+        classNames:Add(SYSTEM_PACKAGE + "FileReader")
+        classNames:Add(SYSTEM_PACKAGE + "FileWriter")
+        classNames:Add(SYSTEM_PACKAGE + "FileRandomAccess")
+        classNames:Add(SYSTEM_PACKAGE + "BinaryFileReader")
+        classNames:Add(SYSTEM_PACKAGE + "BinaryFileWriter")
+        classNames:Add(SYSTEM_PACKAGE + "Blueprints.FileReaderBlueprint")
+        classNames:Add(SYSTEM_PACKAGE + "Blueprints.FileWriterBlueprint")
+        classNames:Add(SYSTEM_PACKAGE + "Blueprints.FileRandomAccessBlueprint")
+        //BinaryFileReader gives one of these to the other
+        classNames:Add("Libraries.Interface.Events.FileLoadEvent")
+        classNames:Add("Libraries.Interface.Events.FileLoadListener")
+    end
+
+    /*
+        Lists the vectors and matrices of a fixed size, and the shapes that use
+        them.
+    */
+    private action AddVectorClasses
+        classNames:Add(COMPUTE_PACKAGE + "Vector2")
+        classNames:Add(COMPUTE_PACKAGE + "Vector3")
+        classNames:Add(COMPUTE_PACKAGE + "Vector4")
+        classNames:Add(COMPUTE_PACKAGE + "Matrix3")
+        classNames:Add(COMPUTE_PACKAGE + "Matrix4")
+        classNames:Add(COMPUTE_PACKAGE + "Affine2")
+        classNames:Add(COMPUTE_PACKAGE + "Quaternion")
+        classNames:Add(COMPUTE_PACKAGE + "Plane")
+        classNames:Add(COMPUTE_PACKAGE + "Ray")
+        classNames:Add(COMPUTE_PACKAGE + "Frustum")
+        classNames:Add(COMPUTE_PACKAGE + "ComplexNumber")
+    end
+
+    /*
+        Lists the vector and matrix of any size, and what changes a matrix.
+    */
+    private action AddMatrixClasses
+        classNames:Add(COMPUTE_PACKAGE + "Vector")
+        classNames:Add(COMPUTE_PACKAGE + "Matrix")
+        classNames:Add(TRANSFORM_PACKAGE + "MatrixTransform")
+        classNames:Add(TRANSFORM_PACKAGE + "MatrixCalculation")
+        classNames:Add(TRANSFORM_PACKAGE + "AddScalar")
+        classNames:Add(TRANSFORM_PACKAGE + "DivideScalar")
+        classNames:Add(TRANSFORM_PACKAGE + "Flip")
+        classNames:Add(TRANSFORM_PACKAGE + "Identity")
+        classNames:Add(TRANSFORM_PACKAGE + "Inverse")
+        classNames:Add(MULTIPLY_CLASS)
+        classNames:Add(TRANSFORM_PACKAGE + "MultiplyScalar")
+        classNames:Add(TRANSFORM_PACKAGE + "Reshape")
+        classNames:Add(TRANSFORM_PACKAGE + "Rotation")
+        classNames:Add(TRANSFORM_PACKAGE + "SubtractScalar")
+        classNames:Add(TRANSFORM_PACKAGE + "Transpose")
+        classNames:Add(TRANSFORM_PACKAGE + "EigenDecomposition")
+        classNames:Add(TRANSFORM_PACKAGE + "HessenbergDecomposition")
+        classNames:Add(TRANSFORM_PACKAGE + "LowerUpperDecomposition")
+        classNames:Add(TRANSFORM_PACKAGE + "OrthonormalTriangularDecomposition")
+        classNames:Add(TRANSFORM_PACKAGE + "SchurDecomposition")
+        classNames:Add(TRANSFORM_PACKAGE + "SingularValueDecomposition")
+        classNames:Add(TRANSFORM_PACKAGE + "TridiagonalDecomposition")
     end
 
     /*
@@ -84,7 +236,7 @@ class AssemblyLibrary
         classNames:Add(ERRORS_PACKAGE + "ConcurrencyError")
         classNames:Add(ERRORS_PACKAGE + "DivideByZeroError")
         classNames:Add(ERRORS_PACKAGE + "EndOfFileError")
-        classNames:Add(ERRORS_PACKAGE + "FileNotFoundError")
+        classNames:Add(FILE_NOT_FOUND_CLASS)
         classNames:Add(ERRORS_PACKAGE + "InputOutputError")
         classNames:Add(ERRORS_PACKAGE + "InvalidArgumentError")
         classNames:Add(ERRORS_PACKAGE + "InvalidLocationError")
@@ -94,6 +246,402 @@ class AssemblyLibrary
         classNames:Add(ERRORS_PACKAGE + "ParseError")
         classNames:Add(ERRORS_PACKAGE + "PhysicsError")
         classNames:Add(ERRORS_PACKAGE + "UndefinedObjectError")
+    end
+
+    /*
+        Lists the classes that read XML, JSON and separated values, fill in JSON
+        templates, and format numbers.
+    */
+    private action AddFormatClasses
+        classNames:Add(FORMATS_PACKAGE + "Attribute")
+        classNames:Add(FORMATS_PACKAGE + "Attributes")
+        classNames:Add(FORMATS_PACKAGE + "AttributesImplementation")
+        classNames:Add(FORMATS_PACKAGE + "DocumentTypeDefinition")
+        classNames:Add(FORMATS_PACKAGE + "DocumentTypeDefinitionAttribute")
+        classNames:Add(FORMATS_PACKAGE + "DocumentTypeDefinitionElement")
+        classNames:Add(FORMATS_PACKAGE + "DocumentTypeDefinitionEntity")
+        classNames:Add(FORMATS_PACKAGE + "Element")
+        classNames:Add(FORMATS_PACKAGE + "ElementImplementation")
+        classNames:Add(FORMATS_PACKAGE + "ExtensibleMarkupReader")
+        classNames:Add(FORMATS_PACKAGE + "JavaScriptObjectNotationTemplate")
+        classNames:Add(FORMATS_PACKAGE + "MarkupListener")
+        classNames:Add(FORMATS_PACKAGE + "NumberFormatter")
+        classNames:Add(FORMATS_PACKAGE + "SeparatedValue")
+        classNames:Add(FORMATS_PACKAGE + "SeparatedValueFileReader")
+        classNames:Add(FORMATS_PACKAGE + "SeparatedValueTextReader")
+        classNames:Add(FORMATS_PACKAGE + "JavaScriptObjectNotation")
+        classNames:Add(FORMATS_PACKAGE + "JavaScriptObjectNotationDefaultListener")
+        classNames:Add(FORMATS_PACKAGE + "JavaScriptObjectNotationError")
+        classNames:Add(FORMATS_PACKAGE + "JavaScriptObjectNotationLexer")
+        classNames:Add(FORMATS_PACKAGE + "JavaScriptObjectNotationListener")
+        classNames:Add(FORMATS_PACKAGE + "JavaScriptObjectNotationParser")
+        classNames:Add(FORMATS_PACKAGE + "JavaScriptObjectNotationTerminal")
+        classNames:Add(FORMATS_PACKAGE + "JavaScriptObjectNotationToken")
+    end
+
+    /*
+        Lists the classes that name languages, regions and writing systems.
+    */
+    private action AddCultureClasses
+        classNames:Add(CULTURE_PACKAGE + "Culture")
+        classNames:Add(CULTURE_PACKAGE + "Languages")
+        classNames:Add(CULTURE_PACKAGE + "Regions")
+        classNames:Add(CULTURE_PACKAGE + "WritingSystems")
+        classNames:Add(CULTURE_PACKAGE + "Support.CultureNames")
+        classNames:Add(CULTURE_PACKAGE + "Support.CultureTableKeys")
+        classNames:Add(CULTURE_PACKAGE + "Support.LikelyWritingSystems")
+        classNames:Add(CULTURE_PACKAGE + "Support.RetiredLanguageCodes")
+        classNames:Add(CULTURE_PACKAGE + "Support.RightToLeftWritingSystems")
+        classNames:Add(CULTURE_PACKAGE + "Support.StandardTagReader")
+    end
+
+    /*
+        Lists the parts of statistics that don't use a DataFrame, and the
+        classes that make smooth random noise.
+    */
+    private action AddStatisticsClasses
+        classNames:Add(STATISTICS_PACKAGE + "Analysis.InverseCumulativeDistributionAction")
+        classNames:Add(STATISTICS_PACKAGE + "Analysis.RootFinder")
+        classNames:Add(STATISTICS_PACKAGE + "Analysis.UnivariateAction")
+        classNames:Add(STATISTICS_PACKAGE + "Calculations.ContinuedFraction")
+        classNames:Add(STATISTICS_PACKAGE + "Calculations.GammaContinuedFraction")
+        classNames:Add(STATISTICS_PACKAGE + "Calculations.RegularizedBetaContinuedFraction")
+        classNames:Add(STATISTICS_PACKAGE + "DateTimeParsers.AmericanDateParser")
+        classNames:Add(STATISTICS_PACKAGE + "DateTimeParsers.DateTimeColumnParser")
+        classNames:Add(STATISTICS_PACKAGE + "DateTimeParsers.DefaultDateParser")
+        classNames:Add(STATISTICS_PACKAGE + "DateTimeParsers.TimestampParser")
+        classNames:Add(STATISTICS_PACKAGE + "Distributions.Beta")
+        classNames:Add(STATISTICS_PACKAGE + "Distributions.Gamma")
+        classNames:Add(STATISTICS_PACKAGE + "Distributions.NumberDistribution")
+        classNames:Add(STATISTICS_PACKAGE + "Distributions.VarianceRatioDistribution")
+        classNames:Add(STATISTICS_PACKAGE + "WindowingActions.CosineAction")
+        classNames:Add(STATISTICS_PACKAGE + "WindowingActions.LogisticAction")
+        classNames:Add(STATISTICS_PACKAGE + "WindowingActions.NormalDistributionAction")
+        classNames:Add(STATISTICS_PACKAGE + "WindowingActions.ParabolicAction")
+        classNames:Add(STATISTICS_PACKAGE + "WindowingActions.SigmoidAction")
+        classNames:Add(STATISTICS_PACKAGE + "WindowingActions.TriangularAction")
+        classNames:Add(STATISTICS_PACKAGE + "WindowingActions.TricubeAction")
+        classNames:Add(STATISTICS_PACKAGE + "WindowingActions.TriweightAction")
+        classNames:Add(COMPUTE_PACKAGE + "Noise.NoiseGenerator")
+        classNames:Add(COMPUTE_PACKAGE + "Noise.PerlinNoise")
+    end
+
+    /*
+        Lists the parts of graphics that only calculate: finding a text's
+        writing systems, and splitting shapes into triangles.
+    */
+    private action AddGraphicsClasses
+        classNames:Add(GRAPHICS_PACKAGE + "Fonts.CharacterRange")
+        classNames:Add(GRAPHICS_PACKAGE + "Fonts.TextRun")
+        classNames:Add(GRAPHICS_PACKAGE + "Fonts.WritingSystemFinder")
+        classNames:Add(GRAPHICS_PACKAGE + "ShapedGlyph")
+        classNames:Add(GRAPHICS_PACKAGE + "ShapedText")
+        classNames:Add(GRAPHICS_PACKAGE + "Triangulation.Node")
+        classNames:Add(GRAPHICS_PACKAGE + "Triangulation.Triangulation")
+    end
+
+    /*
+        Lists the classes that read 3D models from Wavefront files.
+    */
+    private action AddModelClasses
+        classNames:Add(MODELS_PACKAGE + "VertexFace")
+        classNames:Add(MODELS_PACKAGE + "VertexNumbers")
+        classNames:Add(MODELS_PACKAGE + "WavefrontObject.Material")
+        classNames:Add(MODELS_PACKAGE + "WavefrontObject.MaterialConverterListener")
+        classNames:Add(MODELS_PACKAGE + "WavefrontObject.MaterialLexer")
+        classNames:Add(MODELS_PACKAGE + "WavefrontObject.MaterialListener")
+        classNames:Add(MODELS_PACKAGE + "WavefrontObject.MaterialParser")
+        classNames:Add(MODELS_PACKAGE + "WavefrontObject.ModelError")
+        classNames:Add(MODELS_PACKAGE + "WavefrontObject.ModelToken")
+        classNames:Add(MODELS_PACKAGE + "WavefrontObject.WavefrontConverterListener")
+        classNames:Add(MODELS_PACKAGE + "WavefrontObject.WavefrontObjectLexer")
+        classNames:Add(MODELS_PACKAGE + "WavefrontObject.WavefrontObjectListener")
+        classNames:Add(MODELS_PACKAGE + "WavefrontObject.WavefrontObjectParser")
+    end
+
+    /*
+        Lists the classes that choose the scale and labels of a chart's axis.
+    */
+    private action AddScaleClasses
+        classNames:Add(SCALES_PACKAGE + "AxisLabelFormat")
+        classNames:Add(SCALES_PACKAGE + "AxisScale")
+        classNames:Add(SCALES_PACKAGE + "AxisTicks")
+        classNames:Add(SCALES_PACKAGE + "CurrencyLabelFormat")
+        classNames:Add(SCALES_PACKAGE + "LogScale")
+        classNames:Add(SCALES_PACKAGE + "PowerScale")
+        classNames:Add(SCALES_PACKAGE + "SquareRootScale")
+        classNames:Add(SCALES_PACKAGE + "SymlogScale")
+        classNames:Add(SCALES_PACKAGE + "TimeScale")
+    end
+
+    /*
+        Lists the parts of 3D printing that only calculate, and the printers.
+    */
+    private action AddFabricationClasses
+        classNames:Add(FABRICATION_PACKAGE + "ArgumentChecker")
+        classNames:Add(FABRICATION_PACKAGE + "Geometry.Contour")
+        classNames:Add(FABRICATION_PACKAGE + "Geometry.ConvexHull")
+        classNames:Add(FABRICATION_PACKAGE + "Geometry.PathRole")
+        classNames:Add(FABRICATION_PACKAGE + "Profiles.Profile")
+        classNames:Add(FABRICATION_PACKAGE + "Profiles.ProfileField")
+        classNames:Add(FABRICATION_PACKAGE + "Profiles.ProfileSchema")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.AnycubicChiron")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.AnycubicI3Mega")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.AnycubicKobra")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.AnycubicKobra2")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.AnycubicKobra2Neo")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.BambuA1")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.BambuA1Mini")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.BambuP2S")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.BambuPrinter")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.BowdenPrinter")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.CrealityCR10S")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.CrealityEnder3S1")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.CrealityEnder3V2")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.CrealityEnder3V3SE")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.CrealityEnder5")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.CrealitySermoonD1")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.DirectDrivePrinter")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.ElegooNeptune3Pro")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.ElegooNeptune4Pro")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.KlipperPrinter")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.Printer")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.PrusaMK2S")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.PrusaMK4")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.PrusaMK4S")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.PrusaMini")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.SovolSV06")
+        classNames:Add(FABRICATION_PACKAGE + "Printers.Ultimaker2")
+    end
+
+    /*
+        Lists the tags of a web page.
+    */
+    private action AddWebPageClasses
+        classNames:Add("Libraries.Web.WebTextEscaper")
+        classNames:Add(PAGE_PACKAGE + "Area")
+        classNames:Add(PAGE_PACKAGE + "Attribute")
+        classNames:Add(PAGE_PACKAGE + "AttributeAccepter")
+        classNames:Add(PAGE_PACKAGE + "Attributes")
+        classNames:Add(PAGE_PACKAGE + "Audio")
+        classNames:Add(PAGE_PACKAGE + "Base")
+        classNames:Add(PAGE_PACKAGE + "CalculationOutput")
+        classNames:Add(PAGE_PACKAGE + "Canvas")
+        classNames:Add(PAGE_PACKAGE + "Column")
+        classNames:Add(PAGE_PACKAGE + "ColumnGroup")
+        classNames:Add(PAGE_PACKAGE + "Comment")
+        classNames:Add(PAGE_PACKAGE + "DefinedTerm")
+        classNames:Add(PAGE_PACKAGE + "DefinitionListTerm")
+        classNames:Add(PAGE_PACKAGE + "DocumentType")
+        classNames:Add(PAGE_PACKAGE + "Embed")
+        classNames:Add(PAGE_PACKAGE + "EmbedContent")
+        classNames:Add(PAGE_PACKAGE + "Figure")
+        classNames:Add(PAGE_PACKAGE + "FlowContent")
+        classNames:Add(PAGE_PACKAGE + "FormAttributeAccepter")
+        classNames:Add(PAGE_PACKAGE + "GlobalAttributeAccepter")
+        classNames:Add(PAGE_PACKAGE + "HeaderLink")
+        classNames:Add(PAGE_PACKAGE + "HeadingGroup")
+        classNames:Add(PAGE_PACKAGE + "HiddenContent")
+        classNames:Add(PAGE_PACKAGE + "Image")
+        classNames:Add(PAGE_PACKAGE + "ImageMap")
+        classNames:Add(PAGE_PACKAGE + "InlineFrame")
+        classNames:Add(PAGE_PACKAGE + "Input")
+        classNames:Add(PAGE_PACKAGE + "KeyboardAttributeAccepter")
+        classNames:Add(PAGE_PACKAGE + "LineBreak")
+        classNames:Add(PAGE_PACKAGE + "MediaAttributeAccepter")
+        classNames:Add(PAGE_PACKAGE + "Menu")
+        classNames:Add(PAGE_PACKAGE + "MetaData")
+        classNames:Add(PAGE_PACKAGE + "MouseAttributeAccepter")
+        classNames:Add(PAGE_PACKAGE + "NoScript")
+        classNames:Add(PAGE_PACKAGE + "Option")
+        classNames:Add(PAGE_PACKAGE + "OptionGroup")
+        classNames:Add(PAGE_PACKAGE + "PageBreak")
+        classNames:Add(PAGE_PACKAGE + "Parameter")
+        classNames:Add(PAGE_PACKAGE + "PlainText")
+        classNames:Add(PAGE_PACKAGE + "Ruby")
+        classNames:Add(PAGE_PACKAGE + "Script")
+        classNames:Add(PAGE_PACKAGE + "Select")
+        classNames:Add(PAGE_PACKAGE + "Source")
+        classNames:Add(PAGE_PACKAGE + "Style")
+        classNames:Add(PAGE_PACKAGE + "Title")
+        classNames:Add(PAGE_PACKAGE + "Track")
+        classNames:Add(PAGE_PACKAGE + "Video")
+        classNames:Add(PAGE_PACKAGE + "WebGenerator")
+        classNames:Add(PAGE_PACKAGE + "WebPageHeader")
+        classNames:Add(PAGE_PACKAGE + "WebTag")
+        classNames:Add(PAGE_PACKAGE + "WebTagNumbers")
+        classNames:Add(PAGE_PACKAGE + "WordBreak")
+    end
+
+    /*
+        Lists the styles and layouts of a web page.
+    */
+    private action AddWebStyleClasses
+        classNames:Add(STYLES_PACKAGE + "StyleSheet")
+        classNames:Add(STYLES_PACKAGE + "StyleSheetConstants")
+        classNames:Add(STYLES_PACKAGE + "WebBoxStyle")
+        classNames:Add(STYLES_PACKAGE + "WebColor")
+        classNames:Add(STYLES_PACKAGE + "WebListStyle")
+        classNames:Add(STYLES_PACKAGE + "WebStyle")
+        classNames:Add(STYLES_PACKAGE + "WebTableStyle")
+        classNames:Add(STYLES_PACKAGE + "WebTextStyle")
+        classNames:Add(LAYOUTS_PACKAGE + "WebGridLayout")
+        classNames:Add(LAYOUTS_PACKAGE + "WebLayout")
+        classNames:Add(LAYOUTS_PACKAGE + "WebRowLayout")
+        classNames:Add(LAYOUTS_PACKAGE + "WebStackLayout")
+    end
+
+    /*
+        Lists the classes that read and write zip archives.
+    */
+    private action AddCompressionClasses
+        classNames:Add(COMPRESSION_PACKAGE + "BitCodeTable")
+        classNames:Add(COMPRESSION_PACKAGE + "CyclicRedundancyCheck")
+        classNames:Add(COMPRESSION_PACKAGE + "DeflateStreamCompressor")
+        classNames:Add(COMPRESSION_PACKAGE + "DeflateTables")
+        classNames:Add(COMPRESSION_PACKAGE + "ZipArchiveEntry")
+        classNames:Add(COMPRESSION_PACKAGE + "ZipArchiveReader")
+        classNames:Add(COMPRESSION_PACKAGE + "ZipArchiveWriter")
+        classNames:Add(COMPRESSION_PACKAGE + "ZipEntryCompressor")
+        classNames:Add(COMPRESSION_PACKAGE + "ZipEntryDecompressor")
+    end
+
+    /*
+        Lists the parts of a document, such as headings and tables.
+    */
+    private action AddDocumentClasses
+        classNames:Add(DOCUMENTS_PACKAGE + "BlockFormat")
+        classNames:Add(DOCUMENTS_PACKAGE + "BlockQuote")
+        classNames:Add(DOCUMENTS_PACKAGE + "BulletList")
+        classNames:Add(DOCUMENTS_PACKAGE + "Code")
+        classNames:Add(DOCUMENTS_PACKAGE + "CodeBlock")
+        classNames:Add(DOCUMENTS_PACKAGE + "Divider")
+        classNames:Add(DOCUMENTS_PACKAGE + "Document")
+        classNames:Add(DOCUMENTS_PACKAGE + "DocumentBlockListener")
+        classNames:Add(DOCUMENTS_PACKAGE + "DocumentListener")
+        classNames:Add(DOCUMENTS_PACKAGE + "DocumentNode")
+        classNames:Add(DOCUMENTS_PACKAGE + "DocumentProblem")
+        classNames:Add(DOCUMENTS_PACKAGE + "DocumentReader")
+        classNames:Add(DOCUMENTS_PACKAGE + "DocumentText")
+        classNames:Add(DOCUMENTS_PACKAGE + "DocumentWriter")
+        classNames:Add(DOCUMENTS_PACKAGE + "EmphasizedText")
+        classNames:Add(DOCUMENTS_PACKAGE + "FootnoteDefinition")
+        classNames:Add(DOCUMENTS_PACKAGE + "FootnoteNumbering")
+        classNames:Add(DOCUMENTS_PACKAGE + "FootnoteReference")
+        classNames:Add(DOCUMENTS_PACKAGE + "Heading")
+        classNames:Add(DOCUMENTS_PACKAGE + "Highlight")
+        classNames:Add(DOCUMENTS_PACKAGE + "Image")
+        classNames:Add(DOCUMENTS_PACKAGE + "InlineBuilder")
+        classNames:Add(DOCUMENTS_PACKAGE + "InlineFlattener")
+        classNames:Add(DOCUMENTS_PACKAGE + "ItemList")
+        classNames:Add(DOCUMENTS_PACKAGE + "LineBreak")
+        classNames:Add(DOCUMENTS_PACKAGE + "Link")
+        classNames:Add(DOCUMENTS_PACKAGE + "ListItem")
+        classNames:Add(DOCUMENTS_PACKAGE + "NumberedList")
+        classNames:Add(DOCUMENTS_PACKAGE + "PageBreak")
+        classNames:Add(DOCUMENTS_PACKAGE + "Paragraph")
+        classNames:Add(DOCUMENTS_PACKAGE + "PlainText")
+        classNames:Add(DOCUMENTS_PACKAGE + "ProblemList")
+        classNames:Add(DOCUMENTS_PACKAGE + "RawMarkup")
+        classNames:Add(DOCUMENTS_PACKAGE + "RawMarkupBlock")
+        classNames:Add(DOCUMENTS_PACKAGE + "RichTextConstants")
+        classNames:Add(DOCUMENTS_PACKAGE + "RunStyle")
+        classNames:Add(DOCUMENTS_PACKAGE + "StrikeThrough")
+        classNames:Add(DOCUMENTS_PACKAGE + "StrongText")
+        classNames:Add(DOCUMENTS_PACKAGE + "StyledSpan")
+        classNames:Add(DOCUMENTS_PACKAGE + "SubscriptText")
+        classNames:Add(DOCUMENTS_PACKAGE + "SuperscriptText")
+        classNames:Add(DOCUMENTS_PACKAGE + "Table")
+        classNames:Add(DOCUMENTS_PACKAGE + "TableCell")
+        classNames:Add(DOCUMENTS_PACKAGE + "TableRow")
+        classNames:Add(DOCUMENTS_PACKAGE + "TextRun")
+        classNames:Add(DOCUMENTS_PACKAGE + "UnderlineText")
+    end
+
+    /*
+        Lists the classes that read and write Markdown, markup and images,
+        and the ones they use to build bytes.
+    */
+    private action AddDocumentFormatClasses
+        classNames:Add(FORMATS_PACKAGE + "Base64")
+        classNames:Add(FORMATS_PACKAGE + "BinaryConstants")
+        classNames:Add(FORMATS_PACKAGE + "BlockGatherer")
+        classNames:Add(FORMATS_PACKAGE + "ByteArrayBuilder")
+        classNames:Add(FORMATS_PACKAGE + "CharacterTests")
+        classNames:Add(FORMATS_PACKAGE + "HexadecimalDigits")
+        classNames:Add(FORMATS_PACKAGE + "IntegerArrayBuilder")
+        classNames:Add(FORMATS_PACKAGE + "TextEncoding")
+        classNames:Add(FORMATS_PACKAGE + "Images.ImageAddress")
+        classNames:Add(FORMATS_PACKAGE + "Images.ImageHeader")
+        classNames:Add(FORMATS_PACKAGE + "Images.ImageSource")
+        classNames:Add(FORMATS_PACKAGE + "Images.PortableNetworkGraphicsDecoder")
+        classNames:Add(FORMATS_PACKAGE + "Images.PortableNetworkGraphicsEncoder")
+        classNames:Add(FORMATS_PACKAGE + "Images.PortableNetworkGraphicsRowFilter")
+        classNames:Add(FORMATS_PACKAGE + "Markdown.MarkdownBlock")
+        classNames:Add(FORMATS_PACKAGE + "Markdown.MarkdownBlockWriter")
+        classNames:Add(FORMATS_PACKAGE + "Markdown.MarkdownInlineParser")
+        classNames:Add(FORMATS_PACKAGE + "Markdown.MarkdownInlineWriter")
+        classNames:Add(FORMATS_PACKAGE + "Markdown.MarkdownLineFrame")
+        classNames:Add(FORMATS_PACKAGE + "Markdown.MarkdownLinkReference")
+        classNames:Add(FORMATS_PACKAGE + "Markdown.MarkdownOpenMark")
+        classNames:Add(FORMATS_PACKAGE + "Markdown.MarkdownReader")
+        classNames:Add(FORMATS_PACKAGE + "Markdown.MarkdownWebTagFinder")
+        classNames:Add(FORMATS_PACKAGE + "Markdown.MarkdownWriter")
+        classNames:Add(FORMATS_PACKAGE + "Markdown.NamedCharacterReferences")
+        classNames:Add(FORMATS_PACKAGE + "Markup.MarkupNode")
+        classNames:Add(FORMATS_PACKAGE + "Markup.MarkupTreeReader")
+        classNames:Add(FORMATS_PACKAGE + "Markup.XmlText")
+    end
+
+    /*
+        Lists the classes that read and write Pages documents.
+    */
+    private action AddPagesClasses
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesArchiveFile")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesArchiveSegment")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesAttributeTable")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesBlockCompressor")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesBlockDecompressor")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesBodyWriter")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesCellFormatter")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesConstants")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesDefaultTemplate")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesDocumentReader")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesDocumentWriter")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesObject")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesObjectReader")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesPackage")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesPictureModel")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesPictureWriter")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesStyleCatalog")
+        classNames:Add(FORMATS_PACKAGE + "Pages.PagesTextRanges")
+        classNames:Add(FORMATS_PACKAGE + "ProtocolBuffers.ProtocolBufferField")
+        classNames:Add(FORMATS_PACKAGE + "ProtocolBuffers.ProtocolBufferMessage")
+        classNames:Add(FORMATS_PACKAGE + "ProtocolBuffers.ProtocolBufferWriter")
+    end
+
+    /*
+        Lists the parts of controls that only calculate: editing and laying
+        out documents, and reading spreadsheets.
+    */
+    private action AddDocumentLayoutClasses
+        classNames:Add(CONTROLS_PACKAGE + "TextRange")
+        classNames:Add(CONTROLS_PACKAGE + "TextStructure")
+        classNames:Add(CONTROLS_PACKAGE + "Support.AccessibleTextBuilder")
+        classNames:Add(CONTROLS_PACKAGE + "Support.DocumentEditor")
+        classNames:Add(CONTROLS_PACKAGE + "Support.DocumentLayoutBuilder")
+        classNames:Add(CONTROLS_PACKAGE + "Support.DocumentLayoutListState")
+        classNames:Add(CONTROLS_PACKAGE + "Support.DocumentLayoutStyle")
+        classNames:Add(CONTROLS_PACKAGE + "Support.SpreadsheetFile")
+        classNames:Add(CONTROLS_PACKAGE + "Support.SpreadsheetFileProblem")
+        classNames:Add(CONTROLS_PACKAGE + "Support.SpreadsheetRow")
+        classNames:Add(CONTROLS_PACKAGE + "Support.TextLayout")
+        classNames:Add(CONTROLS_PACKAGE + "Support.TextLayoutBlock")
+        classNames:Add(CONTROLS_PACKAGE + "Support.TextLayoutFont")
+        classNames:Add(CONTROLS_PACKAGE + "Support.TextLayoutLine")
+        classNames:Add(CONTROLS_PACKAGE + "Support.TextLayoutPiece")
+        classNames:Add(CONTROLS_PACKAGE + "Support.TextLayoutRun")
+        classNames:Add(CONTROLS_PACKAGE + "Support.TextMeasurer")
     end
 
     /*
@@ -111,7 +659,51 @@ class AssemblyLibrary
         errors:Add(ERRORS_PACKAGE + "CastError")
         errors:Add(ERRORS_PACKAGE + "InvalidLocationError")
         errors:Add(ERRORS_PACKAGE + "ParseError")
+        errors:Add(ERRORS_PACKAGE + "InputOutputError")
+        errors:Add(ERRORS_PACKAGE + "EndOfFileError")
+        errors:Add(FILE_NOT_FOUND_CLASS)
         return errors
+    end
+
+    /*
+        Lists the classes that ask the computer for something small, that read
+        and write archives, and the classes that need those.
+    */
+    private action AddSmallSystemClasses
+        classNames:Add(EXCHANGE_CLASS)
+        classNames:Add(FORMATS_PACKAGE + "DataEncoder")
+        classNames:Add(SYSTEM_PACKAGE + "SystemHelper")
+        classNames:Add(CULTURE_PACKAGE + "CultureManager")
+        classNames:Add(CULTURE_PACKAGE + "Support.CultureSettings")
+        classNames:Add(COMPRESSION_PACKAGE + "Decompresser")
+        classNames:Add(COMPRESSION_PACKAGE + "ZipWriter")
+        classNames:Add(FABRICATION_PACKAGE + "Profiles.ProfileManager")
+    end
+
+    /*
+        Lists the actions in NetworkExchange that can't be written yet. Most
+        need a web server.
+    */
+    private action AddUnfinishedExchangeActions
+        unfinishedActions:Add(EXCHANGE_CLASS + ":GenerateSessionKey")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":GenerateResetKey")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":GetResponseHeaders")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":SetResponseHeaders:" + CONTAINERS_PACKAGE + "HashTable")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":SendResponseHeaders:integer:text")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":SendResponse:text")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":SendBinaryResponse:integer:" + CONTAINERS_PACKAGE + "ByteArray")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":HashPassword:text")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":VerifyPassword:text:text")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":URLEncodeValue:text")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":Base64EncodeValue:text")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":GetHeaders")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":GetParameters")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":GetParameters:integer")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":GetQuery")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":GetPath")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":GetHost")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":GetPort")
+        unfinishedActions:Add(EXCHANGE_CLASS + ":GetAuthority")
     end
 
     /*
@@ -126,14 +718,19 @@ class AssemblyLibrary
     end
 
     /*
-        Lists the actions in Array that can't be written yet. They use Random.
+        Lists the matrix actions that can't be written yet. One makes a
+        DataFrame, and the rest multiply on the graphics card.
     */
-    private action AddUnfinishedArrayActions
-        unfinishedActions:Add(ARRAY_CLASS + ":Shuffle")
-        unfinishedActions:Add(ARRAY_CLASS + ":Shuffle:number")
-        unfinishedActions:Add(ARRAY_CLASS + ":Shuffle:integer:integer")
-        unfinishedActions:Add(ARRAY_CLASS + ":Shuffle:integer:integer:number")
-        unfinishedActions:Add(ARRAY_CLASS + ":Shuffle:integer:integer:boolean:number")
+    private action AddUnfinishedMatrixActions
+        text limits = ":Libraries.Compute.Hardware.HardwareComputeLimits"
+        text matrix = ":Libraries.Compute.Matrix"
+        unfinishedActions:Add(COMPUTE_PACKAGE + "Matrix:ConvertToDataFrame:" + ARRAY_CLASS)
+        unfinishedActions:Add(MULTIPLY_CLASS + ":TransformInHardware" + matrix)
+        unfinishedActions:Add(MULTIPLY_CLASS + ":InSoftwareBecause" + matrix + ":text")
+        unfinishedActions:Add(MULTIPLY_CLASS + ":ChooseNumberMode" + limits)
+        unfinishedActions:Add(MULTIPLY_CLASS + ":ChooseTileSize" + limits)
+        unfinishedActions:Add(MULTIPLY_CLASS + ":Fits:integer" + limits)
+        unfinishedActions:Add(MULTIPLY_CLASS + ":Release")
     end
 
     /*
@@ -156,27 +753,6 @@ class AssemblyLibrary
     action IsUnfinished(Action method) returns boolean
         Class clazz = method:GetParentClass()
         return unfinishedActions:Has(clazz:GetStaticKey() + ":" + method:GetStaticKey())
-    end
-
-    /*
-        Lists the actions in Text that can't be written yet.
-    */
-    private action AddUnfinishedTextActions
-        //these need to know which letters are capitals, in every language
-        AddUnfinishedTextAction("CompareIgnoringCase:Libraries.Language.Object")
-        AddUnfinishedTextAction("EqualsIgnoringCase:Libraries.Language.Object")
-        AddUnfinishedTextAction("EqualsIgnoringCaseNative:text:text")
-        AddUnfinishedTextAction("ToLowerCase")
-        AddUnfinishedTextAction("ToUpperCase")
-    end
-
-    /*
-        Adds an action in Text to the list of those that can't be written yet.
-
-        Attribute: Parameter actionKey The action's static key.
-    */
-    private action AddUnfinishedTextAction(text actionKey)
-        unfinishedActions:Add(TEXT_CLASS + ":" + actionKey)
     end
 
     /*
@@ -227,11 +803,21 @@ class AssemblyLibrary
             i = i + 1
         end
 
+        //the table doesn't have every class that a library class names, so
+        //these come from the classes found above instead
+        HashTable<text, Class> foundByName
+        i = 0
+        repeat while i < found:GetSize()
+            Class next = found:Get(i)
+            foundByName:Set(next:GetStaticKey(), next)
+            i = i + 1
+        end
+
         Array<Class> used
         i = 0
         repeat while i < classNames:GetSize()
             if foundNames:Has(classNames:Get(i))
-                used:Add(table:GetClass(classNames:Get(i)))
+                used:Add(foundByName:GetValue(classNames:Get(i)))
             end
             i = i + 1
         end
@@ -319,6 +905,17 @@ class AssemblyLibrary
     */
     action GetAssemblyFile(Library library, Class clazz) returns File
         return FindClassFile(library:GetOutputFolder(), ASSEMBLY_FOLDER, clazz, ASSEMBLY_EXTENSION)
+    end
+
+    /*
+        Finds where a class's C header goes, which is beside its .ll file.
+
+        Attribute: Parameter library The standard library.
+        Attribute: Parameter clazz The class.
+        Attribute: Returns Its .h file, which may not exist yet.
+    */
+    action GetHeaderFile(Library library, Class clazz) returns File
+        return FindClassFile(library:GetOutputFolder(), ASSEMBLY_FOLDER, clazz, HEADER_EXTENSION)
     end
 
     /*
