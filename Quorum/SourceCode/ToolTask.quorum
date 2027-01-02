@@ -1,0 +1,82 @@
+package Libraries.Language.Compile
+
+use Libraries.Containers.Array
+use Libraries.Multitasking.Line
+use Libraries.Multitasking.Lines
+use Libraries.Multitasking.Task
+use Libraries.System.Process
+use Libraries.System.ProcessEvent
+use Libraries.System.ProcessListener
+
+/*
+    ToolTask runs a program, such as LLVM, as a task. Several can run at once,
+    and each one remembers how its program ended.
+
+    Attribute: Example
+    use Libraries.Containers.Array
+    use Libraries.Language.Compile.ToolTask
+    use Libraries.Multitasking.Lines
+    Array<text> parameters
+    parameters:Add("hello")
+    ToolTask task
+    task:SetTool("/bin/echo", parameters)
+    Lines lines
+    lines:LineUp(task)
+    lines:Wait()
+    output task:GetToolOutput()
+*/
+class ToolTask is Task, ProcessListener
+    text tool = ""
+    Array<text> parameters = undefined
+    text toolOutput = ""
+    integer exitCode = -1
+
+    /*
+        Sets what to run.
+
+        Attribute: Parameter tool The program's path.
+        Attribute: Parameter parameters What to pass to it.
+    */
+    action SetTool(text tool, Array<text> parameters)
+        me:tool = tool
+        me:parameters = parameters
+    end
+
+    action Run
+        Process process
+        process:SetName(tool)
+        process:SetParameters(parameters)
+        process:AddListener(me)
+        process:Run()
+    end
+
+    action Output(ProcessEvent event)
+        toolOutput = toolOutput + event:GetOutput() + toolOutput:GetLineFeed()
+    end
+
+    action Error(ProcessEvent event)
+        toolOutput = toolOutput + event:GetOutput() + toolOutput:GetLineFeed()
+    end
+
+    action ProcessStopped(ProcessEvent event)
+        exitCode = event:GetExit()
+    end
+
+    /*
+        Finds whether the program did its work. Ask once the task is done.
+
+        Attribute: Returns True if it ended without an error.
+    */
+    action HasWorked returns boolean
+        return exitCode = 0
+    end
+
+    /*
+        Gives what the program wrote while it ran. Ask once the task is done.
+
+        Attribute: Returns The lines, including those about errors.
+    */
+    action GetToolOutput returns text
+        return toolOutput
+    end
+end

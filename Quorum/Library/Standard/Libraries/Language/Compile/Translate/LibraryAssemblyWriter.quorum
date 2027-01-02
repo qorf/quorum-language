@@ -3,6 +3,7 @@ package Libraries.Language.Compile.Translate
 use Libraries.Containers.Array
 use Libraries.Containers.HashTable
 use Libraries.Containers.Iterator
+use Libraries.Language.Compile.Location
 use Libraries.Language.Compile.Symbol.Action
 use Libraries.Language.Compile.Symbol.Class
 use Libraries.Language.Compile.Symbol.Type
@@ -11,7 +12,8 @@ use Libraries.Language.Compile.Symbol.Type
     LibraryAssemblyWriter writes one of the standard library's classes as
     assembly language, before any program exists. A program can replace the
     library's actions, so library code never decides which version to call.
-    Instead, it calls a function that each program defines. See
+    Instead, it calls a function that is written apart from it, either once for
+    the library's standard places or by a program that can't use those. See
     WriteLibraryClasses in AssemblyWriter.
 
     Attribute: Example
@@ -46,6 +48,30 @@ class LibraryAssemblyWriter is AssemblyWriter
         text function = GetProgramCallName(method)
         programCalls:Set(function, method)
         return CallFunction(function, object, method, arguments, line)
+    end
+
+    /*
+        Finds whether an action can be called. Library code can call one that
+        can't run yet, because a program may never get to that call. If it does,
+        the call raises an error.
+
+        Attribute: Parameter method The action.
+        Attribute: Returns True if it can be.
+    */
+    action SupportsCall(Action method) returns boolean
+        return SupportsAction(method)
+    end
+
+    /*
+        Adds a statement that can't run on this target yet. A program may never
+        get to it, so it raises an error if it runs, instead of stopping the
+        library from being compiled.
+
+        Attribute: Parameter name The statement's name, such as say.
+        Attribute: Parameter location Where the statement is.
+    */
+    action AddUnfinishedStatement(text name, Location location)
+        RaiseUnfinished("The " + name + " statement")
     end
 
     /*
@@ -105,17 +131,6 @@ class LibraryAssemblyWriter is AssemblyWriter
         if not objectMakers:Has(maker)
             objectMakers:Add(maker)
         end
-    end
-
-    /*
-        Sets where everything is in the library's objects. There's no program
-        yet, so only the distances inside each class's part are used.
-
-        Attribute: Parameter layout The places, which have to be chosen
-        already. Several writers can share them.
-    */
-    action SetLayout(ObjectLayout layout)
-        parent:AssemblyWriter:layout = layout
     end
 
     /*
@@ -179,25 +194,6 @@ class LibraryAssemblyWriter is AssemblyWriter
     end
 
     /*
-        Tells LLVM about what each program defines for the values of generic
-        classes.
-    */
-    private action DeclareGenericValues
-        Append("declare { ptr, ptr } " + parent:AssemblyWriter:MAKE_GENERIC_OBJECT)
-        Append("(" + parent:AssemblyWriter:GENERIC_VALUE_TYPE + ")")
-        FinishInstruction()
-        Append("declare { " + parent:AssemblyWriter:GENERIC_VALUE_TYPE + ", ptr } ")
-        Append(parent:AssemblyWriter:TAKE_OUT_OF_OBJECT + "(" + parent:AssemblyWriter:GENERIC_VALUE_TYPE + ")")
-        FinishInstruction()
-        Append(parent:AssemblyWriter:INTEGER_MARK + " = external constant ptr")
-        FinishInstruction()
-        Append(parent:AssemblyWriter:NUMBER_MARK + " = external constant ptr")
-        FinishInstruction()
-        Append(parent:AssemblyWriter:BOOLEAN_MARK + " = external constant ptr")
-        FinishInstruction()
-    end
-
-    /*
         Returns all the assembly language written so far, and tells LLVM about
         the program's functions and names that it uses.
 
@@ -210,9 +206,7 @@ class LibraryAssemblyWriter is AssemblyWriter
             DeclareAction(function, programCalls:GetValue(function))
         end
         programCalls:Empty()
-        Append("declare ptr " + parent:AssemblyWriter:MAKE_ERROR + "(i32, ptr) cold")
-        FinishInstruction()
-        DeclareGenericValues()
+        DeclareSharedLibraryParts()
         integer i = 0
         repeat while i < objectMakers:GetSize()
             Append("declare { ptr, ptr } " + objectMakers:Get(i) + "()")

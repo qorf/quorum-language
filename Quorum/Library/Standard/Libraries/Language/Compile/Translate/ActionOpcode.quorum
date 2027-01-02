@@ -283,16 +283,16 @@ class ActionOpcode is QuorumOpcode
         Attribute: Returns An empty text, since an action has no value.
     */
     action WriteAssembly(AssemblyWriter writer) returns text
-        //the library's own class is written without it
-        if writer:IsUnfinished(method)
-            return ""
-        end
         if not writer:SupportsAction(method)
             writer:ReportUnsupported(GetLocation())
             return ""
         end
         //a blueprint has no instructions, only the versions in its children
         if method:IsBlueprint()
+            return ""
+        end
+        if writer:IsUnfinished(method)
+            writer:AddUnfinishedAction(clazz, method)
             return ""
         end
         if method:IsSystem()

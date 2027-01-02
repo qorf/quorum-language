@@ -1,0 +1,40 @@
+package Libraries.Language.Compile
+
+use Libraries.System.DateTime
+use Libraries.System.File
+
+/*
+    RunAssemblyLibrary turns the standard library into machine code for the
+    assembly target, as AssemblyLibraryBuilder explains. Run it after
+    RunLibrary, from the same folder.
+
+    Attribute: Example
+    use Libraries.Language.Compile.RunAssemblyLibrary
+    RunAssemblyLibrary run
+    run:Main()
+*/
+class RunAssemblyLibrary
+    constant text STANDARD_LIBRARY = "Library/Standard"
+    constant text COMPILED_LIBRARY = "Library/Compiled"
+    constant number MILLISECONDS_PER_SECOND = 1000.0
+
+    action Main
+        DateTime clock
+        number start = clock:GetEpochTime()
+        File standardLibrary
+        standardLibrary:SetPath(STANDARD_LIBRARY)
+        File compiledLibrary
+        compiledLibrary:SetPath(COMPILED_LIBRARY)
+        Library library
+        library:SetLocation(standardLibrary)
+        library:SetOutputFolder(compiledLibrary)
+
+        output "Building the standard library's machine code"
+        AssemblyLibraryBuilder builder
+        if builder:Build(library)
+            output "Finished in " + ((clock:GetEpochTime() - start) / MILLISECONDS_PER_SECOND) + " seconds."
+        else
+            output builder:GetMessage()
+        end
+    end
+end

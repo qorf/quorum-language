@@ -4,6 +4,7 @@ use Libraries.System.File
 use Libraries.Containers.Array
 use Libraries.Language.Compile.Parser
 use Libraries.Language.Compile.Translate.AssemblyLibrary
+use Libraries.Language.Compile.Translate.AssemblyWriter
 use Libraries.Language.Compile.Translate.ClassOpcode
 use Libraries.Language.Compile.Translate.LibraryAssemblyWriter
 use Libraries.Language.Compile.Translate.ObjectLayout
@@ -67,7 +68,7 @@ constant text PYTHON_FOLDER = "python"
     public boolean outputJavaScript = true
     public boolean outputPython = true
     public boolean outputAssembly = true
-    //the classes that can be written as assembly language so far
+    //finds the files for assembly language
     AssemblyLibrary assemblyLibrary
     boolean scanningFromPrecompute = false
     text javascriptOutput = ""
@@ -384,7 +385,12 @@ pythonFolder:SetPath("/Run/" + PYTHON_FOLDER)
         JavaScriptObjectNotation notation
         TextBuilder builder
         builder:SetMaxSize(51910886 * 2)
-        ObjectLayout assemblyLayout = ChooseAssemblyLayout()
+        ObjectLayout assemblyLayout = undefined
+        if outputAssembly
+            assemblyLibrary:SetLocation(location)
+            assemblyLayout = ChooseAssemblyLayout()
+            WriteStandardPlaces(assemblyLayout)
+        end
         Iterator<ClassOpcode> codes = opcodes:GetValueIterator()
         repeat while codes:HasNext()
             ClassOpcode code = codes:Next()
@@ -418,7 +424,7 @@ pythonFolder:SetPath("/Run/" + PYTHON_FOLDER)
                 end
                 pythonWritePath:Write(WritePythonOpcode(code))
             end
-            if outputAssembly and assemblyLibrary:HasClass(code:GetClass())
+            if outputAssembly
                 WriteAssemblyOpcode(code, assemblyLayout)
             end
         end
@@ -434,27 +440,60 @@ pythonFolder:SetPath("/Run/" + PYTHON_FOLDER)
     end
     
     /*
-        Chooses where everything is in the objects of the library's classes
-        that can be written as assembly language. It takes a while, so do it
-        once for all of them.
+        Chooses where everything is in the objects of the library's classes, for
+        assembly language. It takes a while, so do it once for all of them.
 
         Attribute: Returns The places.
     */
     private action ChooseAssemblyLayout returns ObjectLayout
         ObjectLayout layout
-        Iterator<Class> classes = assemblyLibrary:GetClasses(librarySymbolTable):GetIterator()
+        Iterator<Class> classes = librarySymbolTable:GetClasses()
         repeat while classes:HasNext()
-            layout:Add(classes:Next())
+            layout:AddLibraryClass(classes:Next())
         end
-        layout:ChoosePlaces()
+        layout:ChooseStandardPlaces()
         return layout
     end
 
     /*
+        Writes the library's standard places, and the parts of its classes that
+        depend on them. They only have to be turned into machine code once,
+        instead of for every program.
+
+        Attribute: Parameter layout The places.
+    */
+    private action WriteStandardPlaces(ObjectLayout layout)
+        File places = assemblyLibrary:GetPlacesFile(me)
+        File folder = places:GetParentDirectory()
+        if not folder:Exists()
+            folder:CreateDirectories()
+        end
+        places:Write(layout:WriteStandardPlaces())
+
+        AssemblyWriter sharedParts
+        sharedParts:SetLayout(layout)
+        sharedParts:WriteSharedStandardParts()
+        assemblyLibrary:GetSharedPlacesFile(me):Write(sharedParts:ToText())
+
+        Iterator<Class> classes = librarySymbolTable:GetClasses()
+        repeat while classes:HasNext()
+            Class next = classes:Next()
+            AssemblyWriter writer
+            writer:SetLayout(layout)
+            writer:WriteStandardClass(next)
+            File file = assemblyLibrary:GetClassPlacesFile(me, next)
+            File mom = file:GetParentDirectory()
+            if not mom:Exists()
+                mom:CreateDirectories()
+            end
+            file:Write(writer:ToText())
+        end
+    end
+
+    /*
         Writes one of the library's classes as assembly language, for programs
-        to be built with. Every class in AssemblyLibrary has to work, except
-        for the actions it lists as unfinished, so this raises an error if any
-        other part can't be written.
+        to be built with. Every class has to work, so this raises an error if
+        any part can't be written.
 
         Attribute: Parameter code The class.
         Attribute: Parameter layout Where everything is in the library's objects.
@@ -464,6 +503,7 @@ pythonFolder:SetPath("/Run/" + PYTHON_FOLDER)
         LibraryAssemblyWriter writer
         writer:SetCompilerErrorManager(errors)
         writer:SetLayout(layout)
+        writer:SetAssemblyLibrary(assemblyLibrary)
         code:WriteAssembly(writer)
         if errors:HasErrors()
             alert("I cannot write " + code:GetStaticKey() + " as assembly language. " + errors:GetCompilerErrorsAsText())

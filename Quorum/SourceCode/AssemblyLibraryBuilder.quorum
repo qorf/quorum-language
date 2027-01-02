@@ -1,0 +1,262 @@
+package Libraries.Language.Compile
+
+use Libraries.Containers.Array
+use Libraries.Language.Compile.Translate.AssemblyLibrary
+use Libraries.Multitasking.Line
+use Libraries.Multitasking.Lines
+use Libraries.Multitasking.Task
+use Libraries.System.File
+use Libraries.System.SystemHelper
+
+/*
+    AssemblyLibraryBuilder turns the standard library into machine code for the
+    assembly target, so a program only has to build its own classes. The library
+    has to be written first, which RunLibrary does.
+
+    It makes two files, which AssemblyLibrary explains: GetMachineCode is for
+    every program, and GetPlacesMachineCode is for programs that use the
+    library's standard places. The first also holds quorum-natives, for fonts,
+    pictures, Vulkan, speech and accessibility. So far, it only works on a Mac.
+
+    Attribute: Example
+    use Libraries.Language.Compile.AssemblyLibraryBuilder
+    use Libraries.Language.Compile.Library
+    use Libraries.System.File
+    File standardLibrary
+    standardLibrary:SetPath("Library/Standard")
+    File compiledLibrary
+    compiledLibrary:SetPath("Library/Compiled")
+    Library library
+    library:SetLocation(standardLibrary)
+    library:SetOutputFolder(compiledLibrary)
+    AssemblyLibraryBuilder builder
+    if not builder:Build(library)
+        output builder:GetMessage()
+    end
+*/
+class AssemblyLibraryBuilder
+    /* LLVM, which quorum-llvm downloads. It's next to quorum-language. */
+    constant text LLVM = "../../quorum-llvm/LLVM/Downloads/llvm/bin/clang"
+    /* The machine code of quorum-natives, which its AutoBuild makes. It's next
+       to quorum-language. */
+    constant text NATIVES = "../../quorum-natives/build/assembly-mac/QuorumNatives.a"
+    /* Xcode's tool that finds its other tools. */
+    constant text XCODE = "/usr/bin/xcrun"
+    /* Xcode's tool that joins machine code into one file. */
+    constant text JOINER = "libtool"
+    /* LLVM's name for a Mac with an Arm processor. */
+    constant text MAC_TARGET = "--target=arm64-apple-macos11.0"
+    /* The C file that includes the rest of the runtime. */
+    constant text RUNTIME = "Runtime.c"
+    /* The folder for each file's machine code, beside the joined files. */
+    constant text PARTS_FOLDER = "Parts"
+    constant text PART_EXTENSION = ".o"
+    /* How many processors to leave for everything else on the computer. */
+    constant integer FREE_PROCESSORS = 2
+
+    AssemblyLibrary assemblyLibrary
+    text message = ""
+
+    /*
+        Builds the library's machine code for this Mac.
+
+        Attribute: Parameter library The standard library, already written.
+        Attribute: Returns True if it worked. If not, GetMessage says why.
+    */
+    action Build(Library library) returns boolean
+        File llvm
+        llvm:SetPath(LLVM)
+        if not llvm:Exists()
+            message = "I cannot find " + LLVM + ". Run quorum-llvm's Main once, which downloads it."
+            return false
+        end
+        File natives
+        natives:SetPath(NATIVES)
+        if not natives:Exists()
+            message = "I cannot find " + NATIVES + ". Run AutoBuild in quorum-natives with Assembly checked, which makes it."
+            return false
+        end
+        Array<text> noMachineCode
+        Array<text> nativeMachineCode
+        nativeMachineCode:Add(natives:GetAbsolutePath())
+        assemblyLibrary:SetLibrary(library)
+        File joined = assemblyLibrary:GetMachineCode(library, assemblyLibrary:MAC_FOLDER)
+        File placesJoined = assemblyLibrary:GetPlacesMachineCode(library, assemblyLibrary:MAC_FOLDER)
+        //so a build that fails can't leave the last library behind
+        DeleteIfExists(joined)
+        DeleteIfExists(placesJoined)
+        File parts
+        parts:SetWorkingDirectory(joined:GetParentDirectory():GetAbsolutePath())
+        parts:SetPath(PARTS_FOLDER)
+        parts:CreateDirectories()
+
+        Array<File> sources = assemblyLibrary:GetAllFiles(library)
+        File runtime
+        runtime:SetWorkingDirectory(assemblyLibrary:GetRuntimeFolder(library):GetAbsolutePath())
+        runtime:SetPath(RUNTIME)
+        sources:Add(runtime)
+        boolean isBuilt = BuildAndJoin(library, sources, nativeMachineCode, parts, joined)
+            and BuildAndJoin(library, assemblyLibrary:GetAllPlacesFiles(library), noMachineCode, parts, placesJoined)
+        DeleteFolder(parts)
+        return isBuilt
+    end
+
+    /*
+        Turns source files into machine code, and joins it into one file.
+
+        Attribute: Parameter library The standard library.
+        Attribute: Parameter sources The .ll and C files.
+        Attribute: Parameter finished The paths of machine code that's already
+        built, to join with the rest.
+        Attribute: Parameter parts The folder for each file's machine code.
+        Attribute: Parameter joined The file to make.
+        Attribute: Returns True if it worked.
+    */
+    private action BuildAndJoin(Library library, Array<File> sources, Array<text> finished, File parts, File joined) returns boolean
+        Array<text> machineCode = WriteEachPart(library, sources, parts)
+        if machineCode = undefined
+            return false
+        end
+        integer i = 0
+        repeat while i < finished:GetSize()
+            machineCode:Add(finished:Get(i))
+            i = i + 1
+        end
+        return Join(machineCode, joined)
+    end
+
+    /*
+        Explains why Build didn't work.
+
+        Attribute: Returns The reason.
+    */
+    action GetMessage returns text
+        return message
+    end
+
+    /*
+        Deletes a file if there is one.
+
+        Attribute: Parameter file The file.
+    */
+    private action DeleteIfExists(File file)
+        if file:Exists()
+            file:Delete()
+        end
+    end
+
+    /*
+        Deletes a folder and the files in it.
+
+        Attribute: Parameter folder The folder, which has no folders inside.
+    */
+    private action DeleteFolder(File folder)
+        Array<File> files = folder:GetDirectoryListing()
+        integer i = 0
+        repeat while i < files:GetSize()
+            files:Get(i):Delete()
+            i = i + 1
+        end
+        folder:Delete()
+    end
+
+    /*
+        Turns each source file into machine code, several at once.
+
+        Attribute: Parameter library The standard library.
+        Attribute: Parameter sources The .ll and C files.
+        Attribute: Parameter folder The folder for the machine code.
+        Attribute: Returns The path of each one's machine code, in the same
+        order, or undefined if one didn't work.
+    */
+    private action WriteEachPart(Library library, Array<File> sources, File folder) returns Array<text>
+        Lines lines
+        SystemHelper computer
+        integer atOnce = computer:GetAvailableProcessors() - FREE_PROCESSORS
+        if atOnce > 1
+            lines:SetMaximumAtOnce(atOnce)
+        end
+        Array<ToolTask> tasks
+        Array<text> machineCode
+        integer i = 0
+        repeat while i < sources:GetSize()
+            //two classes can have the same name, so each file gets a number
+            text path = folder:GetAbsolutePath() + "/" + i + PART_EXTENSION
+            machineCode:Add(path)
+            ToolTask task = MakePartTask(library, sources:Get(i), path)
+            tasks:Add(task)
+            lines:LineUp(task)
+            i = i + 1
+        end
+        lines:Wait()
+
+        i = 0
+        repeat while i < tasks:GetSize()
+            ToolTask task = tasks:Get(i)
+            if not task:HasWorked()
+                message = "I cannot build " + sources:Get(i):GetAbsolutePath() + ". " + task:GetToolOutput()
+                return undefined
+            end
+            i = i + 1
+        end
+        return machineCode
+    end
+
+    /*
+        Makes the task that turns one source file into machine code.
+
+        Attribute: Parameter library The standard library.
+        Attribute: Parameter source The .ll or C file.
+        Attribute: Parameter machineCode The path for the machine code.
+        Attribute: Returns The task, which hasn't started.
+    */
+    private action MakePartTask(Library library, File source, text machineCode) returns ToolTask
+        File llvm
+        llvm:SetPath(LLVM)
+        Array<text> flags
+        flags:Add(MAC_TARGET)
+        flags:Add("-O2")
+        //the .ll files don't name a platform, so LLVM needn't warn about it
+        flags:Add("-Wno-override-module")
+        flags:Add("-I" + assemblyLibrary:GetRuntimeFolder(library):GetAbsolutePath())
+        flags:Add("-iquote")
+        flags:Add(assemblyLibrary:GetHeaderFolder(library):GetAbsolutePath())
+        flags:Add("-c")
+        flags:Add(source:GetAbsolutePath())
+        flags:Add("-o")
+        flags:Add(machineCode)
+        ToolTask task
+        task:SetTool(llvm:GetAbsolutePath(), flags)
+        return task
+    end
+
+    /*
+        Joins machine code into one file. A program that's built with the file
+        gets only the parts that it uses.
+
+        Attribute: Parameter machineCode The path of each part.
+        Attribute: Parameter joined The file to make.
+        Attribute: Returns True if it worked.
+    */
+    private action Join(Array<text> machineCode, File joined) returns boolean
+        Array<text> flags
+        flags:Add(JOINER)
+        flags:Add("-static")
+        flags:Add("-o")
+        flags:Add(joined:GetAbsolutePath())
+        integer i = 0
+        repeat while i < machineCode:GetSize()
+            flags:Add(machineCode:Get(i))
+            i = i + 1
+        end
+        ToolTask task
+        task:SetTool(XCODE, flags)
+        Lines lines
+        lines:LineUp(task)
+        lines:Wait()
+        if not task:HasWorked()
+            message = "I cannot join the library's machine code. " + task:GetToolOutput()
+        end
+        return task:HasWorked()
+    end
+end

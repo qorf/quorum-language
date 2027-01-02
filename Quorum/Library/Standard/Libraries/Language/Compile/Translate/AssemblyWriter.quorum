@@ -340,6 +340,8 @@ class AssemblyWriter
     /* What an error's list of calls shows for the fields' starting values: the
        same as for on create. */
     constant text CREATE_NAME = "on create"
+    /* How the error's message ends when something can't run yet. */
+    constant text UNFINISHED_MESSAGE = " doesn't work on the assembly target yet."
     /* The line for a call that no line of a program makes. It's never shown. */
     constant integer NO_LINE = -1
     /* The action that changes an error's message, and the field it's in. */
@@ -412,7 +414,19 @@ class AssemblyWriter
     CompilerErrorManager errors = undefined
     /* Where everything goes in the program's objects. */
     ObjectLayout layout
-    /* Knows which of the library's actions can't be written yet. */
+    /*
+        What this file uses from the library: each action, by its function's
+        name, and the names of the functions that make objects and of the lists
+        of types, by the class's static key.
+    */
+    HashTable<text, Action> usedLibraryActions
+    HashTable<text, text> usedObjectMakers
+    HashTable<text, text> usedLibraryTypes
+    /* The library classes whose records are in this file, by static key. */
+    HashTable<text, boolean> placedClasses
+    /* Whether this file has the functions that the whole library shares. */
+    boolean hasSharedParts = false
+    /* Knows which of the library's actions can't run yet. */
     AssemblyLibrary assemblyLibrary
     /* Names the functions that connect Quorum and C. */
     SystemFunctionNames systemNames
@@ -934,77 +948,222 @@ class AssemblyWriter
     action AddLibraryClasses(Array<Class> classes)
         integer i = 0
         repeat while i < classes:GetSize()
-            layout:Add(classes:Get(i))
+            layout:AddLibraryClass(classes:Get(i))
             i = i + 1
         end
     end
 
     /*
-        Writes the parts of the library's classes that depend on the program:
-        a function for calling each action, the class's record, and the
-        functions that make objects and errors. The library was compiled before the
-        program, so it calls these by name. Do this after SetClasses.
+        Sets what knows about the library's classes and files. The compiler has
+        to set this before it writes a program or the library.
+
+        Attribute: Parameter assemblyLibrary The classes and files.
+    */
+    action SetAssemblyLibrary(AssemblyLibrary assemblyLibrary)
+        me:assemblyLibrary = assemblyLibrary
+    end
+
+    /*
+        Sets the standard places of the library's classes, so the program can
+        be built with the library's machine code for them. Do this before
+        SetClasses. UsesStandardPlaces then says whether the program can.
+
+        Attribute: Parameter places The text from WriteStandardPlaces in
+        ObjectLayout.
+    */
+    action SetStandardPlaces(text places)
+        layout:UseStandardPlaces(places)
+    end
+
+    /*
+        Finds whether the program uses the library's standard places.
+
+        Attribute: Returns True if it does. What WriteLibraryClasses usually
+        writes is then in the library's machine code.
+    */
+    action UsesStandardPlaces returns boolean
+        return layout:UsesStandardPlaces()
+    end
+
+    /*
+        Sets where everything is in the library's objects, to write the library
+        instead of a program.
+
+        Attribute: Parameter layout The places, which have to be chosen
+        already. Several writers can share them.
+    */
+    action SetLayout(ObjectLayout layout)
+        me:layout = layout
+    end
+
+    /*
+        Writes the parts of the library's classes that depend on their places.
+        The library was compiled before the program, so it calls these by name.
+        Do this after SetClasses, and after writing the program's classes.
+
+        If the program uses the standard places, this only tells LLVM about what
+        the program uses from the library, which already has those parts.
 
         Attribute: Parameter classes The classes given to AddLibraryClasses.
     */
     action WriteLibraryClasses(Array<Class> classes)
-        integer i = 0
-        repeat while i < classes:GetSize()
-            Class next = classes:Get(i)
-            Iterator<Action> methods = next:GetActions()
-            repeat while methods:HasNext()
-                Action method = methods:Next()
-                if not IsUnfinished(method)
-                    //a blueprint has no instructions of its own
-                    if not method:IsBlueprint()
-                        DeclareAction(GetFunctionName(next, method), method)
-                    end
-                    AddProgramCall(method)
-                end
+        if not UsesStandardPlaces()
+            integer i = 0
+            repeat while i < classes:GetSize()
+                AddLibraryClass(classes:Get(i))
+                i = i + 1
             end
-            Append(GetPartPlaceName(next) + " = constant i32 " + layout:GetPartPlace(next))
-            Append(lineFeed)
-            Action startingValues = MakeFieldValuesAction(next)
-            DeclareAction(GetFunctionName(next, startingValues), startingValues)
-            if next:HasConstructor()
-                Action constructor = next:GetConstructor()
-                DeclareAction(GetFunctionName(next, constructor), constructor)
-            end
-            AddClassTypes(next)
-            //the compiler doesn't allow making an object that has blueprints
-            if not next:HasBlueprints()
-                AddObjectMaker(next)
-            end
-            i = i + 1
+            AddSharedLibraryParts()
         end
+        DeclareUsedLibrary()
+    end
+
+    /*
+        Writes the part of one library class that depends on its standard
+        places. Each class has a file of its own, so a program is only built
+        with those it uses.
+
+        Attribute: Parameter clazz The class.
+    */
+    action WriteStandardClass(Class clazz)
+        AddLibraryClass(clazz)
+        DeclareUsedLibrary()
+    end
+
+    /*
+        Writes the functions for the library's standard places that don't belong
+        to one class.
+    */
+    action WriteSharedStandardParts
+        AddSharedLibraryParts()
+        DeclareUsedLibrary()
+    end
+
+    /*
+        Adds the parts of a library class that depend on its places: a function
+        for calling each action, where its part of an object starts, its record,
+        and the function that makes its objects.
+
+        Attribute: Parameter clazz The class.
+    */
+    private action AddLibraryClass(Class clazz)
+        placedClasses:Set(clazz:GetStaticKey(), true)
+        Iterator<Action> methods = clazz:GetActions()
+        repeat while methods:HasNext()
+            AddProgramCall(methods:Next())
+        end
+        Append(GetPartPlaceName(clazz) + " = constant i32 " + layout:GetPartPlace(clazz))
+        Append(lineFeed)
+        AddClassTypes(clazz)
+        //the compiler doesn't allow making an object that has blueprints
+        if not clazz:HasBlueprints()
+            AddObjectMaker(clazz)
+        end
+        AddMarkOf(clazz)
+    end
+
+    /*
+        Adds the functions that the whole library shares, which make errors and
+        change the values of generic classes.
+    */
+    private action AddSharedLibraryParts
+        hasSharedParts = true
         AddErrorMaker()
-        AddMarks()
         AddGenericObjectMaker()
         AddObjectValueTaker()
     end
 
     /*
-        Adds the marks that say a generic class's value is plain.
+        Tells LLVM about everything used from the library that isn't in this
+        file.
     */
-    private action AddMarks
-        Type type
-        type:SetToInteger()
-        AddMark(INTEGER_MARK, type)
-        type:SetToNumber()
-        AddMark(NUMBER_MARK, type)
-        type:SetToBoolean()
-        AddMark(BOOLEAN_MARK, type)
+    private action DeclareUsedLibrary
+        Iterator<text> functions = usedLibraryActions:GetKeyIterator()
+        repeat while functions:HasNext()
+            text function = functions:Next()
+            DeclareAction(function, usedLibraryActions:GetValue(function))
+        end
+        Iterator<text> makers = usedObjectMakers:GetKeyIterator()
+        repeat while makers:HasNext()
+            text key = makers:Next()
+            if not placedClasses:HasKey(key)
+                Append("declare " + GetResultTypeName(REFERENCE_TYPE) + " " + usedObjectMakers:GetValue(key) + "()")
+                Append(lineFeed)
+            end
+        end
+        Iterator<text> types = usedLibraryTypes:GetKeyIterator()
+        repeat while types:HasNext()
+            text key = types:Next()
+            if not placedClasses:HasKey(key)
+                //only the name matters here, so the type can be the same for all
+                Append(usedLibraryTypes:GetValue(key) + " = external constant i32")
+                Append(lineFeed)
+            end
+        end
+        DeclareSharedLibraryParts()
     end
 
     /*
-        Adds the mark for one kind of plain value.
+        Tells LLVM about the functions that the whole library shares and the
+        marks, except for any that are in this file.
+    */
+    private action DeclareSharedLibraryParts
+        if not hasSharedParts
+            Append("declare ptr " + MAKE_ERROR + "(i32, ptr) cold")
+            Append(lineFeed)
+            DeclareFunction(GetResultTypeName(REFERENCE_TYPE), MAKE_GENERIC_OBJECT, GENERIC_VALUE_TYPE)
+            DeclareFunction(GetResultTypeName(GENERIC_VALUE_TYPE), TAKE_OUT_OF_OBJECT, GENERIC_VALUE_TYPE)
+        end
+        Type type
+        type:SetToInteger()
+        DeclareMark(type)
+        type:SetToNumber()
+        DeclareMark(type)
+        type:SetToBoolean()
+        DeclareMark(type)
+    end
 
-        Attribute: Parameter mark The mark's name.
+    /*
+        Tells LLVM about the mark for one kind of plain value, unless it's in
+        this file.
+
         Attribute: Parameter valueType The type of the values.
     */
-    private action AddMark(text mark, Type valueType)
-        Append(mark + " = constant ptr " + GetRecordPlace(layout:GetClass(valueType)))
-        Append(lineFeed)
+    private action DeclareMark(Type valueType)
+        if not placedClasses:HasKey(valueType:ConvertToNonPrimitiveStaticKey())
+            Append(GetMark(valueType) + " = external constant ptr")
+            Append(lineFeed)
+        end
+    end
+
+    /*
+        Adds the mark that says a generic class's value is plain, if a class is
+        the one that holds that kind of value.
+
+        Attribute: Parameter clazz The class, such as
+        Libraries.Language.Types.Integer.
+    */
+    private action AddMarkOf(Class clazz)
+        Type type
+        type:SetToInteger()
+        AddMarkIfFor(clazz, type)
+        type:SetToNumber()
+        AddMarkIfFor(clazz, type)
+        type:SetToBoolean()
+        AddMarkIfFor(clazz, type)
+    end
+
+    /*
+        Adds the mark for one kind of plain value, if a class holds that kind.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Parameter valueType The type of the values.
+    */
+    private action AddMarkIfFor(Class clazz, Type valueType)
+        if clazz:GetStaticKey() = valueType:ConvertToNonPrimitiveStaticKey()
+            Append(GetMark(valueType) + " = constant ptr " + GetRecordPlace(clazz))
+            Append(lineFeed)
+        end
     end
 
     /*
@@ -1521,9 +1680,10 @@ class AssemblyWriter
         Attribute: Returns The object's name, such as %value1.
     */
     action MakeObject(Class clazz, integer line) returns text
+        text maker = GetObjectMakerName(clazz)
         text result = StartValue()
         Append("call " + GetResultTypeName(REFERENCE_TYPE) + " ")
-        Append(GetClassPartName(clazz, NEW_OBJECT_ACTION))
+        Append(maker)
         Append("()")
         FinishInstruction()
         return GetValueOrPassOnError(REFERENCE_TYPE, result, line)
@@ -1593,7 +1753,7 @@ class AssemblyWriter
         Append(ERROR_MAKERS + " = private constant [" + count + " x ptr] [ptr " + UNDEFINED)
         integer i = 0
         repeat while i < classNames:GetSize()
-            Append(", ptr " + GetClassPartName(layout:GetClass(classNames:Get(i)), NEW_OBJECT_ACTION))
+            Append(", ptr " + GetObjectMakerName(layout:GetClass(classNames:Get(i))))
             i = i + 1
         end
         Append("]")
@@ -2295,13 +2455,10 @@ class AssemblyWriter
             if table:HasKey(place)
                 Action first = table:GetValue(place)
                 Action version = clazz:GetVirtualAction(first:GetStaticKey())
-                //nothing can call an unfinished action, so its place is empty
-                if not IsUnfinished(version)
-                    if IsCalledAs(version, first)
-                        function = GetFunctionName(version:GetParentClass(), version)
-                    else
-                        function = GetChangedCallName(clazz, first)
-                    end
+                if IsCalledAs(version, first)
+                    function = GetFunctionName(version:GetParentClass(), version)
+                else
+                    function = GetChangedCallName(clazz, first)
                 end
             end
             Append(function)
@@ -2340,7 +2497,7 @@ class AssemblyWriter
         repeat while methods:HasNext()
             Action first = methods:Next()
             Action version = clazz:GetVirtualAction(first:GetStaticKey())
-            if not IsUnfinished(version) and not IsCalledAs(version, first)
+            if not IsCalledAs(version, first)
                 StartFunction(GetChangedCallName(clazz, first), first)
                 Array<text> arguments = ConvertArguments(GetParameterNames(first), first, version, NO_LINE)
                 text result = CallExactAction(ME, version, arguments, NO_LINE)
@@ -2706,6 +2863,41 @@ class AssemblyWriter
     end
 
     /*
+        Adds a function for one of the library's actions that can't run on this
+        target yet. It raises an error that says so.
+
+        Attribute: Parameter clazz The class the action is in.
+        Attribute: Parameter method The action.
+    */
+    action AddUnfinishedAction(Class clazz, Action method)
+        StartFunction(GetFunctionName(clazz, method), method)
+        RaiseUnfinished(method:GetName() + " in " + clazz:GetStaticKey())
+        FinishAction()
+    end
+
+    /*
+        Adds a statement that can't run on this target yet, which is an error in
+        a program.
+
+        Attribute: Parameter name The statement's name, such as say.
+        Attribute: Parameter location Where the statement is.
+    */
+    action AddUnfinishedStatement(text name, Location location)
+        ReportUnsupported(location)
+    end
+
+    /*
+        Adds the instructions that raise an error because something can't run on
+        this target yet.
+
+        Attribute: Parameter name What can't run, which starts the message.
+    */
+    action RaiseUnfinished(text name)
+        text message = AddText(name + UNFINISHED_MESSAGE)
+        RaiseError(MakeError(assemblyLibrary:PLAIN_ERROR + "", message), NO_LINE)
+    end
+
+    /*
         Adds the instructions that put each generic class's value where C can
         read it. C compilers don't all pass two values together in the same
         way, but they all pass a place in the same way. This also makes the
@@ -2925,14 +3117,26 @@ class AssemblyWriter
     end
 
     /*
-        Finds whether an action is one of the library's that can't be written
-        yet, though the rest of its class can.
+        Finds whether an action is one of the library's that can't run on this
+        target yet.
 
         Attribute: Parameter method The action.
-        Attribute: Returns True if it can't be written yet.
+        Attribute: Returns True if it can't run yet.
     */
     action IsUnfinished(Action method) returns boolean
-        return assemblyLibrary:IsUnfinished(method)
+        Class clazz = method:GetParentClass()
+        return layout:IsLibraryClass(clazz:GetStaticKey()) and assemblyLibrary:IsUnfinished(clazz, method)
+    end
+
+    /*
+        Finds whether an action can be called from the class being written.
+
+        Attribute: Parameter method The action.
+        Attribute: Returns True if SupportsAction allows it, and it can run on
+        this target.
+    */
+    action SupportsCall(Action method) returns boolean
+        return SupportsAction(method) and not IsUnfinished(method)
     end
 
     /*
@@ -2947,15 +3151,14 @@ class AssemblyWriter
     end
 
     /*
-        Finds whether an action can be called or written as assembly language
-        yet. So far, it has to be in one of the program's own classes, and
+        Finds whether an action can be written as assembly language yet. So far, it has to be in one of the program's own classes, and
         SupportsVariable has to allow the types it takes and returns.
 
         Attribute: Parameter method The action.
         Attribute: Returns True if it can be.
     */
     action SupportsAction(Action method) returns boolean
-        if not layout:HasClass(method:GetParentClass()) or IsUnfinished(method)
+        if not layout:HasClass(method:GetParentClass())
             return false
         end
         text returnTypeName = GetReturnTypeName(method)
@@ -3273,6 +3476,10 @@ class AssemblyWriter
         output writer:ToText()
     */
     action CallAction(text object, Action method, Array<text> arguments, integer line) returns text
+        if not layout:IsReplaced(method)
+            //every object has the same version, so there's nothing to look up
+            return CallExactAction(object, method, arguments, line)
+        end
         Action first = layout:GetFirstVersion(method)
         text function = FindFunction(object, method)
         if IsCalledAs(method, first)
@@ -3668,7 +3875,25 @@ class AssemblyWriter
         Attribute: Returns The name.
     */
     private action GetFunctionName(Class clazz, Action method) returns text
-        return GetClassPartName(clazz, method:GetStaticKey())
+        text name = GetClassPartName(clazz, method:GetStaticKey())
+        if layout:IsLibraryClass(clazz:GetStaticKey())
+            usedLibraryActions:Set(name, method)
+        end
+        return name
+    end
+
+    /*
+        Gives the name of the function that makes a class's objects, to call it.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns The name, such as @"Dog:new object".
+    */
+    private action GetObjectMakerName(Class clazz) returns text
+        text name = GetClassPartName(clazz, NEW_OBJECT_ACTION)
+        if layout:IsLibraryClass(clazz:GetStaticKey())
+            usedObjectMakers:Set(clazz:GetStaticKey(), name)
+        end
+        return name
     end
 
     /*
@@ -3727,7 +3952,11 @@ class AssemblyWriter
         Attribute: Returns The name.
     */
     private action GetTypesName(text classKey) returns text
-        return "@" + doubleQuote + classKey + ":" + CLASS_TYPES + doubleQuote
+        text name = "@" + doubleQuote + classKey + ":" + CLASS_TYPES + doubleQuote
+        if layout:IsLibraryClass(classKey)
+            usedLibraryTypes:Set(classKey, name)
+        end
+        return name
     end
 
     /*

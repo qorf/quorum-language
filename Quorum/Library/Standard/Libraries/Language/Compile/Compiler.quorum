@@ -714,9 +714,14 @@ class Compiler
                 CreateDocumentation(library, theOpcodes)
             elseif request:GetOutputType() = request:ASSEMBLY
                 AssemblyLibrary assemblyLibrary
+                assemblyLibrary:SetLibrary(library)
                 Array<Class> libraryClasses = assemblyLibrary:GetUsedClasses(GetProgramClasses(theOpcodes), table)
                 AssemblyWriter writer
                 writer:SetCompilerErrorManager(errors)
+                writer:SetAssemblyLibrary(assemblyLibrary)
+                if request:allowsStandardPlaces
+                    writer:SetStandardPlaces(assemblyLibrary:GetPlaces())
+                end
                 writer:AddLibraryClasses(libraryClasses)
                 writer:SetClasses(theOpcodes:GetValueIterator())
                 SystemHeaderWriter headers
@@ -728,6 +733,7 @@ class Compiler
                 end
                 writer:WriteLibraryClasses(libraryClasses)
                 result:convertedAssembly = writer:ToText()
+                result:usesStandardPlaces = writer:UsesStandardPlaces()
                 result:assemblyLibraryFiles = assemblyLibrary:GetFiles(library, libraryClasses)
             end
         end

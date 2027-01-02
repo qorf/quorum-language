@@ -7,6 +7,7 @@ use Libraries.Language.Compile.Symbol.Action
 use Libraries.Language.Compile.Symbol.Class
 use Libraries.Language.Compile.Symbol.Type
 use Libraries.Language.Compile.Symbol.Variable
+use Libraries.Language.Support.TextBuilder
 
 /*
     ObjectLayout chooses where everything goes in a program's objects. An
@@ -20,6 +21,18 @@ use Libraries.Language.Compile.Symbol.Variable
     version that belongs to the object.
 
     Add every class in the program, then call ChoosePlaces, and then ask.
+
+    The library's own classes have standard places, which are chosen when the
+    library is compiled. That way, the library can be turned into machine code
+    once, with its tables, instead of again for every program. In those places,
+    every action has a place in the table, since any program could replace it.
+    ChooseStandardPlaces chooses them, WriteStandardPlaces writes them down, and
+    UseStandardPlaces gives them to a program.
+
+    Two of the library's classes can have the same standard places if no
+    library class has both as parents. A program's class can still have both.
+    Then ChoosePlaces chooses every place itself, and UsesStandardPlaces is
+    false.
 
     Attribute: Example
     use Libraries.Language.Compile.Symbol.Class
@@ -70,8 +83,30 @@ class ObjectLayout
     /* The first place in a class's table of actions. */
     constant integer FIRST_TABLE_PLACE = 1
 
+    /* How many numbers a line of WriteStandardPlaces has after the class. */
+    constant integer STANDARD_PLACE_COUNT = 4
+    /* Where each number is in that line. */
+    constant integer STANDARD_FIELD_START = 1
+    constant integer STANDARD_FIELD_END = 2
+    constant integer STANDARD_ACTION_START = 3
+    constant integer STANDARD_ACTION_END = 4
+    /* What goes between two numbers in that line. */
+    constant text STANDARD_SEPARATOR = " "
+    /*
+        How the names end of the library classes that programs most often add
+        as one more parent, such as in "class Main is Game, KeyboardListener".
+    */
+    constant text LISTENER_ENDING = "Listener"
+    constant text LAYOUT_ENDING = "Layout"
+    /* The most parents that such a class has. Object is one of them. */
+    constant integer MOST_EXTRA_PARENT_LEVELS = 2
+
     /* The program's classes, by static key. */
     HashTable<text, Class> classes
+    /* The ones that came from the library instead of the program's own files. */
+    HashTable<text, Class> libraryClasses
+    /* Each class's children, and their children, by its static key. */
+    HashTable<text, Array<Class>> children
     /* Where each field is, in bytes from the start of the object. */
     HashTable<text, integer> fieldPlaces
     /* Where each class's part of an object starts. */
@@ -82,8 +117,23 @@ class ObjectLayout
     HashTable<text, integer> dataPlaces
     /* The place in the table of each action that a child replaces. */
     HashTable<text, integer> actionPlaces
+    /* Where each class's part of the table starts, if it has one. */
+    HashTable<text, integer> actionStarts
     /* Where each class's part of the table ends, if it has one. */
     HashTable<text, integer> actionEnds
+    /* Whether a child replaces each action, for those already asked about. */
+    HashTable<text, boolean> replacedActions
+    /*
+        The standard places of the library's classes, by static key. Each has
+        the class's line from WriteStandardPlaces. It's empty if a program
+        chooses every place itself.
+    */
+    HashTable<text, text> standardPlaces
+    /*
+        True while the library's standard places are chosen and written. Any
+        action could then be replaced by a program that doesn't exist yet.
+    */
+    boolean isForLibrary = false
 
     /*
         Adds one of the program's classes, or a library class that it uses. Add
@@ -92,7 +142,18 @@ class ObjectLayout
         Attribute: Parameter clazz The class.
     */
     action Add(Class clazz)
-        classes:Add(clazz:GetStaticKey(), clazz)
+        classes:Set(clazz:GetStaticKey(), clazz)
+    end
+
+    /*
+        Adds a library class that a program uses, which can have standard
+        places.
+
+        Attribute: Parameter clazz The class.
+    */
+    action AddLibraryClass(Class clazz)
+        Add(clazz)
+        libraryClasses:Set(clazz:GetStaticKey(), clazz)
     end
 
     /*
@@ -150,24 +211,356 @@ class ObjectLayout
     end
 
     /*
-        Chooses the places for every class. Parents go before their children. A
-        child always has more parents than any of its parents do, so going by
-        the number of parents is enough.
+        Finds whether a class came from the library.
+
+        Attribute: Parameter classKey The class's static key.
+        Attribute: Returns True if AddLibraryClass added it.
+    */
+    action IsLibraryClass(text classKey) returns boolean
+        return libraryClasses:HasKey(classKey)
+    end
+
+    /*
+        Chooses the places for every class. If UseStandardPlaces was called, the
+        library's classes get those, unless two of them clash in one of the
+        program's classes.
     */
     action ChoosePlaces
+        FindChildren()
+        if not standardPlaces:IsEmpty() and not FitStandardPlaces()
+            standardPlaces:Empty()
+            ForgetPlaces()
+        end
+        PlaceByParents()
+    end
+
+    /*
+        Chooses the standard places for the library's classes. Add all of them
+        first.
+
+        A class that programs often add as one more parent gets a part of the
+        table that no other class has, after all the others. Without that, about
+        four in ten of the program classes with two library parents would clash.
+    */
+    action ChooseStandardPlaces
+        isForLibrary = true
+        FindChildren()
+        Array<Class> extraParents
+        Iterator<Class> iterator = classes:GetValueIterator()
+        repeat while iterator:HasNext()
+            Class next = iterator:Next()
+            if IsOftenExtraParent(next)
+                AddByChildren(extraParents, next)
+            end
+        end
+        integer i = 0
+        //they look placed while the others are, so those skip them
+        repeat while i < extraParents:GetSize()
+            Class extra = extraParents:Get(i)
+            partPlaces:Set(extra:GetStaticKey(), LINK_SIZE)
+            i = i + 1
+        end
+        PlaceByParents()
+
+        integer firstAction = FindLastPlace(actionEnds, FIRST_TABLE_PLACE)
+        i = 0
+        repeat while i < extraParents:GetSize()
+            Class extra = extraParents:Get(i)
+            PlaceActions(extra, firstAction)
+            firstAction = FindLastPlace(actionEnds, firstAction)
+            i = i + 1
+        end
+    end
+
+    /*
+        Writes down the standard places that ChooseStandardPlaces chose. Each
+        class is a line with its static key, where its fields start and end, and
+        where its part of the table starts and ends. An end of 0 means that it
+        has none. The places inside each part aren't there, because they're the
+        same whenever the class is compiled.
+
+        Attribute: Returns The places, for UseStandardPlaces.
+    */
+    action WriteStandardPlaces returns text
+        text lineFeed = ""
+        lineFeed = lineFeed:GetLineFeed()
+        TextBuilder places
+        Iterator<text> keys = classes:GetKeyIterator()
+        repeat while keys:HasNext()
+            text key = keys:Next()
+            places:Append(key)
+            places:Append(STANDARD_SEPARATOR + partPlaces:GetValue(key))
+            places:Append(STANDARD_SEPARATOR + GetPlaceOrNone(fieldEnds, key))
+            places:Append(STANDARD_SEPARATOR + GetPlaceOrNone(actionStarts, key))
+            places:Append(STANDARD_SEPARATOR + GetPlaceOrNone(actionEnds, key))
+            places:Append(lineFeed)
+        end
+        return places:ToText()
+    end
+
+    /*
+        Sets the standard places that a program's library classes should have.
+        Do this before ChoosePlaces.
+
+        Attribute: Parameter places The text from WriteStandardPlaces.
+    */
+    action UseStandardPlaces(text places)
+        Array<text> lines = places:Split(places:GetLineFeed())
+        integer i = 0
+        repeat while i < lines:GetSize()
+            text line = lines:Get(i)
+            integer keyEnd = line:IndexOf(STANDARD_SEPARATOR)
+            if keyEnd > 0
+                standardPlaces:Set(line:GetSubtext(0, keyEnd), line)
+            end
+            i = i + 1
+        end
+    end
+
+    /*
+        Finds whether ChoosePlaces gave the library's classes their standard
+        places.
+
+        Attribute: Returns True if it did. A program can then be built with the
+        library's machine code for those places.
+    */
+    action UsesStandardPlaces returns boolean
+        return not standardPlaces:IsEmpty()
+    end
+
+    /*
+        Finds whether a class has standard places in this program.
+
+        Attribute: Parameter classKey The class's static key.
+        Attribute: Returns True if it does, so it's one of the library's.
+    */
+    private action HasStandardPlaces(text classKey) returns boolean
+        return standardPlaces:HasKey(classKey)
+    end
+
+    /*
+        Gives the library's classes their standard places, and checks that none
+        clash in any of the program's classes.
+
+        Attribute: Returns False if some clash, or if the program has a library
+        class of its own. The places can't be used then.
+    */
+    private action FitStandardPlaces returns boolean
+        Array<Class> programClasses
+        Iterator<Class> iterator = classes:GetValueIterator()
+        repeat while iterator:HasNext()
+            Class next = iterator:Next()
+            if HasStandardPlaces(next:GetStaticKey())
+                if not libraryClasses:HasKey(next:GetStaticKey())
+                    return false
+                end
+                UseStandardPlacesOf(next)
+            else
+                if libraryClasses:HasKey(next:GetStaticKey())
+                    alert(next:GetStaticKey() + " has no standard places. Compile the standard library again.")
+                end
+                programClasses:Add(next)
+            end
+        end
+
+        integer i = 0
+        repeat while i < programClasses:GetSize()
+            Array<Class> parts = GetParts(programClasses:Get(i))
+            if HasClash(parts, partPlaces, fieldEnds) or HasClash(parts, actionStarts, actionEnds)
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
+
+    /*
+        Gives one of the library's classes its standard places.
+
+        Attribute: Parameter clazz The class.
+    */
+    private action UseStandardPlacesOf(Class clazz)
+        text key = clazz:GetStaticKey()
+        text line = standardPlaces:GetValue(key)
+        Array<text> places = line:Split(STANDARD_SEPARATOR)
+        if places:GetSize() not= STANDARD_PLACE_COUNT + 1
+            alert("I cannot read the standard places of " + key + ". Compile the standard library again.")
+        end
+        integer fieldStart = cast(integer, places:Get(STANDARD_FIELD_START))
+        partPlaces:Set(key, fieldStart)
+        PlaceFields(clazz, fieldStart)
+        PlaceActions(clazz, cast(integer, places:Get(STANDARD_ACTION_START)))
+
+        //an end that differs means that the library changed after its places
+        //were written, so its machine code would use the wrong ones
+        if GetPlaceOrNone(fieldEnds, key) + "" not= places:Get(STANDARD_FIELD_END)
+            or GetPlaceOrNone(actionEnds, key) + "" not= places:Get(STANDARD_ACTION_END)
+            alert(key + " has changed since the standard library was compiled. Compile the standard library again.")
+        end
+    end
+
+    /*
+        Finds whether the parts of an object, or of a table, overlap.
+
+        Attribute: Parameter parts The classes in the object. Any without a part
+        are skipped.
+        Attribute: Parameter starts Where each class's part starts.
+        Attribute: Parameter ends Where each class's part ends, if it has one.
+        Attribute: Returns True if two overlap.
+    */
+    private action HasClash(Array<Class> parts, HashTable<text, integer> starts, HashTable<text, integer> ends) returns boolean
+        integer i = 0
+        repeat while i < parts:GetSize()
+            text key = parts:Get(i):GetStaticKey()
+            if ends:HasKey(key)
+                integer j = 0
+                repeat while j < i
+                    text other = parts:Get(j):GetStaticKey()
+                    if ends:HasKey(other) and starts:GetValue(key) < ends:GetValue(other)
+                        and starts:GetValue(other) < ends:GetValue(key)
+                        return true
+                    end
+                    j = j + 1
+                end
+            end
+            i = i + 1
+        end
+        return false
+    end
+
+    /*
+        Forgets every place, so that they can all be chosen again.
+    */
+    private action ForgetPlaces
+        fieldPlaces:Empty()
+        partPlaces:Empty()
+        fieldEnds:Empty()
+        dataPlaces:Empty()
+        actionPlaces:Empty()
+        actionStarts:Empty()
+        actionEnds:Empty()
+    end
+
+    /*
+        Lists each class's children and their children, which most of the other
+        actions here need.
+    */
+    private action FindChildren
+        Iterator<Class> iterator = classes:GetValueIterator()
+        repeat while iterator:HasNext()
+            Class next = iterator:Next()
+            Iterator<Class> parents = next:GetParentClasses()
+            repeat while parents:HasNext()
+                text key = parents:Next():GetStaticKey()
+                if not children:HasKey(key)
+                    Array<Class> found
+                    children:Set(key, found)
+                end
+                children:GetValue(key):Add(next)
+            end
+        end
+    end
+
+    /*
+        Gives a class's children and their children.
+
+        Attribute: Parameter key The class's static key.
+        Attribute: Returns The classes, which may be none.
+    */
+    private action GetChildren(text key) returns Array<Class>
+        if children:HasKey(key)
+            return children:GetValue(key)
+        end
+        Array<Class> none
+        return none
+    end
+
+    /*
+        Finds whether programs often add a library class as one more parent. It
+        has no fields, so only its part of the table could clash.
+
+        Attribute: Parameter clazz The class.
+        Attribute: Returns True if they do.
+    */
+    private action IsOftenExtraParent(Class clazz) returns boolean
+        text name = clazz:GetName()
+        if not name:EndsWith(LISTENER_ENDING) and not name:EndsWith(LAYOUT_ENDING)
+            return false
+        end
+        Iterator<Variable> fields = clazz:GetVariables()
+        return not fields:HasNext() and not KeepsSystemData(clazz)
+            and clazz:GetParentSize() <= MOST_EXTRA_PARENT_LEVELS
+    end
+
+    /*
+        Adds a class to a list that starts with the class that has the most
+        children. A child's table goes as far as its parent's part, so this
+        keeps most tables small.
+
+        Attribute: Parameter sorted The list.
+        Attribute: Parameter clazz The class.
+    */
+    private action AddByChildren(Array<Class> sorted, Class clazz)
+        integer count = GetChildren(clazz:GetStaticKey()):GetSize()
+        integer i = 0
+        repeat while i < sorted:GetSize() and GetChildren(sorted:Get(i):GetStaticKey()):GetSize() >= count
+            i = i + 1
+        end
+        sorted:Add(i, clazz)
+    end
+
+    /*
+        Chooses places for each class that has none yet. Parents go before
+        their children. A child always has more parents than any of its parents
+        do, so going by the number of parents is enough.
+    */
+    private action PlaceByParents
         integer parentCount = 0
-        integer placed = 0
+        integer placed = partPlaces:GetSize()
         repeat while placed < classes:GetSize()
             Iterator<Class> iterator = classes:GetValueIterator()
             repeat while iterator:HasNext()
                 Class next = iterator:Next()
-                if next:GetParentSize() = parentCount
+                if next:GetParentSize() = parentCount and not partPlaces:HasKey(next:GetStaticKey())
                     PlaceClass(next)
                     placed = placed + 1
                 end
             end
             parentCount = parentCount + 1
         end
+    end
+
+    /*
+        Gives a class's place from a table, for WriteStandardPlaces.
+
+        Attribute: Parameter places The table.
+        Attribute: Parameter key The class's static key.
+        Attribute: Returns The place, or 0 if the class has none.
+    */
+    private action GetPlaceOrNone(HashTable<text, integer> places, text key) returns integer
+        if places:HasKey(key)
+            return places:GetValue(key)
+        end
+        return 0
+    end
+
+    /*
+        Finds the last place in a table of places.
+
+        Attribute: Parameter places The table.
+        Attribute: Parameter start The place to give if none goes past it.
+        Attribute: Returns The place.
+    */
+    private action FindLastPlace(HashTable<text, integer> places, integer start) returns integer
+        integer last = start
+        Iterator<integer> ends = places:GetValueIterator()
+        repeat while ends:HasNext()
+            integer next = ends:Next()
+            if next > last
+                last = next
+            end
+        end
+        return last
     end
 
     /*
@@ -376,17 +769,19 @@ class ObjectLayout
         text key = clazz:GetStaticKey()
         integer firstField = LINK_SIZE
         integer firstAction = FIRST_TABLE_PLACE
-        Iterator<Class> others = classes:GetValueIterator()
-        repeat while others:HasNext()
-            Class other = others:Next()
-            if other:GetStaticKey() = key or other:HasParentClass(key)
-                Array<Class> parts = GetParts(other)
-                firstField = FindEnd(fieldEnds, parts, firstField)
-                firstAction = FindEnd(actionEnds, parts, firstAction)
-            end
+        Array<Class> parts = GetParts(clazz)
+        firstField = FindEnd(fieldEnds, parts, firstField)
+        firstAction = FindEnd(actionEnds, parts, firstAction)
+        Array<Class> others = GetChildren(key)
+        integer i = 0
+        repeat while i < others:GetSize()
+            parts = GetParts(others:Get(i))
+            firstField = FindEnd(fieldEnds, parts, firstField)
+            firstAction = FindEnd(actionEnds, parts, firstAction)
+            i = i + 1
         end
         firstField = RoundUp(firstField, LARGEST_SIZE)
-        partPlaces:Add(key, firstField)
+        partPlaces:Set(key, firstField)
         PlaceFields(clazz, firstField)
         PlaceActions(clazz, firstAction)
     end
@@ -426,49 +821,67 @@ class ObjectLayout
 
     /*
         Chooses the places in the table for the actions that start in a class
-        and that a child replaces.
+        and that a child replaces. In standard places, that's every action that
+        starts there.
 
         Attribute: Parameter clazz The class.
         Attribute: Parameter start The first place that is free.
     */
     private action PlaceActions(Class clazz, integer start)
         integer place = start
+        boolean isStandard = HasStandardPlaces(clazz:GetStaticKey())
         Iterator<Action> methods = clazz:GetActions()
         repeat while methods:HasNext()
             Action method = methods:Next()
-            if IsReplaced(method) and not IsInParent(clazz, method)
+            if (isStandard or IsReplaced(method)) and not IsInParent(clazz, method)
                 actionPlaces:Add(MakeKey(clazz, method:GetStaticKey()), place)
                 place = place + 1
             end
         end
         if place > start
-            actionEnds:Add(clazz:GetStaticKey(), place)
+            actionStarts:Set(clazz:GetStaticKey(), start)
+            actionEnds:Set(clazz:GetStaticKey(), place)
         end
     end
 
     /*
         Finds whether any child uses a different version of an action. A
-        blueprint counts, because only a child can have its version.
+        blueprint counts, because only a child can have its version. In the
+        library's standard places every action counts, because a program that
+        doesn't exist yet could replace it.
 
         Attribute: Parameter method The action.
         Attribute: Returns True if one does.
     */
-    private action IsReplaced(Action method) returns boolean
-        if method:IsBlueprint()
+    action IsReplaced(Action method) returns boolean
+        if isForLibrary or method:IsBlueprint()
             return true
         end
         Class clazz = method:GetParentClass()
-        text key = clazz:GetStaticKey()
-        Iterator<Class> others = classes:GetValueIterator()
-        repeat while others:HasNext()
-            Class other = others:Next()
-            if other:HasParentClass(key)
-                Action version = other:GetVirtualAction(method:GetStaticKey())
-                Class owner = version:GetParentClass()
-                if owner:GetStaticKey() not= key
-                    return true
-                end
+        text key = MakeKey(clazz, method:GetStaticKey())
+        if not replacedActions:HasKey(key)
+            replacedActions:Set(key, FindReplacement(clazz, method))
+        end
+        return replacedActions:GetValue(key)
+    end
+
+    /*
+        Looks for a child that has its own version of an action.
+
+        Attribute: Parameter clazz The class the action is in.
+        Attribute: Parameter method The action.
+        Attribute: Returns True if there is one.
+    */
+    private action FindReplacement(Class clazz, Action method) returns boolean
+        Array<Class> others = GetChildren(clazz:GetStaticKey())
+        integer i = 0
+        repeat while i < others:GetSize()
+            Action version = others:Get(i):GetVirtualAction(method:GetStaticKey())
+            Class owner = version:GetParentClass()
+            if owner:GetStaticKey() not= clazz:GetStaticKey()
+                return true
             end
+            i = i + 1
         end
         return false
     end
